@@ -126,7 +126,7 @@ export interface ComposerFooterProps {
   /** A recording is being turned into text; the microphone and send buttons wait. */
   transcribing?: boolean
   onSend?: () => void
-  /** What the send button says it does, when not "Send message" / "Queue message": answering open questions, or "Deny and send" while an approval waits. */
+  /** What the send button says it does, when not "Send message" / "Queue message": answering open questions, or that it waits while an approval does. */
   sendLabel?: string
   /** Why Send is held (an attachment still being prepared, or one that can't be sent): its tooltip, and the button stays in place, disabled. */
   sendBlocked?: string | null

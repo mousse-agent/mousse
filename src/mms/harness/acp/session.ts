@@ -1270,7 +1270,7 @@ export class AcpSessions {
           const allow = request.options.map(classify).find((option) => option?.kind === 'allow_once')
           if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
         }
-        // While a person is asked, the call is not a foreground tool: a person's steer answers it rather than waiting.
+        // While a person is asked, the call is not a foreground tool: a steer waits for their answer instead, and never gives it.
         const callId = request.toolCall?.toolCallId
         const awaiting = callId ? active?.turnToolAwaiting : undefined
         awaiting?.(callId!, true)
@@ -2262,7 +2262,6 @@ export class AcpSessions {
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true
-        questions.autoRejectPendingForThread(input.threadId)
         if (claimedContinuation && !claimedContinuation.settled) {
           void turnProcess.connection.agent.notify(methods.agent.session.cancel, { sessionId: turnProcess.sessionId! }).catch(() => undefined)
           this.settleContinuation(claimedContinuation)

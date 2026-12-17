@@ -5,7 +5,6 @@
  * chat row is journaled in its own transaction, capture runs after every dispatch, and a journal
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
-import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
@@ -15,7 +14,7 @@ import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { BotsPersonalV2Result } from '../../src/shared/bots/personal/methods'
 import type { ChatMessage } from '../../src/shared/types'
-import { botFixture, chatOf, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -112,19 +111,54 @@ describe('bots.chat.send', () => {
     expect(next.prepared.authority.check(threadCall)).toEqual({ ok: true })
   })
 
-  it('a message sent while the chat waits at a wall counts as Not now and continues the walled dispatch with it', async () => {
+  it('a message sent while the chat waits at a wall leaves its ask open; the message\'s turn runs after the owner\'s tap', async () => {
     await send('Start a thread for my notes', 'm1')
     const activation = chatActivation()
     const { payload, prepared } = await start(f, activation.id)
     prepared.authority.check(threadCall)
     await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
     const askId = chatOf(f, botId).at(-1)!.ask!.askId
-    await send('Never mind, just say hi', 'm2')
-    expect(f.store.escalation(askId)?.status).toBe('denied')
-    expect(chatOf(f, botId).find((message) => message.ask?.askId === askId)?.ask?.status).toBe('not_now')
-    // No new activation: the walled one goes on with the owner's message as its input.
-    expect(f.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).map((row) => row.id)).toEqual([activation.id])
-    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/^\[Mousse\] The owner wrote instead of answering, so the answer is not now: use your threads\. Carry on without it\.\n\nNever mind, just say hi$/)
+    // Words that read like an answer are not one: only the card's Allow or Not now answers it.
+    const message = await send('yes, go ahead', 'm2')
+    expect(f.store.escalation(askId)?.status).toBe('open')
+    expect(chatOf(f, botId).find((row) => row.ask?.askId === askId)?.ask?.status).toBe('open')
+    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
+    // The message is saved as a turn of its own, waiting behind the walled one.
+    const queued = f.store.activationByKey('chat:m2')!
+    expect(message.activationId).toBe(queued.id)
+    expect(queued.status).toBe('queued')
+    await f.bots.service.answer(botId, askId, 'allow')
+    await flush()
+    // The walled turn goes on with the tap alone; the message is not part of it.
+    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toBe('[Mousse] The owner allowed: use your threads. Continue.')
+    expect(f.store.activation(queued.id)?.status).toBe('queued')
+    await runDispatch(f, activation.id, 2, { text: 'Made it.' })
+    await vi.waitFor(() => expect(f.store.activation(queued.id)?.status).toBe('running'))
+    expect(f.store.dispatch(queued.id, 1)?.prompt.text).toBe('yes, go ahead')
+  })
+
+  it('a message the turn read before it stopped at its ask is not sent again after the tap, Not now or Allow', async () => {
+    for (const answer of ['not_now', 'allow'] as const) {
+      const { message } = await f.bots.service.chatAccept({ botId, text: 'Start a thread for my notes', clientRequestId: `${answer}-1` })
+      await flush()
+      const activationId = message.activationId!
+      const running = await start(f, activationId)
+      const steer = running.prepared.steer!
+      steer.attached()
+      // The bot asks and keeps going; the owner writes meanwhile, and the turn reads it as it works.
+      running.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked.' })
+      await f.bots.service.chatAccept({ botId, text: 'Call it Notes', clientRequestId: `${answer}-2` })
+      const read = steer.take()!
+      expect(read.text).toContain('Call it Notes')
+      steer.accepted(read.token)
+      await finish(f, running.payload, 'completed', { text: 'I need your threads first.' })
+      expect(f.store.activation(activationId)?.status).toBe('waiting_grant')
+      await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, answer)
+      await flush()
+      expect(f.store.dispatch(activationId, 2)?.kind).toBe('continue')
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('Call it Notes')
+      await runDispatch(f, activationId, 2, { text: 'Done.' })
+    }
   })
 
   it('while paused, a message leaves the wall open and waits; an answer to the wall goes on only at Resume', async () => {
@@ -150,48 +184,10 @@ describe('bots.chat.send', () => {
     expect(f.store.activation(activation.id)?.status).toBe('running')
   })
 
-  it('a message held by a Pause while the chat waited at a wall answers that wall on Resume, as Not now', async () => {
-    await send('Start a thread for my notes', 'm1')
-    const activation = chatActivation()
-    const { payload, prepared } = await start(f, activation.id)
-    prepared.authority.check(threadCall)
-    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
-    const askId = chatOf(f, botId).at(-1)!.ask!.askId
-    f.bots.service.pause(botId)
-    await send('Never mind, just say hi', 'm2')
-    await f.bots.service.resume(botId)
-    await flush()
-    expect(f.store.escalation(askId)?.status).toBe('denied')
-    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/Never mind, just say hi$/)
-    expect(f.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).map((row) => row.id)).toEqual([activation.id])
-    expect(chatOf(f, botId).find((message) => message.text === 'Never mind, just say hi')?.activationId).toBe(activation.id)
-  })
-
-  it('a held message the wall could not take on Resume goes back to its own turn, and the walled turn keeps its request', async () => {
-    await send('Start a thread for my notes', 'm1')
-    const activation = chatActivation()
-    const { payload, prepared } = await start(f, activation.id)
-    prepared.authority.check(threadCall)
-    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
-    f.bots.service.pause(botId)
-    await send('Never mind, just say hi', 'm2')
-    const continueChatWith = f.bots.continueChatWith.bind(f.bots)
-    f.bots.continueChatWith = async () => false
-    await f.bots.service.resume(botId)
-    f.bots.continueChatWith = continueChatWith
-    await flush()
-    const held = f.store.activationByKey('chat:m2')!
-    expect(held.status).not.toBe('cancelled')
-    const owners = chatOf(f, botId).filter((message) => message.author === 'owner')
-    expect(owners.find((message) => message.text === 'Start a thread for my notes')?.activationId).toBe(activation.id)
-    expect(owners.find((message) => message.text === 'Never mind, just say hi')?.activationId).toBe(held.id)
-  })
-
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
-    const continueChatWith = f.bots.continueChatWith.bind(f.bots)
-    f.bots.continueChatWith = async () => { throw new Error('Mousse stopped') }
+    const stopped = vi.spyOn(f.bots, 'startQueuedChat').mockRejectedValueOnce(new Error('Mousse stopped'))
     await expect(f.bots.service.chatSend({ botId, text: 'What came in today?', clientRequestId: 'm1' })).rejects.toThrow('Mousse stopped')
-    f.bots.continueChatWith = continueChatWith
+    stopped.mockRestore()
     const queued = f.store.activationByKey('chat:m1')!
     expect(queued).toMatchObject({ lane: 'chat', status: 'queued', trigger: { input: 'What came in today?' } })
     expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'owner', text: 'What came in today?', activationId: queued.id })
@@ -202,32 +198,28 @@ describe('bots.chat.send', () => {
     expect(f.store.activation(queued.id)?.status).toBe('running')
   })
 
-  it('a message that answered a wall just before Mousse stopped continues the walled turn at startup, or when sent again', async () => {
-    for (const recover of ['startup', 'resend'] as const) {
-      await send('Read my notes', `${recover}-1`)
-      const activation = chatActivation()
-      const { payload, prepared } = await start(f, activation.id)
-      prepared.authority.check(threadCall)
-      await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
-      const continueChatWith = f.bots.continueChatWith.bind(f.bots)
-      f.bots.continueChatWith = async () => { throw new Error('Mousse stopped') }
-      writeFileSync(join(f.base, 'list.txt'), 'milk, eggs')
-      const attachments = [{ name: 'list.txt', path: join(f.base, 'list.txt') }]
-      await expect(f.bots.service.chatSend({ botId, text: 'Use this list instead', attachments, clientRequestId: `${recover}-2` })).rejects.toThrow('Mousse stopped')
-      f.bots.continueChatWith = continueChatWith
-      expect(f.store.activation(activation.id)?.status).toBe('waiting_grant')
-      if (recover === 'startup') {
-        f.bots.close()
-        f.bots = new BotEngine(f.host)
-        await f.bots.reconcileOnStartup()
-      } else await f.bots.service.chatSend({ botId, text: 'Use this list instead', attachments, clientRequestId: `${recover}-2` })
-      await flush()
-      expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/^\[Mousse\] The owner wrote instead of answering, so the answer is not now: .*\n\nUse this list instead\n\nAttached files:\n- list\.txt: /)
-      // Once answered, the same request changes nothing.
-      await f.bots.service.chatSend({ botId, text: 'Use this list instead', attachments, clientRequestId: `${recover}-2` })
-      expect(f.store.dispatch(activation.id, 3)).toBeUndefined()
-      await finish(f, payloadOf(f, activation.id, 2), 'completed', { text: 'Done.' })
-    }
+  it('a message an older version saved as a wall\'s answer leaves the wall open, and goes with the continuation after the tap', async () => {
+    await send('Read my notes', 'm1')
+    const activation = chatActivation()
+    const { payload, prepared } = await start(f, activation.id)
+    prepared.authority.check(threadCall)
+    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
+    const askId = chatOf(f, botId).at(-1)!.ask!.askId
+    // Older versions saved a message sent at a wall into the walled turn, then answered the wall Not now with it.
+    // Mousse stopped between the two: the row is there, the wall still open.
+    f.bots.chat.post({ botId, author: 'owner', kind: 'text', text: 'Use this list instead', clientRequestId: 'm2', activationId: activation.id, lane: 'chat' })
+    f.bots.close()
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
+    await flush()
+    // Neither the start nor the same request sent again answers it.
+    await f.bots.service.chatSend({ botId, text: 'Use this list instead', clientRequestId: 'm2' })
+    await flush()
+    expect(f.store.escalation(askId)?.status).toBe('open')
+    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
+    await f.bots.service.answer(botId, askId, 'allow')
+    await flush()
+    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toBe('[Mousse] The owner allowed: use your threads.\n\nUse this list instead')
   })
 
   it('a reply or run report Mousse stopped before writing is written at startup, once', async () => {
@@ -561,43 +553,6 @@ describe('the final message after capture (review)', () => {
 })
 
 describe('chat turns at their edges (review round 2)', () => {
-  /** A chat turn that hit a wall; its run ended, and capture is held until `release`. */
-  async function walledWhileCapturing(text: string, id: string) {
-    await send(text, id)
-    const activation = chatActivation()
-    const { payload, prepared } = await start(f, activation.id)
-    prepared.authority.check(threadCall)
-    let release!: () => void
-    const held = new Promise<void>((resolve) => { release = resolve })
-    const capture = f.host.context!.afterDispatch
-    f.host.context!.afterDispatch = async (event) => {
-      await held
-      return capture(event)
-    }
-    f.runs.markTerminal(payload.runId, 'interrupted', { interruptedBy: 'bot_wall' })
-    f.bots.settle(payload, { text: 'I need your notes first.' })
-    return { activation, release: async () => { release(); await flush() } }
-  }
-
-  it('a message sent while the walled turn is still being recorded keeps that turn\'s reply', async () => {
-    const { activation, release } = await walledWhileCapturing('Read my notes', 'm1')
-    await f.bots.service.chatSend({ botId, text: 'Never mind, just say hi', clientRequestId: 'm2' })
-    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
-    await release()
-    expect(chatOf(f, botId).filter((message) => message.activationId === activation.id && message.author === 'bot')).toMatchObject([{ kind: 'text', text: 'I need your notes first.' }])
-    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/\n\nNever mind, just say hi$/)
-  })
-
-  it('that message still continues the turn after a restart', async () => {
-    const { activation } = await walledWhileCapturing('Read my notes', 'm1')
-    await f.bots.service.chatSend({ botId, text: 'Never mind, just say hi', clientRequestId: 'm2' })
-    f.bots.close()
-    f.bots = new BotEngine(f.host)
-    await f.bots.reconcileOnStartup()
-    await flush()
-    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/^\[Mousse\] The owner wrote instead of answering, so the answer is not now: .*\n\nNever mind, just say hi$/)
-  })
-
   it('a chat turn refused by a full queue says so in the chat, and what already waits is kept', async () => {
     await send('First', 'q0')
     const first = chatActivation()

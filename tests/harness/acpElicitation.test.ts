@@ -457,11 +457,10 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     await vi.waitFor(() => expect(agent.connections[0]!.killed).toBe(true))
   })
 
-  it('marks the ask_question tool call awaiting so a steer does not hold behind it', async () => {
+  it('marks the ask_question tool call awaiting: a steer waits for the person\'s answer on the card, and never answers it', async () => {
     const STEER = 'Skip it and use blue'
     let asked: unknown
     const agent = inProcessAgent((app: AgentApp) => {
-      let cancel: (() => void) | undefined
       app
         .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [], agentInfo: { name: 'agy', version: '1.4.0' } }))
         .onRequest(methods.agent.session.new, () => ({ sessionId: 's-steer', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'fast', options: [{ value: 'fast', name: 'Fast' }] }] }))
@@ -472,17 +471,20 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
             await c.client.notify(methods.client.session.update, { sessionId: c.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `then ${text}` } } })
             return { stopReason: 'end_turn' }
           }
-          const cancelled = new Promise<void>((resolve) => { cancel = resolve })
           await c.client.notify(methods.client.session.update, {
             sessionId: c.params.sessionId,
             update: { sessionUpdate: 'tool_call', toolCallId: 'call_9880650333549724779', title: 'Run ask_question', name: 'ask_question', status: 'in_progress' }
           })
           asked = await c.client.request(methods.client.elicitation.create, AGY_SINGLE_QUESTION)
-          await cancelled
-          return { stopReason: 'cancelled' }
+          await c.client.notify(methods.client.session.update, {
+            sessionId: c.params.sessionId,
+            update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_9880650333549724779', status: 'completed' }
+          })
+          return { stopReason: 'end_turn' }
         })
-        .onNotification(methods.agent.session.cancel, () => cancel?.())
+        .onNotification(methods.agent.session.cancel, () => cancels.push('cancel'))
     })
+    const cancels: string[] = []
 
     const saved = new Map<string, SavedAcpSession>()
     let models: LlmModelOption[] = []
@@ -515,13 +517,20 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
 
     await vi.waitFor(() => expect(questions.listPendingForThread('t')).toHaveLength(1))
     hold.steer(STEER)
+    await vi.waitFor(() => expect(hold.held()).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(cancels).toEqual([])
+    expect(asked).toBeUndefined()
+    // The person picks Blue on the card: that is the answer, and the steer goes in after the call.
+    const [pending] = questions.listPendingForThread('t')
+    const question = pending!.questions[0]!
+    const blue = question.options!.find((option) => option.label === 'Blue')!
+    expect(questions.settle(pending!.requestId, { [question.id]: blue.id }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
     expect((await result).text).toBe(`then ${STEER}`)
 
     const events = hold.log.map(([event, detail]) => `${event}:${detail}`)
-    expect(events).toContain('awaiting:call_9880650333549724779:true')
-    expect(events).toContain('awaiting:call_9880650333549724779:false')
-    expect(events.indexOf('awaiting:call_9880650333549724779:true')).toBeLessThan(events.indexOf(`drain:${STEER}`))
-    expect(asked).toEqual({ action: 'cancel' })
-    expect(questions.listPendingForThread('t')).toEqual([])
+    expect(events.indexOf('awaiting:call_9880650333549724779:false')).toBeLessThan(events.indexOf(`drain:${STEER}`))
+    expect(asked).toMatchObject({ action: 'accept' })
+    expect(cancels).toEqual([])
   })
 })

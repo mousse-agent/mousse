@@ -315,7 +315,8 @@ describe("the hold: a steer waits for a running tool; Send now cancels it (docs/
     const running = (n: number) => vi.waitFor(() => expect(events().filter((event) => event === 'providerTurn:')).toHaveLength(n))
     const sent = () => host.calls('send').map((params) => params.text)
     const mcpStart = (runId: string, callId: string, toolName: string) => delta(runId, { type: 'tool-call-started', callId, toolCall: { type: 'mcp', args: { toolName, providerIdentifier: 'mousse', args: {} } } })
-    return { host, hold, questions, turn: (prepareImages?: AdapterHost['prepareImages']) => turn('thread', { hold, ...(prepareImages ? { prepareImages } : {}) }), events, running, toolStart, toolDone, mcpStart, writes, end, sent }
+    const mcpDone = (runId: string, callId: string) => delta(runId, { type: 'tool-call-completed', callId, toolCall: { type: 'mcp', args: { toolName: 'question_ask', providerIdentifier: 'mousse', args: {} }, result: { status: 'success', value: {} } } })
+    return { host, hold, questions, turn: (prepareImages?: AdapterHost['prepareImages']) => turn('thread', { hold, ...(prepareImages ? { prepareImages } : {}) }), events, running, toolStart, toolDone, mcpStart, mcpDone, writes, end, sent }
   }
   const order = (events: string[], ...steps: string[]) => {
     let from = 0
@@ -326,7 +327,7 @@ describe("the hold: a steer waits for a running tool; Send now cancels it (docs/
     }
   }
 
-  it.each([['an agent\'s, held for a command before', true], ['a person\'s, sent while it asks', false]] as const)('Mousse\'s question_ask over MCP does not hold a steer (%s): it cancels the run and answers the question', async (_name, heldBefore) => {
+  it.each([['an agent\'s, held for a command before', true], ['a person\'s, sent while it asks', false]] as const)('Mousse\'s question_ask over MCP holds a steer (%s) until the person answers: nothing is cancelled or answered for them', async (_name, heldBefore) => {
     const c = held()
     const handle = await c.turn()
     await c.running(1)
@@ -341,11 +342,20 @@ describe("the hold: a steer waits for a running tool; Send now cancels it (docs/
     const answer = c.questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 'thread')
     answer.catch(() => undefined)
     if (!heldBefore) c.hold.steer(STEER)
-    await vi.waitFor(() => expect(c.host.calls('cancel')).toEqual([{ runId: 'run-1' }]))
-    await expect(answer).resolves.toEqual({ q: 'skip' })
+    await vi.waitFor(() => expect(c.hold.held()).toBe(true))
+    await sleep(200)
+    expect(c.host.calls('cancel')).toEqual([])
+    expect(c.questions.listPendingForThread('thread')).toHaveLength(1)
+    // The person answers on the card; the call ends, and the steer goes in as the next run.
+    const [pending] = c.questions.listPendingForThread('thread')
+    expect(c.questions.settle(pending!.requestId, { q: 'npm' }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
+    await expect(answer).resolves.toEqual({ q: 'npm' })
+    c.mcpDone('run-1', 'ask-1')
+    c.end('run-1')
     await c.running(2)
     c.end('run-2')
     await handle.result
+    expect(c.host.calls('cancel')).toEqual([])
     expect(c.sent()).toEqual(['hi', STEER])
     expect(c.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
   })

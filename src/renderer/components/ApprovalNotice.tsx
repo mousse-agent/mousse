@@ -11,8 +11,8 @@ import { queuedMessageFocused, steerKeyRecently } from '../lib/steerKey'
 /** Why Deny and Approve wait while this window cannot reach the background service. */
 export const APPROVAL_OFFLINE_REASON = "Can't answer until Mousse's background service reconnects"
 
-/** What sending does while an approval waits, for the send button's tooltip and accessible name. */
-export const DENY_AND_SEND_LABEL = 'Deny and send'
+/** What sending does while an approval waits, for the send button's tooltip and accessible name: it never answers it. */
+export const SEND_AFTER_ANSWER_LABEL = 'Send: goes in once you answer'
 
 function composerFocused(): boolean {
   const active = typeof document === 'undefined' ? null : document.activeElement
@@ -21,7 +21,7 @@ function composerFocused(): boolean {
 
 /**
  * The thread's waiting permission request at the composer. While its inline row is out of view (or
- * the composer holds text, which would deny it), the notice slot names the request with Deny and
+ * the composer holds text, which waits for the answer), the notice slot names the request with Deny and
  * Approve and a jump to the row. `approval.allow` (Ctrl/Cmd+Enter while the composer is empty) and
  * `approval.deny` (palette only by default) answer it from anywhere in the thread. The row and this
  * notice share the request's chosen answer, so it is sent once. While this window cannot reach the
@@ -53,8 +53,8 @@ export function ApprovalNotice({
   const answerable = () => Boolean(controls && !chosen && !serviceLost && isShown() && keysActive())
 
   useCommand('approval.allow', () => controls?.onAnswer(controls.options.allow), () =>
-    // From the composer with text in it the same key sends, which denies the request. On a queued message it sends
-    // that message now (Steer).
+    // From the composer with text in it the same key sends the message, which waits for the answer. On a queued message
+    // it sends that message now (Steer).
     answerable() && !(composerHasText && composerFocused()) && !queuedMessageFocused() && !steerKeyRecently()
   )
   useCommand('approval.deny', () => controls?.onAnswer(controls.options.deny), answerable)
@@ -73,7 +73,8 @@ export function ApprovalNotice({
       tone: 'warning',
       priority: 'approval',
       icon: <Icon size={14} strokeWidth={1.8} aria-hidden="true" />,
-      title: composerHasText ? 'Sending denies this' : 'Approval',
+      // A message never answers it: what is typed waits for the answer.
+      title: composerHasText ? 'Your message waits for this' : 'Approval',
       detail: `${summary.verb} ${summary.target}`,
       tooltip: request.prompt,
       label: 'Waiting approval',

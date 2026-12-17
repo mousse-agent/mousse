@@ -230,10 +230,10 @@ describe('a waiting approval above the composer', () => {
     expect(notice()!.getAttribute('aria-label')).toBe(SERVICE_LOST_TITLE)
   })
 
-  it('says that sending denies it while the box has text, even with the row in view', async () => {
+  it('says that the message waits for it while the box has text, even with the row in view', async () => {
     await waiting(true)
     await setRowInView(true)
-    expect(notice()!.querySelector('.composer-notice-title')!.textContent).toBe('Sending denies this')
+    expect(notice()!.querySelector('.composer-notice-title')!.textContent).toBe('Your message waits for this')
   })
 
   it('answers once, whichever of the row and the notice is pressed', async () => {

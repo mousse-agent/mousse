@@ -18,7 +18,6 @@ import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../..
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
-import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
@@ -2098,21 +2097,7 @@ export class BotStore {
   }
 
   /**
-   * Another device's message continued a chat activation at its wall ("use your threads", `BotOwnerTurn`): the rest of
-   * the turn is held to that device's limit too, the narrower of the two. Inside the caller's transaction; false for an
-   * activation that is not a manual chat one.
-   */
-  narrowOwnerLimit(id: string, limit: PermissionMode): boolean {
-    const row = this.activation(id)
-    if (!row || row.lane !== 'chat' || row.trigger.kind !== 'manual') return false
-    const held = row.trigger.owner?.limit
-    // The device it was held to stays named (its limit now still applies), and one that can't be read stays read-only.
-    const trigger = { ...row.trigger, owner: { ...row.trigger.owner, limit: held ? narrowPermissionMode(held, limit) : limit } }
-    return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id) > 0
-  }
-
-  /**
-   * An owner's message joined or continued chat activation `id` (issue #2490 stage 2). The turn keeps its own run token,
+   * An owner's message joined chat activation `id` (issue #2490 stage 2). The turn keeps its own run token,
    * never another: a message with one (its window's grant, or a newer grant's) changes nothing, so a grant opened later
    * never takes over a turn an ended one started. A message with none (another window, another device) takes it off,
    * so nothing the turn offers from then on is sent on its own. Inside the caller's transaction. True when it took one off.

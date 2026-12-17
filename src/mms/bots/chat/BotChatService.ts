@@ -37,7 +37,7 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
-import { BotCreateModelRefused, BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -817,11 +817,10 @@ export class BotChatService {
 
   /**
    * `bots.chat.send` (§5.3.2): the owner's row and its journal row first, in one transaction
-   * (idempotent on `clientRequestId`); then a chat waiting at a wall continues with this message
-   * (its asks count as Not now), or the chat activation queued with the message (in the same
-   * transaction) starts behind the lane. A message sent while the bot answers the owner's last one
-   * (or before that turn starts) joins that turn instead (`chatTurnToJoinInTx`): one conversation,
-   * answered together. Sending the same request again answers a wall the first one never reached.
+   * (idempotent on `clientRequestId`), with the chat activation queued with the message; it starts behind the lane. A
+   * message sent while the bot answers the owner's last one (or before that turn starts) joins that turn instead
+   * (`chatTurnToJoinInTx`): one conversation, answered together. A message never answers a permission ask the chat waits
+   * at: the ask stays open for Allow or Not now, and the message's turn waits behind that turn.
    * Answers once the turn has started or the message joined one; `chatAccept` answers as soon as it is saved.
    */
   async chatSend(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
@@ -1065,10 +1064,9 @@ export class BotChatService {
   /**
    * The owner's message, written or tapped (`tap`): its row and journal row first, in one transaction with what it does
    * to the bot's questions (it answers the one its reply names, or the one tapped, and moves past any other open one)
-   * and with the chat turn it queues; then a chat waiting at a wall continues with it, or the queued turn starts.
-   * `message` is the saved row; `started` settles once the turn has started (or the message joined one). What `started`
-   * does synchronously (the wall's answer, the queued turn taking the lane) runs before this returns, so messages keep
-   * their order however the caller waits.
+   * and with the chat turn it queues or joins; then the queued turn starts. `message` is the saved row; `started` settles
+   * once the turn has started (or the message joined one). What `started` does synchronously (the queued turn taking the
+   * lane) runs before this returns, so messages keep their order however the caller waits.
    */
   private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
     // A bot being moved was snapshotted already: a message written here now would be lost when its copy is retired.
@@ -1076,7 +1074,8 @@ export class BotChatService {
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
     }
     turnTimingBegin(input.botId)
-    const definition = this.engine.definitionOf(input.botId)
+    // A bot that isn't there is refused before anything is written.
+    this.engine.definitionOf(input.botId)
     // The turn's internet check starts beside the work below, so it is ready when the turn is sent.
     if (!tap) this.engine.prefetchChatChecks(input.botId)
     const text = input.text.trim()
@@ -1084,8 +1083,7 @@ export class BotChatService {
     const existing = this.store.messageByRequest(input.clientRequestId)
     if (existing) {
       if (existing.botId !== input.botId) throw new BotEngineError('client_request_id_conflict', 'This request belongs to another bot.')
-      const started = this.engine.admitWallMessage(existing)
-      return { message: this.engine.chat.toMessage(this.store.message(existing.id) ?? existing), started }
+      return { message: this.engine.chat.toMessage(existing), started: Promise.resolve() }
     }
     // A reply on the bubble of a question the bot's work waits on (or on a nudge of it) is the owner's answer to that work,
     // in their words; after the work went on with its default, their late answer to it while it still runs. Once that
@@ -1104,10 +1102,10 @@ export class BotChatService {
       // Not taken by the work: an answer no longer open removed its copies, one to the chat keeps them.
       if (answered !== 'chat') workSaved = undefined
     }
-    // The activation this message belongs to: its row and journal row say so (the chat pack then
-    // leaves it out, as it is the request). A tap starts a turn of its own: it never answers a permission ask a chat
-    // waits at (as Not now), so it waits its turn behind it.
-    const target = this.engine.chatActivationFor(input.botId, tap ? { joinWall: false } : {})
+    // The turn this message starts, unless it joins one: its row and journal row say so (the chat pack then leaves it
+    // out, as it is the request). Neither a message nor a tap answers a permission ask the chat waits at: the ask stays
+    // open for the owner's Allow or Not now, and this turn waits its turn behind the one at the wall.
+    const ownTurn = newActivationId()
     const saved = workSaved ?? (await copyFiles())
     // A reply names a message of this bot's chat; any other id is dropped, never shown or sent.
     const quoted = input.replyTo ? this.store.message(input.replyTo) : undefined
@@ -1131,8 +1129,8 @@ export class BotChatService {
       messageId = this.store.db.transaction(() => {
         // Read in the transaction, so the turn is still running (or waiting) when the message joins it: one that ended
         // meanwhile is not joined, and the message starts a turn of its own.
-        joined = !tap && !target.continues ? this.engine.chatTurnToJoinInTx(input.botId, owner) : undefined
-        const activationId = joined ?? target.activationId
+        joined = tap ? undefined : this.engine.chatTurnToJoinInTx(input.botId, owner)
+        const activationId = joined ?? ownTurn
         // The question this message answers: the one tapped, or the one its reply names (its bubble, or a nudge of it),
         // when a tap could still answer it. Read in the transaction, so a tap on another device is never answered twice.
         const asked = tap ? this.store.question(tap.questionId) : replyTo?.questionId && replyTo.author === 'bot' ? this.store.question(replyTo.questionId) : undefined
@@ -1170,13 +1168,10 @@ export class BotChatService {
         this.engine.ownerWroteInTx(input.botId, joined)
         // A turn under a chat's grant keeps its run token only while every message in it carries one; the message that
         // takes it off says so, since the turn was told its first message came with the chat allowed.
-        if ((joined || target.continues) && this.store.narrowOwnerRun(joined ?? target.activationId, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
+        if (joined && this.store.narrowOwnerRun(joined, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
         // A voice chat's message that joins a turn asks for a reply read aloud: the turn's steer or start says so, never its text.
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt, input.spoken)
-        else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
-        // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the
-        // device's limit, written with the message: a restart before the turn continues (`admitWallMessage`) keeps it.
-        else if (owner.limit) this.store.narrowOwnerLimit(target.activationId, owner.limit)
+        else refused = this.engine.queueChatInTx(input.botId, key, prompt, ownTurn, owner, { spoken: input.spoken })
         return posted.id
       })
     } catch (error) {
@@ -1197,26 +1192,18 @@ export class BotChatService {
     // A turn that runs now takes it as it answers: nothing else starts.
     if (joined) turnTimingForget(input.botId)
     if (joined && this.store.activation(joined)?.status !== 'queued') return { message, started: Promise.resolve() }
-    return { message, started: this.startAfterSend(input.botId, definition.id, { prompt, owner, key, tap: Boolean(tap), continues: target.continues, refused, activationId: joined ?? target.activationId }) }
+    return { message, started: this.startAfterSend(input.botId, joined ?? ownTurn, refused) }
   }
 
-  /** After `send` saved the message: a chat waiting at a wall continues with it, or the queued turn starts. */
-  private async startAfterSend(botId: string, definitionId: string, turn: { prompt: string; owner: BotOwnerTurn; key: string; tap: boolean; continues: boolean; refused: BotEngineError | undefined; activationId: string }): Promise<void> {
-    const { prompt, owner, key, tap, refused } = turn
+  /** After `send` saved the message: the turn queued with it starts when the chat lane is free. */
+  private async startAfterSend(botId: string, activationId: string, refused: BotEngineError | undefined): Promise<void> {
     try {
-      // A limit answered Not now ends its walled turn first; the queued activation then starts. A tap leaves the wall be.
-      const continued = tap ? false : await this.engine.continueChatWith(botId, prompt, owner)
-      if (turn.continues) {
-        if (continued) return
-        // The wall was answered meanwhile: the message starts a chat of its own.
-        this.engine.approveStarterIfNeeded(definitionId, !tap)
-        await this.engine.enqueueChat(botId, key, prompt, undefined, owner)
-      } else if (refused) throw refused
-      else await this.engine.startQueuedChat(botId, turn.activationId)
+      if (refused) throw refused
+      await this.engine.startQueuedChat(botId, activationId)
     } catch (error) {
       // The message is kept; the chat says why nothing answered it.
       if (!(error instanceof BotEngineError)) throw error
-      this.engine.chatError(botId, error.code, turn.activationId)
+      this.engine.chatError(botId, error.code, activationId)
     }
   }
 

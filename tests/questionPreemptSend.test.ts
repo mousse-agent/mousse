@@ -13,7 +13,24 @@ import {
 } from '../src/mms/orchestrator/OrchestratorService'
 import { userQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
-describe('send preempts pending questions instead of queueing', () => {
+const QUICK_ACTION_APPROVAL = {
+  id: 'approval',
+  prompt: 'Create quick action "X" (send here)? Content: hi',
+  options: [
+    { id: 'approve', label: 'Approve and create' },
+    { id: 'reject', label: 'Reject' }
+  ]
+}
+const SCOPE_QUESTION = {
+  id: 'scope',
+  prompt: 'Which scope?',
+  options: [
+    { id: 'frontend', label: 'Frontend only' },
+    { id: 'backend', label: 'Backend only' }
+  ]
+}
+
+describe('a message never answers a question or approval the turn waits on', () => {
   let home: string
   let store: ThreadDataStore
   let orch: OrchestratorService
@@ -32,83 +49,29 @@ describe('send preempts pending questions instead of queueing', () => {
     delete process.env.MOUSSE_HOME
   })
 
-  it('default-rejects a quick-action approval with the reject option', async () => {
-    const waiter = userQuestionService.requestAnswers(
-      [
-        {
-          id: 'approval',
-          prompt: 'Create quick action "X" (send here)? Content: hi',
-          options: [
-            { id: 'approve', label: 'Approve and create' },
-            { id: 'reject', label: 'Reject' }
-          ]
-        }
-      ],
-      'thread-qa'
-    )
-    const result = userQuestionService.autoRejectPendingForThread('thread-qa')
-    expect(result).toEqual({ answered: 1, dismissed: 0, refused: 0 })
-    await expect(waiter).resolves.toEqual({ approval: 'reject' })
-    expect(userQuestionService.listPendingForThread('thread-qa')).toHaveLength(0)
-  })
-
-  it('dismisses a generic question_ask with no reject-like option', async () => {
-    const waiter = userQuestionService.requestAnswers(
-      [
-        {
-          id: 'scope',
-          prompt: 'Which scope?',
-          options: [
-            { id: 'frontend', label: 'Frontend only' },
-            { id: 'backend', label: 'Backend only' }
-          ]
-        }
-      ],
-      'thread-ask'
-    )
-    const failed = expect(waiter).rejects.toThrow(/dismiss/i)
-    const result = userQuestionService.autoRejectPendingForThread('thread-ask')
-    expect(result).toEqual({ answered: 0, dismissed: 1, refused: 0 })
-    await failed
-    expect(userQuestionService.listPendingForThread('thread-ask')).toHaveLength(0)
-  })
-
-  it('sending while blocked on approval rejects it and runs a fresh turn (no queue)', async () => {
-    const thread = store.createThread('Blocked')
+  // Whatever the words say: "no" is not a Reject, and an option's own label is not a choice.
+  it.each([
+    ['a quick action\'s approval, and a message that reads like a no', QUICK_ACTION_APPROVAL, 'no, don\'t'],
+    ['an agent\'s question, and a message that names an option', SCOPE_QUESTION, 'Frontend only'],
+    ['an agent\'s question, and a steer', SCOPE_QUESTION, 'go ahead', { steer: true }]
+  ] as const)('%s: it stays pending, the turn goes on, and the message waits', async (_name, question, text, extra = {}) => {
+    const thread = store.createThread('Asking')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    let settled = false
+    const waiter = userQuestionService.requestAnswers([question], thread.id).finally(() => { settled = true })
+    waiter.catch(() => undefined)
+    const abort = vi.spyOn(orch, 'abortActiveTurn')
 
-    const waiter = userQuestionService.requestAnswers(
-      [
-        {
-          id: 'approval',
-          prompt: 'Create quick action "X" (send here)? Content: hi',
-          options: [
-            { id: 'approve', label: 'Approve and create' },
-            { id: 'reject', label: 'Reject' }
-          ]
-        }
-      ],
-      thread.id
-    )
+    const result = await orch.send(text, false, { threadId: thread.id, ...extra })
 
-    // Simulate the blocked tool loop exiting once its question resolves.
-    vi.spyOn(orch, 'abortActiveTurn').mockImplementation(() => {
-      session.activeTurn?.abort.abort()
-      session.activeTurn = null
-      return true
-    })
-    const runSpy = vi
-      .spyOn(orch as unknown as { runTurnOnSession: (...args: unknown[]) => Promise<unknown> }, 'runTurnOnSession')
-      .mockResolvedValue({ message: 'fresh', actions: [] })
-
-    const result = await orch.send('my new message', false, { threadId: thread.id })
-
-    expect(result.queued).not.toBe(true)
-    expect(orch.listQueue(thread.id)).toHaveLength(0)
-    await expect(waiter).resolves.toEqual({ approval: 'reject' })
-    expect(runSpy).toHaveBeenCalledOnce()
+    expect(result.queued).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+    expect(userQuestionService.listPendingForThread(thread.id)).toHaveLength(1)
+    expect(abort).not.toHaveBeenCalled()
+    expect(session.activeTurn?.abort.signal.aborted).toBe(false)
   })
 
   it('still queues while busy when no question is pending', async () => {
@@ -121,48 +84,26 @@ describe('send preempts pending questions instead of queueing', () => {
     expect(result.queued).toBe(true)
     expect(orch.listQueue(thread.id)).toHaveLength(1)
   })
+})
 
-  it('stuck blocked turn still delivers the message as a visible queued prompt, never an invisible steer', async () => {
-    const thread = store.createThread('Stuck')
-    orch.bindThread(thread.id, [], undefined, [])
-    const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+describe('a Stop of an ACP agent\'s turn rejects what it asks (autoRejectPendingForThread)', () => {
+  afterEach(() => {
+    userQuestionService.markInterruptedByDaemonRestart()
+  })
 
-    const waiter = userQuestionService.requestAnswers(
-      [
-        {
-          id: 'approval',
-          prompt: 'Create quick action "X" (send here)? Content: hi',
-          options: [
-            { id: 'approve', label: 'Approve and create' },
-            { id: 'reject', label: 'Reject' }
-          ]
-        }
-      ],
-      thread.id
-    )
-
-    // Simulate a turn that never settles even after abort: abort flips the
-    // signal but the (absent) tool loop never releases the session.
-    vi.spyOn(orch, 'abortActiveTurn').mockImplementation(() => {
-      session.activeTurn?.abort.abort()
-      return true
-    })
-    // Skip the bounded settle wait: the turn is stuck by construction.
-    vi.spyOn(
-      orch as unknown as { waitForTurnToSettle: (...args: unknown[]) => Promise<void> },
-      'waitForTurnToSettle'
-    ).mockResolvedValue(undefined)
-
-    const result = await orch.send('my new message', false, { threadId: thread.id })
-
-    // Visible queued prompt — not an invisible steer into the dying turn.
-    expect(result.queued).toBe(true)
-    expect(result.queueItem?.content).toBe('my new message')
-    expect(orch.listQueue(thread.id).map((i) => i.content)).toEqual(['my new message'])
-    expect(session.activeTurn?.pendingSteer).toEqual([])
+  it('answers a quick action\'s approval with its reject option', async () => {
+    const waiter = userQuestionService.requestAnswers([QUICK_ACTION_APPROVAL], 'thread-qa')
+    expect(userQuestionService.autoRejectPendingForThread('thread-qa')).toEqual({ answered: 1, dismissed: 0, refused: 0 })
     await expect(waiter).resolves.toEqual({ approval: 'reject' })
-    expect(userQuestionService.listPendingForThread(thread.id)).toHaveLength(0)
+    expect(userQuestionService.listPendingForThread('thread-qa')).toHaveLength(0)
+  })
+
+  it('dismisses a question with no reject-like option', async () => {
+    const waiter = userQuestionService.requestAnswers([SCOPE_QUESTION], 'thread-ask')
+    const failed = expect(waiter).rejects.toThrow(/dismiss/i)
+    expect(userQuestionService.autoRejectPendingForThread('thread-ask')).toEqual({ answered: 0, dismissed: 1, refused: 0 })
+    await failed
+    expect(userQuestionService.listPendingForThread('thread-ask')).toHaveLength(0)
   })
 })
 

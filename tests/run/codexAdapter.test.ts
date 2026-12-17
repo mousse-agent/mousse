@@ -1824,34 +1824,6 @@ describe('CodexAdapter', () => {
       expect(returned).toEqual([['Use pnpm', 'drain-1']])
       expect(sink.calls.filter(([name]) => name === 'steerAccepted').map(([, value]) => value)).toEqual(['And keep the lockfile'])
     })
-
-    it('settles the approval the cut turn was asking, as the person, so no card is left waiting', async () => {
-      const steers: string[] = []
-      const asked: string[] = []
-      questions.on('pending', (request: { requestId: string }) => void asked.push(request.requestId))
-      const replay = transport(
-        [
-          ...handshake(),
-          ...threadStart(4),
-          ...turnStart(5, 'hello'),
-          inn({ id: 'srv-1', method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: 'cmd-1', startedAtMs: 0, environmentId: null, command: 'rm -rf build', cwd: '/w', reason: null } }),
-          cue({ steer: 'Keep the build folder' }),
-          out({ id: 6, method: 'turn/interrupt', params: { threadId: T, turnId: 'turn-1' } }),
-          out({ id: 'srv-1', result: { decision: 'decline' } }),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          ...turnStart(7, 'Keep the build folder', 'turn-2'),
-          ...message('msg-2', ['Keeping it'], 'turn-2'),
-          completed('completed', 'turn-2')
-        ],
-        steerCue(steers)
-      )
-      const { ctl } = cutControl(steers)
-      await new CodexAdapter(() => service(replay)).startTurn(input(), recordingSink(), ctl, host())
-      replay.assertDone()
-      expect(asked).toHaveLength(1)
-      expect(questions.listPendingForThread('thread-1')).toEqual([])
-    })
   })
 
   describe("the hold: a person's steer waits for a running command; Send now interrupts it (docs/design/steer-and-interruptions.md §2.5)", () => {
@@ -1872,7 +1844,7 @@ describe('CodexAdapter', () => {
 
     /**
      * Cue actions: `steer` (a person's message arrives), `held` (it must be held, not drained), `drained` (wait until
-     * the adapter drained it), `now` (Send now), `ask`.
+     * the adapter drained it), `now` (Send now), `ask`, `answer` (the person answers the pending question on its card).
      */
     /** Mousse's own questions asked in the thread (`ask` cue), as its MCP server's `question_ask` asks them. */
     const asked: Array<Promise<unknown>> = []
@@ -1883,6 +1855,9 @@ describe('CodexAdapter', () => {
         answer.catch(() => undefined)
         asked.push(answer)
         await vi.waitFor(() => expect(questions.listPendingForThread('thread-1')).toHaveLength(1))
+      } else if (action.action === 'answer') {
+        const [pending] = questions.listPendingForThread('thread-1')
+        expect(questions.settle(pending!.requestId, (frame as { answers: Record<string, string> }).answers, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
       } else if (action.action === 'steer') hold.steer(action.text ?? STEER)
       else if (action.action === 'held') {
         await vi.waitFor(() => expect(hold.held()).toBe(true))
@@ -1995,63 +1970,66 @@ describe('CodexAdapter', () => {
       expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`, `accepted:${LATER}@drain-2`])
     })
 
-    it('a change waiting for a person\'s approval does not hold: the steer cuts and answers it', async () => {
-      const asked: string[] = []
-      questions.on('pending', (request: { requestId: string }) => void asked.push(request.requestId))
-      const { events } = await run([
+    // The person's answer on the card is the only answer: the steer waits for it and for the call, then starts the next
+    // turn at the server turn's end. Nothing is interrupted, and the message is never read as an answer.
+    it('a change waiting for a person\'s approval holds the steer until they answer: no interrupt, and it goes in after the change', async () => {
+      const TEXT = 'Leave src/a.ts alone'
+      const change = { type: 'fileChange', id: 'patch-1', changes: [{ path: 'src/a.ts', kind: { type: 'update' }, diff: '' }] }
+      const { events, sent } = await run([
         ...head(),
-        note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'fileChange', id: 'patch-1', changes: [{ path: 'src/a.ts', kind: { type: 'update' }, diff: '' }], status: 'inProgress' } }),
+        note('item/started', { threadId: T, turnId: 'turn-1', item: { ...change, status: 'inProgress' } }),
         inn({ id: 'srv-1', method: 'item/fileChange/requestApproval', params: { threadId: T, turnId: 'turn-1', itemId: 'patch-1', startedAtMs: 0, reason: null } }),
-        cue({ action: 'steer', text: 'Leave src/a.ts alone' }),
-        interrupt(6),
-        out({ id: 'srv-1', result: { decision: 'decline' } }),
-        inn({ id: 6, result: {} }),
-        completed('interrupted'),
-        ...answers(7, 'Leave src/a.ts alone')
+        cue({ action: 'steer', text: TEXT }),
+        cue({ action: 'held', text: TEXT }),
+        cue({ action: 'answer', answers: { permission: 'allow' } }),
+        out({ id: 'srv-1', result: { decision: 'accept' } }),
+        note('item/completed', { threadId: T, turnId: 'turn-1', item: { ...change, status: 'completed' } }),
+        completed('completed'),
+        ...answers(6, TEXT)
       ])
-      expect(asked).toHaveLength(1)
-      before(events, 'awaiting:patch-1:true', 'drain:Leave src/a.ts alone')
-      expect(events).toContain('awaiting:patch-1:false')
+      before(events, 'awaiting:patch-1:false', `drain:${TEXT}`)
+      expect(sent).not.toContain('turn/interrupt')
+      expect(questions.listPendingForThread('thread-1')).toEqual([])
     })
 
-    describe('a question for the person: the steer cuts and answers it', () => {
+    describe('a question for the person holds the steer until they answer it', () => {
       const mousseAsk = (status: string, extra: Record<string, unknown> = {}) => ({ type: 'mcpToolCall', id: 'mcp-ask', server: 'mousse', tool: 'question_ask', arguments: { questions: [] }, status, result: null, error: null, durationMs: null, ...extra })
 
-      it('a steer during Codex\'s own question (requestUserInput) cuts and answers it as the person', async () => {
-        const { events } = await run([
+      it('Codex\'s own question (requestUserInput): the person\'s answer on the card goes to Codex, then the steer', async () => {
+        const ask = { type: 'dynamicToolCall', id: 'ask-1', tool: 'request_user_input', arguments: {}, contentItems: null, success: null, durationMs: null }
+        const { events, sent } = await run([
           ...head(),
-          note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'dynamicToolCall', id: 'ask-1', tool: 'request_user_input', arguments: {}, status: 'inProgress', contentItems: null, success: null, durationMs: null } }),
+          note('item/started', { threadId: T, turnId: 'turn-1', item: { ...ask, status: 'inProgress' } }),
           inn({ id: 'srv-1', method: 'item/tool/requestUserInput', params: { threadId: T, turnId: 'turn-1', itemId: 'ask-1', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which module?', isOther: false, isSecret: false, options: [{ label: 'run', description: '' }, { label: 'Skip', description: '' }] }] } }),
           cue({ action: 'steer' }),
-          interrupt(6),
-          // The steer answered the question as the person: the reject-like option.
-          out({ id: 'srv-1', result: { answers: { q1: { answers: ['Skip'] } } } }),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          ...answers(7)
+          cue({ action: 'held' }),
+          cue({ action: 'answer', answers: { q1: 'run' } }),
+          out({ id: 'srv-1', result: { answers: { q1: { answers: ['run'] } } } }),
+          note('item/completed', { threadId: T, turnId: 'turn-1', item: { ...ask, status: 'completed', success: true } }),
+          completed('completed'),
+          ...answers(6)
         ])
-        before(events, 'awaiting:ask-1:true', `drain:${STEER}`)
-        expect(events).toContain('awaiting:ask-1:false')
+        before(events, 'awaiting:ask-1:false', `drain:${STEER}`)
+        expect(sent).not.toContain('turn/interrupt')
         expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-        expect(questions.listPendingForThread('thread-1')).toEqual([])
       })
 
-      it('a steer during Mousse\'s question_ask goes in at once, with no wait for the window', async () => {
+      it('Mousse\'s question_ask: the steer waits for the answer and the call, and is never the answer', async () => {
         asked.length = 0
-        const { hold, events } = await run([
+        const { events, sent } = await run([
           ...head(),
           note('item/started', { threadId: T, turnId: 'turn-1', item: mousseAsk('inProgress') }),
           cue({ action: 'ask' }),
           cue({ action: 'steer' }),
-          interrupt(6),
-          inn({ id: 6, result: {} }),
-          completed('interrupted'),
-          ...answers(7)
-        ], { settleMs: 5_000 })
-        // A 5 s window: only the asking rule can have let it through.
-        expect(hold.at('drain')! - hold.at('tool', 'start:mcp-ask')!).toBeLessThan(1_000)
+          cue({ action: 'held' }),
+          cue({ action: 'answer', answers: { q: 'npm' } }),
+          note('item/completed', { threadId: T, turnId: 'turn-1', item: mousseAsk('completed') }),
+          completed('completed'),
+          ...answers(6)
+        ])
+        await expect(asked[0]).resolves.toEqual({ q: 'npm' })
+        expect(sent).not.toContain('turn/interrupt')
         expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-        await expect(asked[0]).resolves.toEqual({ q: 'skip' })
       })
     })
 
