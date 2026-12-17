@@ -2,7 +2,8 @@ import {
   isGroupMessageText as text,
   type GroupCalls,
   type GroupMethod,
-  type GroupSummary
+  type GroupSummary,
+  type HostedGroupMethod
 } from '../../shared/groups'
 
 type Rule = (value: unknown) => boolean
@@ -154,4 +155,31 @@ export function validReply<M extends GroupMethod>(
     (after === undefined || start === after) &&
     result.messages.every((item, i) => BigInt(item.sequence) === start + BigInt(i + 1))
   )
+}
+
+const hostedOp = { operationId: id }
+const hostedInputs: Record<HostedGroupMethod, Rule> = {
+  'groups.hosted.state': exact({}),
+  'groups.hosted.prepare': exact({ draftId: id, target: (v) => v === 'hosted' }),
+  'groups.hosted.create': exact(
+    {
+      opId: id,
+      target: (v) =>
+        v === 'hosted' ||
+        exact({ serverHandle: (h) => typeof h === 'string' && h.length > 0 && h.length <= 256 })(v),
+      name,
+      displayName: name
+    },
+    {
+      projectId: (v) => typeof v === 'string' && v.length <= 256,
+      agentIds: (v) => Array.isArray(v) && v.length <= 64 && v.every((a) => typeof a === 'string' && a.length <= 256)
+    }
+  ),
+  'groups.hosted.status': exact(hostedOp),
+  'groups.hosted.cancel': exact(hostedOp)
+}
+export const hostedMethods = Object.keys(hostedInputs) as HostedGroupMethod[]
+
+export function validHostedInput(method: HostedGroupMethod, value: unknown): boolean {
+  return Object.hasOwn(hostedInputs, method) && hostedInputs[method](value)
 }
