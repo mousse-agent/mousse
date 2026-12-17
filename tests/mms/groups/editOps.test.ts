@@ -43,7 +43,8 @@ describe('Groups hello negotiation', () => {
     await tick()
     child.receive({ re: 2, result: { groups: [] } })
     await expect(page).resolves.toEqual({ groups: [] })
-    await expect(groups.capabilities()).resolves.toEqual([...GROUP_CHAT_METHODS])
+    // `groups.watch` is forwarded too; the rest are never called.
+    await expect(groups.capabilities()).resolves.toEqual([...GROUP_CHAT_METHODS, 'groups.watch'])
     await expect(groups.call('groups.join.status', { operationId: 'j1' })).rejects.toMatchObject({ code: 'unsupported' })
     await groups.close()
   })

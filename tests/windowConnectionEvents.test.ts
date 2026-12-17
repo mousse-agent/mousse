@@ -24,3 +24,9 @@ it('gives a main window its own events as before', () => {
   expect(windowConnectionEventChannel({ type: 'browser.view.frame', data: 2 }, false)).toEqual({ channel: 'browser:viewFrame', payload: 2 })
   expect(windowConnectionEventChannel({ type: 'toString', data: 3 }, false)).toBeNull()
 })
+
+it('gives a main window the changes of a Group it watches, and the pill none', () => {
+  const change = { groupId: 'a'.repeat(32), reason: 'revision', revision: '2' }
+  expect(windowConnectionEventChannel({ type: 'groups.watch', data: change }, false)).toEqual({ channel: 'groups:watch', payload: change })
+  expect(windowConnectionEventChannel({ type: 'groups.watch', data: change }, true)).toBeNull()
+})

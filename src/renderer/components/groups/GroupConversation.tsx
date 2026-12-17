@@ -11,6 +11,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
   const revision = useStore(chat.store, (s) => s.revision)
+  const live = useStore(chat.store, (s) => s.live)
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const [messages, setMessages] = useState<GroupPage['messages']>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
@@ -93,6 +94,10 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
         )}
         {status === 'error' && <span role="alert">Could not load messages.</span>}
         {status === 'loading' && <span role="status">Loading messages…</span>}
+        {live === 'paused' && status !== 'loading' && <span role="status">Live updates paused.</span>}
+        {live === 'full' && status !== 'loading' && (
+          <span role="status">Too many Groups open for live updates. Refresh to see new messages.</span>
+        )}
         <button
           className="settings-btn"
           disabled={status === 'loading'}

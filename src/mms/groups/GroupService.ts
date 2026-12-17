@@ -1,7 +1,17 @@
-import type { GroupCalls, GroupMethod } from '../../shared/groups'
+import {
+  GROUP_WATCH,
+  type GroupCalls,
+  type GroupCapability,
+  type GroupMethod,
+  type GroupWatchEvent,
+  type GroupWatchInput,
+  type GroupWatchReply
+} from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { chatMethods, methods, validInput, validReply } from './validation'
+import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+
+export type { GroupWatchEvent } from '../../shared/groups'
 
 const errors = new Set([
   'invalid_request',
@@ -26,6 +36,8 @@ const errors = new Set([
   'pass_expired',
   'stale_generation'
 ])
+/** What MMS forwards to the client: the Group methods and `groups.watch`. */
+const forwarded: readonly GroupCapability[] = [...methods, GROUP_WATCH]
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
@@ -73,7 +85,7 @@ function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
 // Version 1 lists exactly the five chat methods; version 2 also lists the Group edits.
 // A newer client may answer a version 2 hello with version 1 only if its list fits version 1.
 function hello(version: 1 | 2) {
-  return (value: unknown): value is { version: 1 | 2; capabilities: GroupMethod[] } => {
+  return (value: unknown): value is { version: 1 | 2; capabilities: GroupCapability[] } => {
     if (
       !value ||
       typeof value !== 'object' ||
@@ -104,6 +116,8 @@ type Pending = {
   write: () => void
   accept: (result: unknown, events: PassNeeded[]) => void
   reject: (error: DomainRpcError) => void
+  // A window's request: dropped unsent if that window closed while it waited in the queue.
+  signal?: AbortSignal
 }
 
 // All request IDs and callbacks belong to one process, including its handshake.
@@ -114,7 +128,7 @@ class Session {
   private readonly queue: Pending[] = []
   private timer?: NodeJS.Timeout
   private next = 1
-  private readonly ready: Promise<{ result: { capabilities: GroupMethod[] } }>
+  private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
   private finish!: () => void
   private readonly done = new Promise<void>((resolve) => {
@@ -127,7 +141,8 @@ class Session {
     private readonly child: GroupChild,
     private readonly invalidate: () => void,
     released: () => void,
-    version: 1 | 2 = 2
+    version: 1 | 2 = 2,
+    private readonly events?: { push(event: Record<string, unknown>): boolean; stopped(): void }
   ) {
     child.on('error', this.stop)
     child.stdin.on('error', this.stop)
@@ -161,9 +176,9 @@ class Session {
     return capabilities
   }
 
-  async capabilities(): Promise<GroupMethod[]> {
+  async capabilities(): Promise<GroupCapability[]> {
     // Only operations MMS forwards reach a window.
-    return (await this.listed()).filter((cap): cap is GroupMethod => methods.includes(cap as GroupMethod))
+    return (await this.listed()).filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
   }
 
   async call<T>(
@@ -187,10 +202,38 @@ class Session {
     return reply
   }
 
+  async watch(input: GroupWatchInput, signal?: AbortSignal): Promise<{ channels: GroupWatchReply['channels']; watchId?: string }> {
+    const {
+      result: { capabilities }
+    } = await this.ready
+    if (this.stopped) throw failure()
+    if (!capabilities.includes(GROUP_WATCH)) throw failure('unsupported')
+    // A window that closed meanwhile must not take one of the client's slots.
+    if (signal?.aborted) throw failure()
+    const { result: ack } = await this.exchange(GROUP_WATCH, input, (value) => validWatchAck(input, value), signal)
+    if (this.stopped) throw failure()
+    return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}) }
+  }
+
+  /**
+   * End this client's watch of a Group, when the client offers `groups.unwatch` (newer clients): `null` without it,
+   * `false` when the client held no watch; after `true` its `ended` with `unwatched` follows.
+   */
+  async unwatch(groupId: string): Promise<boolean | null> {
+    const {
+      result: { capabilities }
+    } = await this.ready
+    if (this.stopped) throw failure()
+    if (!(capabilities as string[]).includes(GROUP_UNWATCH)) return null
+    const { result: reply } = await this.exchange(GROUP_UNWATCH, { groupId }, (value) => validUnwatchReply(groupId, value))
+    return reply.unwatched
+  }
+
   private exchange<T>(
-    op: GroupMethod | ManagedOp | 'hello',
+    op: GroupMethod | ManagedOp | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
-    valid: (value: unknown) => value is T
+    valid: (value: unknown) => value is T,
+    signal?: AbortSignal
   ): Promise<{ result: T; events: PassNeeded[] }> {
     if (this.next > 0xffffffff) {
       this.stop()
@@ -206,13 +249,16 @@ class Session {
           if (!valid(value)) throw failure()
           resolve({ result: value, events })
         },
-        reject
+        reject,
+        signal
       })
       this.dispatch()
     })
   }
 
   private dispatch() {
+    // Checked right before each send: a request whose window closed in the queue is never sent.
+    while (!this.stopped && !this.timer && this.queue[0]?.signal?.aborted) this.queue.shift()!.reject(failure())
     const request = this.queue[0]
     if (this.stopped || this.timer || !request) return
     this.timer = setTimeout(this.stop, request.id === 1 ? 5000 : 35000)
@@ -224,13 +270,16 @@ class Session {
   }
 
   private receive(value: unknown) {
-    // Version 2 events come only just before the reply to the request that raised them, at most a few per request.
-    // Only `pass.needed` is read here; any other event is not this request's answer and closes the pipe as before.
-    if (this.version === 2 && value && typeof value === 'object' && 'ev' in value && !('re' in value)) {
-      const request = this.queue[0]
-      const event = passNeeded(value as Record<string, unknown>)
-      if (!this.timer || !request || !event || request.events.length >= 16) throw failure()
-      request.events.push(event)
+    // Version 2 events. `groups.changed` comes from a watch, between any replies; `pass.needed` comes only just before
+    // the reply to the request that raised it, at most a few per request. Any other event is ignored by the watches.
+    if (this.version === 2 && value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
+      const raw = value as Record<string, unknown>
+      const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw)
+      if (event) {
+        const request = this.queue[0]
+        if (!this.timer || !request || request.events.length >= 16) throw failure()
+        request.events.push(event)
+      } else if (!this.events?.push(raw)) throw failure()
       return
     }
     if (
@@ -271,6 +320,7 @@ class Session {
     clearTimeout(this.timer)
     for (const request of this.queue) request.reject(failure())
     this.queue.length = 0
+    this.events?.stopped()
     this.invalidate()
   }
 
@@ -300,8 +350,30 @@ class Session {
   }
 }
 
+/** The client's watch of one Group, and the local windows (by connection) its changes go to. */
+type Watch = {
+  session: Session
+  channels: GroupWatchReply['channels']
+  ready: Promise<void>
+  windows: Map<string, (event: GroupWatchEvent) => void>
+  // Cancels the queued client call once every window waiting on it closed.
+  cancel: AbortController
+  waiting: number
+  // The client's tag for this watch (newer clients), so an older watch's frames are not taken for it.
+  watchId?: string
+  // Set while `groups.unwatch` ends it; a new watch of the Group waits for that.
+  leaving?: Promise<void>
+  left?: () => void
+}
+/** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
+const GROUP_UNWATCH = 'groups.unwatch'
+/** Watches one client process may hold at once. */
+const WATCHES = 8
+
 export class GroupService {
   private session?: Session
+  private readonly watches = new Map<string, Watch>()
+  private ignoredEvents = false
   private disposed = false
   private active = 0
   // Lowered to 1 for this service's life once a client refuses version 2.
@@ -348,7 +420,11 @@ export class GroupService {
         () => {
           if (this.session === session) this.session = undefined
         },
-        this.version
+        this.version,
+        {
+          push: (event) => this.pushed(session, event),
+          stopped: () => this.ended(session)
+        }
       )
       this.session = session
     }
@@ -398,8 +474,167 @@ export class GroupService {
     }
   }
 
+  /**
+   * Watch one Group for a local window (`connection`). One client watch serves every window on that Group; it ends
+   * only when the client ends it or stops, so a window that leaves is just dropped from it.
+   */
+  async watch(
+    input: GroupWatchInput,
+    connection: string,
+    deliver: (event: GroupWatchEvent) => void,
+    signal?: AbortSignal
+  ): Promise<GroupWatchReply> {
+    if (this.disposed || signal?.aborted) throw failure()
+    if (!validWatchInput(input)) throw failure('invalid_params')
+    if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
+    if (signal?.aborted) throw failure()
+    let session: Session
+    try {
+      session = this.connect()
+    } catch {
+      throw failure()
+    }
+    let watch = this.watches.get(input.groupId)
+    while (watch?.leaving) {
+      await watch.leaving
+      if (signal?.aborted || this.disposed) throw failure()
+      watch = this.watches.get(input.groupId)
+    }
+    if (watch?.session !== session) watch = undefined
+    if (!watch) {
+      if (this.watches.size >= WATCHES) throw failure('limit')
+      const cancel = new AbortController()
+      const created: Watch = {
+        session,
+        cancel,
+        waiting: 0,
+        channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })),
+        windows: new Map(),
+        ready: session.watch(structuredClone(input), cancel.signal).then(
+          (ack) => {
+            created.channels = ack.channels
+            created.watchId = ack.watchId
+          },
+          (error: unknown) => {
+            if (this.watches.get(input.groupId) === created) this.watches.delete(input.groupId)
+            throw error
+          }
+        )
+      }
+      watch = created
+      this.watches.set(input.groupId, watch)
+    }
+    watch.windows.set(connection, deliver)
+    // Each waiting window holds the queued call; the last one to close cancels it.
+    const held = watch
+    held.waiting++
+    let holding = true
+    const leave = () => {
+      if (!holding) return
+      holding = false
+      if (--held.waiting === 0) held.cancel.abort()
+    }
+    signal?.addEventListener('abort', leave, { once: true })
+    try {
+      await watch.ready
+    } catch (error) {
+      throw error instanceof DomainRpcError ? error : failure()
+    } finally {
+      holding = false
+      signal?.removeEventListener('abort', leave)
+    }
+    if (signal?.aborted) throw failure()
+    if (this.watches.get(input.groupId) !== watch || !watch.windows.has(connection)) throw failure()
+    return { groupId: input.groupId, channels: structuredClone(watch.channels) }
+  }
+
+  /** A change could not reach a window: every window of this profile reads its Groups again. */
+  stale() {
+    this.changed('disconnect')
+  }
+
+  /** A window stopped showing this Group. */
+  unwatch(groupId: string, connection: string) {
+    const watch = this.watches.get(groupId)
+    if (watch?.windows.delete(connection)) this.release(groupId, watch)
+  }
+
+  /** A window closed: it leaves every watch. */
+  forget(connection: string) {
+    for (const [groupId, watch] of [...this.watches]) if (watch.windows.delete(connection)) this.release(groupId, watch)
+  }
+
+  // Nobody shows this Group any more: free the client's slot when the client can (`groups.unwatch`). An older client
+  // keeps the watch until it ends it, and a later window reuses it.
+  private release(groupId: string, watch: Watch) {
+    if (watch.windows.size || watch.leaving) return
+    watch.leaving = new Promise<void>((resolve) => (watch.left = resolve))
+    const finish = () => {
+      if (this.watches.get(groupId) === watch) this.watches.delete(groupId)
+      watch.left?.()
+    }
+    void watch.ready
+      .then(() => watch.session.unwatch(groupId))
+      .then(
+        (unwatched) => {
+          // Unwatched: its `ended` with `unwatched` follows and finishes it. The client held none: it is gone.
+          if (unwatched) return
+          if (unwatched === false) return finish()
+          // Not offered: the watch stays as it was, for a window that comes back.
+          watch.leaving = undefined
+          watch.left?.()
+        },
+        () => finish()
+      )
+  }
+
+  private deliver(watch: Watch, event: GroupWatchEvent) {
+    for (const send of [...watch.windows.values()]) {
+      try {
+        send(structuredClone(event))
+      } catch {
+        // One window's failed delivery does not stop the others.
+      }
+    }
+  }
+
+  private pushed(session: Session, value: Record<string, unknown>): boolean {
+    const parsed = watchEvent(value)
+    if (!parsed) return false
+    if (parsed === 'ignore') {
+      // Not for any window (a hosted pass step, or one this app does not know). Noted once, without its payload.
+      if (!this.ignoredEvents) {
+        this.ignoredEvents = true
+        console.debug('[groups] ignoring client events MMS does not use')
+      }
+      return true
+    }
+    const { event, watchId } = parsed
+    const watch = this.watches.get(event.groupId)
+    if (!watch || watch.session !== session) return true
+    // Another watch of this Group (an old one ending): not this one's.
+    if (watchId && watch.watchId && watchId !== watch.watchId) return true
+    if (event.reason === 'message' && !watch.channels.some((c) => c.channelId === event.channelId)) return true
+    // The client sends nothing after `ended` for that watch, and its slot is free at once.
+    if (event.reason === 'ended') {
+      this.watches.delete(event.groupId)
+      watch.left?.()
+    }
+    this.deliver(watch, event)
+    return true
+  }
+
+  private ended(session: Session) {
+    for (const [groupId, watch] of [...this.watches]) {
+      if (watch.session !== session) continue
+      this.watches.delete(groupId)
+      watch.left?.()
+      this.deliver(watch, { groupId, reason: 'ended', error: 'unavailable' })
+    }
+  }
+
   /** The methods this profile's client advertised. Starts the client when needed. */
-  async capabilities(signal?: AbortSignal): Promise<GroupMethod[]> {
+  async capabilities(signal?: AbortSignal): Promise<GroupCapability[]> {
     if (this.disposed || signal?.aborted) throw failure()
     for (let attempt = 0; ; attempt++) {
       let session: Session
