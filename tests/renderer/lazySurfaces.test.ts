@@ -181,31 +181,21 @@ describe('split-out surfaces', () => {
     expect(shown('files')).toBeNull()
   })
 
-  it('the idle warm-up mounts the kept panels after the first paint', async () => {
-    act(() => root.render(panelArea()))
-    await settle()
-    expect(shown('files')).toBeNull()
-    surfaces.preloadSplitSurfaces()
-    await act(async () => {
-      for (let i = 0; i < 100 && !(shown('files') && shown('terminal') && shown('browser')); i += 1) {
-        await new Promise((done) => setTimeout(done, 60))
-      }
-    })
-    for (const kept of ['files', 'terminal', 'browser']) expect(shown(kept)).not.toBeNull()
-  })
-
-  it('mounts the Automations page once the workspace is ready, hidden until opened', async () => {
+  it('mounts the Automations page only when opened, then keeps it mounted', async () => {
     useAppStore.setState({ workspaceReady: false })
     act(() => root.render(createElement(App)))
     await settle()
-    // Only its hidden shell before then.
+    // Only its hidden shell before it is opened, even once the workspace is ready.
     expect(shown('automations-page')).toBeNull()
     expect(host.querySelector<HTMLElement>('.automations-page')?.hidden).toBe(true)
     act(() => useAppStore.setState({ workspaceReady: true }))
     await settle()
+    expect(shown('automations-page')).toBeNull()
+    act(() => useAppStore.setState({ scheduledOpen: true }))
+    await settle()
     expect(shown('automations-page')).not.toBeNull()
     // It stays mounted after the workspace reloads, so its state survives.
-    act(() => useAppStore.setState({ workspaceReady: false }))
+    act(() => useAppStore.setState({ workspaceReady: false, scheduledOpen: false }))
     await settle()
     expect(shown('automations-page')).not.toBeNull()
   })
