@@ -96,6 +96,8 @@ export type ChildJoinResult =
   | { operationId: string; state: 'joined'; groupId: string; memberId: string; channelId?: string }
   | { operationId: string; state: 'failed'; errorCode: 'closed' }
   | { operationId: string; state: 'cancelled' }
+  /** Status or cancel only: the server holds no request for a join whose reply was lost. Join again. */
+  | { operationId: string; state: 'retry' }
 export type ChildJoinPreview = { kind: 'standalone'; host: string; fingerprint: string; expires: number }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
