@@ -339,6 +339,8 @@ export function followSideThread(threadId: string): () => void {
   const load = () => {
     if (open && useAppStore.getState().profileId === profileId) void loadSideChat(threadId)
   }
+  // Its ended turn, if one is held, shows only once main has read its turn (`threads:focus`).
+  useAppStore.getState().forgetEndedTurn(threadId)
   // Register the side panel with main before reading. On another computer, wait for the event stream to open.
   const focused = window.mousse.threads.focus(threadId, true).catch(() => undefined)
   if (isQualifiedId(threadId)) void focused.then(load)
