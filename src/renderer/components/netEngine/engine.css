@@ -522,6 +522,11 @@
   gap: var(--space-8);
 }
 
+/* "Also allow on" on a phone's card: apart from the level above it. */
+.engine-also-allow {
+  margin-top: var(--space-12);
+}
+
 .engine-address-list {
   display: flex;
   flex-direction: column;

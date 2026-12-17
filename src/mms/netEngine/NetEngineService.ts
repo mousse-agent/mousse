@@ -653,6 +653,8 @@ export class NetEngineService implements EngineDirectoryPort {
   status(): NetEngineStatus {
     // Opening Devices shows the refusals as the helper holds them now, not only as its last event left them.
     this.freshRefusals()
+    // This computer's name changed since the account heard it (the OS name answers late, a profile was renamed).
+    if (this.helper) void this.plus.account.tellLabel()
     const helper = this.helperStatus()
     const text = 'text' in helper ? helper.text : undefined
     const cloudflare = this.cloudflare.status()
@@ -2785,7 +2787,9 @@ export class NetEngineService implements EngineDirectoryPort {
       role: (access) => grantRole(undefined, access),
       saveLevel: (identity, access) =>
         rt.policy.set(peers.byEndpoint(identity)?.localId ?? peers.pendingAccess(accountReservation(identity)), access),
-      allowed: () => void pairing.reconcileGrants().catch(() => undefined)
+      allowed: () => void pairing.reconcileGrants().catch(() => undefined),
+      // What the account's other computers and phones call this one (`account.label`, account trust §16).
+      label: () => this.selfName()
     })
     const access: EngineAccess = new EngineAccess({
       peers,

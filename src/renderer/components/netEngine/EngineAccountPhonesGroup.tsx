@@ -52,7 +52,8 @@ function useMinute(): number {
  * Phones on your account, after the Mousse Plus card in Settings → Devices (account trust §8.3 and §15): each phone
  * signed in to this computer's Mousse ID account, with the level it was allowed at here, or "Waiting for Allow" and
  * Allow…, which opens its card again. Under them, "Let phones on my Mousse ID account in without asking" (off by
- * default; turning it on asks for the level). Hidden when networking is off, Plus is not linked, or the helper has no
+ * default; turning it on asks for the level), and "Accept phone approvals from your other computers" (§16, on by
+ * default; shown when the helper says). Hidden when networking is off, Plus is not linked, or the helper has no
  * account access.
  */
 export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineStatus; read?: () => void }) {
@@ -105,7 +106,8 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
       | 'netEngine.account.reopen'
       | 'netEngine.account.autoAllow'
       | 'netEngine.account.setLevel'
-      | 'netEngine.account.unblock',
+      | 'netEngine.account.unblock'
+      | 'netEngine.account.acceptShared',
     params: Record<string, unknown>,
     fail: (text: string) => void = setError
   ) => {
@@ -217,6 +219,20 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
               label="Let phones on my Mousse ID account in without asking"
               disabled={busy}
               onChange={(on) => (on ? setPicking(defaultLevel()) : void call('netEngine.account.autoAllow', { access: null }))}
+            />
+          }
+        />
+      )}
+      {account.acceptShared !== undefined && (
+        // Account trust §16: an Allow on another computer of the account lets a phone in here too, unless this is off.
+        <SettingsRow
+          title="Accept phone approvals from your other computers"
+          control={
+            <Switch
+              checked={account.acceptShared}
+              label="Accept phone approvals from your other computers"
+              disabled={busy}
+              onChange={(on) => void call('netEngine.account.acceptShared', { on })}
             />
           }
         />
