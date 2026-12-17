@@ -128,6 +128,17 @@ export const BENCH_TASKS: BenchTask[] = [
     ]
   },
   {
+    id: 'toggles',
+    page: 'toggles',
+    goal: 'Turn on Push notifications and the Weekly digest, then press Save.',
+    check: (truth) => expectFields(truth, { saved: true, savedPush: true, savedDigest: true }),
+    steps: [
+      { label: 'turn on push', run: (a) => a.check('Push notifications', 'switch'), check: is({ push: true }) },
+      { label: 'tick digest', run: (a) => a.check('Weekly digest', 'checkbox'), check: is({ digest: true }) },
+      { label: 'save', run: (a) => a.click('Save', 'button'), check: is({ savedPush: true, savedDigest: true }) }
+    ]
+  },
+  {
     id: 'shadow',
     page: 'shadow',
     goal: 'Enter ada@example.com as the Email, turn on Subscribe, then press Join.',

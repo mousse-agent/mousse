@@ -14,7 +14,8 @@ finished, and no tool reporting a step `verified`, while the page's own state sa
     editor, key combos).
   - `radix-select`, `react-select`, `mui` (Select and Autocomplete), `rich-editor` (ProseMirror): built from the real
     libraries.
-  - `native-select`, `date` (date and time inputs), `radio` (1px native radios plus an ARIA radiogroup), `shadow`
+  - `native-select`, `date` (date and time inputs), `radio` (1px native radios plus an ARIA radiogroup), `toggles` (a switch drawn over an invisible checkbox, and a 1px
+    checkbox ticked through its `for=` label), `shadow`
     (nested open shadow roots), `shortcuts` (Ctrl+S with no button), `frame` (a payment form in a cross-site frame:
     `127.0.0.1` embeds `localhost`), `dialogs` (confirm, prompt, alert), `password`.
 - `pages/vendor/`: the built widget bundles and `THIRD_PARTY_NOTICES.txt`. The libraries are test-only; the repo's

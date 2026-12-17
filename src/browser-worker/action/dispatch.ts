@@ -418,8 +418,7 @@ export function isFileInputTarget(target: Pick<ActionableTarget, 'tag' | 'type'>
 }
 
 /**
- * Gives a file input the staged copies: only as many as it takes (`multiple`) and only of the kinds it accepts
- * (`accept`), else nothing is set.
+ * Gives an enabled file input the staged copies it accepts, including when a button opened its chooser.
  */
 async function fillFileInput(
   cdp: CdpTransport,
@@ -429,13 +428,14 @@ async function fillFileInput(
   resolved: NonNullable<Extract<BrowserAction, { type: 'upload' }>['resolvedArtifacts']>,
   signal?: AbortSignal
 ): Promise<void> {
-  const inputState = await cdp.send<{ result: { value?: { accept?: string; multiple?: boolean } } }>('Runtime.callFunctionOn', {
+  const inputState = await cdp.send<{ result: { value?: { accept?: string; multiple?: boolean; disabled?: boolean } } }>('Runtime.callFunctionOn', {
     objectId,
     functionDeclaration: `function() {
-      return { accept: String(this.accept || ''), multiple: !!this.multiple };
+      return { accept: String(this.accept || ''), multiple: !!this.multiple, disabled: this.matches(':disabled') };
     }`,
     returnByValue: true
   }, { sessionId: cdpSessionId, signal })
+  if (inputState.result?.value?.disabled) fail('not_actionable', 'Target is disabled')
   const accept = inputState.result?.value?.accept?.trim() ?? ''
   if (resolved.length > 1 && !inputState.result?.value?.multiple) fail('not_actionable', 'Upload target does not accept multiple files')
   if (accept) {
