@@ -23,7 +23,7 @@ import { CdpDisconnectedError } from '../../../browser-worker/cdp/connection'
 import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
-import { dispatchAction, isFileInputTarget, waitForLoad } from '../../../browser-worker/action/dispatch'
+import { dispatchAction, isFileInputTarget, waitForLoad, type ActionDispatched } from '../../../browser-worker/action/dispatch'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../../../browser-worker/action/fileChooser'
 import { actionOutcome, UNCHECKED_ACTION_MESSAGE } from '../../../browser-worker/action/outcome'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
@@ -1142,6 +1142,7 @@ export class AttachedPageSession {
     const sameDocument = request.action.type === 'navigate' && this.sameDocumentAs(tab, browserNavigationUrl(request.action.url))
     let endNavigation: (() => void) | undefined
     let choosers: AgentChooserWatch | undefined
+    let actionEffect: ActionDispatched | undefined
     try {
       await this.journal.append({
         at: nowIso(this.clock),
@@ -1209,7 +1210,7 @@ export class AttachedPageSession {
         const page = tab.guest.guest
         if (request.action.type === 'reload' && page.reload) page.reload()
         // A person's own step through their view: their chooser goes to that view, as they hold the tab.
-        else if (humanLease) await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
+        else if (humanLease) actionEffect = await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
         else {
           // While the agent's step runs, a file chooser its input opens never shows the system's dialog (`watchAgentChoosers`).
           choosers = await watchAgentChoosers(cdp, {
@@ -1221,7 +1222,7 @@ export class AttachedPageSession {
             // A person who holds the tab from a view answers its chooser there: their interception stays.
             keep: () => tab.viewer?.choosersHeld() === true
           })
-          await dispatchAction(input, actionSessionId, request.action, target, abort.signal, choosers)
+          actionEffect = await dispatchAction(input, actionSessionId, request.action, target, abort.signal, choosers)
         }
       } finally {
         try {
@@ -1264,7 +1265,7 @@ export class AttachedPageSession {
         return result
       }
       // Verified only when something confirmed the effect (a navigation's load was waited for above).
-      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), loaded: navigates, expected: Boolean(request.expected) })
+      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded: navigates, expected: Boolean(request.expected) })
       const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome, dispatched: true, observation,

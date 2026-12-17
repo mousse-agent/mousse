@@ -103,6 +103,12 @@ async function guardSignInField(cdp: CdpTransport, target: ActionableTarget, obj
   }, { sessionId: target.cdpSessionId, signal })
 }
 
+/** What a dispatched action learned of its own effect. */
+export interface ActionDispatched {
+  /** A `check` read the box in the state asked for (`false`: a control with no state to read). */
+  stateRead?: boolean
+}
+
 export async function dispatchAction(
   cdp: CdpTransport,
   cdpSessionId: string,
@@ -110,7 +116,7 @@ export async function dispatchAction(
   target: ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined,
   signal?: AbortSignal,
   chooser?: AgentChooserWatch
-): Promise<void> {
+): Promise<ActionDispatched | undefined> {
   switch (action.type) {
     case 'navigate':
       await cdp.send('Page.navigate', { url: browserNavigationUrl(action.url) }, { sessionId: cdpSessionId, timeoutMs: 30_000, signal })
@@ -202,8 +208,7 @@ export async function dispatchAction(
     case 'check': {
       if (!target || 'from' in target) fail('invalid_action', 'Check requires a target')
       if (target.disabled) fail('not_actionable', 'Target is disabled')
-      await setChecked(cdp, cdpSessionId, target, action.checked, signal)
-      return
+      return { stateRead: await setChecked(cdp, cdpSessionId, target, action.checked, signal) }
     }
     case 'scroll': {
       const one = target && !('from' in target) ? target : undefined
@@ -310,24 +315,25 @@ async function stillAt(cdp: CdpTransport, sessionId: string, target: ActionableT
  * Clicks a checkbox, radio button or switch into the state asked for, then reads that it took, as a person looks at
  * the box after clicking it. Fails, never reports success, while the box shows another state, and says whether the page
  * refused the click or the box had moved from under it. Never clicks a second time: the first click may have reached
- * the page. A control with no state to read is clicked once when asked to be checked, and not read again, as before.
+ * the page. A control with no state to read is clicked once when asked to be checked, and not read again. Returns
+ * whether the box was read in the state asked for: `false` for a control with no state to read.
  */
-async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<void> {
+async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<boolean> {
   const read = async () => (await readChecked(cdp, cdpSessionId, target.objectId, signal)).state
   const before = await readChecked(cdp, cdpSessionId, target.objectId, signal)
-  if (before.state === wanted) return
+  if (before.state === wanted) return true
   const click = () => mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
   if (before.state === null) {
     if (wanted) await click()
-    return
+    return false
   }
   if (before.radio && !wanted) fail('not_actionable', 'A radio button is not unchecked by clicking it: choose another option in its group')
   await click()
-  if (await read() === wanted) return
+  if (await read() === wanted) return true
   // A page may apply a click a frame later (it redraws the box, or answers the click in its own handler).
   await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
   const after = await read()
-  if (after === wanted) return
+  if (after === wanted) return true
   // Still under the point it was clicked at: the click reached it, and the page did not take it.
   if (await stillAt(cdp, cdpSessionId, target, signal)) {
     fail('not_actionable', `The page did not take the click: the checkbox is still ${stateWord(after)}. Read the page again to see why before trying another way.`)

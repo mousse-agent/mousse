@@ -45,7 +45,7 @@ import { labelledControl, prepareActionableTarget, readControlValue, TRUSTED_HIT
 import { frameStepAt, pointInFrame } from '../action/framePoint'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../action/fileChooser'
 import { actionOutcome, UNCHECKED_ACTION_MESSAGE } from '../action/outcome'
-import { dispatchAction, dispatchHumanInput, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
+import { dispatchAction, dispatchHumanInput, type ActionDispatched, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { browserNoteForPerson, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
 import { HumanInputDriver, pageDialogOf, pictureSpot } from './humanInput'
@@ -1321,6 +1321,7 @@ export class ManagedSession {
     })
     let dispatched = false
     let choosers: AgentChooserWatch | undefined
+    let actionEffect: ActionDispatched | undefined
     try {
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
       const target = await this.resolveActionTarget(request, tab)
@@ -1353,7 +1354,7 @@ export class ManagedSession {
       if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
       else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
         navigation = await this.navigateHistoryOf(tab, request.action.type, { signal: abort.signal, ceilingMs })
-      else if (humanLease) await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
+      else if (humanLease) actionEffect = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
       else {
         // While the agent's step runs, a file chooser its input opens is the step's (`watchAgentChoosers`).
         choosers = await watchAgentChoosers(this.requireChrome().cdp, {
@@ -1365,7 +1366,7 @@ export class ManagedSession {
           // A person who took the browser meanwhile answers the chooser in their view: their interception stays.
           keep: () => this.controlOwner === 'human'
         })
-        await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, choosers)
+        actionEffect = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, choosers)
       }
       effect = 'applied'
       const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
@@ -1395,7 +1396,7 @@ export class ManagedSession {
         return result
       }
       // Verified only when something confirmed the effect; otherwise it ran and nothing checked it.
-      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), loaded: navigation?.state === 'ready', expected: Boolean(request.expected) })
+      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded: navigation?.state === 'ready', expected: Boolean(request.expected) })
       const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome, dispatched: true, observation,
