@@ -133,10 +133,10 @@ describe('deferred @anthropic-ai/sdk and pi-ai anthropic-messages imports', () =
 
     const provider = createClaudeSdkProvider([TEST_MODEL], { type: 'api_key' } as never)
     expect(() =>
-      provider.api.stream(TEST_MODEL, TEST_CONTEXT, { headers: { Authorization: 'Bearer tok' } })
+      provider.stream(TEST_MODEL, TEST_CONTEXT, { headers: { Authorization: 'Bearer tok' } })
     ).toThrow(/Bearer credentials/)
     expect(() =>
-      provider.api.streamSimple(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-ort-secret' })
+      provider.streamSimple(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-ort-secret' })
     ).toThrow(/subscription credentials/)
 
     expect(sdkLoads).toBe(0)
@@ -148,7 +148,7 @@ describe('deferred @anthropic-ai/sdk and pi-ai anthropic-messages imports', () =
     const provider = createClaudeSdkProvider([TEST_MODEL], { type: 'api_key' } as never)
     const injected = { custom: true }
 
-    const s = provider.api.stream(TEST_MODEL, TEST_CONTEXT, {
+    const s = provider.stream(TEST_MODEL, TEST_CONTEXT, {
       client: injected,
       headers: { Authorization: 'Bearer ignored-when-client-injected' }
     } as never)
@@ -168,14 +168,14 @@ describe('deferred @anthropic-ai/sdk and pi-ai anthropic-messages imports', () =
     const { createClaudeSdkProvider } = await import('../src/mms/providers/claudeSdkProvider')
     const provider = createClaudeSdkProvider([TEST_MODEL], { type: 'api_key' } as never)
 
-    const s1 = provider.api.stream(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1' })
+    const s1 = provider.stream(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1' })
     expect((await s1.result()).content).toEqual([{ type: 'text', text: 'stream ok' }])
     expect(sdkLoads).toBe(1)
     expect(apiLoads).toBe(1)
     expect(constructedWith[0]).toEqual({ apiKey: 'sk-ant-api-1', baseURL: 'https://api.anthropic.com' })
 
     process.env.ANTHROPIC_API_KEY = 'sk-ant-api-env'
-    const s2 = provider.api.streamSimple(TEST_MODEL, TEST_CONTEXT, {})
+    const s2 = provider.streamSimple(TEST_MODEL, TEST_CONTEXT, {})
     expect((await s2.result()).content).toEqual([{ type: 'text', text: 'simple ok' }])
     expect(constructedWith[1]).toEqual({ apiKey: 'sk-ant-api-env', baseURL: 'https://api.anthropic.com' })
     expect(streamSimpleSpy).toHaveBeenCalledTimes(1)
@@ -187,12 +187,23 @@ describe('deferred @anthropic-ai/sdk and pi-ai anthropic-messages imports', () =
     const controller = new AbortController()
     controller.abort(new Error('stop'))
 
-    const s = provider.api.stream(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1', signal: controller.signal })
+    const s = provider.stream(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1', signal: controller.signal })
     const result = await s.result()
 
     expect(result.stopReason).toBe('aborted')
     expect(sdkLoads).toBe(0)
     expect(apiLoads).toBe(0)
+  })
+
+  it('does not start the transport when cancelled during loading', async () => {
+    const { createClaudeSdkProvider } = await import('../src/mms/providers/claudeSdkProvider')
+    const provider = createClaudeSdkProvider([TEST_MODEL], { type: 'api_key' } as never)
+    const controller = new AbortController()
+    const stream = provider.streamSimple(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1', signal: controller.signal })
+    controller.abort()
+    expect((await stream.result()).stopReason).toBe('aborted')
+    expect(streamSimpleSpy).not.toHaveBeenCalled()
+    expect(constructedWith).toHaveLength(0)
   })
 
   it('defers SDK load in checkClaudeApiKey, preserves client options, abort, and 401/403 APIError mapping', async () => {
