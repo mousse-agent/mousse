@@ -10,8 +10,8 @@ import { foldPullRequests, git } from './combine.mjs'
 
 /** Helpers the app ships in resources/<name>. Only the network helper is required: without it there is no networking. */
 export const HELPERS = [
-  { name: 'net-helper', script: 'build-net-helper.mjs', required: true },
-  { name: 'spaces-client', script: 'build-spaces-client.mjs' },
+  { name: 'net-helper', script: 'build-net-helper.mjs', required: true, cargoTarget: true },
+  { name: 'spaces-client', script: 'build-spaces-client.mjs', cargoTarget: true },
   { name: 'input-helper', script: 'build-input-helper.mjs' },
   { name: 'voice-engine', script: 'build-voice-engine.mjs' },
   { name: 'sandbox-helpers', script: 'build-sandbox-helpers.mjs', platforms: ['linux'] }
@@ -121,11 +121,11 @@ export function helperKey(mirror, commit, helper) {
 
 function rustEnv(env, cache, helper) {
   const cargo = join(homedir(), '.cargo', 'bin')
-  return {
-    ...env,
-    PATH: existsSync(cargo) ? `${cargo}${delimiter}${env.PATH ?? ''}` : env.PATH,
-    CARGO_TARGET_DIR: join(cache, 'cargo', helper.name)
-  }
+  const out = { ...env, PATH: existsSync(cargo) ? `${cargo}${delimiter}${env.PATH ?? ''}` : env.PATH }
+  // Only some build scripts read their output from CARGO_TARGET_DIR; the others expect target/ beside the source.
+  if (helper.cargoTarget) out.CARGO_TARGET_DIR = join(cache, 'cargo', helper.name)
+  else delete out.CARGO_TARGET_DIR
+  return out
 }
 
 /** Keeps a local mirror of mousse-net, so the network helper's source is not cloned from GitHub on every build. */

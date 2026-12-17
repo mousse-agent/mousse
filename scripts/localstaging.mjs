@@ -3,8 +3,8 @@
 // `update` combines them onto master (no checkout), builds from a warm cache, stages the new version beside the old
 // one and restarts localstaging on it, rolling back when it does not start. Mousse itself is never stopped or touched.
 // docs/localstaging.md has the layout and the commands; Loki runs `update` when the owner says "localstaging".
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { combineReport, fetchHeads, foldPullRequests, git, leftOutLine, listPullRequests, nothingToTry, orderPullRequests, writeUnionAttributes } from './localstaging/combine.mjs'
 import { archiveSource, buildHelpers, linkDependencies, run, typecheck, typecheckCulprits } from './localstaging/build.mjs'
@@ -99,13 +99,29 @@ function ensureMirror(cache, remote) {
   return mirror
 }
 
+/** PRs found to break the typecheck, by master and PR head: the same pair is left out again without checking. */
+const culpritKey = (base, pr) => `${base}:${pr.number}:${pr.head}`
+function readCulprits(cache) {
+  try { return JSON.parse(readFileSync(join(cache, 'typecheck-culprits.json'), 'utf8')) } catch { return {} }
+}
+function rememberCulprits(cache, base, culprits) {
+  const known = Object.fromEntries(Object.entries(readCulprits(cache)).filter(([key]) => key.startsWith(`${base}:`)))
+  for (const pr of culprits) known[culpritKey(base, pr)] = { reason: pr.reason, errors: pr.errors, with: pr.with, files: pr.files }
+  writeFileSync(join(cache, 'typecheck-culprits.json'), `${JSON.stringify(known, null, 2)}\n`)
+}
+
 async function combine(options) {
   const mirror = ensureMirror(options.cache, options.remote)
   const prs = options.prsJson ? JSON.parse(readFileSync(options.prsJson, 'utf8')) : listPullRequests({ repo: options.repo, label: options.label, named: options.prs })
   fetchHeads(mirror, prs)
   const attributes = writeUnionAttributes(options.cache)
-  const order = orderPullRequests(prs)
-  return { mirror, attributes, order, fold: foldPullRequests({ mirror, base: 'refs/heads/master', order, attributes }) }
+  const base = git(mirror, ['rev-parse', 'refs/heads/master'])
+  const known = readCulprits(options.cache)
+  const remembered = prs.filter((pr) => known[culpritKey(base, pr)]).map((pr) => ({ ...pr, ...known[culpritKey(base, pr)] }))
+  const order = orderPullRequests(prs.filter((pr) => !remembered.some((r) => r.number === pr.number)))
+  const fold = foldPullRequests({ mirror, base: 'refs/heads/master', order, attributes })
+  fold.leftOut.push(...remembered)
+  return { mirror, attributes, order, fold }
 }
 
 function hasFlavour(mirror, commit) {
@@ -183,6 +199,7 @@ async function update(options) {
       break
     }
     leftOut.push(...culprits)
+    rememberCulprits(options.cache, fold.base, culprits)
     log(options, culprits.map((pr) => `- ${leftOutLine(pr)}`).join('\n'))
     order = order.filter((pr) => !culprits.some((c) => c.number === pr.number))
     fold = foldPullRequests({ mirror, base: 'refs/heads/master', order, attributes })
@@ -239,13 +256,21 @@ function appArgs(options) {
   return process.platform === 'linux' ? ['--no-sandbox', ...options.appArgs] : options.appArgs
 }
 
-/** Keeps a copy of this script in the install, from the build in use, so Loki always runs the newest one. */
+/**
+ * Keeps a copy of this script in the install, so Loki always has one to run: the build's own when it has one,
+ * otherwise the one running now.
+ */
 function installScript(src, install) {
+  const fromBuild = join(src, 'scripts')
+  const from = existsSync(join(fromBuild, 'localstaging.mjs')) ? fromBuild : dirname(fileURLToPath(import.meta.url))
+  if (resolve(from) === resolve(install, 'bin')) return
   const bin = join(install, 'bin')
+  rmSync(`${bin}.next`, { recursive: true, force: true })
+  mkdirSync(`${bin}.next`, { recursive: true })
+  cpSync(join(from, 'localstaging.mjs'), join(`${bin}.next`, 'localstaging.mjs'))
+  cpSync(join(from, 'localstaging'), join(`${bin}.next`, 'localstaging'), { recursive: true })
   rmSync(bin, { recursive: true, force: true })
-  mkdirSync(join(bin, 'localstaging'), { recursive: true })
-  cpSync(join(src, 'scripts', 'localstaging.mjs'), join(bin, 'localstaging.mjs'))
-  cpSync(join(src, 'scripts', 'localstaging'), join(bin, 'localstaging'), { recursive: true })
+  renameSync(`${bin}.next`, bin)
 }
 
 async function openApp(options) {
@@ -312,4 +337,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   })
 }
 
-export { parse }
+export { parse, readCulprits, rememberCulprits }

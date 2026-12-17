@@ -30,7 +30,7 @@ import {
   stopLocalstaging,
   switchAndRestart
 } from '../scripts/localstaging/install.mjs'
-import { parse } from '../scripts/localstaging.mjs'
+import { parse, readCulprits, rememberCulprits } from '../scripts/localstaging.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'localstaging-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -205,6 +205,14 @@ describe('safety', () => {
     expect(entry).toContain('Exec=/home/aen/.local/share/mousse-localstaging/current/mousse-localstaging --no-sandbox')
     expect(entry).toContain('Name=Mousse localstaging')
     expect(entry).not.toMatch(/MimeType|x-scheme-handler/)
+  })
+
+  it('remembers a PR that broke the typecheck for that master and PR head only', () => {
+    const cache = mkdtempSync(join(root, 'cache-'))
+    rememberCulprits(cache, 'base1', [{ number: 3028, head: 'h1', reason: 'typecheck', errors: 29, files: ['x.ts'] }])
+    expect(readCulprits(cache)).toEqual({ 'base1:3028:h1': { reason: 'typecheck', errors: 29, files: ['x.ts'] } })
+    rememberCulprits(cache, 'base2', [{ number: 7, head: 'h7', reason: 'typecheck-together', with: [5], files: ['y.ts'] }])
+    expect(Object.keys(readCulprits(cache))).toEqual(['base2:7:h7'])
   })
 
   it('reads PR numbers and options', () => {
