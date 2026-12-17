@@ -233,6 +233,18 @@
       "expiresAt": "2026-12-16T18:12:50.582Z"
     },
     {
+      "task": "reduce-core-memory",
+      "session": "agibook-7d92fa",
+      "machine": "agibook",
+      "branch": "reduce-core-memory",
+      "paths": [
+        "src/mms/diagnostics",
+        "src/renderer/diagnostics"
+      ],
+      "claimedAt": "2026-12-17T11:28:39.870Z",
+      "expiresAt": "2026-12-17T13:28:39.870Z"
+    },
+    {
       "task": "relay-names-and-trust",
       "session": "animatrix-k-d21b8c",
       "machine": "animatrix-k",
