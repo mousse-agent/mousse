@@ -63,7 +63,7 @@ describe('compactMainChunk', () => {
     }
   })
 
-  it('keeps self-contained function.toString() worker source runnable with __name helper', async () => {
+  it('keeps self-contained function.toString() worker source runnable outside the bundle', async () => {
     const source = [
       'function summarizeSample(values) {',
       '  const scale = (n) => n * 2;',
@@ -75,7 +75,7 @@ describe('compactMainChunk', () => {
     const { code } = await compactMainChunk(source, { fileName: 'heapSummary.js', format: 'es' })
     const evalBody = code.replace(/\bexport\s+(?=(?:const|let|var|function)\b)/g, '').replace(/export\s*\{[^}]*\};?/g, '') + '\nreturn fnSource;'
     const fnSource = new Function(evalBody)() as string
-    const runWorker = new Function(`var __name = (fn) => fn; const fn = (${fnSource}); return fn([1, 2, 3]);`)
+    const runWorker = new Function(`const fn = (${fnSource}); return fn([1, 2, 3]);`)
     expect(runWorker()).toBe(12)
   })
 

@@ -24,7 +24,7 @@ export async function compactMainChunk(code, options = {}) {
     minifyWhitespace: true,
     minifySyntax: true,
     minifyIdentifiers: false,
-    keepNames: true,
+    // No keepNames helper: Git workers run serialized functions without the surrounding module.
     lineLimit: COMPACT_MAIN_LINE_LIMIT,
     legalComments: 'eof',
     sourcemap
