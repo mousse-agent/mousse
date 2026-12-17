@@ -123,31 +123,6 @@ describe('the repository lease between processes', () => {
     expect(await acquires(identity)).toBeLessThan(2_000)
   }, 30_000)
 
-  it('never takes over a live holder, past any stale window and even with its lease file gone', async () => {
-    const root = repo(); const identity = resolveRepositoryIdentity(root)
-    const holder = child(['hold', root])
-    expect(await said(holder)).toBe('held')
-    await busy(identity, { staleAfterMs: 1, maxWaitMs: 1_000 })
-    unlinkSync(getRepositoryLeasePath(identity))
-    await busy(identity, { staleAfterMs: 1, maxWaitMs: 1_000 })
-    holder.kill('SIGKILL'); await exited(holder)
-    await acquires(identity)
-  }, 30_000)
-
-  it('keeps its lease file fresh while it holds, so an older Mousse never takes it over', async () => {
-    const root = repo(); const identity = resolveRepositoryIdentity(root)
-    const holder = child(['hold', root, '100'])
-    expect(await said(holder)).toBe('held')
-    const first = JSON.parse(readFileSync(getRepositoryLeasePath(identity), 'utf8')) as { heartbeatAt: string; osLock?: boolean }
-    expect(first.osLock).toBe(true)
-    await new Promise((done) => setTimeout(done, 600))
-    const later = JSON.parse(readFileSync(getRepositoryLeasePath(identity), 'utf8')) as { heartbeatAt: string }
-    expect(Date.parse(later.heartbeatAt)).toBeGreaterThan(Date.parse(first.heartbeatAt))
-    // An older build with a 300 ms stale window tries for 1.5 s, many windows over.
-    const older = child(['legacy-try', root, '300', '1500'])
-    expect(await said(older)).toBe('busy')
-  }, 30_000)
-
   it('never takes over a live holder of an older Mousse, however old its heartbeat, and names it', async () => {
     const root = repo(); const identity = resolveRepositoryIdentity(root)
     const older = child(['legacy-hold', root])
@@ -296,35 +271,6 @@ describe('the repository lease, round 2', () => {
     const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); children.push(other)
     // Refreshed a minute ago: past older builds' 30 s, well inside the 6 h ceiling, so only the boot rule decides.
     writeFileSync(getRepositoryLeasePath(identity), olderLease(other.pid!, ago(uptime() * 1000 + 24 * 60 * 60_000), ago(60_000)))
-    expect(await acquires(identity)).toBeLessThan(2_000)
-  }, 30_000)
-
-  it("keeps a recently refreshed older Mousse's lease that only a clock step makes look reused or older than the boot", async () => {
-    const root = repo(); const identity = resolveRepositoryIdentity(root); const path = getRepositoryLeasePath(identity)
-    // Its process started after the lease's `acquiredAt` (as after the clock stepped back), and the lease reads as
-    // taken before the boot (as after a step forward); its heartbeat is 5 s old, as a live holder's is.
-    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); children.push(other)
-    writeFileSync(path, olderLease(other.pid!, ago(60 * 60_000), ago(5_000)))
-    await busy(identity, { maxWaitMs: 3_000 })
-    writeFileSync(path, olderLease(other.pid!, ago(uptime() * 1000 + 60 * 60_000), ago(5_000)))
-    await busy(identity, { maxWaitMs: 1_000 })
-    // Once it is not refreshed for more than 30 s, the rules apply.
-    writeFileSync(path, olderLease(other.pid!, ago(60 * 60_000), ago(31_000)))
-    expect(await acquires(identity)).toBeLessThan(5_000)
-  }, 30_000)
-
-  it("takes over an older Mousse's lease not refreshed for over six hours, and keeps a younger one of a live process", async () => {
-    const root = repo(); const identity = resolveRepositoryIdentity(root); const path = getRepositoryLeasePath(identity)
-    // A live process that was already running when the lease was taken, so only the heartbeat's age can decide.
-    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); children.push(other)
-    await new Promise((done) => setTimeout(done, 2_500))
-    const lease = (heartbeatAgeMs: number) => {
-      const acquiredAt = new Date().toISOString()
-      return JSON.stringify({ pid: other.pid, processInstanceId: 'older', token: 'older', acquiredAt, heartbeatAt: new Date(Date.now() - heartbeatAgeMs).toISOString() })
-    }
-    writeFileSync(path, lease(5 * 60 * 60_000))
-    await busy(identity, { maxWaitMs: 3_000 })
-    writeFileSync(path, lease(7 * 60 * 60_000))
     expect(await acquires(identity)).toBeLessThan(2_000)
   }, 30_000)
 

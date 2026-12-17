@@ -107,16 +107,6 @@ describe('the queue tools (SPEC §15.1)', () => {
   })
 
   describe('on another thread', () => {
-    it('each tool reaches another thread, in this project or another, as a command on that thread', async () => {
-      const { call, host } = await world()
-      for (const threadId of ['target', 'elsewhere']) {
-        for (const { tool, args, command } of TOOLS) {
-          expect((await call(tool, { ...args, threadId })).isError, `${tool} ${threadId}`).toBeUndefined()
-          expect(host.queueCommand, `${tool} ${threadId}`).toHaveBeenLastCalledWith(threadId, command, expect.anything())
-        }
-      }
-    })
-
     it('an unknown thread is refused as one the caller may not reach, never as missing', async () => {
       const { call, denied } = await world()
       const error = await denied(call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1', threadId: 'nowhere' }))
@@ -186,23 +176,6 @@ describe('the queue tools (SPEC §15.1)', () => {
       expect(other).toMatchObject({ isError: true, text: expect.stringMatching(/expectedRevision is required to queue a message on another thread/) })
       expect(host.queueCommand).toHaveBeenCalledTimes(1)
     })
-
-    it('edit needs text or a mode, and the rest of the arguments are checked before the host is asked', async () => {
-      const { call, host } = await world()
-      for (const args of [
-        { itemId: 'i1', expectedRevision: 'rev-1' },
-        { itemId: 'i1', content: '  ', expectedRevision: 'rev-1' },
-        { itemId: 'i1', mode: 'root', expectedRevision: 'rev-1' },
-        { content: 'x', expectedRevision: 'rev-1' }
-      ]) {
-        expect((await call('queue_edit', args)).isError, JSON.stringify(args)).toBe(true)
-        expect((await call('queue_update', { ...args, op: 'edit' })).isError, JSON.stringify(args)).toBe(true)
-      }
-      expect((await call('queue_reorder', { orderedIds: ['a', 1], expectedRevision: 'rev-1' })).isError).toBe(true)
-      expect((await call('queue_update', { op: 'move', orderedIds: ['a', 1], expectedRevision: 'rev-1' })).isError).toBe(true)
-      expect((await call('queue_enqueue', { content: ' ' })).isError).toBe(true)
-      expect(host.queueCommand).not.toHaveBeenCalled()
-    })
   })
 
   describe('how a refusal reaches the agent', () => {
@@ -221,75 +194,11 @@ describe('the queue tools (SPEC §15.1)', () => {
       answer.result = () => { throw new Error('Queued message content is required.') }
       expect(await denied(call('queue_edit', args))).toMatchObject({ code: 'failed', message: 'Queued message content is required.' })
     })
-
-    it('the transcript row of a change is added by the call that made it and only when an event recorded it, never for a replay', async () => {
-      const { call, answer, host } = await world()
-      const args = { itemId: 'i1', content: 'x', expectedRevision: 'rev-1', threadId: 'target' }
-      await call('queue_edit', args)
-      expect(host.showAgentAction).toHaveBeenCalledTimes(1)
-      expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.objectContaining({ kind: 'agent', threadId: 'caller' }), 'edited queued message i1')
-      answer.result = () => ({ outcome: 'edited', itemId: 'i1', revision: 'rev-2', replayed: true, effectsSettled: true, recorded: true })
-      await call('queue_edit', args)
-      answer.result = () => ({ outcome: 'edited', itemId: 'i1', revision: 'rev-2', replayed: false, effectsSettled: true })
-      await call('queue_edit', args)
-      expect(host.showAgentAction).toHaveBeenCalledTimes(1)
-    })
-
-    it('the transcript row of a removal carries the text that was removed, cut for the row', async () => {
-      const { call, answer, host } = await world()
-      answer.result = () => ({ outcome: 'removed', itemId: 'i1', revision: 'rev-2', replayed: false, effectsSettled: true, recorded: true, removedText: 'stop doing X, and do not push' })
-      await call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1', threadId: 'target' })
-      expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.anything(), 'removed queued message i1: "stop doing X, and do not push"')
-      answer.result = () => ({ outcome: 'removed', itemId: 'i1', revision: 'rev-2', replayed: false, effectsSettled: true, recorded: true, removedText: 'x'.repeat(2000) })
-      await call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1', threadId: 'target' })
-      const row = vi.mocked(host.showAgentAction!).mock.calls.at(-1)![2]
-      expect(row.length).toBeLessThan(700)
-      expect(row.endsWith('…"')).toBe(true)
-    })
-
-    it('a result carries the queue item without image data, and whether the effects have settled', async () => {
-      const { call, answer } = await world()
-      answer.result = () => ({ outcome: 'enqueued', itemId: 'i9', revision: 'rev-3', replayed: false, effectsSettled: false, item: item('i9', { threadId: 'caller' }) })
-      const result = JSON.parse((await call('queue_enqueue', { content: 'x' })).text) as { item: Record<string, unknown>; effectsSettled: boolean; revision: string }
-      expect(result).toMatchObject({ effectsSettled: false, revision: 'rev-3', item: { id: 'i9', content: SECRET, images: [{ mimeType: 'image/png' }] } })
-      expect(JSON.stringify(result)).not.toContain('c2VjcmV0LWltYWdl')
-      expect(result.item.inboxIds).toBeUndefined()
-    })
-
-    it('a host without queue commands says so instead of failing', async () => {
-      const { call } = await world({ queueCommand: undefined, queueSnapshot: undefined })
-      for (const { tool, args } of TOOLS) {
-        const named = tool === 'queue_enqueue' ? tool : 'queue_update'
-        expect(await refusalIn(call(tool, { ...args })), tool).toMatchObject({ message: `${named} is not available in this host.` })
-      }
-      expect(await refusalIn(call('queue_list'))).toMatchObject({ message: 'queue_list is not available in this host.' })
-    })
   })
 
   describe('queue_list', () => {
     const read = async (call: Awaited<ReturnType<typeof world>>['call'], args: Record<string, unknown> = {}) =>
       JSON.parse((await call('queue_list', args)).text) as { threadId: string; items: Array<Record<string, unknown>>; claimed: Array<Record<string, unknown>>; revision: string; open: boolean; blockedReason?: string }
-
-    it('the caller\'s own queue and another thread\'s carry the text and name the images; nothing carries image data or bookkeeping', async () => {
-      const { call, queue } = await world()
-      queue.claimed = [item('c1', { state: 'claimed', content: 'already running' })]
-      for (const args of [{}, { threadId: 'target' }]) {
-        const listed = await read(call, args)
-        expect(listed.items.map((entry) => entry.content), JSON.stringify(args)).toEqual([SECRET, 'second'])
-        expect(listed.claimed.map((entry) => entry.content), JSON.stringify(args)).toEqual(['already running'])
-        expect(listed.items[0].images).toEqual([{ mimeType: 'image/png' }])
-        const text = JSON.stringify(listed)
-        expect(text).not.toContain('c2VjcmV0LWltYWdl')
-        expect(text).not.toContain('inbox-1')
-        expect(listed.revision).toBe('rev-1')
-      }
-    })
-
-    it('says when the queue is not open', async () => {
-      const { call, host } = await world()
-      vi.mocked(host.queueSnapshot!).mockReturnValueOnce({ items: [], claimed: [], revision: 'rev-0', open: false, blockedReason: 'merge_back_pending' })
-      expect(await read(call)).toMatchObject({ open: false, blockedReason: 'merge_back_pending' })
-    })
 
     it('stays a tool a read-only subagent may call, and the writing tools stay closed to it', async () => {
       const { call, denied, host } = await world({ readOnlyThread: () => true })

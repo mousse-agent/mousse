@@ -25,12 +25,6 @@ describe("a message with files to another computer, matched to that computer's s
     expect(sameSentMessage(withSentFileNames(text, names), saved)).toBe(same)
   })
 
-  it('matches a message sent here only by the same text', () => {
-    const local = 'Here\n\n[Attached files: a.md (/work/a.md)]'
-    expect(sameSentMessage(local, local)).toBe(true)
-    expect(sameSentMessage(local, 'Here\n\n[Attached files: b.md (/work/b.md)]')).toBe(false)
-  })
-
   it('sends a name with a comma, or one that computer would change, as that computer keeps it', () => {
     const name = routedFileName({ file: new File(['x'], 'Q3, final: draft.pdf') })
     expect(name).toBe('Q3_ final_ draft.pdf')

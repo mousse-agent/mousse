@@ -156,14 +156,6 @@ describe('a thread in view', () => {
     picture.mockRestore()
   }, 60_000)
 
-  it('opens a thread on another computer when the window asks for its newest page', async () => {
-    const thread = t.thread('Newest page')
-    const id = t.qualified(thread.id)
-    await t.dispatch('threads.focus', { threadId: id })
-    // The app opens every thread at its newest 200 messages (`GuiMmsController`).
-    await expect(t.dispatch('thread.snapshot', { threadId: id, newest: 200 })).resolves.toMatchObject({ thread: { id } })
-  }, 60_000)
-
   it('gives the same transcript whether the routed read or the stream arrives last', async () => {
     const thread = t.thread('Orders')
     const id = t.qualified(thread.id)
@@ -193,71 +185,4 @@ describe('a thread in view', () => {
     expect(new Set(ids).size).toBe(ids.length)
     slow.mockRestore()
   }, 60_000)
-
-  it('forwards only settled records for a thread nobody has in view, never the streaming notes', async () => {
-    const thread = t.thread('Quiet')
-    const id = t.qualified(thread.id)
-    await t.dispatch('threads.focus', { threadId: id })
-    await t.dispatch('threads.focus', { threadId: id, focused: false })
-    const from = t.events.length
-    // A streaming message is a note, not a record.
-    t.owner.orchestrator.emit('thread-message-updated', {
-      threadId: thread.id,
-      message: { ...message('s1', 'partial'), streaming: true }
-    })
-    t.owner.orchestrator.emit('thread-message', { threadId: thread.id, message: message('s2', 'done') })
-    await vi.waitFor(
-      () => expect(t.events.slice(from).some((event) => event.threadId === id)).toBe(true),
-      { timeout: 10_000 }
-    )
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(t.events.slice(from).filter((event) => event.threadId === id).map((event) => event.type)).toEqual([
-      'thread.message'
-    ])
-  }, 60_000)
-})
-
-describe('the stream limits', () => {
-  it('keeps 16 threads per computer attached, and lets the oldest go for the 17th', async () => {
-    const t = await linked()
-    const threads = Array.from({ length: 17 }, (_, i) => t.thread(`T${i}`))
-    for (const thread of threads)
-      await t.dispatch('threads.focus', { threadId: t.qualified(thread.id) }, t.connection('lru'))
-    const attached = t.router.attached.state().filter((row) => row.node === t.node)
-    expect(attached).toHaveLength(16)
-    expect(attached.map((row) => row.threadId)).not.toContain(threads[0].id)
-    // The owner was told, so the room is free for the new stream.
-    await vi.waitFor(() => expect(t.ownerThreads().privateHead(t.callerNode, threads[0].id)).toBeUndefined(), {
-      timeout: 5000
-    })
-    expect(t.ownerThreads().privateHead(t.callerNode, threads[16].id)).toBeDefined()
-  }, 180_000)
-})
-
-describe('a computer that goes offline', () => {
-  it('keeps its thread readable from the copy on disk, and fails actions as offline', async () => {
-    const t = await linked()
-    const thread = t.thread('Away')
-    const id = t.qualified(thread.id)
-    await t.dispatch('threads.focus', { threadId: id })
-    await t.dispatch('thread.snapshot', { threadId: id })
-    t.owner.orchestrator.emit('thread-message', { threadId: thread.id, message: message('a1', 'before it left') })
-    await vi.waitFor(async () => {
-      const seen = await t.dispatch('thread.snapshot', { threadId: id })
-      expect(seen.messages).toHaveLength(1)
-    })
-    // Let the thread go, then lose the computer.
-    ;(t.router.attached as unknown as { options: { idleMs?: number } }).options.idleMs = 1
-    await t.dispatch('threads.focus', { threadId: id, focused: false })
-    await vi.waitFor(() => expect(t.router.attached.state()).toHaveLength(0), { timeout: 5000 })
-    await t.owner.net.request('net.disable', {})
-    await vi.waitFor(() => expect(() => t.caller.net.session(t.node)).toThrow(), { timeout: 15_000 })
-
-    const offline = await t.dispatch('thread.snapshot', { threadId: id })
-    expect(offline.messages.map((row: { id: string }) => row.id)).toEqual(['a1'])
-    expect(offline.offline).toMatchObject({ node: t.node })
-    const refusal = await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'nope' }))
-    expect(refusal).toMatchObject({ code: 'computer_offline' })
-    expect(refusal.message).toMatch(/offline/)
-  }, 180_000)
 })

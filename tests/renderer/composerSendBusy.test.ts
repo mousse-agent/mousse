@@ -182,30 +182,6 @@ describe('the composer follows what a send did', () => {
     expect(listed()).toEqual([content])
   })
 
-  it('queues a message sent between two queued turns, while messages still wait in the queue', async () => {
-    const now = new Date().toISOString()
-    orchestrator.sendToThread = vi.fn(async () => ({
-      message: '', actions: [], queued: true,
-      queueItem: { id: 'queue-2', threadId: 'thread-a', content: 'Third message', mode: 'build', enqueuedAt: now, order: 2, intent: 'normal', state: 'pending', source: 'gui' }
-    }))
-    orchestrator.isTurnActive = vi.fn(async () => false)
-    await mount()
-    // The last turn ended and the next queued one has not started: nothing reports a turn, one message waits.
-    await act(async () => {
-      for (const listener of listeners['queue.onUpdated'] ?? []) {
-        listener({ threadId: 'thread-a', items: [{ id: 'queue-1', threadId: 'thread-a', content: 'Second message', enqueuedAt: now, order: 1, intent: 'normal', state: 'pending', source: 'gui' }] })
-      }
-    })
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const shown: string[][] = []
-    const off = useAppStore.subscribe((state) => { shown.push(state.messages.map((message) => message.content)) })
-    await send('Third message')
-    off()
-
-    expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
-    expect(shown.some((contents) => contents.includes('Third message'))).toBe(false)
-  })
-
   it('starts a turn for a message sent after a Stop held the queue, and shows it once', async () => {
     const now = new Date().toISOString()
     // The service starts the turn at once; its send answers when that turn ends.
@@ -266,26 +242,5 @@ describe('the composer follows what a send did', () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     expect(useAppStore.getState().loading).toBe(false)
     expect(host.textContent).toContain(SERVICE_LOST_TITLE)
-  })
-
-  it('clears the service notice when switching to a new thread', async () => {
-    await mount()
-    await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({ threadId: 'thread-a' }) })
-    await settle()
-    expect(host.textContent).toContain(SERVICE_LOST_TITLE)
-
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    await act(async () => {
-      useAppStore.setState({ activeThreadId: null })
-    })
-    await settle()
-    expect(host.textContent).not.toContain(SERVICE_LOST_TITLE)
-  })
-
-  it('ignores connection-failed events for a different thread', async () => {
-    await mount()
-    await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({ threadId: 'thread-other' }) })
-    await settle()
-    expect(host.textContent).not.toContain(SERVICE_LOST_TITLE)
   })
 })

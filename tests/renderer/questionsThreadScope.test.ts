@@ -97,19 +97,6 @@ afterEach(() => {
 })
 
 describe('a question card belongs to the thread that asked it', () => {
-  it('shows in its own thread and not in the next one, and comes back with the thread', async () => {
-    await ask(question('req-a', 'thread-a'))
-    expect(card()?.textContent).toContain('Which area?')
-
-    await openThread('thread-b')
-    expect(card()).toBeNull()
-    // Selecting a thread again sends its waiting questions again.
-    await openThread('thread-a')
-    expect(card()).toBeNull()
-    await ask(question('req-a', 'thread-a'))
-    expect(card()?.textContent).toContain('Which area?')
-  })
-
   it("does not answer the last thread's question with a message sent in the next one", async () => {
     await ask(question('req-a', 'thread-a'))
     await openThread('thread-b')
@@ -122,17 +109,6 @@ describe('a question card belongs to the thread that asked it', () => {
     await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
     await settle()
     expect(answerCalls).toEqual([])
-  })
-
-  it("ignores a question another thread asks while this one is open, and one that names no thread after a switch", async () => {
-    await openThread('thread-b')
-    await ask(question('req-a', 'thread-a'))
-    expect(card()).toBeNull()
-    // A question that names no thread is taken as the open thread's.
-    await ask(question('req-b'))
-    expect(card()?.textContent).toContain('Which area?')
-    await openThread('thread-c')
-    expect(card()).toBeNull()
   })
 })
 

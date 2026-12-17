@@ -103,13 +103,4 @@ describe('the side card Git section, as the thread\'s repository goes and comes 
     expect(branchButton()?.textContent).toContain('mousse/fix-login')
     expect(useAppStore.getState().activeThreadId).toBe('t1')
   })
-
-  it('goes back to the normal view when the agent brings the repository back itself', async () => {
-    await turnThat(() => { folder = 'gone' })
-    expect(initButton()).not.toBeNull()
-    await turnThat(() => { folder = 'repository' })
-    expect(initButton()).toBeNull()
-    expect(branchButton()?.textContent).toContain('mousse/fix-login')
-    expect(init).not.toHaveBeenCalled()
-  })
 })

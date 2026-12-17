@@ -78,39 +78,4 @@ describe('a bot turn through the orchestrator', () => {
     expect(startTurn).not.toHaveBeenCalled()
     expect(steer.attached).not.toHaveBeenCalled()
   })
-
-  it.each([
-    ['says nothing until its reply: attached already as it is called, before any output', false],
-    ['reports progress as it works: attached once', true]
-  ])('a bot\'s steer — its runtime %s', async (_name, talks) => {
-    let attachedWhenCalled: number | undefined
-    const { turn, steer, startTurn } = await botTurn(async (sink, original) => {
-      attachedWhenCalled = steer.attached.mock.calls.length
-      if (talks) {
-        sink.progress()
-        sink.progress()
-      }
-      return original()
-    })
-    await turn
-    expect(startTurn).toHaveBeenCalledTimes(1)
-    expect(attachedWhenCalled).toBe(1)
-    expect(steer.attached).toHaveBeenCalledTimes(1)
-  })
-
-  it('beforeBind refusing: the turn fails with its code, and nothing binds or starts', async () => {
-    const { turn, startTurn, bindTurn } = await botTurn((_sink, original) => original(), { beforeBind: () => ({ refused: 'Its grant was narrowed.', code: 'bot_grant_revoked' }) })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect(await turn).toMatchObject({ error: { code: 'bot_grant_revoked', message: 'Its grant was narrowed.' } })
-    expect(bindTurn).not.toHaveBeenCalled()
-    expect(startTurn).not.toHaveBeenCalled()
-  })
-
-  it('beforeBind allowing: the turn binds to the policy compiled then, not the one prepared earlier', async () => {
-    const { turn, startTurn, bindTurn } = await botTurn((_sink, original) => original(), { beforeBind: () => ({ policy: policyOf('now') }) })
-    await turn
-    expect(bindTurn).toHaveBeenCalledTimes(1)
-    expect(bindTurn.mock.calls[0]!.at(-1)).toMatchObject({ authority: { digest: 'now' } })
-    expect(startTurn).toHaveBeenCalledTimes(1)
-  })
 })

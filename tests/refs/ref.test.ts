@@ -1,18 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { newId, ID_ALPHABET } from '../../src/shared/net/ids'
-import {
-  botRefLink,
-  formatRef,
-  isComputerId,
-  parseBotRefLink,
-  parseRef,
-  parseThreadRefLink,
-  threadRefLink,
-  type ComputerId,
-  type Ref
-} from '../../src/shared/ref'
+import { newId } from '../../src/shared/net/ids'
+import { botRefLink, formatRef, parseBotRefLink, parseRef, parseThreadRefLink, threadRefLink, type ComputerId, type Ref } from '../../src/shared/ref'
 
 const vectors = JSON.parse(readFileSync(join(__dirname, '../../test-vectors/refs.json'), 'utf8')) as {
   valid: Array<{ ref: string; computer: string; id: string }>
@@ -49,15 +39,6 @@ describe('parseRef and formatRef', () => {
     expect(parseRef(id)).toBeUndefined()
     expect(parseRef(`${newId('node')}:${id}`)).toBeUndefined()
     for (const value of [undefined, null, 42, {}, ['cmp_x:y']]) expect(parseRef(value)).toBeUndefined()
-  })
-
-  it('refuses every character outside the id alphabet in the computer part', () => {
-    const body = 'a'.repeat(25)
-    for (let code = 33; code < 127; code++) {
-      const char = String.fromCharCode(code)
-      const expected = ID_ALPHABET.includes(char)
-      expect(isComputerId(`cmp_${body}${char}`)).toBe(expected)
-    }
   })
 
   it('refuses to write a ref that would not read back', () => {

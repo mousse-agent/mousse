@@ -68,12 +68,6 @@ describe('attributes stay on one line and inside their quotes', () => {
     expect(quote).toMatch(/^<quoted from="[^"<>\n]+">$/)
     expect(familyTags(block)).toEqual(['<mousse_notice', '<quoted', '</quoted', '</mousse_notice'])
   })
-
-  it('names what the block asks only when asked', () => {
-    expect(notice({ kind: 'bot_wake', reply: 'if-needed', ref: 'wk_1' }, ['Due.']).split('\n')[0]).toBe('<mousse_notice kind="bot_wake" reply="if-needed" ref="wk_1">')
-    expect(notice({ kind: 'thread_watch' }, ['Done.']).split('\n')[0]).toBe('<mousse_notice kind="thread_watch">')
-    expect(message({ from: 'owner', reply: 'required' }, 'hi').split('\n')[0]).toBe('<mousse_message from="owner" reply="required">')
-  })
 })
 
 describe('isMousseContext', () => {

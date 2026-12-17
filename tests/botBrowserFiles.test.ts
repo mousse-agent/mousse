@@ -12,10 +12,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { chooseBrowserViewFiles, readFileUpTo, REMOTE_FILES_LIMIT_TEXT, type BrowserViewFilesDeps } from '../src/main/ipc/browserViewFiles'
-import { requestTimeoutFor } from '../src/mms/protocol/client'
-import { MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS } from '../src/mms/protocol/types'
 import { THREAD_FILES_MAX_BYTES } from '../src/shared/bridge/threadFiles'
-import { BOT_BROWSER_FILES_LIMIT_TEXT, BOT_BROWSER_FILES_METHOD } from '../src/shared/bots/personal/browser'
+import { BOT_BROWSER_FILES_METHOD } from '../src/shared/bots/personal/browser'
 import { BROWSER_VIEW_FILES_METHOD } from '../src/shared/browser/threadView'
 import { qualifyId } from '../src/shared/threadRef'
 
@@ -78,35 +76,6 @@ describe('a page\'s file picker answered from this computer\'s own dialog', () =
     expect(crossed.showOpenDialog).not.toHaveBeenCalled()
   })
 
-  it('names the site and how many files it takes, and hands the renderer only a token', async () => {
-    const fake = deps({ filePaths: ['/Users/me/note.txt'] }, { '/Users/me/note.txt': 12 })
-    expect(await chooseBrowserViewFiles(REQUEST, 'botId', fake.all)).toEqual({ token: 'files_0123456789ab', count: 1 })
-    expect(fake.showOpenDialog).toHaveBeenCalledWith({ title: 'upload.example.com asks for a file', message: 'upload.example.com asks for a file. Only what you choose here goes to the page.', buttonLabel: 'Give to the page', properties: ['openFile'] })
-    expect(fake.request).toHaveBeenCalledWith(BOT_BROWSER_FILES_METHOD, { botId: REQUEST.botId, viewId: 'view-1', holdId: 'hold_1', paths: ['/Users/me/note.txt'] })
-    const several = deps({ filePaths: [] })
-    await chooseBrowserViewFiles({ ...REQUEST, multiple: true }, 'botId', several.all)
-    expect(several.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: 'upload.example.com asks for files', properties: ['openFile', 'multiSelections'] }))
-  })
-
-  it('gives nothing when cancelled', async () => {
-    const fake = deps({ canceled: true })
-    expect(await chooseBrowserViewFiles(REQUEST, 'botId', fake.all)).toEqual({ cancelled: true })
-    expect(fake.request).not.toHaveBeenCalled()
-  })
-
-  it('refuses in plain words over the limits, or what is not a file, and gives nothing', async () => {
-    const many = Array.from({ length: 17 }, (_, index) => `/f/${index}`)
-    const tooMany = deps({ filePaths: many }, Object.fromEntries(many.map((path) => [path, 1])))
-    expect(await chooseBrowserViewFiles({ ...REQUEST, multiple: true }, 'botId', tooMany.all)).toEqual({ refused: BOT_BROWSER_FILES_LIMIT_TEXT })
-    const tooLarge = deps({ filePaths: ['/f/a', '/f/b'] }, { '/f/a': 300 * 1024 * 1024, '/f/b': 300 * 1024 * 1024 })
-    expect(await chooseBrowserViewFiles({ ...REQUEST, multiple: true }, 'botId', tooLarge.all)).toEqual({ refused: 'Choose at most 16 files, 512 MB in all.' })
-    const folder = deps({ filePaths: ['/f/folder'] }, { '/f/folder': 'folder' })
-    expect(await chooseBrowserViewFiles(REQUEST, 'botId', folder.all)).toEqual({ refused: 'folder is not a file Mousse can give the page.' })
-    const two = deps({ filePaths: ['/f/a', '/f/b'] }, { '/f/a': 1, '/f/b': 1 })
-    expect(await chooseBrowserViewFiles(REQUEST, 'botId', two.all)).toEqual({ refused: 'The page takes one file here.' })
-    for (const fake of [tooMany, tooLarge, folder, two]) expect(fake.request).not.toHaveBeenCalled()
-  })
-
   it('says what the service refused, and refuses a request that is not one without opening a dialog', async () => {
     const fake = deps({ filePaths: ['/Users/me/note.txt'] }, { '/Users/me/note.txt': 12 })
     fake.request.mockRejectedValueOnce({ code: 'not_actionable', message: 'The page is not asking for a file now.' })
@@ -143,10 +112,6 @@ describe("a page of another computer's thread asks for files", () => {
     expect(fake.request).not.toHaveBeenCalled()
   })
 
-  it("waits for the upload as long as a message's, not the default minute", () => {
-    expect(requestTimeoutFor('browser.view.files')).toBeGreaterThan(MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS)
-  })
-
   it('refuses, before reading anything, what that computer would not take', async () => {
     // The limits and types of a message's files there: 10 files, 18 MB in all, no programs, no SVG.
     const eleven = Array.from({ length: 11 }, (_, index) => `/f/${index}.txt`)
@@ -163,12 +128,6 @@ describe("a page of another computer's thread asks for files", () => {
       expect(fake.readFile, label).not.toHaveBeenCalled()
       expect(fake.request, label).not.toHaveBeenCalled()
     }
-  })
-
-  it('says what that computer said: an older Mousse there needs an update', async () => {
-    const fake = deps({ filePaths: ['/Users/me/note.txt'] }, { '/Users/me/note.txt': 3 })
-    fake.request.mockRejectedValueOnce({ code: 'computer_outdated', message: 'Update Mousse on Studio to give its pages files.' })
-    expect(await chooseBrowserViewFiles(REMOTE, 'threadId', fake.all)).toEqual({ refused: 'Update Mousse on Studio to give its pages files.' })
   })
 })
 

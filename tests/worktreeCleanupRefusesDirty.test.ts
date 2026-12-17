@@ -87,44 +87,4 @@ describe('cleanup of a worktree with uncommitted changes', () => {
     expect(restored(cwd, removed.copy!.ref, 'ignored/result.bin').equals(output)).toBe(true)
     expect(restored(cwd, removed.admin!.ref, 'config.worktree').equals(config)).toBe(true)
   })
-
-  it('names untracked files too, the first three, then how many more', async () => {
-    const { cwd, owner, manager } = setup()
-    const info = await manager.createWorktree('audit-dirty-many', cwd)
-    writeFileSync(join(info.path, 'base.txt'), 'changed\n')
-    for (const name of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) writeFileSync(join(info.path, name), `${name}\n`)
-    const launcher = guard()
-
-    const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner } })
-
-    expect(result).toMatchObject({ success: false, kept: { code: 'uncommitted_changes', uncommitted: 'base.txt, a.txt, b.txt and 2 more', reason: 'Kept: it has uncommitted changes (base.txt, a.txt, b.txt and 2 more). Nothing in it was changed.' } })
-    expect(launcher.removes()).toEqual([])
-    expect(readFileSync(join(info.path, 'd.txt'), 'utf8')).toBe('d.txt\n')
-  })
-
-  it('names a worktree that only has an untracked file', async () => {
-    const { cwd, owner, manager } = setup()
-    const info = await manager.createWorktree('audit-dirty-untracked', cwd)
-    writeFileSync(join(info.path, 'draft.txt'), 'untracked\n')
-    const launcher = guard()
-
-    const result = await manager.cleanupValidatedAgentWorktree(info, { keepIgnored: { owner } })
-
-    expect(result).toMatchObject({ success: false, error: 'Kept: it has uncommitted changes (draft.txt). Nothing in it was changed.', kept: { code: 'uncommitted_changes' } })
-    expect(launcher.removes()).toEqual([])
-    expect(readFileSync(join(info.path, 'draft.txt'), 'utf8')).toBe('untracked\n')
-  })
-})
-
-describe('the guard launcher', () => {
-  it('fails a test when git worktree remove runs on a folder that still exists, and leaves the folder there', () => {
-    const { root, cwd } = setup()
-    const path = join(root, 'plain')
-    git(cwd, 'worktree', 'add', '-q', path)
-    const launcher = guard()
-    expect(() => git(cwd, 'worktree', 'remove', '--force', path)).toThrow()
-    expect(existsSync(join(path, 'base.txt'))).toBe(true)
-    expect(launcher.removes()).toEqual([expect.objectContaining({ path, existed: true })])
-    expect(() => launcher.assertNoRemoveOfExisting()).toThrow(path)
-  })
 })

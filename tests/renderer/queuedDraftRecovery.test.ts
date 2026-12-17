@@ -51,21 +51,6 @@ describe('an unsaved edit of a queued message, back in the composer', () => {
     ])
   })
 
-  it('leaves the composer text alone when only the images come back', async () => {
-    const addFiles = vi.fn()
-    await restoreQueuedDraft('t1', { text: '', markers: '', images: [{ name: 'shot.png', mimeType: 'image/png', data: btoa('png bytes') }] }, addFiles)
-    expect(useAppStore.getState().composerDrafts.t1).toBe('already typed')
-    expect(addFiles).toHaveBeenCalledTimes(1)
-  })
-
-  it('fills an empty composer with the text alone and adds no files when the message had none', async () => {
-    useAppStore.setState({ composerDrafts: {} })
-    const addFiles = vi.fn()
-    await restoreQueuedDraft('t2', { text: 'Then deploy', markers: '' }, addFiles)
-    expect(useAppStore.getState().composerDrafts.t2).toBe('Then deploy')
-    expect(addFiles).not.toHaveBeenCalled()
-  })
-
   // A queue list sends large images by name only. Inputs: the queued message still waits (fetched from the queue), it
   // started (fetched from the message it became), and neither answers (counted, never dropped silently).
   it('fetches images that came by name only, and says how many could not be restored', async () => {

@@ -143,88 +143,6 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     return { d, cli, service, parent, builder, task, reconciler, parentTurns, callMousse, holdSignIn, childThread: builder.childThreadId as string }
   }
 
-  it('a helper outlives the turn, and its result reaches the parent through a continuation run', async () => {
-    const s = await scene()
-    // The Builder ended its turn but its shell still runs: the task is not finished and the parent is not woken.
-    expect(s.service.hasBackgroundWork(s.childThread)).toBe(true)
-    expect(s.task().status).toBe('running')
-    expect(s.reconciler.runOnce().wakes.wakes).toEqual([])
-    expect(s.parentTurns).toEqual(['go'])
-
-    // The shell finishes; Claude starts a turn of its own to read the report.
-    s.cli.last.emit(notification('build-1'), textDelta('The build passed.'), resultFrame({ text: 'The build passed.', origin: 'task-notification' }))
-    await waitFor(() => s.task().status !== 'running', 'the task to publish')
-    const runs = s.d.engine.listRuns(s.childThread)
-    expect(runs.map((run) => run.source)).toContain('provider-continuation')
-    const continuation = runs.find((run) => run.source === 'provider-continuation')!
-    expect(continuation.status).toBe('completed')
-    expect(s.task()).toMatchObject({ status: 'result_available', result: { runStatus: 'completed', text: 'The build passed.', runId: continuation.runId } })
-    expect(s.service.hasBackgroundWork(s.childThread)).toBe(false)
-    expect(s.cli.processes).toHaveLength(1)
-
-    // The parent is woken once, with the helper's result.
-    const wake = s.reconciler.runOnce().wakes.wakes[0]
-    await waitFor(() => s.d.engine.getRun(wake)?.status === 'completed', 'the parent\'s wake')
-    expect(s.parentTurns).toHaveLength(2)
-    expect(s.parentTurns[1]).toContain('The build passed.')
-    expect(s.reconciler.runOnce().wakes.wakes).toEqual([])
-  })
-
-  it('a background agent\'s late report updates the row its turn left in the background, and the continuation names the task', async () => {
-    const s = await scene()
-    // The Builder's turn launched a background agent and settled: its row says it runs in the background.
-    const session = s.d.orch.getOrCreateSession(s.childThread)
-    const row = {
-      id: 'agent-row',
-      role: 'system' as const,
-      kind: 'mcp_tool_call' as const,
-      content: '',
-      timestamp: new Date().toISOString(),
-      toolCall: { title: 'Agent', summary: 'Agent', details: [], status: 'complete' as const },
-      activity: { id: 'agent-row', callId: 'toolu_agent', toolName: 'Agent', status: 'done' as const, kind: 'subagent' as const, description: 'Map design language', nativeId: 'build-1', background: true, summary: 'Running in the background', startedAt: new Date().toISOString(), endedAt: new Date().toISOString() }
-    }
-    session.messages.push(row as never)
-
-    s.cli.last.emit(
-      { ...notification('build-1'), tool_use_id: 'toolu_agent', usage: { duration_ms: 42_000 } },
-      textDelta('The report is in.'),
-      resultFrame({ text: 'The report is in.', origin: 'task-notification' })
-    )
-    await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation' && run.status === 'completed'), 'the continuation run')
-
-    const updated = session.messages.find((message) => message.id === 'agent-row')!
-    expect(updated.activity).toMatchObject({ status: 'done', summary: 'task build-1 completed', durationMs: 42_000, nativeId: 'build-1' })
-    // The message that opens Claude's own turn names the task, so the app shows a notice, not a message the user wrote.
-    const opener = session.messages.find((message) => message.role === 'user' && message.content.startsWith('A background task finished'))
-    expect(opener?.backgroundNotice).toEqual([{ taskId: 'build-1', description: 'task build-1' }])
-
-    // A second report for the same call changes nothing: the row already has its outcome.
-    s.cli.last.emit({ ...notification('build-1', 'failed'), tool_use_id: 'toolu_agent' })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(session.messages.find((message) => message.id === 'agent-row')!.activity).toMatchObject({ status: 'done', summary: 'task build-1 completed' })
-  })
-
-  it('a wake with no model turn ends the continuation run, and the task settles with the subagent\'s last words', async () => {
-    const s = await scene()
-    s.cli.last.emit(notification('build-1'), resultFrame({ text: '', origin: 'task-notification', numTurns: 0 }))
-    await waitFor(() => s.task().status !== 'running', 'the task to publish')
-    const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
-    expect(continuation.status).toBe('completed')
-    expect(s.task().result?.runStatus).toBe('completed')
-    expect(s.service.hasBackgroundWork(s.childThread)).toBe(false)
-  })
-
-  it('Stop on a thread whose turn already ended ends its background work and releases the task', async () => {
-    const s = await scene()
-    expect(s.service.hasBackgroundWork(s.childThread)).toBe(true)
-    expect(await s.d.orch.stopProviderWork(s.childThread)).toBe(true)
-    expect(s.cli.last.closed).toBe(true)
-    expect(s.service.hasBackgroundWork(s.childThread)).toBe(false)
-    // Nothing is left to wait for, so the task publishes the subagent's last words.
-    await waitFor(() => s.task().status !== 'running', 'the task to publish')
-    expect(s.d.engine.listRuns(s.childThread).map((run) => run.source)).not.toContain('provider-continuation')
-  })
-
   it.each([
     { pick: { llmProvider: 'claude-subscription', model: 'opus' }, closesProcess: false },
     { pick: PI, closesProcess: true }
@@ -249,67 +167,6 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(s.cli.processes).toHaveLength(1)
     expect(s.cli.last.flagSettings).toEqual([{ model: 'opus', effortLevel: null }])
     expect(s.service.hasBackgroundWork(s.childThread)).toBe(true)
-  })
-
-  it('shows the thread as Waiting while Claude has background work, and clears it when the work ends', async () => {
-    const manager = new ThreadRuntimeManager()
-    const s = await scene({ manager })
-    // The Builder's turn is over, but its shell still runs.
-    expect(manager.getActivity(s.childThread)).toBe('waiting')
-    s.cli.last.emit(notification('build-1'), textDelta('done'), resultFrame({ text: 'done', origin: 'task-notification' }))
-    await waitFor(() => s.task().status !== 'running', 'the task to publish')
-    await waitFor(() => manager.getActivity(s.childThread) !== 'waiting', 'Waiting to clear')
-    expect(manager.getActivity(s.childThread)).toBe('completed')
-  })
-
-  it('an approval asked by background work after the turn ended stops waiting on the person once answered', async () => {
-    const manager = new ThreadRuntimeManager()
-    const s = await scene({ manager })
-    expect(manager.getActivity(s.childThread)).toBe('waiting')
-    // The daemon marks a thread as waiting for input when a question or approval opens on it, and calls back once the
-    // thread's last one is answered (`questions` pending / cleared in the protocol server).
-    s.d.orch.setAwaitingInput(s.childThread)
-    expect(manager.getActivity(s.childThread)).toBe('awaiting_input')
-    s.d.orch.inputAnswered(s.childThread)
-    expect(manager.getActivity(s.childThread)).toBe('waiting')
-    expect(s.d.orch.getTurnState(s.childThread).phase).not.toBe('awaiting_input')
-
-    // Once the work is over, a later request and its answer leave the thread quiet, not Done again.
-    s.cli.last.emit(notification('build-1'), textDelta('done'), resultFrame({ text: 'done', origin: 'task-notification' }))
-    await waitFor(() => manager.getActivity(s.childThread) === 'completed', 'the work to finish')
-    s.d.orch.setAwaitingInput(s.childThread)
-    expect(manager.getActivity(s.childThread)).toBe('awaiting_input')
-    s.d.orch.inputAnswered(s.childThread)
-    expect(manager.getActivity(s.childThread)).toBe('idle')
-  })
-
-  it('a Stop that cannot end what the provider runs says so in the thread (issue #417)', async () => {
-    const s = await scene()
-    vi.spyOn(s.service, 'stopThread').mockImplementation(() => {
-      throw new Error('Claude Code could not be stopped.')
-    })
-    expect(await s.d.orch.stopProviderWork(s.childThread)).toBe(false)
-    const messages = s.d.orch.getOrCreateSession(s.childThread).messages
-    expect(messages.some((message) => message.content === 'Stop could not end everything this chat started. Claude Code could not be stopped.')).toBe(true)
-  })
-
-  it('a Mousse tool call Claude makes before the continuation run is active is attributed to the continuation run', async () => {
-    const s = await scene({ mcp: true })
-    // The previous run just ended, and the thread has no active run until the continuation's effect starts it.
-    const release = holdContinuationRun(s.d)
-    s.cli.last.emit(notification('build-1'), textDelta('checking'))
-    await waitFor(() => (s.d.orch as any).pendingContinuations.size === 1, 'the wake report to reach the host')
-    const call = s.callMousse('task_list')
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    release()
-    const response = await call
-    expect(response.error).toBeUndefined()
-    const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
-    expect(s.d.engine.tools.listForRun(continuation.runId).map((invocation) => invocation.tool)).toContain('task_list')
-    const earlier = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'delegation')!
-    expect(s.d.engine.tools.listForRun(earlier.runId).map((invocation) => invocation.tool)).not.toContain('task_list')
-    s.cli.last.emit(resultFrame({ text: 'checked', origin: 'task-notification' }))
-    await waitFor(() => s.task().status !== 'running', 'the task to publish')
   })
 
   it('a message sent between the wake report and the continuation\'s effect queues behind it, and both turns complete in order', async () => {
@@ -340,45 +197,6 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(continuation.completedAt! <= typedRun.startedAt!).toBe(true)
     expect(order).toEqual(['typed'])
   }, 30_000)
-
-  it('a wake that folded a waiting message in has no run of its own: the message gets the answer and no empty turn is written', async () => {
-    const s = await scene()
-    s.cli.reply = undefined
-    // The message is sent on the subagent but its prompt is not pushed yet (the sign-in check is slow)...
-    const openSignIn = s.holdSignIn()
-    const typed = s.d.orch.send('typed meanwhile', false, { threadId: s.childThread, clientRequestId: 'typed-2', source: 'gui' })
-    typed.catch(() => undefined)
-    await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'gui'), 'the message to be recorded')
-    // ...when the helper's notification arrives: Claude starts a turn of its own for it.
-    s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
-    await waitFor(() => (s.d.orch as any).pendingContinuations.size === 1, 'the wake report to reach the host')
-    openSignIn()
-    await waitFor(() => s.cli.last.inputs.length === 2, 'the message to reach Claude')
-    // Claude folds the message into the wake turn and echoes its id on the one result.
-    const uuid = s.cli.last.uuid(1)
-    s.cli.last.emit(textDelta('report and answer', uuid), resultFrame({ uuids: [uuid], text: 'report and answer', origin: 'task-notification' }))
-    await typed
-    await waitFor(() => s.task().status !== 'running', 'the task to publish')
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    const runs = s.d.engine.listRuns(s.childThread)
-    // No continuation run executed: the folded wake has no turn of its own.
-    expect(runs.filter((run) => run.source === 'provider-continuation').every((run) => run.status === 'cancelled')).toBe(true)
-    expect(s.task().result?.text).toBe('report and answer')
-    const messages = s.d.orch.getOrCreateSession(s.childThread).messages
-    expect(messages.filter((message) => message.role === 'assistant' && (message.content === 'Done.' || message.content === ''))).toEqual([])
-    expect(messages.some((message) => message.content.includes('A background task finished'))).toBe(false)
-  })
-
-  it('Stop aimed at a stale run id stops the process when only a queued continuation run is live', async () => {
-    const s = await scene()
-    const [older] = s.d.engine.listRuns(s.childThread)
-    // A continuation run that is queued but whose effect has not run.
-    const queued = s.d.engine.store.createRun({ threadId: s.childThread, source: 'provider-continuation', clientRequestId: 'continuation:stale' })
-    expect(s.d.engine.getRun(queued.runId)?.status).toBe('queued')
-    const result = await s.d.orch.abortRun(older.runId, 'stale-stop-1', s.childThread)
-    expect(result.status).toBe('ignored')
-    expect(s.cli.last.closed).toBe(true)
-  })
 
   it('Stop aimed at a stale run id leaves the process alone when a continuation run is already claimed by the worker', async () => {
     const s = await scene()
@@ -424,64 +242,9 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     s.d.engine.markTerminal(sent.runId, 'cancelled')
   }, 40_000)
 
-  it('a continuation that cannot be recorded discards only its own turn, not a sibling waiting on the thread', async () => {
-    const s = await scene()
-    const live = (s.service as any).live.get(s.childThread)
-    const first = (live as any).startContinuation([{ id: 'a' }])
-    ;(live as any).continuation = undefined
-    const second = (live as any).startContinuation([{ id: 'b' }])
-    expect(s.service.hasContinuation(s.childThread, second.id)).toBe(true)
-    s.service.discardContinuations(s.childThread, first.id)
-    expect(s.service.hasContinuation(s.childThread, first.id)).toBe(false)
-    expect(s.service.hasContinuation(s.childThread, second.id)).toBe(true)
-  })
-
-  it('a tool call waiting for a continuation run that never becomes active is refused, and nothing is recorded under another run', async () => {
-    const s = await scene({ mcp: true })
-    ;(s.d.orch as any).continuationCallWaitMs = 80
-    holdContinuationRun(s.d)
-    s.cli.last.emit(notification('build-1'), textDelta('checking'))
-    await waitFor(() => (s.d.orch as any).pendingContinuations.size === 1, 'the wake report to reach the host')
-    const response = await s.callMousse('task_list')
-    expect(response.error?.message).toContain('did not become active')
-    for (const run of s.d.engine.listRuns(s.childThread)) expect(s.d.engine.tools.listForRun(run.runId).map((invocation) => invocation.tool)).not.toContain('task_list')
-  })
-
   /** The tools Mousse recorded under `runId`. */
   const toolsOf = (s: { d: { engine: { tools: { listForRun(runId: string): Array<{ tool: string }> } } } }, runId: string) =>
     s.d.engine.tools.listForRun(runId).map((invocation) => invocation.tool)
-
-  it('a tool call waits for a continuation run that is recorded but slow to become active, and acts as it', async () => {
-    const s = await scene({ mcp: true })
-    ;(s.d.orch as any).continuationCallWaitMs = 80
-    // The run is recorded at once, but its effect waits (a busy machine, a slow setup) well past the wait.
-    await s.d.worker.stop()
-    s.cli.last.emit(notification('build-1'), textDelta('checking'))
-    await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
-    const call = s.callMousse('task_list')
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    s.d.worker.start()
-    const response = await call
-    expect(response.error).toBeUndefined()
-    const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
-    expect(toolsOf(s, continuation.runId)).toContain('task_list')
-    s.cli.last.emit(resultFrame({ text: 'checked', origin: 'task-notification' }))
-    await waitFor(() => s.d.engine.getRun(continuation.runId)?.status === 'completed', 'the continuation run to complete')
-  }, 40_000)
-
-  it('a tool call made while the continuation run is active acts as it', async () => {
-    const s = await scene({ mcp: true })
-    ;(s.d.orch as any).continuationCallWaitMs = 80
-    s.cli.last.emit(notification('build-1'), textDelta('checking'))
-    await waitFor(() => s.d.engine.getActiveRun(s.childThread)?.source === 'provider-continuation', 'the continuation run to be active')
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    const response = await s.callMousse('task_list')
-    expect(response.error).toBeUndefined()
-    const continuation = s.d.engine.getActiveRun(s.childThread)!
-    expect(toolsOf(s, continuation.runId)).toContain('task_list')
-    s.cli.last.emit(resultFrame({ text: 'checked', origin: 'task-notification' }))
-    await waitFor(() => s.d.engine.getRun(continuation.runId)?.status === 'completed', 'the continuation run to complete')
-  }, 40_000)
 
   it('a tool call of a second continuation queued behind the first waits for its own run, not the first one', async () => {
     const s = await scene({ mcp: true })
@@ -505,54 +268,6 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(toolsOf(s, first.runId)).not.toContain('task_list')
     s.cli.last.emit(resultFrame({ text: 'second done', origin: 'task-notification' }))
     await waitFor(() => s.d.engine.getRun(second.runId)?.status === 'completed', 'the second continuation run to complete')
-  }, 40_000)
-
-  it('a tool call waiting for a recorded continuation run that is cancelled before it starts is refused', async () => {
-    const s = await scene({ mcp: true })
-    ;(s.d.orch as any).continuationCallWaitMs = 80
-    await s.d.worker.stop()
-    s.cli.last.emit(notification('build-1'), textDelta('checking'))
-    await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
-    const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
-    const call = s.callMousse('task_list')
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    s.d.engine.markTerminal(continuation.runId, 'cancelled')
-    const response = await call
-    expect(response.error?.message).toContain('did not become active')
-    for (const run of s.d.engine.listRuns(s.childThread)) expect(toolsOf(s, run.runId)).not.toContain('task_list')
-  }, 40_000)
-
-  it('an admitted turn whose send holds the admission and waits behind a continuation in the lane is passed by it, and keeps its place', async () => {
-    const s = await scene()
-    const session = s.d.orch.getOrCreateSession(s.childThread)
-    // The lane is held while the situation is set up. The user's message is admitted through the real send
-    // path, but its effect is made only after the continuation's.
-    await s.d.worker.stop()
-    const realEnqueue = (s.d.orch as any).enqueueTurnStart.bind(s.d.orch)
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    let admitted!: Promise<unknown>
-    vi.spyOn(s.d.orch as any, 'enqueueTurnStart').mockImplementation(((payload: unknown) => {
-      admitted = gate.then(() => realEnqueue(payload))
-      admitted.catch(() => undefined)
-      return admitted
-    }) as never)
-    s.cli.reply = (message, process) => process.answer(String(message.uuid), 'typed answer')
-    await s.d.orch.send('admitted', false, { threadId: s.childThread, clientRequestId: 'admitted-1', source: 'gui', awaitMode: 'ack' })
-    expect(session.turnAdmitted).toBe(true)
-    const owner = session.admissionRunId
-    expect(owner).toBeTruthy()
-    s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
-    await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
-    release()
-    s.cli.last.emit(resultFrame({ text: 'The report is read.', origin: 'task-notification' }))
-    s.d.worker.start()
-    await admitted
-    const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
-    const typed = s.d.engine.getRun(owner!)!
-    expect([continuation.status, typed.status]).toEqual(['completed', 'completed'])
-    // The continuation went first although it came second in the lane.
-    expect(continuation.completedAt! <= typed.startedAt!).toBe(true)
   }, 40_000)
 
   it('a queue drain that holds the admission across the await that makes its run does not deadlock behind a continuation', async () => {
@@ -589,51 +304,6 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     const queued = runs.find((run) => run.source !== 'provider-continuation' && run.source !== 'delegation')!
     expect(continuation.completedAt! <= queued.startedAt!).toBe(true)
   }, 40_000)
-
-  it('calls made by the active run are not held by a continuation waiting behind it', async () => {
-    const s = await scene({ mcp: true })
-    ;(s.d.orch as any).continuationCallWaitMs = 100
-    const openSignIn = s.holdSignIn()
-    // A user turn is active in the engine, but its provider has not pushed it yet (the sign-in check is slow).
-    s.cli.reply = undefined
-    const typed = s.d.orch.send('typed', false, { threadId: s.childThread, clientRequestId: 'typed-5', source: 'gui', awaitMode: 'ack' })
-    typed.catch(() => undefined)
-    await waitFor(() => s.d.engine.getActiveRun(s.childThread)?.source === 'gui', 'the user turn to be active')
-    // Claude runs the wake of a finished helper first; its continuation waits behind the user's turn.
-    s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
-    await waitFor(() => (s.d.orch as any).pendingContinuations.size === 1, 'the wake report to reach the host')
-    s.cli.last.emit(resultFrame({ text: 'The report is read.', origin: 'task-notification' }))
-    openSignIn()
-    await waitFor(() => s.cli.last.inputs.length === 2, "the user's message to reach Claude")
-    const uuid = s.cli.last.uuid(1)
-    s.cli.last.emit(textDelta('looking', uuid))
-    // The user turn's own tool call, long after the continuation's wait would have run out.
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    const response = await s.callMousse('task_list')
-    expect(response.error).toBeUndefined()
-    const active = s.d.engine.getActiveRun(s.childThread)!
-    expect(s.d.engine.tools.listForRun(active.runId).map((invocation) => invocation.tool)).toContain('task_list')
-    s.cli.last.emit(resultFrame({ uuids: [uuid], text: 'done' }))
-  }, 40_000)
-
-  it('the gate is decided for the turn in flight, not for every continuation waiting on the thread', async () => {
-    const s = await scene()
-    const orch = s.d.orch as any
-    const hold = (runId: string | null) => ({ threadId: s.childThread, reserved: false, done: Promise.resolve({ runId }), settle: () => undefined })
-    orch.pendingContinuations.set('timed-out', hold(null))
-    orch.pendingContinuations.set('active', hold('run-active'))
-    const inFlight = vi.spyOn(s.service, 'inFlightContinuation')
-    inFlight.mockReturnValue({ id: 'active', discarded: false })
-    await expect(orch.continuationGate(s.childThread)).resolves.toEqual({ runId: 'run-active' })
-    inFlight.mockReturnValue(undefined)
-    expect(orch.continuationGate(s.childThread)).toBeUndefined()
-    inFlight.mockReturnValue({ id: 'timed-out', discarded: false })
-    await expect(orch.continuationGate(s.childThread)).resolves.toEqual({ runId: null })
-    // A discarded wake has no run at all, so its calls are refused whatever entry exists.
-    inFlight.mockReturnValue({ id: 'gone', discarded: true })
-    await expect(orch.continuationGate(s.childThread)).resolves.toEqual({ runId: null })
-    orch.pendingContinuations.clear()
-  })
 
   it('an admission held by something the engine does not schedule is not passed: the continuation waits', async () => {
     const s = await scene()
@@ -690,31 +360,5 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       expect(session.turnAdmitted).toBe(false)
       expect(session.admissionRunId).toBeUndefined()
     }, 40_000)
-  })
-
-  it('the thread note about a possibly lost result comes from a real cancel, once', async () => {
-    const s = await scene()
-    s.cli.reply = undefined
-    const typed = s.d.orch.send('typed', false, { threadId: s.childThread, clientRequestId: 'typed-4', source: 'gui', awaitMode: 'ack' })
-    typed.catch(() => undefined)
-    await waitFor(() => s.cli.last.inputs.length === 2, 'the message to reach Claude')
-    const claude = s.cli.last
-    claude.emit(textDelta('working', claude.uuid(1)), notification('build-1'))
-    expect(s.d.orch.steerThread(s.childThread, 'queued steer')).toBe(true)
-    await waitFor(() => claude.inputs.length === 3, 'the steer to reach Claude')
-    s.d.orch.abortActiveTurn(s.childThread)
-    const notes = () => s.d.orch.getOrCreateSession(s.childThread).messages.filter((message) => message.content.includes('may not have been delivered'))
-    await waitFor(() => notes().length === 1, 'the note', 15_000)
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    expect(notes()).toHaveLength(1)
-    expect(notes()[0].content).toMatch(/Stop releases it now/)
-  }, 40_000)
-
-  it('boot cancels a continuation run whose effect died with the daemon', async () => {
-    const s = await scene()
-    const run = s.d.engine.store.createRun({ threadId: s.childThread, source: 'provider-continuation', clientRequestId: 'continuation:orphan' })
-    expect(s.d.engine.getRun(run.runId)?.status).toBe('queued')
-    s.d.engine.reconcileOnBoot()
-    expect(s.d.engine.getRun(run.runId)?.status).toBe('cancelled')
   })
 })

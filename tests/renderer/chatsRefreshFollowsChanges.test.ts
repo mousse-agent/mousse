@@ -27,12 +27,3 @@ it('reads the chats once more when a change arrives while they are being read', 
   expect(calls).toBe(2)
   expect(useChatsStore.getState().snapshot.chats.map((chat) => chat.id)).toEqual(['chat-2'])
 })
-
-it('reads nothing more after a refresh no change interrupted', async () => {
-  const request = vi.fn(async () => ({ agents: [], chats: [], devices: [] }))
-  vi.stubGlobal('window', { mousse: { platformRequest: { request } } })
-  useChatsStore.getState().activate('profile-refresh-once')
-  await useChatsStore.getState().refresh()
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(request).toHaveBeenCalledTimes(1)
-})

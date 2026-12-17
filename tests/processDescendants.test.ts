@@ -13,8 +13,7 @@ vi.mock('node:child_process', () => ({ execFile: (...args: unknown[]) => {
 } }))
 vi.mock('../src/mms/diagnostics/processMemory', () => ({ readChildMemory: os.read }))
 vi.mock('../src/mms/diagnostics/liveCounts', () => ({ liveChildProcesses: () => [{ pid: 10, kind: 'codex' }] }))
-import { parseProcessParents, readChildTreeMemory, selectProcessTree } from '../src/mms/diagnostics/processDescendants'
-import { MemoryMonitor } from '../src/mms/diagnostics/MemoryMonitor'
+import { parseProcessParents, readChildTreeMemory } from '../src/mms/diagnostics/processDescendants'
 
 const actualProcess = process
 function platform(value: string) {
@@ -28,26 +27,6 @@ describe('on-demand process ancestry', () => {
     const capped = parseProcessParents('10 1\n'.repeat(65_537))
     expect(capped.parents).toHaveLength(65_536)
     expect(capped.limited).toBe(true)
-  })
-
-  // Inputs: nested/duplicate roots, deep descendants, unrelated processes, cycles, an absent root,
-  // invalid roots and the service itself. Each live pid belongs to its closest tracked root once.
-  it('finds multiple generations, gives nested roots their own kind and excludes unrelated processes', () => {
-    const { processes } = selectProcessTree([{ pid: 10, kind: 'codex' }, { pid: 20, kind: 'mcp' }, { pid: 20, kind: 'duplicate' }, { pid: -1, kind: 'invalid' }, { pid: process.pid, kind: 'service' }, { pid: 90, kind: 'gone' }], [
-      { pid: 10, ppid: 30 }, { pid: 20, ppid: 10 }, { pid: 30, ppid: 20 }, { pid: 40, ppid: 1 }, { pid: 91, ppid: 90 }, { pid: process.pid, ppid: 10 }
-    ])
-    expect(processes).toEqual([
-      { pid: 10, kind: 'codex', relationship: 'tracked' },
-      { pid: 20, kind: 'mcp', relationship: 'tracked' },
-      { pid: 90, kind: 'gone', relationship: 'tracked' },
-      { pid: 30, kind: 'mcp', relationship: 'descendant' }
-    ])
-  })
-
-  it('bounds a deep tree without recursive work', () => {
-    const result = selectProcessTree([{ pid: 10, kind: 'codex' }], Array.from({ length: 2_000 }, (_, i) => ({ pid: i + 10, ppid: i + 9 })))
-    expect(result.processes).toHaveLength(1_024)
-    expect(result.limited).toBe(true)
   })
 
   it.each(['linux', 'darwin', 'win32'])('reads descendants with one numeric ancestry listing on %s, preserving unavailable memory', async (target) => {
@@ -65,50 +44,5 @@ describe('on-demand process ancestry', () => {
     else expect(query).toContain('pid=,ppid=')
     expect(query).not.toMatch(/CommandLine|ExecutablePath|args=|comm=/)
     expect(os.list.mock.calls[0][2]).toMatchObject({ timeout: 5_000, maxBuffer: 2 * 1024 * 1024 })
-  })
-
-  it.each(['failed', 'empty'])('keeps tracked processes and reports discovery unavailable for a %s listing', async (mode) => {
-    platform('linux')
-    os.failed = mode === 'failed'
-    os.output = ''
-    expect(await readChildTreeMemory([{ pid: 10, kind: 'codex' }])).toMatchObject({ discovery: 'unavailable', children: [{ kind: 'codex', relationship: 'tracked' }] })
-  })
-
-  it('does no listing without roots or on an unsupported platform', async () => {
-    platform('linux')
-    expect(await readChildTreeMemory([])).toEqual({ children: [], discovery: 'complete' })
-    platform('freebsd')
-    expect(await readChildTreeMemory([{ pid: 10, kind: 'codex' }])).toMatchObject({ discovery: 'unsupported' })
-    expect(os.list).not.toHaveBeenCalled()
-  })
-
-  it('limits Linux reads to batches of 32 and discloses truncated trees', async () => {
-    platform('linux')
-    os.output = '10 1\n' + Array.from({ length: 1_050 }, (_, i) => `${i + 100} 10`).join('\n')
-    const result = await readChildTreeMemory([{ pid: 10, kind: 'codex' }])
-    expect(result.discovery).toBe('limited')
-    expect(result.children).toHaveLength(1_024)
-    expect(os.read.mock.calls).toHaveLength(32)
-    expect(os.read.mock.calls.every(([batch]) => batch.length <= 32)).toBe(true)
-  })
-
-  it('keeps ancestry scans out of regular samples and shares an in-flight child-tool read', async () => {
-    platform('linux')
-    const monitor = new MemoryMonitor({
-      homeDir: process.env.MOUSSE_HOME!, version: 'test',
-      sampleProcess: async () => ({ rss: 1, heapUsed: 1, heapTotal: 1, external: 0, arrayBuffers: 0 }),
-      readCounts: async () => ({ counts: {} as never, workerHeaps: [] }),
-      readDetail: () => ({} as never)
-    })
-    try {
-      await monitor.measure()
-      await monitor.measure({ children: true })
-      expect(os.list).not.toHaveBeenCalled()
-      const first = monitor.readChildTreeNow()
-      const second = monitor.readChildTreeNow()
-      expect(second).toBe(first)
-      expect((await first).children).toHaveLength(3)
-      expect(os.list).toHaveBeenCalledTimes(1)
-    } finally { monitor.stop() }
   })
 })

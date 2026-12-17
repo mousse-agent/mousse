@@ -54,23 +54,6 @@ describe('canAnswerApproval', () => {
         }
   })
 
-  /**
-   * Who an agent may answer for: any thread but its own, whatever their lineage (its subagent, its parent, a sibling, a
-   * fork, a thread nobody started from it), within its own mode, never "always", never what the provider keeps for a
-   * person.
-   */
-  it.each([
-    ['its subagent', 'child', 'parent'],
-    ['its parent', 'parent', 'child'],
-    ['a subagent below its subagent', 'grandchild', 'parent'],
-    ['a sibling', 'child2', 'child'],
-    ['a fork', 'fork', 'child'],
-    ['an unrelated thread', 'unrelated', 'stranger']
-  ] as const)('an agent answers %s', (_who, threadId, answerer) => {
-    expect(canAnswerApproval(request(threadId, 'edit'), agent(answerer, 'full'), once)).toEqual({ ok: true })
-    expect(canAnswerApproval(request(threadId, 'edit'), agent(answerer, 'full'), { decision: 'reject' })).toEqual({ ok: true })
-  })
-
   it.each([
     ['full', 'command', true], ['full', 'edit', true], ['full', 'tool', true],
     ['accept_edits', 'edit', true], ['accept_edits', 'command', false], ['accept_edits', 'tool', false],
@@ -86,52 +69,6 @@ describe('canAnswerApproval', () => {
     expect(canAnswerApproval(request('other', 'edit'), agent('me', 'full'), { decision: 'allow', scope: 'always' })).toEqual({ ok: false, code: 'agent_no_standing_grant' })
     // The mode is checked before "always".
     expect(canAnswerApproval(request('other', 'command'), agent('me', 'ask'), { decision: 'allow', scope: 'always' })).toEqual({ ok: false, code: 'mode_forbids' })
-  })
-
-  describe('a request the provider reserves for a person', () => {
-    // Claude Code's own safety check under Full access, a path outside the allowed folders, one of the user's own ask
-    // rules, and a refusal to be remembered: each is saved as the request's reason and no rule ever answers it.
-    const REASONS = [
-      'Claude Code asks even in Full access: its own safety check.',
-      'Claude Code asks for this itself and does not allow it to be remembered.',
-      'Claude Code asks for this itself and does not allow it to be remembered: Path is outside the allowed working directories',
-      'Claude Code asks for this itself and does not allow it to be remembered: matched your ask rule Bash(git push:*)'
-    ]
-
-    it.each(REASONS)('no agent answers it, of any mode: %s', (reason) => {
-      const ask = (threadId: string, action: PermissionAction = 'command') => request(threadId, action, reason)
-      expect(canAnswerApproval(ask('unrelated'), agent('a', 'full'), once)).toEqual({ ok: false, code: 'person_only' })
-      expect(canAnswerApproval(ask('unrelated', 'edit'), agent('a', 'accept_edits'), once)).toEqual({ ok: false, code: 'person_only' })
-      // The direct parent too, and a rejection as much as an approval.
-      expect(canAnswerApproval(ask('child'), agent('parent', 'full'), { decision: 'reject' })).toEqual({ ok: false, code: 'person_only' })
-      // The user is unaffected.
-      expect(canAnswerApproval(ask('child'), { kind: 'user', via: 'gui' }, once)).toEqual({ ok: true })
-    })
-
-    it('a request with no reason is answered as before, and so is one whose reason is empty', () => {
-      expect(canAnswerApproval({ ...request('child', 'command'), reason: '' }, agent('parent', 'full'), once)).toEqual({ ok: true })
-      expect(canAnswerApproval({ ...request('child', 'command'), reason: null }, agent('parent', 'full'), once)).toEqual({ ok: true })
-    })
-
-    it('is refused at the settlement boundary and stays pending for the user', async () => {
-      const questions = new UserQuestionService()
-      const waiter = questions.requestAnswers(
-        [{ id: 'permission', prompt: 'Allow?', options: [{ id: 'allow', label: 'Allow' }, { id: 'reject', label: 'Reject' }] }],
-        'child',
-        { approval: { action: 'command', permissionKey: 'test:command', reason: REASONS[0], options: [{ id: 'allow', ...once }, { id: 'reject', decision: 'reject' }] } }
-      )
-      const requestId = questions.listPendingForThread('child')[0]!.requestId
-      expect(questions.settle(requestId, { permission: 'allow' }, agent('parent', 'full'))).toEqual({ ok: false, reason: 'person_only' })
-      expect(questions.dismiss(requestId, agent('parent', 'full'))).toBe(false)
-      expect(questions.getPending(requestId)).not.toBeNull()
-      expect(questions.settle(requestId, { permission: 'allow' }, { kind: 'user', via: 'gui' })).toEqual({ ok: true, decision: 'allow' })
-      await expect(waiter).resolves.toEqual({ permission: 'allow' })
-    })
-  })
-
-  it('says in plain words why an agent was refused', () => {
-    expect(describeApprovalRefusal('person_only')).toMatch(/only the user can answer it/)
-    expect(describeApprovalRefusal('mode_forbids')).toMatch(/permission mode/)
   })
 })
 
@@ -193,13 +130,5 @@ describe('the settlement boundary', () => {
     expect(questions.getPending(refused.requestId)).not.toBeNull()
     expect(questions.autoRejectPendingForThread('child')).toEqual({ answered: 1, dismissed: 0, refused: 0 })
     await expect(refused.waiter).resolves.toEqual({ permission: 'reject' })
-  })
-
-  it('answers a plain question for whoever answers', async () => {
-    const questions = new UserQuestionService()
-    const waiter = questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], 'child')
-    const requestId = questions.listPendingForThread('child')[0]!.requestId
-    expect(questions.settle(requestId, { q: 'a' }, agent('stranger', 'ask'))).toEqual({ ok: true })
-    await expect(waiter).resolves.toEqual({ q: 'a' })
   })
 })

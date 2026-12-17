@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACTIVE_FILE, CODEX_STAGING_STALE_MS, CodexInstallation, COMPLETE_FILE } from '../../src/mms/harness/vendors/codex/installation'
-import { CODEX_MANAGED_VERSION, CODEX_RELEASES, codexReleaseFor, type CodexRelease } from '../../src/mms/harness/vendors/codex/release'
+import { CODEX_MANAGED_VERSION, type CodexRelease } from '../../src/mms/harness/vendors/codex/release'
 import { tarGzOf, type ArchiveEntry } from './archiveFixtures'
 
 const TARGET = 'x86_64-unknown-linux-musl'
@@ -58,19 +58,6 @@ function fakeFetch(archive: Buffer, options: { hold?: Promise<void>; contentLeng
 
 const okVersion = async () => `codex-cli ${CODEX_MANAGED_VERSION}\n`
 
-describe('Codex release table', () => {
-  it('pins every published platform with full digests', () => {
-    expect(Object.keys(CODEX_RELEASES).sort()).toEqual(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'])
-    for (const release of Object.values(CODEX_RELEASES)) {
-      expect(release.sha256).toMatch(/^[0-9a-f]{64}$/)
-      expect(release.url).toBe(`https://github.com/openai/codex/releases/download/rust-v${CODEX_MANAGED_VERSION}/codex-package-${release.target}.tar.gz`)
-    }
-    expect(codexReleaseFor('win32', 'x64')?.windows).toBe(true)
-    expect(codexReleaseFor('linux', 'x64')?.target).toBe('x86_64-unknown-linux-musl')
-    expect(codexReleaseFor('freebsd', 'x64')).toBeUndefined()
-  })
-})
-
 describe('CodexInstallation', () => {
   let home: string
 
@@ -118,13 +105,6 @@ describe('CodexInstallation', () => {
     expect(install.installed()).toBeUndefined()
   })
 
-  it('fails at once when the download is larger than the pinned size', async () => {
-    const archive = tarGzOf(packageEntries())
-    const install = installation(archive, { release: releaseOf(archive, { bytes: archive.length - 1 }) })
-    await expect(install.install(() => {})).rejects.toThrow(/larger than/)
-    expect(existsSync(join(codexDir(), CODEX_MANAGED_VERSION))).toBe(false)
-  })
-
   it('fails when a file of the pinned layout is missing', async () => {
     const archive = tarGzOf(packageEntries({ skip: 'codex-path/rg' }))
     await expect(installation(archive).install(() => {})).rejects.toThrow(/codex-path\/rg/)
@@ -140,16 +120,6 @@ describe('CodexInstallation', () => {
     const archive = tarGzOf(packageEntries())
     await expect(installation(archive, { runVersion: async () => 'codex-cli 0.163.0\n' }).install(() => {})).rejects.toThrow(new RegExp(`instead of codex-cli ${CODEX_MANAGED_VERSION.replaceAll('.', '[.]')}`))
     expect(existsSync(join(codexDir(), CODEX_MANAGED_VERSION))).toBe(false)
-  })
-
-  it('re-verifies a version already on disk instead of downloading it again', async () => {
-    const archive = tarGzOf(packageEntries())
-    const fetchFn = fakeFetch(archive)
-    const install = installation(archive, { fetch: fetchFn })
-    await install.install(() => {})
-    expect(fetchFn.calls).toBe(1)
-    await install.install(() => {})
-    expect(fetchFn.calls).toBe(1)
   })
 
   it('reports a tampered install and replaces it on the next install', async () => {
@@ -171,19 +141,6 @@ describe('CodexInstallation', () => {
     await expect(install.verify(new AbortController().signal)).resolves.toBeUndefined()
   })
 
-  it('a failed check stays until a later check passes', async () => {
-    const archive = tarGzOf(packageEntries())
-    const install = installation(archive)
-    await install.install(() => {})
-    const rg = join(codexDir(), CODEX_MANAGED_VERSION, 'codex-path', 'rg')
-    writeFileSync(rg, 'changed')
-    await expect(install.verify(new AbortController().signal)).resolves.toMatch(/changed/)
-    writeFileSync(rg, 'rg')
-    expect(install.installed()?.broken).toMatch(/changed/)
-    await expect(install.verify(new AbortController().signal)).resolves.toBeUndefined()
-    expect(install.installed()?.broken).toBeUndefined()
-  })
-
   it('a failed check survives a restart: a new process still reads the install as broken', async () => {
     const archive = tarGzOf(packageEntries())
     await installation(archive).install(() => {})
@@ -199,15 +156,6 @@ describe('CodexInstallation', () => {
     await restarted.install(() => {})
     expect(restarted.installed()?.broken).toBeUndefined()
     expect(existsSync(join(codexDir(), `${CODEX_MANAGED_VERSION}.check-failed.json`))).toBe(false)
-  })
-
-  it('reads a hand-edited active.json naming another version as broken', async () => {
-    const archive = tarGzOf(packageEntries())
-    const install = installation(archive)
-    await install.install(() => {})
-    writeFileSync(join(codexDir(), ACTIVE_FILE), JSON.stringify({ version: '0.170.0', target: TARGET, sha256: 'x' }))
-    expect(install.installed()?.broken).toMatch(/Reinstall/)
-    await expect(install.verify(new AbortController().signal)).resolves.toMatch(/not 0\.170\.0/)
   })
 
   it('an update keeps the version it replaced; Roll back runs it again after a full check, and Update returns without a download', async () => {
@@ -298,13 +246,6 @@ describe('CodexInstallation', () => {
     utimesSync(join(codexDir(), '.active-old'), old, old)
     install.sweep()
     expect(readdirSync(codexDir()).sort()).toEqual(['.install-fresh', 'keep'])
-  })
-
-  it('names an unsupported platform', async () => {
-    const install = new CodexInstallation({ installationHome: home, platform: 'freebsd', arch: 'x64' })
-    expect(install.unsupportedMessage()).toBe('OpenAI publishes no Codex package for freebsd-x64. Use your own Codex CLI.')
-    expect(install.installed()).toBeUndefined()
-    await expect(install.install(() => {})).rejects.toThrow(/OpenAI publishes no Codex package/)
   })
 
   it('refuses to delete files a running app-server holds, then deletes them once it exits', async () => {

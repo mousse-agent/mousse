@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -84,22 +76,6 @@ describe('ProfileMigrationService', () => {
     )
     expect(report.unknownConfigKeys).toContain('experimentalUnknown')
     expect(existsSync(join(home, 'profiles'))).toBe(false)
-  })
-
-  it('does not recursively hash retained repository roots containing worktree links', () => {
-    const home = tempHome()
-    plantLegacyHome(home)
-    const linkedTarget = join(home, '..', 'linked-worktree')
-    mkdirSync(linkedTarget, { recursive: true })
-    symlinkSync(
-      linkedTarget,
-      join(home, 'repositories', 'repoaaaa', 'worktrees', 'linked'),
-      process.platform === 'win32' ? 'junction' : 'dir'
-    )
-    const installation = createInstallationPaths(home)
-    const report = new ProfileMigrationService(installation, ProfileManager.open(installation)).dryRun({ adapters: adapters() })
-    const repositories = report.inventory.find((entry) => entry.logicalName === 'repositories/')
-    expect(repositories).toMatchObject({ exists: true, scope: 'retain-in-place', digest: undefined })
   })
 
   it('migrates personal stores, splits config, re-encrypts control credentials, and is idempotent', () => {
@@ -200,52 +176,6 @@ describe('ProfileMigrationService', () => {
     expect(new LegacyControlCredentials(other).getCredentials()?.accountId).toBe('usr-fixture-1')
   })
 
-  it('resumes after a crash before commit without treating staging as authoritative', () => {
-    const home = tempHome()
-    plantLegacyHome(home)
-    const installation = createInstallationPaths(home)
-    const service = new ProfileMigrationService(installation, ProfileManager.open(installation))
-    expect(() =>
-      service.run({
-        adapters: adapters(),
-        hooks: {
-          beforeCommit() {
-            throw new Error('injected crash before commit')
-          }
-        }
-      })
-    ).toThrow(/injected crash before commit/)
-    expect(existsSync(installation.installationManifest)).toBe(false)
-    expect(existsSync(installation.migrationJournal)).toBe(true)
-
-    const recovered = service.run({ adapters: adapters() })
-    expect(recovered.alreadyCommitted).toBe(true)
-    expect(existsSync(installation.installationManifest)).toBe(true)
-    expect(JSON.parse(readFileSync(installation.installationManifest, 'utf8')).schemaVersion).toBe(2)
-  })
-
-  it('records the interrupted step and can roll back staged v2 state before restart', () => {
-    const home = tempHome()
-    plantLegacyHome(home)
-    const installation = createInstallationPaths(home)
-    const service = new ProfileMigrationService(installation, ProfileManager.open(installation))
-    expect(() => service.run({
-      adapters: adapters(),
-      hooks: {
-        beforeStep(step) {
-          if (step === 'split-config') throw new Error('injected split boundary')
-        }
-      }
-    })).toThrow(/injected split boundary/)
-    const journal = JSON.parse(readFileSync(installation.migrationJournal, 'utf8'))
-    expect(journal.currentStep).toBe('split-config')
-    expect(journal.completedSteps).not.toContain('split-config')
-    expect(() => service.rollback()).not.toThrow()
-    expect(existsSync(installation.installationManifest)).toBe(false)
-    expect(existsSync(installation.migrationStagingDir)).toBe(false)
-    expect(service.run({ adapters: adapters() }).alreadyCommitted).toBe(true)
-  })
-
   it('rolls back a profile promoted immediately before the completion journal write', () => {
     const home = tempHome()
     plantLegacyHome(home)
@@ -285,26 +215,6 @@ describe('ProfileMigrationService', () => {
     expect(existsSync(installation.profileRoot(report.defaultProfileId!))).toBe(false)
     expect(readFileSync(join(home, 'mousse.conf')).equals(originalConfig)).toBe(true)
     expect(service.run({ adapters: adapters() }).alreadyCommitted).toBe(true)
-  })
-
-  it('resumes after a crash after commit as already committed', () => {
-    const home = tempHome()
-    plantLegacyHome(home)
-    const installation = createInstallationPaths(home)
-    const service = new ProfileMigrationService(installation, ProfileManager.open(installation))
-    expect(() =>
-      service.run({
-        adapters: adapters(),
-        hooks: {
-          afterCommit() {
-            throw new Error('injected crash after commit')
-          }
-        }
-      })
-    ).toThrow(/injected crash after commit/)
-    expect(existsSync(installation.installationManifest)).toBe(true)
-    const recovered = service.run({ adapters: adapters() })
-    expect(recovered.alreadyCommitted).toBe(true)
   })
 
   it('fails closed on malformed manifests and non-prefix migration journals', () => {

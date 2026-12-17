@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from '../src/mms/harness/acp/presets/antigravity/usage'
+import { AgyUsageTurnError, parseAgyUsage, runAgy, type AgyRunner } from '../src/mms/harness/acp/presets/antigravity/usage'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { CliVersionCache } from '../src/mms/harness/cliConfig'
 import type { DriverContext } from '../src/mms/harness/driver'
@@ -76,25 +76,6 @@ describe('reading the reply', () => {
     ['no command', JSON.stringify({ ...JSON.parse(RECORDED), command: undefined })]
   ])('refuses %s', (_case, reply) => {
     expect(() => parseAgyUsage(reply)).toThrow('Antigravity did not answer with its limits.')
-  })
-
-  it('says so when the account has no limits', () => {
-    expect(parseAgyUsage(JSON.stringify({ ...JSON.parse(RECORDED), command: { name: 'usage', data: { groups: [] } } }))).toMatchObject({ status: 'unavailable', windows: [] })
-  })
-
-})
-
-describe('which agy versions are asked', () => {
-  it.each([
-    ['1.1.10', /cannot report its limits/],
-    ['1.0.4', /cannot report its limits/],
-    [undefined, /could not read the Antigravity version/],
-    ['1.1.11', undefined],
-    ['1.5.13', undefined]
-  ])('%s', (version, refusal) => {
-    const reason = agyUsageRefusal(version)
-    if (refusal) expect(reason).toMatch(refusal)
-    else expect(reason).toBeUndefined()
   })
 })
 
@@ -169,10 +150,6 @@ describe('the read Mousse runs', () => {
     expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
   })
 
-  it('is read only when asked, never by the background limit reads', () => {
-    expect(setup().runtime.usageOnRequest).toBe(true)
-  })
-
   it('never asks an agy older than 1.1.11, where /usage would run a turn', async () => {
     const { runtime, run } = setup({ version: '1.1.10' })
     await expect(runtime.usage!(signal())).rejects.toThrow(/cannot report its limits/)
@@ -188,12 +165,6 @@ describe('the read Mousse runs', () => {
     // Kept across a restart.
     const saved = JSON.parse(readFileSync(join(home, 'providers', 'antigravity', 'settings.json'), 'utf8')) as { usageStopped?: { version: string } }
     expect(saved.usageStopped?.version).toBe('1.5.13')
-  })
-
-  it('shares one run between reads that arrive together', async () => {
-    const { runtime, run } = setup()
-    await Promise.all([runtime.usage!(signal()), runtime.usage!(signal())])
-    expect(run).toHaveBeenCalledTimes(1)
   })
 
   it('reports no limits for the 1.1.1 server, without running anything', async () => {

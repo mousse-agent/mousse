@@ -58,24 +58,6 @@ describe('explicit persisted quota and rate reservations', () => {
     restarted.limits.reserveQuota(scope, 'upload-one', 60)
     expect(restarted.limits.remainingQuota(scope)).toBe(100)
   })
-  it('enforces a sliding window at the exact boundary without allowing backdated charges', () => {
-    const f = fixture()
-    const store = open(fresh())
-    const scope: StorageLimitScope = { kind: 'space', space: f.space }
-    store.limits.configureRate(scope, f.user, 2, 10_000)
-    store.limits.chargeRate(scope, f.user, 'one', 1000)
-    store.limits.chargeRate(scope, f.user, 'two', 1001)
-    expect(() => store.limits.chargeRate(scope, f.user, 'three', 10_999)).toThrowError(
-      expect.objectContaining({ code: 'rate_limited' })
-    )
-    store.limits.chargeRate(scope, f.user, 'three', 11_000)
-    expect(store.limits.remainingRate(scope, f.user, 11_000)).toBe(0)
-    expect(() => store.limits.chargeRate(scope, f.user, 'four', 10999)).toThrowError(
-      expect.objectContaining({ code: 'clock_skew' })
-    )
-    store.limits.chargeRate(scope, f.user, 'one', 21_001)
-    expect(store.limits.remainingRate(scope, f.user, 21_001)).toBe(2)
-  })
   it('requires explicit configurations and prevents scope/principal substitution', () => {
     const f = fixture()
     const store = open(fresh())

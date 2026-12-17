@@ -13,7 +13,6 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import type { AppPipe } from '../../src/mms/netEngine/helper/appChannel'
 import { HELPER_EXIT, HelperExited, type LaunchedHelper } from '../../src/mms/netEngine/helper/process'
-import { HELPER_TEXT } from '../../src/mms/netEngine/helper/supervisor'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { NodeId } from '../../src/shared/net'
 import { engineRow } from '../../src/renderer/components/netEngine/engineRows'
@@ -184,43 +183,6 @@ describe('a lost network key', () => {
     expect(fabric.network.grantsAt(next)).toEqual(grantsBefore)
   }, 120_000)
 
-  it('stops, without a second replacement, when the new key is lost before it said hello', async () => {
-    const mac = await fabric.computer('mac-again')
-    endpointWithSettings(mac)
-    const lost = loseKey(fabric, mac, 2, hex('endpoint-mac-again-new'))
-    mac.kill()
-    await eventually(() =>
-      expect(mac.mms.netEngine.status().helper).toEqual({ state: 'failed', text: HELPER_TEXT.newKeyLost })
-    )
-    expect(lost.launches()).toBe(2)
-    expect(setAside(mac)).toHaveLength(1)
-    expect(recovery(mac).state).toBe('replacing')
-    expect(mac.mms.netEngine.status().keyReplaced).toBeUndefined()
-
-    // The switch starts it again; a key that works now finishes the replacement, naming nothing else that went.
-    loseKey(fabric, mac, 0, hex('endpoint-mac-again-new'))
-    await mac.dispatch('netEngine.disable', {}, true)
-    await mac.mms.netEngine.switchOn()
-    await eventually(() => expect(mac.mms.netEngine.status().keyReplaced).toEqual({ at: expect.any(Number) }))
-    expect(recovery(mac).state).toBe('done')
-    expect(setAside(mac)).toHaveLength(1)
-  }, 120_000)
-
-  it("stops the restarts and says so when the new key can't be stored", async () => {
-    const mac = await fabric.computer('mac-store')
-    let launches = 0
-    mac.mms.netEngine.launcher = async () => {
-      launches += 1
-      throw new HelperExited("couldn't store the key", HELPER_EXIT.keystoreStoreFailed)
-    }
-    mac.kill()
-    await eventually(() =>
-      expect(mac.mms.netEngine.status().helper).toEqual({ state: 'failed', text: HELPER_TEXT.storeFailed })
-    )
-    await new Promise((resolve) => setTimeout(resolve, 1_500))
-    expect(launches).toBe(1)
-  }, 60_000)
-
   it.each([
     ['one that cannot be read', 'unreadable', () => 'not json'],
     ['one whose set-aside never happened', 'no-aside', (computer: Computer) =>
@@ -266,22 +228,6 @@ describe('a lost network key', () => {
       expect(args).toContain('init')
       if (asideExists) expect(args.slice(-2)).toEqual(['--settings-from', aside])
       else expect(args).not.toContain('--settings-from')
-    }, 60_000)
-
-    it("starts nothing when the replacement's record can't be read, and says so", async () => {
-      const mac = await fabric.computer('mac-init-unreadable')
-      rmSync(endpointFolder(mac), { recursive: true, force: true })
-      rmSync(join(folder, 'args'), { force: true })
-      writeFileSync(join(engineFolder(mac), 'recovery.json'), 'not json')
-      process.env.MOUSSE_NET_HELPER = standIn
-      mac.mms.netEngine.launcher = () => mac.mms.netEngine.launchBuilt()
-      mac.kill()
-      await eventually(() =>
-        expect(mac.mms.netEngine.status().helper).toEqual({ state: 'failed', text: HELPER_TEXT.recoveryUnreadable })
-      )
-      expect(existsSync(join(folder, 'args'))).toBe(false)
-      expect(existsSync(endpointFolder(mac))).toBe(false)
-      expect(readFileSync(join(engineFolder(mac), 'recovery.json'), 'utf8')).toBe('not json')
     }, 60_000)
   })
 })

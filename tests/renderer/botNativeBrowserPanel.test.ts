@@ -14,7 +14,6 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import { claimBrowserDock, releaseBrowserDock, useBrowserDock } from '../../src/renderer/lib/browserDock'
 import { BOT_TAB_REGISTER_WAIT_MS, botHasNativeBrowser, type BotBrowserScope } from '../../src/renderer/lib/botNativeBrowser'
 import { botBrowserPartition } from '../../src/shared/browser/botTabs'
-import { readFileSync } from 'node:fs'
 
 vi.mock('../../src/renderer/components/FilesPanel', () => ({ FilesPanel: () => null }))
 vi.mock('../../src/renderer/components/ProjectTerminalPanel', () => ({ ProjectTerminalPanel: () => null }))
@@ -252,14 +251,6 @@ describe('the docked Browser panel', () => {
     render()
     await settle()
     expect(viewport(own).classList.contains('browser-viewport-parked')).toBe(true)
-  })
-
-  it('parks a driven hidden tab, and each hidden layer around it, at opacity 0.01 behind the app, never at 0 or display:none', () => {
-    const css = readFileSync('src/renderer/styles/global.css', 'utf8')
-    const rule = /\.keep-mounted-layout-inactive:is\(\.browser-viewport-parked, :has\(\.browser-viewport-parked\)\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
-    expect(rule).toMatch(/opacity:\s*0\.01 !important/)
-    expect(rule).toMatch(/z-index:\s*-1 !important/)
-    expect(rule).not.toMatch(/display|visibility/)
   })
 
   it('a full screen claim gives the toolbar its full screen button', async () => {

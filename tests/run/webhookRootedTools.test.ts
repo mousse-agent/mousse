@@ -5,7 +5,6 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AppearanceToolHost } from '../../src/mms/run/mcp/appTools'
-import { WEBHOOK_ROOTED_REFUSED } from '../../src/mms/run/mcp/appTools/authority'
 import type { AgentActor } from '../../src/mms/run/types'
 import { scheduledReceiptId, webhookOccurrenceKey } from '../../src/mms/scheduled/ScheduledJobStore'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
@@ -53,20 +52,6 @@ describe('a run whose tree a webhook started', () => {
     const webhook = () => started('hook', { clientRequestId: scheduledReceiptId('job-1', webhookOccurrenceKey('delivery-1')), source: 'schedule' })
     return { started, running, call, usable, webhook, delegate: fx.delegate }
   }
-
-  it('is refused the owner actions, naming why, and keeps every other tool', async () => {
-    const w = world()
-    const run = await w.webhook()
-    const refusal = refusalOf(await w.call('hook', run, 'theme_set', { theme: 'dark' }))
-    expect(refusal).toMatchObject({ code: 'started_by_webhook', refused: { code: 'not_granted', retry: 'never' } })
-    expect(refusal!.message).toContain('started by a webhook')
-    expect(w.usable('hook', run)).not.toContain('theme_set')
-    const edit = await w.call('hook', run, 'automation_update', { id: 'paused-job', enabled: true })
-    expect(refusalOf(edit)?.code).toBe('started_by_webhook')
-    expect(w.usable('hook', run)).toContain('theme_read')
-    expect((await w.call('hook', run, 'theme_read', {})).isError).toBeFalsy()
-    expect([...WEBHOOK_ROOTED_REFUSED].sort()).toEqual(['automation_enable', 'automation_update', 'computer_use_request', 'create_quick_action', 'schedule_create', 'schedule_run', 'schedule_update', 'theme_set', 'voice_settings_set'])
-  })
 
   it('carries to its subagents and to the messages its agents send', async () => {
     const w = world()

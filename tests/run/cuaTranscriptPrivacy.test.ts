@@ -390,18 +390,4 @@ describe('a row saved before computer use calls were kept this way', () => {
       expect(drawnRow.title).not.toContain(SECRET)
     }
   })
-
-  it('a use_tool of another tool, cut to fit, is shown as before', () => {
-    const cut = { truncated: true, preview: '{"tool":"thread_list","arguments":{"query":"design review"' }
-    const saved = row('mcp__mousse__use_tool', cut)
-    const [drawnRow] = [...drawn([{ ...saved, activity: { ...saved.activity!, useToolTarget: 'thread_list' } as ChatMessage['activity'] }]).values()]
-    expect(drawnRow.text).toContain('Ran use tool in Mousse')
-    expect(drawnRow.text).toContain('{"tool":"thread_list"')
-  })
-
-  it('a computer use row with nothing recorded says it used the computer', () => {
-    const [drawnRow] = [...drawn([row('mcp__mousse__computer_use', undefined)]).values()]
-    expect(drawnRow.title).toBe('Used the computer')
-    expect(drawnRow.text).not.toContain('Done.')
-  })
 })

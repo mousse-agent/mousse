@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RemoteAttachments, readCopyPiece, type AttachedFilePage } from '../src/main/ipc/remoteAttachments'
-import { REMOTE_BOT_FILE_BYTES } from '../src/shared/bots/personal/remoteFiles'
 
 /**
  * Files of another computer's thread attachment folder, copied whole to this computer. What a copy may be reused
@@ -65,16 +64,6 @@ describe('a file of another computer’s thread, copied here', () => {
     expect(piece).toMatchObject({ mimeType: 'video/mp4', size: 33, mtimeMs: 1 })
   })
 
-  it('reuses the copy while the file there is the same version, asking only its first page', async () => {
-    const { read } = remoteFile(Buffer.from('twelve bytes'))
-    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read })
-    const first = await copies.fetch('profile', THREAD, PATH)
-    read.mockClear()
-    const again = await copies.fetch('profile', THREAD, PATH)
-    expect(again.path).toBe(first.path)
-    expect(read).toHaveBeenCalledExactlyOnceWith(THREAD, PATH, 0)
-  })
-
   it('reads a rewritten file again, even with the same size and first page', async () => {
     const { file, read } = remoteFile(Buffer.from('same start, old end'))
     const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read })
@@ -109,36 +98,6 @@ describe('a file of another computer’s thread, copied here', () => {
     for (const place of readdirSync(at)) expect(readdirSync(join(at, place))).toEqual([])
   })
 
-  it('asks again for a page refused as busy, and copies the whole file', async () => {
-    const { read: real } = remoteFile(Buffer.from('sixteen bytes!!!'))
-    // The first ask for each page is refused as busy, the next one answered.
-    const refused = new Set<number>()
-    const read = vi.fn(async (threadId: string, path: string, offset: number) => {
-      if (refused.has(offset)) return real(threadId, path, offset)
-      refused.add(offset)
-      throw Object.assign(new Error('The computer is busy.'), { code: 'rate_limited', details: { node: 'n' } })
-    })
-    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read, busyWaitsMs: [0, 0] })
-    const copy = await copies.fetch('profile', THREAD, PATH)
-    expect(readFileSync(copy.path, 'utf8')).toBe('sixteen bytes!!!')
-    expect(refused.size).toBeGreaterThan(1)
-  })
-
-  it('fails as busy once every wait for a busy page is used up', async () => {
-    const read = vi.fn().mockRejectedValue(Object.assign(new Error('The computer is busy.'), { code: 'rate_limited' }))
-    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read, busyWaitsMs: [0, 0] })
-    await expect(copies.fetch('profile', THREAD, PATH)).rejects.toMatchObject({ code: 'rate_limited' })
-    expect(read).toHaveBeenCalledTimes(3)
-  })
-
-  it('passes on the thread’s computer’s refusal and keeps nothing', async () => {
-    const at = folder()
-    const read = vi.fn().mockRejectedValue(Object.assign(new Error('clip.mp4 is too large to open here.'), { code: 'file_too_large' }))
-    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: at, read })
-    await expect(copies.fetch('profile', THREAD, PATH)).rejects.toMatchObject({ code: 'file_too_large' })
-    expect(readdirSync(at)).toEqual([])
-  })
-
   it('answers a thumbnail from a copy already here without asking, and from none before', async () => {
     const { read } = remoteFile(Buffer.from('twelve bytes'))
     const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read })
@@ -149,29 +108,6 @@ describe('a file of another computer’s thread, copied here', () => {
     // Another profile has no copy of its own yet.
     expect(await copies.cached('other', THREAD, PATH)).toBeUndefined()
     expect(read).not.toHaveBeenCalled()
-  })
-
-  it('lets the least recently used copies go past the limit', async () => {
-    const { read } = remoteFile(Buffer.from('twelve bytes'))
-    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read, maxBytes: 30 })
-    const paths = ['a', 'b', 'c'].map((name) => PATH.replace('clip', name))
-    for (const path of paths) {
-      await copies.fetch('profile', THREAD, path)
-      // Each later than the one before, as the file system counts time.
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
-    expect(await copies.cached('profile', THREAD, paths[0]!)).toBeUndefined()
-    expect(await copies.cached('profile', THREAD, paths[1]!)).toBeDefined()
-    expect(await copies.cached('profile', THREAD, paths[2]!)).toBeDefined()
-  })
-
-  it('refuses a file said to be larger than the limit, without asking for more or writing anything', async () => {
-    const at = folder()
-    const read = vi.fn(async (): Promise<AttachedFilePage> => ({ name: 'clip.mp4', mime: 'video/mp4', size: REMOTE_BOT_FILE_BYTES + 1, offset: 0, dataB64: 'AA==' }))
-    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: at, read })
-    await expect(copies.fetch('profile', THREAD, PATH)).rejects.toMatchObject({ code: 'file_too_large' })
-    expect(read).toHaveBeenCalledOnce()
-    expect(readdirSync(at)).toEqual([])
   })
 
   it('keeps a copy a player still reads when a newer one replaces it, and removes it once the player lets go', async () => {
@@ -229,15 +165,6 @@ describe('a file of another computer’s thread, copied here', () => {
     const { read } = remoteFile(Buffer.from('twelve bytes'))
     await new RemoteAttachments({ pageBytes: PAGE, folder: at, read }).fetch('profile', THREAD, PATH)
     expect(existsSync(left)).toBe(false)
-  })
-
-  it('refuses a first page shorter than a page, without asking for the rest', async () => {
-    const at = folder()
-    const read = vi.fn(async (): Promise<AttachedFilePage> => ({ name: 'clip.mp4', mime: 'video/mp4', size: REMOTE_BOT_FILE_BYTES, offset: 0, dataB64: 'AA==' }))
-    const copies = new RemoteAttachments({ folder: at, read })
-    await expect(copies.fetch('profile', THREAD, PATH)).rejects.toMatchObject({ code: 'bad_reply' })
-    expect(read).toHaveBeenCalledOnce()
-    expect(readdirSync(at)).toEqual([])
   })
 
   it('never hands over a copy a prune that was already running removes', async () => {

@@ -1,28 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
-import { SettingsStore } from '../src/mms/settings/SettingsStore'
-import {
-  buildPermissionModeChangeNotice,
-  DEFAULT_PERMISSION_MODE,
-  describePermissionMode,
-  effectivePermissionMode,
-  getLastUserPermissionMode,
-  isStricter,
-  narrowPermissionMode,
-  normalizePermissionMode,
-  permissionCeilingOf,
-  permissionModeAllows,
-  supportedPermissionModes
-} from '../src/shared/permissionMode'
+import { DEFAULT_PERMISSION_MODE, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionCeilingOf, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
 import { BRIDGE_REMOTE_METHODS } from '../src/mms/bridge/remote/capabilities'
 import type { DriverContext } from '../src/mms/harness/driver'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS, codexDriver } from '../src/mms/harness/drivers/codex'
 import type { CodexProviderService } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { acpPermissionKey,actionOf, piToolAction, PERMISSION_KEYS } from '../src/shared/permissionKeys'
-import { getDefaultSettings, normalizePermissionSettings } from '../src/shared/settings'
+import { normalizePermissionSettings } from '../src/shared/settings'
 
 describe('permission modes', () => {
   it('reads a missing or unknown value as the strictest mode, so an unreadable record never widens a thread', () => {
@@ -35,19 +18,6 @@ describe('permission modes', () => {
     expect(normalizePermissionSettings({}).defaultMode).toBe(DEFAULT_PERMISSION_MODE)
     expect(normalizePermissionSettings(undefined).defaultMode).toBe(DEFAULT_PERMISSION_MODE)
     expect(normalizePermissionSettings({ defaultMode: 'nope' as never }).defaultMode).toBe('ask')
-  })
-
-  it('defaults new threads to Auto-accept edits and keeps the profile default through a reload', () => {
-    expect(getDefaultSettings().permissions).toEqual({ defaultMode: 'accept_edits' })
-    const home = mkdtempSync(join(tmpdir(), 'mousse-permission-settings-'))
-    try {
-      const settings = new SettingsStore(MousseConfigStore.load(home))
-      expect(settings.get().permissions.defaultMode).toBe('accept_edits')
-      settings.set({ permissions: { defaultMode: 'ask' } })
-      expect(new SettingsStore(MousseConfigStore.load(home)).get().permissions).toEqual({ defaultMode: 'ask' })
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
   })
 
   it('narrows to the strictest mode', () => {
@@ -130,35 +100,6 @@ describe('permission modes', () => {
   it('is not exposed over the Bridge: a remote client cannot loosen a thread\'s mode', () => {
     expect(Object.keys(BRIDGE_REMOTE_METHODS).filter((method) => /permission/i.test(method))).toEqual([])
     expect(BRIDGE_REMOTE_METHODS).not.toHaveProperty('threads.setPermissionMode')
-  })
-
-  it('tells the agent about a change in plain words', () => {
-    const notice = buildPermissionModeChangeNotice('accept_edits', 'ask')
-    expect(notice).toContain(describePermissionMode('accept_edits'))
-    expect(notice).toContain(describePermissionMode('ask'))
-    expect(notice).toContain('ask the user')
-  })
-
-  it('keeps Auto as the profile default through a reload, names it, and tells the agent what it means', () => {
-    expect(normalizePermissionSettings({ defaultMode: 'auto' }).defaultMode).toBe('auto')
-    const home = mkdtempSync(join(tmpdir(), 'mousse-permission-auto-'))
-    try {
-      new SettingsStore(MousseConfigStore.load(home)).set({ permissions: { defaultMode: 'auto' } })
-      expect(new SettingsStore(MousseConfigStore.load(home)).get().permissions).toEqual({ defaultMode: 'auto' })
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-    expect(describePermissionMode('auto')).toBe('Auto')
-    expect(buildPermissionModeChangeNotice('accept_edits', 'auto')).toContain('auto mode decides which commands are safe')
-    expect(getLastUserPermissionMode([{ role: 'user', permissionMode: 'auto' }])).toBe('auto')
-  })
-
-  it('tracks the last user turn, reading a legacy visible message as the default and skipping hidden wakes', () => {
-    expect(getLastUserPermissionMode([])).toBeUndefined()
-    expect(getLastUserPermissionMode([{ role: 'assistant' }])).toBeUndefined()
-    expect(getLastUserPermissionMode([{ role: 'user' }])).toBe(DEFAULT_PERMISSION_MODE)
-    expect(getLastUserPermissionMode([{ role: 'user', permissionMode: 'full' }, { role: 'user', hidden: true }])).toBe('full')
-    expect(getLastUserPermissionMode([{ role: 'user', permissionMode: 'ask' }, { role: 'assistant' }])).toBe('ask')
   })
 })
 

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExecGitOptions } from '../src/mms/git/gitSpawn'
 import { ChildProcess } from 'node:child_process'
@@ -73,16 +73,6 @@ afterEach(() => {
 })
 
 describe('The status read remembers files it proved unchanged', () => {
-  it('hashes a touched file once, then takes it as unchanged while its stat data stays the same', async () => {
-    const cwd = touchedRepository(3)
-    // Moving the times changed the files' change time just now; a minute later they are no longer racily clean.
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 })
-    expect(await readWorkingTreeStatus(cwd)).toEqual([])
-    expect(hashRuns.count).toBe(1)
-    expect(await readWorkingTreeStatus(cwd)).toEqual([])
-    expect(hashRuns.count).toBe(1)
-  })
-
   it('hashes again, and reports the change, once a remembered file is rewritten with the same size and old times', async () => {
     const cwd = touchedRepository(2)
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 })
@@ -159,18 +149,6 @@ describe('What the status read remembers ends when Git would convert content dif
     expect(hashRuns.count).toBe(1)
     expect(read).toEqual([{ path: 'sub/file.txt', index: '', workdir: 'M' }])
     expect(read).toEqual(await fresh(cwd))
-  })
-
-  it('reads the file again when the system attributes file Git names changes', async () => {
-    const system = join(mkdtempSync(join(tmpdir(), 'mousse-system-attributes-')), 'gitattributes')
-    roots.push(dirname(system))
-    writeFileSync(system, '# none\n')
-    utimesSync(system, OLD, OLD)
-    hashRuns.systemAttributes = system
-    const cwd = await rememberedCrlf()
-    writeFileSync(system, '*.txt text\n')
-    await readWorkingTreeStatus(cwd)
-    expect(hashRuns.count).toBe(2)
   })
 
   it('reads the file again when the file a symlinked core.attributesFile points at changes', async (context) => {

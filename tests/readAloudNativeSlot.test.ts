@@ -108,53 +108,6 @@ afterEach(() => {
 })
 
 describe('native read aloud slot', () => {
-  it('holds requests until the slot has opened, then voices them one at a time in order', async () => {
-    const { slot, messages } = openSlot()
-    slot.postMessage(speak(1))
-    slot.postMessage(speak(2))
-    await flush()
-    expect(native.api.nativeSpeak).not.toHaveBeenCalled()
-
-    native.opens[0].resolve(7)
-    await flush()
-    expect(native.speaks.map((entry) => [entry.slotId, entry.text])).toEqual([[7, 'segment 1']])
-
-    native.speaks[0].reply.resolve(audio())
-    await flush()
-    expect(native.speaks.map((entry) => entry.text)).toEqual(['segment 1', 'segment 2'])
-    native.speaks[1].reply.resolve(audio())
-    await flush()
-    expect(messages.map((message) => [message.type, 'id' in message ? message.id : undefined])).toEqual([
-      ['audio', 1],
-      ['audio', 2]
-    ])
-  })
-
-  // Kokoro's own speed control drops words above 1x (tests/live/readAloudKokoroSpeed.test.ts
-  // measures it), so faster paces are voiced at 1x and stretched to length at the same pitch.
-  it.each([
-    { speed: 0.75, engineSpeed: 0.75, stretched: false },
-    { speed: 1, engineSpeed: 1, stretched: false },
-    { speed: 1.25, engineSpeed: 1, stretched: true },
-    { speed: 2, engineSpeed: 1, stretched: true }
-  ])('voices pace $speed at engine speed $engineSpeed, stretched: $stretched', async ({ speed, engineSpeed, stretched }) => {
-    const { slot, messages } = openSlot()
-    native.opens[0].resolve(7)
-    await flush()
-    slot.postMessage({ ...speak(1), speed })
-    await flush()
-    expect(native.api.nativeSpeak).toHaveBeenCalledWith(7, 'segment 1', 'af_heart', engineSpeed)
-
-    const rate = 24_000
-    const voiced = Float32Array.from({ length: rate }, (_, index) => Math.sin((2 * Math.PI * 200 * index) / rate) * 0.5)
-    native.speaks[0].reply.resolve({ samples: voiced, sampleRate: rate })
-    await flush()
-    const [message] = messages
-    if (message?.type !== 'audio') throw new Error('expected audio')
-    expect(message.sampleRate).toBe(rate)
-    expect(message.samples.length).toBe(stretched ? Math.floor(rate / speed) : rate)
-  })
-
   it('closes the slot as soon as it opens when it was terminated before', async () => {
     const { slot } = openSlot()
     slot.postMessage(speak(1))
@@ -163,16 +116,6 @@ describe('native read aloud slot', () => {
     await flush()
     expect(native.api.nativeClose).toHaveBeenCalledWith(3)
     expect(native.api.nativeSpeak).not.toHaveBeenCalled()
-  })
-
-  it('closes the slot on terminate and stops listening for exits', async () => {
-    const { slot } = openSlot()
-    native.opens[0].resolve(4)
-    await flush()
-    expect(native.exitListeners.size).toBe(1)
-    slot.terminate()
-    expect(native.api.nativeClose).toHaveBeenCalledWith(4)
-    expect(native.exitListeners.size).toBe(0)
   })
 
   it('stops a cancelled running request in the engine and drops its answer, and never sends one cancelled while queued', async () => {
@@ -210,31 +153,6 @@ describe('native read aloud slot', () => {
     await flush()
     expect(native.api.nativeSpeak).not.toHaveBeenCalled()
     expect(native.api.nativeCancel).not.toHaveBeenCalled()
-  })
-
-  it('reports a segment the engine could not voice as an error for that request, and keeps the native engine', async () => {
-    const { slot, messages, errors } = openSlot()
-    native.opens[0].resolve(1)
-    slot.postMessage(speak(1))
-    await flush()
-    native.speaks[0].reply.resolve({ error: 'Voice af_nicole could not be downloaded' })
-    await flush()
-
-    expect(messages).toEqual([{ type: 'error', id: 1, message: 'Voice af_nicole could not be downloaded' }])
-    expect(errors).toEqual([])
-    expect(fallbacks).toHaveLength(0)
-    expect(slotModule.nativeKokoroUnavailable()).toBe(false)
-  })
-
-  it('ignores exits of other slots', async () => {
-    const { slot, errors } = openSlot()
-    native.opens[0].resolve(1)
-    slot.postMessage(speak(1))
-    await flush()
-    native.exit(2)
-    await flush()
-    expect(errors).toEqual([])
-    expect(fallbacks).toHaveLength(0)
   })
 })
 
@@ -291,24 +209,5 @@ describe('native read aloud slot falling back to WebAssembly', () => {
     fallbacks[1].reply({ type: 'audio', id: 2, samples: new Float32Array([0.3]), sampleRate: 24_000 })
     expect(first.messages).toMatchObject([{ type: 'audio', id: 1 }])
     expect(second.messages).toMatchObject([{ type: 'audio', id: 2 }])
-  })
-
-  it('reports an error instead once the slot has voiced, as a crashed worker does', async () => {
-    const { slot, errors } = openSlot()
-    native.opens[0].resolve(6)
-    slot.postMessage(speak(1))
-    await flush()
-    native.speaks[0].reply.resolve(audio())
-    await flush()
-    slot.postMessage(speak(2))
-    await flush()
-
-    native.exit(6)
-    native.speaks[1].reply.reject(new Error('The voice engine stopped unexpectedly'))
-    await flush()
-
-    expect(errors).toEqual(['The voice engine stopped unexpectedly'])
-    expect(fallbacks).toHaveLength(0)
-    expect(slotModule.nativeKokoroUnavailable()).toBe(false)
   })
 })

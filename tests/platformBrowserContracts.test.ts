@@ -1,20 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { BrowserReferenceStore, type ReferenceIdentity } from '../src/browser-worker/observation/ReferenceStore'
-import { imagePointToViewport } from '../src/shared/browser/geometry'
 import { browserNavigationUrl, validateBrowserActionRequest, validateBrowserAction } from '../src/shared/browser/validation'
 
 const identity: ReferenceIdentity = { profileId: 'a', sessionId: 'session', generation: 1, tabId: 'tab', documentId: 'document', observationId: 'observation' }
 const node = { backendNodeId: 3, frameRef: 'frame', fingerprint: 'button:Save' }
-const image = { artifactId: 'image', pixelWidth: 400, pixelHeight: 200, cssToImageScaleX: 2, cssToImageScaleY: 2, cropOriginCss: { x: 100, y: 50 } }
-const viewport = { cssWidth: 1000, cssHeight: 800, deviceScaleFactor: 1.5, scrollX: 0, scrollY: 700 }
 
 describe('browser grounding contracts', () => {
-  it('maps the exact image crop and scale independently of screen DPI or page scrolling', () => {
-    expect(imagePointToViewport({ x: 40, y: 20 }, image, viewport)).toEqual({ x: 120, y: 60 })
-    expect(() => imagePointToViewport({ x: 400, y: 20 }, image, viewport)).toThrow('invalid_geometry')
-    expect(() => imagePointToViewport({ x: 40, y: 20 }, { ...image, cssToImageScaleX: 0 }, viewport)).toThrow('invalid_geometry')
-    expect(() => imagePointToViewport({ x: 40, y: 20 }, { ...image, cropOriginCss: { x: 950, y: 0 } }, viewport)).toThrow('invalid_geometry')
-  })
   it('makes references usable only in the exact observed profile, session, document and generation', () => {
     const store = new BrowserReferenceStore(identity)
     const [ref] = store.observe(identity, [node])

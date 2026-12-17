@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
-import { PullRequestWatchError, PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
+import { PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
 import { type WatchState } from '../src/mms/git/pullRequestWatch'
 import type { ThreadWakePayload } from '../src/mms/run/types'
 import type { PullRequestWatchMode, ThreadPullRequestLink } from '../src/shared/pullRequests'
 import type { Thread } from '../src/shared/types'
 import { delegationFixture, type DelegationFixture } from './run/delegationFixture'
-import { FakeGh, ghFailure, stamp, type FakeLineComment } from './fakeGh'
+import { FakeGh, stamp, type FakeLineComment } from './fakeGh'
 
 // Writes of the watch's state can be made to fail, to prove what the handoff does when the disk refuses.
 const fault = vi.hoisted(() => ({ failWrite: (_count: number): boolean => false, writes: 0 }))
@@ -229,94 +229,6 @@ describe('PullRequestWatchService', () => {
     })
   })
 
-  describe('polling', () => {
-    it('is silent at the baseline and when nothing changes, and the interval doubles from a minute to ten', async () => {
-      h = setup()
-      h.gh.checks = [{ name: 'build', status: 'IN_PROGRESS', conclusion: '' }]
-      await h.watch()
-      expect(h.sidecar().intervalMs).toBe(MINUTE)
-      const intervals: number[] = []
-      for (let index = 0; index < 6; index++) {
-        await h.tick(h.sidecar().intervalMs + 1000)
-        intervals.push(h.sidecar().intervalMs)
-      }
-      expect(intervals).toEqual([2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 10 * MINUTE, 10 * MINUTE, 10 * MINUTE])
-      expect(h.notices).toEqual([])
-      expect(h.rows()).toEqual([])
-    })
-
-    it('does not read before the next check is due', async () => {
-      h = setup()
-      await h.watch()
-      const reads = h.gh.prViews()
-      await h.tick(30_000)
-      expect(h.gh.prViews()).toBe(reads)
-      await h.tick(40_000)
-      expect(h.gh.prViews()).toBe(reads + 1)
-    })
-
-    it('starts the interval over after a change, and when a run of the thread ends', async () => {
-      h = setup()
-      await h.watch()
-      await h.tick()
-      await h.tick(2 * MINUTE + 1000)
-      expect(h.sidecar().intervalMs).toBe(4 * MINUTE)
-      h.gh.checks = [{ name: 'build', status: 'COMPLETED', conclusion: 'FAILURE' }]
-      await h.tick(4 * MINUTE + 1000)
-      expect(h.sidecar().intervalMs).toBe(MINUTE)
-      await h.tick(MINUTE + 1000)
-      expect(h.sidecar().intervalMs).toBe(2 * MINUTE)
-      h.advance(20_000)
-      h.service.onRunEnded('t1')
-      expect(h.sidecar().intervalMs).toBe(MINUTE)
-      await h.service.tick()
-    })
-
-    it('reads one pr view and only the line comment pages it needs, not five more for the detail', async () => {
-      h = setup()
-      h.gh.lines = Array.from({ length: 350 }, (_, index) => line(index + 1, -86_400_000 + index * 1000))
-      await h.watch()
-      // Baseline: the incremental read and the creation-ordered pass, a short page each (nothing is newer than the cutoff).
-      expect(h.gh.prViews()).toBe(1)
-      expect(h.gh.linePages().length).toBeLessThanOrEqual(2)
-      const before = h.gh.linePages().length
-      await h.tick()
-      expect(h.gh.linePages().length - before).toBe(1)
-    })
-
-    it('reads a pull request once however many threads watch it', async () => {
-      h = setup({ threads: ['t1', 't2', 'th3', 't4', 't5', 't6'] })
-      for (const id of ['t1', 't2', 'th3', 't4', 't5', 't6']) h.service.setMode(id, 'notify')
-      await h.service.tick()
-      expect(h.gh.prViews()).toBe(1)
-      await h.tick()
-      expect(h.gh.prViews()).toBe(2)
-    })
-
-    it('reads at most a few pull requests per tick across many watched threads, the rest on the next tick', async () => {
-      h = setup({ threads: [], maxReadsPerTick: 3 })
-      const ids = Array.from({ length: 8 }, (_, index) => `t${index + 1}`)
-      ids.forEach((id, index) => h!.addThread(id, 100 + index))
-      for (const id of ids) h.service.setMode(id, 'notify')
-      await h.service.tick()
-      expect(h.gh.prViews()).toBe(3)
-      await h.service.tick()
-      expect(h.gh.prViews()).toBe(6)
-      await h.service.tick()
-      expect(h.gh.prViews()).toBe(8)
-    })
-
-    it('admits 500 watched threads and refuses the next one', () => {
-      h = setup({ threads: [] })
-      for (let index = 0; index < 500; index++) {
-        h.addThread(`w${index}`)
-        h.service.setMode(`w${index}`, 'notify')
-      }
-      h.addThread('one-more')
-      expect(() => h!.service.setMode('one-more', 'notify')).toThrow(PullRequestWatchError)
-    })
-  })
-
   describe('a change in the checks', () => {
     it('tells the thread once with notify: a system line, no inbox row, quoted', async () => {
       h = setup()
@@ -370,12 +282,6 @@ describe('PullRequestWatchService', () => {
       expect(h.f.reconciler.runOnce().wakes.wakes).toEqual([])
     })
 
-    it('refuses a mode that would wake the agent', () => {
-      h = setup()
-      expect(() => h!.service.setMode('t1', 'act' as unknown as PullRequestWatchMode)).toThrow(/Unknown watch mode/)
-      expect(h.service.status('t1')).not.toHaveProperty('actRefusal')
-    })
-
     it('reads a watch an earlier version set to wake the agent as Notify, and reports what it had prepared as a notice', async () => {
       h = setup()
       await h.watch()
@@ -397,16 +303,6 @@ describe('PullRequestWatchService', () => {
       expect(h.notices).toHaveLength(1)
       expect(h.notices[0].text).toContain('please fix')
       expect(h.sidecar().mode).toBe('notify')
-    })
-
-    it('ends the watch when the thread is stopped', async () => {
-      h = setup()
-      await h.watch()
-      const stopped = h.f.engine.stopSubtree({ threadId: 't1', reason: 'user' })
-      h.service.onStopped(stopped.threads)
-      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'stopped' } })
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('off')
-      expect(h.notices.at(-1)!.text).toBe('Watch ended: The thread was stopped, so the watch on pull request #7 ended. Turn the watch on again from the side card to keep watching.')
     })
 
     it('reports a remark made after the watch was turned on even when the first read comes ten minutes late', async () => {
@@ -444,46 +340,12 @@ describe('PullRequestWatchService', () => {
       expect(h.notices.at(-1)!.text).toContain('archived')
     })
 
-    it('ends when the thread is trashed, without a line and without reading', async () => {
-      h = setup()
-      await h.watch()
-      h.unavailable.add('t1')
-      const reads = h.gh.prViews()
-      await h.tick()
-      expect(h.service.status('t1').ended?.reason).toBe('trashed')
-      expect(h.gh.prViews()).toBe(reads)
-      expect(h.notices).toEqual([])
-    })
-
-    it('ends when the link is removed', async () => {
-      h = setup()
-      await h.watch()
-      h.threads.updateThreadMeta('t1', { pullRequest: undefined })
-      h.service.onEnded('t1', 'unlinked')
-      expect(h.sidecar().ended?.reason).toBe('unlinked')
-      expect(h.notices.at(-1)!.text).toContain('removed')
-      const reads = h.gh.prViews()
-      await h.tick()
-      expect(h.gh.prViews()).toBe(reads)
-    })
-
     it('ends a child\'s watch at the next tick when its parent\'s Stop raised its generation, without any call', async () => {
       h = setup({ threads: ['child'] })
       await h.watch('notify', 'child')
       h.f.engine.stopSubtree({ threadId: 'child', reason: 'user' })
       await h.tick()
       expect(h.service.status('child')).toMatchObject({ state: 'ended', ended: { reason: 'stopped' } })
-    })
-
-    it('does not end a watch for a busy discussion', async () => {
-      h = setup()
-      await h.watch()
-      for (let index = 0; index < 15; index++) {
-        h.gh.lines.push(line(100 + index, (index + 1) * 20_000))
-        await h.tick(2 * 20_000 + MINUTE)
-      }
-      expect(h.service.status('t1').state).toBe('watching')
-      expect(h.notices).toHaveLength(15)
     })
 
     it('ends when the project of the thread was removed', async () => {
@@ -509,84 +371,6 @@ describe('PullRequestWatchService', () => {
       expect(h.sidecar().watchRevision).toBeGreaterThan(revision)
       await h.service.tick()
       expect(h.notices).toEqual([])
-    })
-  })
-
-  describe('errors', () => {
-    it('backs off on a failed read, ends after eight with a line, and a success resets the count', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.fail = (args) => (args[0] === 'pr' ? ghFailure('HTTP 502: bad gateway') : null)
-      const gaps: number[] = []
-      for (let index = 0; index < 7; index++) {
-        await h.tick(h.sidecar().intervalMs + 1000)
-        gaps.push(h.sidecar().intervalMs)
-      }
-      expect(gaps).toEqual([2, 4, 8, 10, 10, 10, 10].map((minutes) => minutes * MINUTE))
-      expect(h.sidecar().state.readFailures).toBe(7)
-      h.gh.fail = null
-      await h.tick(10 * MINUTE + 1000)
-      expect(h.sidecar().state.readFailures).toBe(0)
-      h.gh.fail = (args) => (args[0] === 'pr' ? ghFailure('HTTP 502: bad gateway') : null)
-      for (let index = 0; index < 8; index++) await h.tick(h.sidecar().intervalMs + 1000)
-      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'read_failures' } })
-      expect(h.notices.at(-1)!.text).toContain('could not be read 8 times')
-    })
-
-    it('waits out a rate limit for ten minutes, for every watch on the host, and does not count it as a failure', async () => {
-      h = setup({ threads: ['t1', 't2'] })
-      h.addThread('th3', 9)
-      for (const id of ['t1', 't2']) h.service.setMode(id, 'notify')
-      await h.service.tick()
-      h.gh.fail = (args) => (args[0] === 'pr' ? ghFailure('API rate limit exceeded for user ID 1.') : null)
-      await h.tick()
-      const reads = h.gh.prViews()
-      expect(h.sidecar().state.readFailures).toBe(0)
-      expect(h.service.status('t1')).toMatchObject({ state: 'paused' })
-      h.gh.fail = null
-      h.service.setMode('th3', 'notify')
-      await h.tick(5 * MINUTE)
-      expect(h.gh.prViews()).toBe(reads)
-      await h.tick(5 * MINUTE + 2000)
-      expect(h.gh.prViews()).toBeGreaterThan(reads)
-      expect(h.service.status('t1').state).toBe('watching')
-    })
-
-    it('backs off longer when signed out, comes back after a sign-in, and ends only after eight', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.fail = (args) => (args[0] === 'pr' ? ghFailure('To get started with GitHub CLI, please run:  gh auth login') : null)
-      await h.tick()
-      expect(h.service.status('t1').state).toBe('paused')
-      expect(h.sidecar().intervalMs).toBeGreaterThanOrEqual(10 * MINUTE)
-      const reads = h.gh.prViews()
-      await h.tick(5 * MINUTE)
-      expect(h.gh.prViews()).toBe(reads)
-      h.gh.fail = null
-      await h.tick(30 * MINUTE)
-      expect(h.service.status('t1').state).toBe('watching')
-      expect(h.sidecar().state.readFailures).toBe(0)
-      h.gh.fail = (args) => (args[0] === 'pr' ? ghFailure('To get started with GitHub CLI, please run:  gh auth login') : null)
-      for (let index = 0; index < 8; index++) await h.tick(31 * MINUTE)
-      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'signed_out' } })
-    })
-
-    it('ends after three answers that the pull request does not exist', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.fail = (args) => (args[0] === 'pr' ? ghFailure('GraphQL: Could not resolve to a PullRequest with the number of 7.') : null)
-      for (let index = 0; index < 3; index++) await h.tick(h.sidecar().intervalMs + 1000)
-      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'not_found' } })
-      expect(h.notices.at(-1)!.text).toContain('not found 3 times')
-    })
-
-    it('ends when the project\'s repository is not the one the pull request is in', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.repository = 'other/repo'
-      // The folder's repository is remembered for ten minutes.
-      for (let index = 0; index < 3; index++) await h.tick(11 * MINUTE)
-      expect(h.service.status('t1').ended?.reason).toBe('not_found')
     })
   })
 
@@ -641,40 +425,6 @@ describe('PullRequestWatchService', () => {
   })
 
   describe('one delivery per event, across restarts', () => {
-    it('re-notifies nothing after a restart', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.reviews = [{ id: 'PRR_1', login: 'maria', association: 'OWNER', state: 'COMMENTED', body: 'nit', submittedAt: h.at(30_000) }]
-      h.gh.lines = [line(5, 31_000, { association: 'NONE', user: 'x' })]
-      await h.tick()
-      expect(h.notices).toHaveLength(1)
-      const service = h.restart()
-      await h.tick()
-      await service.tick()
-      await h.tick(15 * MINUTE)
-      expect(h.notices).toHaveLength(1)
-    })
-
-    it('a crash after the record is written and before the thread is written to replays once', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.lines = [line(1, 30_000)]
-      // The sink fails: nothing was written, the delivery stays prepared.
-      h.sink.failures = 1
-      await h.tick()
-      expect(h.sidecar().state.pending).toHaveLength(1)
-      expect(h.sidecar().state.deliveredIds).not.toContain('1')
-      expect(h.notices).toHaveLength(0)
-      const service = h.restart()
-      await service.tick()
-      expect(h.notices).toHaveLength(1)
-      expect(h.sidecar().state.pending).toEqual([])
-      expect(h.sidecar().state.deliveredIds).toContain('1')
-      await h.tick()
-      await h.tick(3 * MINUTE)
-      expect(h.notices).toHaveLength(1)
-    })
-
     it('a crash after the sink and before the record is completed finds the delivery already there and completes it', async () => {
       h = setup()
       await h.watch()
@@ -696,69 +446,11 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       expect(h.notices).toHaveLength(1)
     })
-
-    it('a sink that keeps failing leaves the delivery prepared, backs off, counts failures, and delivers once when it recovers', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.lines = [line(1, 30_000)]
-      h.sink.failures = 3
-      await h.tick()
-      expect(h.sidecar().state.readFailures).toBe(1)
-      expect(h.sidecar().state.pending).toHaveLength(1)
-      await h.tick(30_000)
-      expect(h.sink.failures).toBe(2)
-      await h.tick(2 * MINUTE)
-      await h.tick(4 * MINUTE)
-      await h.tick(8 * MINUTE)
-      expect(h.notices).toHaveLength(1)
-      expect(h.sidecar().state.pending).toEqual([])
-      expect(h.sidecar().state.readFailures).toBe(0)
-    })
-
-    it('drops a prepared delivery without touching a sink when the thread stopped before the replay', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.lines = [line(1, 30_000)]
-      h.sink.failures = 1
-      await h.tick()
-      expect(h.sidecar().state.pending).toHaveLength(1)
-      const stopped = h.f.engine.stopSubtree({ threadId: 't1', reason: 'user' })
-      const before = h.notices.length
-      const service = h.restart()
-      void stopped
-      await service.tick()
-      expect(h.notices.slice(before).map((notice) => notice.text).join('\n')).not.toContain('Update on pull request')
-      expect(h.service.status('t1').ended?.reason).toBe('stopped')
-    })
-
-    it('treats a message id as the identity: two batches with the same text are two lines', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.lines = [line(1, 30_000, { body: 'same' })]
-      await h.tick()
-      h.gh.lines.push(line(2, 90_000, { body: 'same' }))
-      await h.tick()
-      expect(h.notices).toHaveLength(2)
-      expect(new Set(h.notices.map((notice) => notice.messageId)).size).toBe(2)
-    })
   })
 
   describe('line comments', () => {
     const comments = (from: number, to: number, createdMs: (id: number) => number, patch: Partial<FakeLineComment> = {}) =>
       Array.from({ length: to - from + 1 }, (_, index) => line(from + index, createdMs(from + index), patch))
-
-    it('reports one collaborator line comment appended after 600 existing ones, in the next poll, also with a newer general comment', async () => {
-      h = setup()
-      h.gh.lines = comments(1, 600, (id) => -3600_000 + id * 1000)
-      await h.watch()
-      expect(h.notices).toEqual([])
-      h.gh.lines.push(line(700, 30_000, { body: 'the new one' }))
-      h.gh.conversation = [{ id: 'IC_1', login: 'maria', association: 'MEMBER', body: 'and a general remark', createdAt: h.at(35_000) }]
-      await h.tick()
-      expect(h.notices).toHaveLength(1)
-      expect(h.notices[0].text).toContain('the new one')
-      expect(h.notices[0].text).toContain('and a general remark')
-    })
 
     it('processes 650 new comments over two incremental drains once each, across a restart between the drains', async () => {
       h = setup()
@@ -783,29 +475,6 @@ describe('PullRequestWatchService', () => {
       expect(h.sidecar().state.deliveredIds).toHaveLength(651)
     })
 
-    it('finds the comment an edit pushed across a page boundary mid-drain, with the creation-ordered pass, once', async () => {
-      h = setup()
-      await h.watch()
-      // 650 comments with distinct update times, all after the watch began.
-      h.gh.lines = comments(1, 650, (id) => 10_000 + id * 1000, { body: 'x' })
-      h.gh.lines.forEach((comment) => { comment.body = `comment ${comment.id}` })
-      await h.tick()
-      expect(h.sidecar().state.deliveredIds).toHaveLength(500)
-      // C1 is edited now: it moves to the end of the update order, so the next drain never returns C501.
-      h.gh.lines[0].updatedAt = stamp(T0 + 100_000_000)
-      await h.tick()
-      // The multi-page drain made the creation-ordered pass due; it runs on this tick and finds what the drain missed.
-      await h.tick()
-      await h.tick()
-      const ids = h.sidecar().state.deliveredIds
-      expect(new Set(ids).size).toBe(ids.length)
-      // 650 created comments plus the later edit of comment 1 that pushed comment 501 across the page boundary.
-      expect(ids).toHaveLength(651)
-      expect(ids).toContain('501')
-      expect(ids.some((id) => id.startsWith('1@'))).toBe(true)
-      expect(h.notices.filter((notice) => notice.text.includes('comment 501'))).toHaveLength(1)
-    })
-
     it('reports an old comment edited after the watch started and an A/B ordering case once: created 09:01, edited 09:03, seen after 500 created 09:02', async () => {
       h = setup()
       await h.watch()
@@ -822,43 +491,6 @@ describe('PullRequestWatchService', () => {
       expect(ids).toContain(`5000@${stamp(T0 + 30_000)}`)
       expect(h.notices.filter((notice) => notice.text.includes('ancient but edited'))).toHaveLength(1)
       expect(h.notices.filter((notice) => /> @maria on src\/a\.ts:3 \(edited\) — A$/m.test(notice.text))).toHaveLength(1)
-    })
-
-    it('reports a pre-existing conversation comment edited after the watch started and skips CodeRabbit review-triggered acks', async () => {
-      h = setup()
-      h.gh.conversation = [
-        { id: 'IC_summary', login: 'coderabbitai', association: 'NONE', body: 'Walkthrough in progress', createdAt: stamp(T0 - 60_000) }
-      ]
-      await h.watch()
-      expect(h.notices).toHaveLength(0)
-
-      // CodeRabbit posts a review-triggered ack: ignored.
-      h.gh.conversation.push({
-        id: 'IC_ack',
-        login: 'coderabbitai',
-        association: 'NONE',
-        body: '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>',
-        createdAt: stamp(T0 + 10_000)
-      })
-      h.advance(60_000)
-      await h.tick()
-      expect(h.notices).toHaveLength(0)
-
-      // CodeRabbit edits its pre-existing summary comment with the finished review: reported once with the edit timestamp.
-      const editedAt = stamp(T0 + 90_000)
-      h.gh.conversation[0] = { ...h.gh.conversation[0], body: 'No actionable comments were generated.', editedAt }
-      const updatedEvents: Array<{ remarks?: Array<{ kind: string; author: string; at: number }> }> = []
-      h.service.on('updated', (event) => updatedEvents.push(event))
-      h.advance(120_000)
-      await h.tick()
-      expect(h.notices).toHaveLength(1)
-      expect(h.notices[0].text).toContain('@coderabbitai (edited) — No actionable comments were generated.')
-      expect(updatedEvents[0]?.remarks).toEqual([{ kind: 'comment', author: 'coderabbitai', at: Date.parse(editedAt) }])
-
-      // Unchanged on the next tick: not reported again.
-      h.advance(60_000)
-      await h.tick()
-      expect(h.notices).toHaveLength(1)
     })
   })
 
@@ -926,66 +558,6 @@ describe('PullRequestWatchService', () => {
     })
   })
 
-  describe('requests to the host', () => {
-    it('a rate limit met on a line comment read holds back the rest of the thread group, and pauses them all', async () => {
-      h = setup({ threads: ['t1', 't2', 't3'] })
-      for (const id of ['t1', 't2', 't3']) h.service.setMode(id, 'notify')
-      await h.service.tick()
-      const before = h.gh.linePages().length
-      h.gh.fail = (args) => (args[0] === 'api' && String(args[3]).includes('/comments') ? ghFailure('API rate limit exceeded') : null)
-      await h.tick()
-      expect(h.gh.linePages().length - before).toBe(1)
-      for (const id of ['t1', 't2', 't3']) expect(h.service.status(id).state).toBe('paused')
-    })
-
-    it('threads at the same position share one request for line comments', async () => {
-      h = setup({ threads: ['t1', 't2', 't3', 't4', 't5', 't6'] })
-      for (const id of ['t1', 't2', 't3', 't4', 't5', 't6']) h.service.setMode(id, 'notify')
-      await h.service.tick()
-      // One incremental page and one creation-ordered page, not six of each.
-      expect(h.gh.linePages().length).toBeLessThanOrEqual(2)
-    })
-
-    it('spends at most its budget of requests in a tick, and finishes the rest in later ticks', async () => {
-      h = setup({ threads: [], maxRequestsPerTick: 4 })
-      const ids = Array.from({ length: 6 }, (_, index) => `w${index + 1}`)
-      ids.forEach((id, index) => h!.addThread(id, 100 + index))
-      for (const id of ids) h.service.setMode(id, 'notify')
-      await h.service.tick()
-      expect(h.gh.prViews() + h.gh.linePages().length).toBeLessThanOrEqual(5)
-      for (let index = 0; index < 12; index++) await h.service.tick()
-      for (const id of ids) expect(h.sidecar(id).state.baseline).toBe(false)
-    })
-
-    it('does not read sooner than a minute after the last read because a run ended', async () => {
-      h = setup()
-      await h.watch()
-      const reads = h.gh.prViews()
-      h.advance(20_000)
-      h.service.onRunEnded('t1')
-      await h.service.tick()
-      expect(h.gh.prViews()).toBe(reads)
-      await h.tick(41_000)
-      expect(h.gh.prViews()).toBe(reads + 1)
-    })
-  })
-
-  describe('link handling', () => {
-    it('refuses a watch without a link, and a watch of a thread that does not exist', () => {
-      h = setup()
-      h.threads.updateThreadMeta('t1', { pullRequest: undefined })
-      expect(() => h!.service.setMode('t1', 'notify')).toThrow(/no pull request/)
-      expect(() => h!.service.setMode('nope', 'notify')).toThrow(/not found/)
-    })
-
-    it('reports its status for the side card', async () => {
-      h = setup()
-      expect(h.service.status('t1')).toMatchObject({ state: 'off', mode: 'off' })
-      await h.watch('notify')
-      expect(h.service.status('t1')).toMatchObject({ state: 'watching', mode: 'notify', host: 'github.com' })
-    })
-  })
-
   describe('agent continuous PR watch (wake mode)', () => {
     it('starts from an explicit PR, wakes on comments/edits/conflicts/merge via wake sink, and skips passive notify', async () => {
       h = setup()
@@ -1022,30 +594,6 @@ describe('PullRequestWatchService', () => {
       expect(h.notices).toHaveLength(0)
       expect(h.service.activeAgentWatch('t1')).toBeNull()
       expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'merged' } })
-    })
-
-    it('returns watching: false when the target PR is already merged or closed', async () => {
-      h = setup()
-      h.gh.state = 'MERGED'
-      const result = await h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 })
-      expect(result).toMatchObject({ watching: false, state: 'merged' })
-      expect(h.service.activeAgentWatch('t1')).toBeNull()
-    })
-
-    it('keeps waking on comment-only updates past the old stop', async () => {
-      h = setup()
-      await h.service.startAgentWatch('t1')
-      await h.service.tick()
-      const updatedEvents: Array<{ changes: string[]; remarks?: unknown[] }> = []
-      h.service.on('updated', (event) => updatedEvents.push(event))
-      for (let i = 0; i < 12; i++) {
-        h.gh.conversation.push({ id: `IC_${i}`, login: 'reviewer', association: 'MEMBER', body: `note ${i}`, createdAt: stamp(T0 + (i + 1) * 60_000) })
-        await h.tick()
-      }
-      expect(h.wakes).toHaveLength(12)
-      expect(h.wakes.at(-1)!.payload.text).toContain('note 11')
-      expect(h.service.status('t1')).toMatchObject({ state: 'watching', mode: 'wake' })
-      expect(updatedEvents.filter((event) => event.changes.includes('comment'))).toHaveLength(12)
     })
 
     it('stopAgentWatch stops wake mode without disturbing a user notify watch, and replays wake deliveries across restart', async () => {

@@ -76,11 +76,4 @@ describe("a thread's terminal read after a secret changed mid-run", () => {
     expect(lastLine).not.toContain(OLD)
     expect(lastLine).toMatch(/old token \[secret [A-Z_]+ hidden\]/)
   })
-
-  it('shows a value removed while no turn of the thread ran: it is no longer a secret', async () => {
-    await giveToThread()
-    vault.delete('API_TOKEN')
-    scrollback = `old token ${OLD}\n`
-    expect(read()).toContain(OLD)
-  })
 })

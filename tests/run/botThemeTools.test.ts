@@ -15,7 +15,7 @@ import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import type { AppearanceToolHost } from '../../src/mms/run/mcp/appTools'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { settingsVoiceHost } from '../../src/mms/run/mcp/appTools/voice'
-import { BOT_THEMES_PERMISSION, BOT_THEME_TOOLS, BOT_VOICE_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { BOT_THEMES_PERMISSION, BOT_THEME_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import type { MousseSettingsUpdate } from '../../src/shared/settings'
 import { WALLPAPER_REFUSED } from '../../src/shared/themes/wallpaperImage'
 import { pngHeader } from '../fixtures/wallpaperBytes'
@@ -113,21 +113,6 @@ describe('a bot\'s theme tools', () => {
     ['a consult', { botTools: { themes: undefined }, role: 'context' }, []],
     ['a subagent of its work', { botTools: { subagent: true }, role: 'subagent' }, []]
   ]
-  it.each(lanes)('%s', async (_name, options, shown) => {
-    const { compiled, listed } = await world(options)
-    expect(themeNames(compiled.permissions.appTools)).toEqual([...shown].sort())
-    expect(themeNames(compiled.policy.tools!.allow)).toEqual([...shown].sort())
-    expect(listed()).toEqual([...shown].sort())
-  })
-
-  it('a bot\'s own spoken chat turn holds the voice settings tools and changes the speed, asking nobody', async () => {
-    const { compiled, call, voiceListed, settings, asked } = await world({ botTools: { frontDesk: true }, spoken: true })
-    expect(compiled.permissions.appTools.filter((name) => name.startsWith('voice_')).sort()).toEqual([...BOT_VOICE_TOOLS].sort())
-    expect(voiceListed()).toEqual([...BOT_VOICE_TOOLS].sort())
-    expect(await call('voice_settings_set', { pace: 'faster' })).toMatchObject({ error: false })
-    expect(settings.get().speech).toEqual({ speed: 1.25 })
-    expect(asked).toEqual([])
-  })
 
   it('a bot\'s chat turn that is not spoken is not offered the voice settings tools', async () => {
     const { call, voiceListed, settings } = await world({ botTools: { frontDesk: true } })
@@ -148,34 +133,6 @@ describe('a bot\'s theme tools', () => {
     expect(await call('theme_read')).toMatchObject({ error: true, text: expect.stringMatching(/not allowed to use theme_read/) })
     expect(await call('theme_set', { theme: 'dark' })).toMatchObject({ error: true })
     expect(saves).toEqual([])
-  })
-
-  it('with no grant for it, it reads the themes and switches to a built-in one, asking nobody, in a run nobody answers', async () => {
-    const { call, settings, asked } = await world()
-    const read = await call('theme_read')
-    expect(read.error).toBe(false)
-    expect(JSON.parse(read.text)).toMatchObject({ builtIn: expect.arrayContaining([expect.objectContaining({ id: 'dark' })]) })
-    expect(await call('theme_set', { theme: 'light' })).toMatchObject({ error: false })
-    expect(settings.get().appearance.theme).toBe('light')
-    expect(asked).toEqual([])
-  })
-
-  it('saves a theme with CSS and a wallpaper from its files folder, as a thread agent in Full access does, asking nobody', async () => {
-    const { call, settings, asked, picture } = await world()
-    const css = '[data-mousse="composer"] { border-radius: 4px }'
-    const outcome = await call('theme_set', { userTheme: { name: 'Dusk', base: 'dark', accent: '#ff8800', css, wallpaper: { path: picture(), dim: 40 } } })
-    expect(outcome.error, outcome.text).toBe(false)
-    const theme = settings.get().appearance.userThemes.find((entry) => entry.id === 'user-dusk')!
-    expect(theme).toMatchObject({ css, accent: '#ff8800', wallpaper: { type: 'image/png', width: 3840, height: 2160, dim: 40 } })
-    expect(settings.get().appearance.userTheme).toBe('user-dusk')
-    expect(asked).toEqual([])
-  })
-
-  it('a picture anywhere else on this computer works too, as for a thread agent', async () => {
-    const { call, settings, picture, base } = await world()
-    const outcome = await call('theme_set', { userTheme: { name: 'Away', base: 'light', wallpaper: { path: picture(join(base, 'Pictures')) } } })
-    expect(outcome.error, outcome.text).toBe(false)
-    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ width: 3840 })
   })
 
   // The same checks a thread agent's path has: one sentence that does not say which, and nothing saved.

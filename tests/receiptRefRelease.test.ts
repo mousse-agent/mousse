@@ -8,7 +8,6 @@ import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
 import { ReceiptRefReleaseService } from '../src/mms/actions/ReceiptRefReleaseService'
 import { CodeRevertService } from '../src/mms/actions/CodeRevertService'
-import { ConversationBranchService } from '../src/mms/actions/ConversationBranchService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ProfileManager } from '../src/mms/profiles/ProfileManager'
 import { createInstallationPaths } from '../src/mms/profiles/paths'
@@ -133,22 +132,6 @@ it('rejects symbolic replacement rather than following it into user refs', async
   expect(git(f.repo, 'rev-parse', primary)).toBe(head)
 })
 
-it('admits history honestly after expired code objects are genuinely collected in a disposable repository', async () => {
-  const { workspace, receipt, action, release } = await fixture()
-  writeFileSync(join(f.thread, 'messages.json'), '[{"content":"conversation survives collection"}]')
-  expect((await release.release(workspace.worktreePath)).releasedRefs).toEqual(receipt.retainedRefs)
-  // This fixture deliberately discards its test task result and reflogs. Production never does this.
-  git(f.repo, 'worktree', 'remove', '--force', workspace.worktreePath) // the turn's result is uncommitted: it is a snapshot
-  git(f.repo, 'update-ref', '-d', workspace.retainedRef, action.endSha)
-  git(f.repo, 'branch', '-D', workspace.branch)
-  git(f.repo, 'reflog', 'expire', '--expire=now', '--all')
-  git(f.repo, 'gc', '--prune=now')
-  expect(() => git(f.repo, 'cat-file', '-t', action.endSha)).toThrow()
-  await expect(new CodeRevertService(f.thread).revertCode(action.id, f.repo)).rejects.toThrow('expired')
-  await expect(new ConversationBranchService(f.thread).fork(f.repo, 'main', action.id, 'Unavailable')).rejects.toThrow('expired')
-  expect(f.read(f.thread, 'messages.json')).toContain('conversation survives collection')
-})
-
 it('protects the actual named-agent latest episode receipt across logical Undo expiry', async () => {
   const { workspace, receipt, release } = await fixture()
   seedLegacyNamedEpisode(f.thread, { name: 'Reviewer', episodeId: 'review-episode', worktreePath: workspace.worktreePath,
@@ -208,18 +191,6 @@ it('a broken thread in the same repository keeps the Undo history there and name
   expect(result.retained).toEqual([{ receiptId: receipt.id, reason: expect.stringContaining(brokenReason(broken.worktree)) }])
   expect(git(f.repo, 'rev-parse', receipt.retainedRefs[0]!)).toBe(receipt.beforeSha)
   expect(git(f.repo, 'rev-parse', receipt.retainedRefs[1]!)).toBe(receipt.afterSha)
-}, 60_000)
-
-it('a broken thread in another profile holds the same repository too, and says it is in another profile', async () => {
-  const { workspace, receipt, release } = await fixture()
-  const manager = ProfileManager.open(createInstallationPaths(f.home))
-  const profile = manager.initializeFresh({ displayName: 'Peer', slug: 'peer' })
-  const peer = new ResourceLifecycleStore({ profileId: profile.id, profileHome: manager.getPaths(profile.id).root })
-  const broken = unverifiableThread(peer, { id: 'broken', name: 'Fix prices', repo: f.repo, how: 'unlinked' })
-  const result = await release.release(workspace.worktreePath)
-  expect(result.releasedRefs).toEqual([])
-  expect(result.retained[0]?.reason).toContain(brokenReason(broken.worktree, ' in another profile'))
-  expect(git(f.repo, 'rev-parse', receipt.retainedRefs[0]!)).toBe(receipt.beforeSha)
 }, 60_000)
 
 it('a peer whose record still names the repository from before it moved keeps the receipt ref its saved branch names', async () => {

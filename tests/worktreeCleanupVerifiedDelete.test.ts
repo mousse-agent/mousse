@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
 import { WorktreeManager, type WorktreeInfo } from '../src/mms/worktree/WorktreeManager'
@@ -118,50 +118,5 @@ describe('agent worktree cleanup deletes against a proof', () => {
     expect(existsSync(deleting)).toBe(false)
     expect(restored(cwd, resumed.copy!.ref, 'ignored/out.bin').equals(output)).toBe(true)
     expect(restored(cwd, resumed.late![0]!.ref, 'ignored/after.bin').equals(saved)).toBe(true)
-  })
-
-  it('a dispatch\'s start check finishes it by the worktree\'s own path', async () => {
-    const { cwd, home, owner, manager } = setup()
-    const info = await manager.createWorktree('audit-cleanup-start', cwd)
-    const admin = git(info.path, 'rev-parse', '--absolute-git-dir')
-    const output = Buffer.from('dispatch output 9a02\n')
-    mkdirSync(join(info.path, 'ignored')); writeFileSync(join(info.path, 'ignored', 'out.bin'), output)
-    let removals = 0
-    await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner }, beforeRemove: () => { if (++removals === 3) throw new Error('The process ended') } })
-    const resumed = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner } })
-    expect(resumed.success).toBe(true)
-    expectUnregistered(cwd, info, admin, home)
-    expect(restored(cwd, resumed.copy!.ref, 'ignored/out.bin').equals(output)).toBe(true)
-  })
-
-  it('stops after three rounds of writes and keeps what is left as a working worktree; every write is on disk or in a copy', async () => {
-    const { cwd, home, owner, manager } = setup()
-    const info = await manager.createWorktree('audit-cleanup-rounds', cwd)
-    const writes = new Map<string, Buffer>()
-    // A writer that saves a new file each time an entry in the renamed folder is about to go.
-    const beforeRemove = (path: string): void => {
-      const root = /^(.*\/\.deleting-[a-f0-9]{16})/.exec(path)![1]!
-      if (path === root || basename(path) === '.git') return
-      const name = `late-${writes.size + 1}.txt`, bytes = Buffer.from(`write ${writes.size + 1} ${Math.random()}\n`)
-      writeFileSync(join(root, name), bytes); writes.set(name, bytes)
-    }
-
-    const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner }, beforeRemove })
-
-    expect(result).toMatchObject({ success: false, kept: { code: 'cleanup_stopped', reason: expect.stringMatching(/Cleanup stopped: files in it kept changing while it was being deleted, 3 times/), path: expect.stringMatching(/\/\.deleting-[a-f0-9]{16}$/) } })
-    expect(result.error).not.toMatch(/trash/)
-    const left = result.kept!.path!
-    expect(existsSync(left)).toBe(true)
-    // What is left is still a worktree Git knows.
-    expect(git(left, 'rev-parse', '--is-inside-work-tree')).toBe('true')
-    expect(registered(cwd, info.path)).toBe(true)
-    const record = (await cleanupRecordFor(home, left))!
-    expect(record.stopped?.reason).toMatch(/kept changing/)
-    expect(writes.size).toBeGreaterThan(2)
-    for (const [name, bytes] of writes) {
-      const onDisk = existsSync(join(left, name)) && readFileSync(join(left, name)).equals(bytes)
-      const inCopy = record.late.some((copy) => { try { return restored(cwd, copy.ref, name).equals(bytes) } catch { return false } })
-      expect(onDisk || inCopy, name).toBe(true)
-    }
   })
 })

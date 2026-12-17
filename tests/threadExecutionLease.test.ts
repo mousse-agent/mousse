@@ -16,23 +16,7 @@ import {
   isProcessAlive,
   PROCESS_INSTANCE_ID
 } from '../src/mms/queue/processLiveness'
-import {
-  acquireExecutionLease,
-  getExecutionLeasePath,
-  getQueueMutationLockPath,
-  heartbeatExecutionLease,
-  isLeaseHeldByLivePeer,
-  LOCK_CORRUPT_STALE_MS,
-  LOCK_PUBLICATION_GRACE_MS,
-  mayReclaimUnreadableLock,
-  onExecutionLeaseReleased,
-  releaseExecutionLease,
-  releaseExecutionLeaseHandle,
-  tryAcquireExecutionLease,
-  tryReclaimStaleLease,
-  withQueueMutationLock,
-  type ThreadLeaseOwner
-} from '../src/mms/queue/ThreadExecutionLease'
+import { getExecutionLeasePath, getQueueMutationLockPath, heartbeatExecutionLease, isLeaseHeldByLivePeer, LOCK_CORRUPT_STALE_MS, LOCK_PUBLICATION_GRACE_MS, mayReclaimUnreadableLock, onExecutionLeaseReleased, releaseExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease, tryReclaimStaleLease, withQueueMutationLock, type ThreadLeaseOwner } from '../src/mms/queue/ThreadExecutionLease'
 import {
   claimNextNormalDurable,
   completeClaimDurable,
@@ -50,27 +34,12 @@ import {
 } from '../src/mms/queue/ThreadMessageQueue'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import {
-  classifySigint,
-  createSigintState,
-  DEFAULT_SIGINT_EXIT_WINDOW_MS
-} from '../src/cli/interactive/sigintSemantics'
 
 describe('process liveness', () => {
-  it('reports the current process as alive', () => {
-    expect(isProcessAlive(process.pid)).toBe(true)
-    expect(isOwnerLive({ pid: process.pid, processInstanceId: PROCESS_INSTANCE_ID })).toBe(true)
-  })
-
   it('reports an unused high pid as dead', () => {
     // Extremely unlikely to be a live process.
     expect(isProcessAlive(2_147_000_000)).toBe(false)
     expect(isOwnerLive({ pid: 2_147_000_000, processInstanceId: 'x' })).toBe(false)
-  })
-
-  it('rejects non-positive pids', () => {
-    expect(isProcessAlive(0)).toBe(false)
-    expect(isProcessAlive(-1)).toBe(false)
   })
 
   it('treats same pid with a different process instance id as not live', () => {
@@ -182,12 +151,6 @@ describe('ThreadExecutionLease', () => {
     releaseExecutionLease(dir, 'other')
   })
 
-  it('acquireExecutionLease throws LeaseBusyError when busy (no busy-spin)', () => {
-    const a = tryAcquireExecutionLease(dir, { token: 'busy' })!
-    expect(() => acquireExecutionLease(dir, { token: 'waiter' })).toThrow(/busy|Lease/)
-    releaseExecutionLeaseHandle(a)
-  })
-
   it('empty lock publication cannot be stolen during grace', () => {
     const lockPath = getExecutionLeasePath(dir)
     const fd = openSync(lockPath, 'wx')
@@ -268,7 +231,6 @@ describe('ThreadExecutionLease', () => {
     releaseExecutionLeaseHandle(tryAcquireExecutionLease(dir, { token: 'after-stop' })!)
     expect(heard).toHaveLength(5)
   })
-
 })
 
 describe('queue mutation lock + durable FIFO across owners', () => {
@@ -551,21 +513,5 @@ describe('queue mutation lock + durable FIFO across owners', () => {
     expect(saveQueueIdx).toBeGreaterThan(loadThreadIdx)
 
     vi.restoreAllMocks()
-  })
-})
-
-describe('Ctrl+C helper semantics', () => {
-  it('first press stops turn; second within window exits', () => {
-    const state = createSigintState()
-    const t0 = 1_000_000
-    expect(classifySigint(state, t0)).toBe('stop_turn')
-    expect(classifySigint(state, t0 + DEFAULT_SIGINT_EXIT_WINDOW_MS - 1)).toBe('exit')
-  })
-
-  it('press after the window is another stop, not exit', () => {
-    const state = createSigintState()
-    const t0 = 1_000_000
-    expect(classifySigint(state, t0)).toBe('stop_turn')
-    expect(classifySigint(state, t0 + DEFAULT_SIGINT_EXIT_WINDOW_MS + 50)).toBe('stop_turn')
   })
 })

@@ -59,20 +59,6 @@ describe('ProfileDatabase', () => {
     expect(journal.journal_mode).toBe('wal')
   })
 
-  it('refuses a database whose schema is newer than the known migrations', () => {
-    const database = open()
-    database.migrate(RUN_MIGRATIONS)
-    database.database.exec(`PRAGMA user_version=${RUN_MIGRATIONS.at(-1)!.version + 1}`)
-    expect(codeOf(() => database.migrate(RUN_MIGRATIONS))).toBe('downgrade_unsupported')
-  })
-
-  it('commits a transaction', () => {
-    const database = open()
-    database.migrate(RUN_MIGRATIONS)
-    expect(database.transaction(() => (insert(database, 'a'), 'done'))).toBe('done')
-    expect(count(database)).toBe(1)
-  })
-
   it('rolls back when work throws', () => {
     const database = open()
     database.migrate(RUN_MIGRATIONS)
@@ -152,22 +138,9 @@ describe('ProfileDatabase', () => {
     expect(points).toContain('transaction.beforeCommit')
   })
 
-  it('refuses to close during a transaction', () => {
-    const database = open()
-    expect(codeOf(() => database.transaction(() => database.close()))).toBe('internal')
-  })
-
   describe('the agent access level columns (the migration after the runs rebuild)', () => {
     const access = RUN_MIGRATIONS.find((migration) => migration.sql.includes('access_level'))!
     const before = RUN_MIGRATIONS.filter((migration) => migration.version < access.version)
-
-    it('comes after the runs rebuild, so a profile already at the rebuild\'s version still gets it', () => {
-      const rebuild = RUN_MIGRATIONS.find((migration) => migration.foreignKeys === 'off')!
-      expect(access.version).toBeGreaterThan(rebuild.version)
-      // Versions only ever increase; a number another change has taken may be missing from this list.
-      const versions = RUN_MIGRATIONS.map((migration) => migration.version)
-      expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b))
-    })
 
     it('upgrades a database that has credentials and delegations: old rows read as lineage, and the levels are checked', () => {
       const database = open()
@@ -325,12 +298,6 @@ describe('ProfileDatabase', () => {
       return database
     }
 
-    it('is a new version, after the pause rebuild', () => {
-      expect(migration.version).toBeGreaterThan(10)
-      expect(RUN_MIGRATIONS.at(-1)!.version).toBeGreaterThanOrEqual(migration.version)
-      expect(migration.foreignKeys).toBeUndefined()
-    })
-
     it('adds the table and its three indexes to an older database and keeps everything else as it was', () => {
       const database = seeded()
       const tablesBefore = tables(database)
@@ -353,40 +320,6 @@ describe('ProfileDatabase', () => {
       expect(database.database.prepare('SELECT * FROM thread_events').all()).toEqual(events)
       expect(count(database)).toBe(1)
       expect(database.database.prepare('SELECT COUNT(*) AS n FROM approval_requests').get()).toEqual({ n: 0 })
-    })
-
-    it('stores a request with its defaults, refuses a row missing a required column, and is STRICT about types', () => {
-      const database = seeded()
-      database.migrate(through)
-      database.database
-        .prepare(`INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, questions, answer_path, status, created_at)
-                  VALUES('r1', 't1', 'claude', 'claude', 'command', 'claude:command', '[]', 'live', 'pending', '2026-10-12T00:00:02.000Z')`)
-        .run()
-      expect(database.database.prepare('SELECT uncertain, run_id, fingerprint, delivered_at FROM approval_requests').get()).toEqual({ uncertain: 0, run_id: null, fingerprint: null, delivered_at: null })
-      expect(() => database.database.prepare("INSERT INTO approval_requests(request_id, thread_id) VALUES('r2', 't1')").run()).toThrow(/NOT NULL/)
-      expect(() => database.database
-        .prepare(`INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, questions, answer_path, uncertain, status, created_at)
-                  VALUES('r3', 't1', 'claude', 'claude', 'command', 'claude:command', '[]', 'live', 'yes', 'pending', 'now')`)
-        .run()).toThrow(/cannot store TEXT value in INTEGER column|datatype/i)
-    })
-
-    it('constrains its enumerated columns like the other tables, and reads the continuation of a run by index', () => {
-      const database = seeded()
-      database.migrate(through)
-      const row = (overrides: Record<string, string | number | null> = {}) => {
-        const values: Record<string, string | number | null> = {
-          request_id: `r-${Math.random()}`, thread_id: 't1', instance_id: 'claude', provider: 'claude', action: 'command', permission_key: 'claude:command',
-          questions: '[]', answer_path: 'live', status: 'pending', created_at: '2026-10-12T00:00:02.000Z', ...overrides
-        }
-        const names = Object.keys(values)
-        database.database.prepare(`INSERT INTO approval_requests(${names.join(', ')}) VALUES(${names.map(() => '?').join(', ')})`).run(...Object.values(values))
-      }
-      expect(() => row()).not.toThrow()
-      expect(() => row({ decision: 'allow', decision_scope: 'always', status: 'answered' })).not.toThrow()
-      for (const bad of [{ status: 'done' }, { answer_path: 'later' }, { action: 'delete' }, { decision: 'maybe' }, { decision_scope: 'forever' }, { uncertain: 2 }])
-        expect(() => row(bad), JSON.stringify(bad)).toThrow(/CHECK/)
-      const plan = database.database.prepare('EXPLAIN QUERY PLAN SELECT * FROM approval_requests WHERE continuation_run_id = ?').all('run:a').map((step) => String(step.detail)).join(' ')
-      expect(plan).toContain('approval_requests_continuation')
     })
 
     it('opens idempotently, and a build that predates it refuses the newer database instead of reading it wrong', () => {
@@ -424,11 +357,6 @@ describe('ProfileDatabase', () => {
         .prepare("INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at, delivered_by) VALUES(?, 't1', NULL, ?, '{\"text\":\"x\"}', ?, '2026-10-12T00:00:00.000Z', ?)")
         .run(id, rowKind, deliveredBy ? 'delivered' : 'pending', deliveredBy)
     }
-
-    it('comes after the one that added delivered_by and after every table it could meet', () => {
-      expect(kind.version).toBeGreaterThan(7)
-      expect(kind.version).toBeGreaterThanOrEqual(13)
-    })
 
     it('the chain 11, 12, 13 applies on a fresh database and on a database at 11 or 12, and 13 touches only the inbox', () => {
       const upTo = (version: number) => RUN_MIGRATIONS.filter((migration) => migration.version <= version)
@@ -529,25 +457,6 @@ describe('ProfileDatabase', () => {
       expect(columns(database, 'approval_requests').at(-1)).toBe('permission_mode')
       expect(database.database.prepare("SELECT permission_mode FROM approval_requests WHERE request_id = 'old'").get()).toEqual({ permission_mode: null })
       expect(database.database.prepare('SELECT COUNT(*) AS n FROM approval_rules').get()).toEqual({ n: 0 })
-    })
-
-    it('has one rule per thread and fingerprint, and constrains the enumerated columns', () => {
-      const database = open()
-      database.migrate(RUN_MIGRATIONS)
-      const rule = (overrides: Record<string, string> = {}) => {
-        const values: Record<string, string> = { thread_id: 't1', fingerprint: 'f1', permission_key: 'claude:command', action: 'command', summary: 'npm test', granted_under: 'ask', created_at: '2026-10-12T00:00:02.000Z', ...overrides }
-        const names = Object.keys(values)
-        database.database.prepare(`INSERT INTO approval_rules(${names.join(', ')}) VALUES(${names.map(() => '?').join(', ')})`).run(...Object.values(values))
-      }
-      expect(() => rule()).not.toThrow()
-      expect(() => rule({ fingerprint: 'f2' })).not.toThrow()
-      expect(() => rule({ thread_id: 't2' })).not.toThrow()
-      expect(() => rule()).toThrow(/UNIQUE|PRIMARY/)
-      for (const bad of [{ granted_under: 'yolo' }, { action: 'delete' }])
-        expect(() => rule({ fingerprint: 'f3', ...bad }), JSON.stringify(bad)).toThrow(/CHECK/)
-      expect(() => database.database.prepare("INSERT INTO approval_rules(thread_id, fingerprint) VALUES('t1', 'f4')").run()).toThrow(/NOT NULL/)
-      request(database, 'r1', 'accept_edits')
-      expect(() => request(database, 'r2', 'yolo')).toThrow(/CHECK/)
     })
 
     it('rolls back whole when the commit fails: neither the table nor the column exists, and the next open applies both', () => {

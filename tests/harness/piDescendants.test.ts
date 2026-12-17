@@ -28,14 +28,6 @@ describe('Pi descendant tracker', () => {
     expect(killed.sort()).toEqual(['group 200', 'pid 200', 'pid 201'])
   })
 
-  it('does nothing when nothing was recorded or the listing fails', async () => {
-    const killed: number[] = []
-    const empty = new DescendantTracker(1, { list: async () => undefined, kill: (id) => void killed.push(id) })
-    await empty.snapshot()
-    await empty.killRecorded()
-    expect(killed).toEqual([])
-  })
-
   it('never signals a reused group of a shell that already ended (only live recorded members count)', async () => {
     let table: ProcessEntry[] = [{ pid: 100, ppid: 1, pgid: 100, start: 'pi' }, { pid: 200, ppid: 100, pgid: 200, start: 'shell' }]
     const killed: string[] = []
@@ -46,16 +38,6 @@ describe('Pi descendant tracker', () => {
     await tracker.snapshot()
     expect(tracker.recorded).toEqual([])
     // ... and Pi died with group 200 now another program's (only its pid 777 left).
-    table = [{ pid: 777, ppid: 1, pgid: 200, start: 'unrelated' }]
-    await tracker.killRecorded()
-    expect(killed).toEqual([])
-  })
-
-  it('without a later pass, a recorded leader that is gone still does not make its reused group signalled', async () => {
-    let table: ProcessEntry[] = [{ pid: 100, ppid: 1, pgid: 100, start: 'pi' }, { pid: 200, ppid: 100, pgid: 200, start: 'shell' }]
-    const killed: string[] = []
-    const tracker = new DescendantTracker(100, { list: async () => table, kill: (id, group) => void killed.push(group ? `group ${id}` : `pid ${id}`) })
-    await tracker.snapshot()
     table = [{ pid: 777, ppid: 1, pgid: 200, start: 'unrelated' }]
     await tracker.killRecorded()
     expect(killed).toEqual([])

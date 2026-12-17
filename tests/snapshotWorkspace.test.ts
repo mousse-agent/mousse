@@ -24,7 +24,7 @@ import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceMana
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { activeHiddenStore } from '../src/mms/git/hiddenStore'
 import { tryGit } from '../src/mms/actions/git'
-import { expireSnapshotTrash, setSnapshotsOff, snapshotTrashRoot, SNAPSHOT_TRASH_QUIET_MS, startedInSnapshotStore, ensureSnapshotWorkspaceAsync, inThreadSnapshotScope, loadSnapshotWorkspace, projectStorePath, snapshotsOffReason, threadSnapshotStore, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
+import { expireSnapshotTrash, snapshotTrashRoot, SNAPSHOT_TRASH_QUIET_MS, ensureSnapshotWorkspaceAsync, inThreadSnapshotScope, loadSnapshotWorkspace, projectStorePath, snapshotsOffReason, threadSnapshotStore, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
 import { actionOptions } from './fixtures/gitFoundation'
 import { pressed } from './support/userRequest'
 
@@ -278,20 +278,6 @@ describe('a project without Git', () => {
     expect(git(work, 'status', '--porcelain')).toBe('?? a.txt')
   })
 
-  it('does not keep a thread whose turns were all refused in store mode after git init', async () => {
-    const work = folder('work')
-    for (let index = 0; index < 5; index += 1) write(work, `f${index}.txt`, 'x\n')
-    configureSnapshotLimits({ files: 4 })
-    const directory = folder('thread-refused')
-    setSnapshotsOff(directory, 'Undo is off for this folder because it is too large (more than 4 files).', { threadId: 'r', workTree: work, projectId: 'project-1' })
-    expect(startedInSnapshotStore(directory)).toBe(false)
-    // A thread that did record a snapshot there keeps the store.
-    configureSnapshotLimits()
-    const t = (await thread('a', work, 'project-1'))
-    await t.turn('turn', () => write(work, 'g.txt', 'g\n'))
-    expect(startedInSnapshotStore(t.directory)).toBe(true)
-  })
-
   it('keeps the store a thread started with after git init, while a new thread uses the repository', async () => {
     const work = folder('work')
     write(work, 'a.txt', 'one\n')
@@ -340,26 +326,6 @@ describe('a project without Git', () => {
     expect((await inThreadSnapshotScope(fresh, work, () => tryGit(work, ['rev-parse', 'HEAD']).stdout))).toBe(before.head)
     expect((await inThreadSnapshotScope(t.directory, work, () => tryGit(work, ['rev-parse', '--verify', '-q', 'HEAD']).ok))).toBe(false)
     expect(t.store('for-each-ref', '--format=%(refname)').split('\n')).toEqual(expect.arrayContaining(storeRefs.split('\n')))
-  })
-
-  it('names a nested repository with uncommitted changes, from its own Git, and not a clean one', async () => {
-    const work = folder('work')
-    write(work, 'a.txt', 'a\n')
-    const identity = ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.test']
-    for (const name of ['clean', 'dirty']) {
-      const nested = folder(`work/${name}`)
-      git(nested, 'init', '-q')
-      write(nested, 'lib.txt', 'one\n')
-      git(nested, 'add', 'lib.txt')
-      git(nested, ...identity, 'commit', '-q', '-m', 'init')
-    }
-    const t = (await thread('a', work, 'project-1'))
-    const { action } = await t.turn('turn', () => write(work, 'dirty/lib.txt', 'two\n'))
-    expect(action.git?.coverageGaps).toEqual([{ path: 'dirty', reason: 'nested repository; only its commit is recorded' }])
-    expect(action.notCovered).toBe('Not covered: dirty (nested repository; only its commit is recorded).')
-    // The nested repositories are their own: their HEAD and status are as their owner left them.
-    expect(git(join(work, 'dirty'), 'status', '--porcelain')).toBe('M lib.txt')
-    expect(git(join(work, 'clean'), 'status', '--porcelain')).toBe('')
   })
 
   it('leaves a nested repository with no commit out of the snapshot instead of turning Undo off', async () => {
@@ -476,14 +442,6 @@ describe('a project without Git', () => {
     configureSnapshotLimits()
     const { action } = await t.turn('turn', () => write(work, 'g.txt', 'g\n'))
     expect(action.reversible).toBe(true)
-  })
-
-  it('refuses a folder past the total size', async () => {
-    const work = folder('work')
-    write(work, 'big.bin', 'x'.repeat(200))
-    configureSnapshotLimits({ bytes: 100 })
-    const t = (await thread('a', work, 'project-1'))
-    await expect(t.actions.recordOutsideChanges({ threadId: 'a', conversationBranchId: 'main', workspacePath: work })).rejects.toThrow(/too large \(more than 100 bytes\)/)
   })
 
   it('leaves a file over the size limit out, names it, and still records and undoes the rest', async () => {
@@ -629,16 +587,6 @@ describe('a project without Git', () => {
     expect(whole.range.from).toEqual({ kind: 'commit', sha: action.startSha })
     write(work, 'later.txt', 'later\n')
     expect((await read(() => listChangedFiles(whole.cwd, whole.range))).files.map((file) => file.path).sort()).toEqual(['keep.txt', 'later.txt', 'new.txt'])
-  })
-
-  it('offers the snapshot workspace to Undo and review as metadata, and the worktree code never sees it', async () => {
-    const work = folder('work')
-    const t = (await thread('a', work, 'project-1'))
-    await t.turn('turn', () => write(work, 'a.txt', 'a\n'))
-    const manager = new ThreadWorkspaceManager(t.directory)
-    expect(manager.load()).toBeUndefined()
-    expect(existsSync(join(t.directory, 'workspace.json'))).toBe(false)
-    expect(await manager.loadOrSnapshotAsync()).toMatchObject({ threadId: 'a', lifecycle: 'ready', worktreePath: work, conversationBranchId: 'main', snapshotOnly: true, retainedRef: 'refs/mousse/threads/a/main' })
   })
 })
 

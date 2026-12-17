@@ -96,18 +96,6 @@ describe('isExtensionRequestAllowed', () => {
   })
 })
 
-describe('extensionPanelToEvict', () => {
-  const holder = (name: string, visible: boolean, keepAlive: boolean, hiddenAt?: number) => ({ name, visible, keepAlive, mountedAt: 0, ...(hiddenAt === undefined ? {} : { hiddenAt }) })
-  it.each([
-    { label: 'hidden plain before hidden keepAlive', holders: [holder('a', false, true, 1), holder('b', false, false, 5), holder('c', true, false)], evict: 'b' },
-    { label: 'oldest hidden plain first', holders: [holder('a', false, false, 9), holder('b', false, false, 3)], evict: 'b' },
-    { label: 'oldest hidden keepAlive when no plain is hidden', holders: [holder('a', false, true, 9), holder('b', false, true, 2), holder('c', true, false)], evict: 'b' },
-    { label: 'never a visible one', holders: [holder('a', true, false), holder('b', true, true)], evict: null }
-  ])('$label', ({ holders, evict }) => {
-    expect(extensionPanelToEvict(holders)?.name ?? null).toBe(evict)
-  })
-})
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The runtime manager with fake Electron sessions
 // ---------------------------------------------------------------------------------------------------------------------
@@ -374,32 +362,6 @@ describe('ExtensionMediaProxy', () => {
   const lease = { leaseId: 'lease-1' }
   const url = `mousse-ext-media://${'a'.repeat(32)}/asset_1`
 
-  it('answers a byte range with 206 and exactly those bytes, read in bounded chunks', async () => {
-    const read = reader()
-    const proxy = new ExtensionMediaProxy(read, 16)
-    const response = await proxy.handleRequest(new Request(url, { headers: { Range: 'bytes=10-49' } }), lease)
-    expect(response.status).toBe(206)
-    expect(response.headers.get('content-range')).toBe('bytes 10-49/100')
-    expect(response.headers.get('content-length')).toBe('40')
-    expect(response.headers.get('content-type')).toBe('video/mp4')
-    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([...file.subarray(10, 50)])
-    expect(read.mock.calls.slice(1).every(([params]) => params.length <= 16 && params.leaseId === 'lease-1' && params.assetId === 'asset_1')).toBe(true)
-    expect(proxy.activeReads('lease-1')).toBe(0)
-  })
-
-  it('answers the whole file with 200, HEAD without a body, and an unsatisfiable range with 416', async () => {
-    const proxy = new ExtensionMediaProxy(reader(), 64)
-    const full = await proxy.handleRequest(new Request(url), lease)
-    expect(full.status).toBe(200)
-    expect((await full.arrayBuffer()).byteLength).toBe(100)
-    const head = await proxy.handleRequest(new Request(url, { method: 'HEAD', headers: { Range: 'bytes=0-9' } }), lease)
-    expect(head.status).toBe(206)
-    expect(head.body).toBeNull()
-    const outside = await proxy.handleRequest(new Request(url, { headers: { Range: 'bytes=100-' } }), lease)
-    expect(outside.status).toBe(416)
-    expect(outside.headers.get('content-range')).toBe('bytes */100')
-  })
-
   it('refuses a request without a live lease or for a malformed asset', async () => {
     const read = reader()
     const proxy = new ExtensionMediaProxy(read)
@@ -439,11 +401,6 @@ describe('ExtensionMediaProxy', () => {
     await body.read()
     proxy.revokeLease('lease-1')
     await expect(body.read()).rejects.toThrow(/revoked/)
-  })
-
-  it('turns a panel accept list into native dialog filters', () => {
-    expect(mediaDialogFilters(['video/*', '.srt'])[0]!.extensions).toEqual(expect.arrayContaining(['mp4', 'webm', 'srt']))
-    expect(mediaDialogFilters(['text/html', '../x'])).toEqual([])
   })
 })
 

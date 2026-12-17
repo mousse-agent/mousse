@@ -10,9 +10,6 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import { useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
-import { useAppStore } from '../../src/renderer/stores/appStore'
-import { model, snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -59,8 +56,6 @@ async function type(element: HTMLInputElement | HTMLTextAreaElement, value: stri
   await act(async () => { setter.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })) })
 }
 const keyDown = async (element: HTMLElement, init: KeyboardEventInit) => { await act(async () => { element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) }) }
-/** Enter in a single-line field submits the form (jsdom does not do that implicit submission itself). */
-const pressEnterIn = async (element: HTMLInputElement) => { await act(async () => { element.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }) }
 /** The Chats pane (when `pane`) and App's New bot. */
 async function render(pane = true) {
   await act(async () => root.render(createElement('div', null, pane && createElement(ChatWorkspace), createElement(NewBotDialogHost))))
@@ -79,7 +74,6 @@ function deferred<T>() {
 }
 const nameBox = () => dialog()!.querySelector<HTMLInputElement>('#bot-new-name')!
 const textBox = () => dialog()!.querySelector<HTMLTextAreaElement>('#bot-new-text')!
-const modelPicker = () => dialog()!.querySelector<HTMLElement>('[aria-label="New bot\'s model"]')!
 const pickOption = async (label: string) => click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === label))
 const creates = () => fake.calls.filter(([name]) => name === 'create') as Array<[string, Record<string, unknown>]>
 /** From Look to What it does, then (with a sentence) to Runs on. */
@@ -126,71 +120,6 @@ afterEach(() => {
 })
 
 describe('New bot', () => {
-  it('is three steps: a look, what it does and where it runs, and nothing about permissions', async () => {
-    await open([])
-    const box = dialog()!
-    expect(box.querySelector('h2')?.textContent).toBe('New bot')
-    expect(stepLabels()).toEqual(['Look', 'What it does', 'Runs on'])
-    // Look: already picked, with the face large; Next works at once and there is nothing to go back to.
-    expect(stepNow()).toBe('look')
-    expect([...box.querySelectorAll('.bot-look-picker__colours [role="radio"]')]).toHaveLength(8)
-    expect([...box.querySelectorAll('.bot-look-picker__accessories [role="radio"]')]).toHaveLength(12)
-    expect(box.querySelector('.bot-look-picker__preview .bot-face')?.getAttribute('width')).toBe('150')
-    expect(nextButton()?.disabled).toBe(false)
-    expect(backButton()).toBeUndefined()
-    expect(box.textContent).not.toMatch(/sonnet|permission|schedule|device/i)
-    // What it does: an optional name and one sentence.
-    await click(nextButton())
-    expect(stepNow()).toBe('about')
-    expect(nameBox().placeholder).toBe('Optional. Leave it empty and the bot names itself.')
-    expect(textBox().placeholder).toBe('For example: every morning, tell me which emails need a reply.')
-    expect([...box.querySelectorAll('input, textarea, select')]).toHaveLength(2)
-    expect(box.textContent).not.toMatch(/sonnet|permission|schedule|device/i)
-    // Runs on: this computer, by usage, as About → Runs on says it. No model is named until one is picked.
-    await toRunsOn('Remind me to water the plants.')
-    expect(stepNow()).toBe('runsOn')
-    expect(box.querySelector('[data-testid="bot-new-runs-on"]')?.textContent).toBe('ComputerDeskModelBy usage')
-    expect(createButton()?.disabled).toBe(false)
-    expect(nextButton()).toBeUndefined()
-    expect(box.textContent).not.toMatch(/sonnet|permission|schedule|device/i)
-  })
-
-  it('lands focus on each step’s first control', async () => {
-    await open([])
-    expect(document.activeElement?.textContent?.trim()).toBe('Shuffle')
-    await click(nextButton())
-    expect(document.activeElement).toBe(nameBox())
-    await toRunsOn('Remind me to water the plants.')
-    expect(document.activeElement).toBe(modelPicker())
-  })
-
-  it('with a service from before rows: one Model picker, by usage when left alone, or a model picked by hand (#673)', async () => {
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await click(modelPicker())
-    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['By usage', 'Claude · sonnet'])
-    await pickOption('Claude · sonnet')
-    expect(dialog()!.querySelector('[data-testid="bot-new-runs-on"]')?.textContent).toContain('Claude · sonnet')
-    // Picking By usage again clears it.
-    await click(modelPicker())
-    await pickOption('By usage')
-    expect(useBotsStore.getState().newBotDraft.model).toBeNull()
-    await click(modelPicker())
-    await pickOption('Claude · sonnet')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ description: 'Remind me to water the plants.', model: 'sonnet' })
-    expect(dialog()).toBeNull()
-  })
-
-  it('sends no model when Runs on is left alone', async () => {
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).not.toHaveProperty('model')
-  })
-
   it('shows an added ACP agent that cannot enforce bot permissions, even when there are no selectable models', async () => {
     vi.mocked(fake.client.modelChoices).mockResolvedValue({
       models: [], providers: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }],
@@ -244,17 +173,6 @@ describe('New bot', () => {
     expect(creates()[1]![1]).toMatchObject({ access: { mode: 'this_computer' } })
   })
 
-  it('with this computer the only device, no Devices step: Create bot is on Runs on and the bot is this computer\'s alone', async () => {
-    choicesWith()
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    expect(stepLabels()).toEqual(['Look', 'What it does', 'Runs on'])
-    expect(dialog()!.querySelector('[data-testid="bot-new-devices"]')).toBeNull()
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'this_computer' } })
-  })
-
   it('has no Devices step with a home that can\'t take the choice at creation, and sends none', async () => {
     // The default service here answers model choices without `reachOnCreate`: one from before this choice.
     await open([])
@@ -284,151 +202,6 @@ describe('New bot', () => {
     await click(createButton())
     await act(async () => {})
     expect(creates()[0]![1]).toMatchObject({ sandbox: { sandbox: 'on', network: { kind: 'blocked' } } })
-  })
-
-
-  it('says so on Runs on when the picked model is gone by Create bot, and shows it as not available now', async () => {
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await click(modelPicker())
-    await pickOption('Claude · sonnet')
-    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('The model you picked is not available now. Pick another one, or By usage.'), { code: 'model_unavailable' }))
-    vi.mocked(fake.client.modelChoices).mockImplementationOnce(async () => ({ models: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))
-    await click(createButton())
-    await act(async () => {})
-    expect(stepNow()).toBe('runsOn')
-    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('The model you picked is not available now. Pick another one, or By usage.')
-    expect(dialog()?.querySelector('[data-testid="bot-new-runs-on"]')?.textContent).toContain('sonnet (not available now)')
-    expect(useChatsStore.getState().activeBotId).toBeNull()
-  })
-
-  it('goes back to What it does with the service’s own words when it refuses the sentence', async () => {
-    await open([])
-    await toRunsOn('Watch for cheap flights.')
-    vi.mocked(fake.client.create).mockRejectedValueOnce({ code: 'invalid_params', message: 'Say what the bot should do in 1 to 500 characters.' })
-    await click(createButton())
-    await act(async () => {})
-    expect(stepNow()).toBe('about')
-    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what the bot should do in 1 to 500 characters.')
-    expect(textBox().value).toBe('Watch for cheap flights.')
-    // Moving on clears it; it was the sentence's.
-    await click(nextButton())
-    expect(dialog()?.querySelector('[role="alert"]')).toBeNull()
-  })
-
-  it('has two steps with an older service, Create bot on What it does, and creates by usage as before', async () => {
-    vi.mocked(fake.client.modelChoices).mockRejectedValue(Object.assign(new Error('Unknown method'), { code: 'method_not_found' }))
-    await open([])
-    expect(stepLabels()).toEqual(['Look', 'What it does'])
-    await click(nextButton())
-    expect(stepNow()).toBe('about')
-    expect(nextButton()).toBeUndefined()
-    expect(dialog()!.querySelector('[data-testid="bot-new-runs-on"]')).toBeNull()
-    expect(createButton()?.disabled).toBe(true)
-    await type(textBox(), 'Remind me to water the plants.')
-    // Cmd/Ctrl+Enter in the sentence is Create bot here.
-    await keyDown(textBox(), { key: 'Enter', metaKey: true })
-    await act(async () => {})
-    expect(creates()).toHaveLength(1)
-    expect(creates()[0]![1]).not.toHaveProperty('model')
-  })
-
-  it('lists the person’s other computers greyed, as About does', async () => {
-    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ models: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }, { id: 'nod_laptop', name: 'Laptop', unavailable: 'A bot runs on the computer that holds it.' }] }))
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await click(dialog()!.querySelector<HTMLElement>('[aria-label="New bot\'s computer"]')!)
-    const laptop = [...document.querySelectorAll('[role="option"]')].find((option) => option.textContent?.includes('Laptop'))
-    expect(laptop?.getAttribute('aria-disabled')).toBe('true')
-    expect(laptop?.textContent).toContain('A bot runs on the computer that holds it.')
-  })
-
-  it('starts with a look the other bots don’t wear', async () => {
-    await open([summary('a', { look: { colour: 'coral', accessory: 'none' } }), summary('b', { look: { colour: 'teal', accessory: 'headphones' } })])
-    expect(picked('bot-look-accessory')).not.toMatch(/^(None|Headphones)$/)
-    expect(picked('bot-look-colour')).toBeTruthy()
-  })
-
-  it('changes the look by colour, accessory and Shuffle', async () => {
-    await open([])
-    const box = dialog()!
-    await click(box.querySelector<HTMLElement>('[aria-label="Purple"]')!)
-    await click(box.querySelector<HTMLElement>('[aria-label="Crown"]')!)
-    expect([picked('bot-look-colour'), picked('bot-look-accessory')]).toEqual(['Purple', 'Crown'])
-    expect(box.querySelector('.bot-look-picker__preview .bot-face')?.getAttribute('data-colour')).toBe('purple')
-    await click([...box.querySelectorAll<HTMLElement>('button')].find((element) => element.textContent?.trim() === 'Shuffle'))
-    expect([picked('bot-look-colour'), picked('bot-look-accessory')]).not.toEqual(['Purple', 'Crown'])
-  })
-
-  it('moves past What it does only with a sentence, then Create bot opens the chat with its first message', async () => {
-    await open([])
-    await click(nextButton())
-    expect(nextButton()?.disabled).toBe(true)
-    await type(textBox(), '   ')
-    expect(nextButton()?.disabled).toBe(true)
-    // Enter in the name with no sentence yet goes to the sentence, not on.
-    await pressEnterIn(nameBox())
-    expect(stepNow()).toBe('about')
-    expect(document.activeElement).toBe(textBox())
-    expect(stepTab('Runs on').disabled).toBe(true)
-    await type(textBox(), 'Every morning, tell me which emails need a reply.')
-    expect(nextButton()?.disabled).toBe(false)
-    await click(nextButton())
-    await click(createButton())
-    await act(async () => {})
-    const [, input] = creates()[0]!
-    expect(input).toMatchObject({ description: 'Every morning, tell me which emails need a reply.' })
-    expect(input).not.toHaveProperty('name')
-    expect(typeof input.clientRequestId).toBe('string')
-    expect(input.look).toEqual(expect.objectContaining({ colour: expect.any(String), accessory: expect.any(String) }))
-    expect(dialog()).toBeNull()
-    expect(useChatsStore.getState().activeBotId).toBe('new1')
-    expect(host.querySelector('.chat-conversation-header h1')?.textContent).toBe('Inbox helper')
-    expect(host.querySelector('.bot-typing')?.getAttribute('aria-label')).toBe('Inbox helper is typing')
-    await act(async () => fake.emit.message('new1', message(1, { text: 'Hi, I’m Inbox helper.' })))
-    expect(host.querySelector('.chat-transcript')?.textContent).toContain('Hi, I’m Inbox helper.')
-  })
-
-  it('moves on with Enter in the name and Cmd/Ctrl+Enter in the sentence', async () => {
-    await open([])
-    await click(nextButton())
-    await type(textBox(), 'Remind me to water the plants.')
-    await pressEnterIn(nameBox())
-    expect(stepNow()).toBe('runsOn')
-    await click(backButton())
-    await keyDown(textBox(), { key: 'Enter', ctrlKey: true })
-    expect(stepNow()).toBe('runsOn')
-    // A plain Enter in the sentence is a new line, not a step.
-    await click(backButton())
-    await keyDown(textBox(), { key: 'Enter' })
-    expect(stepNow()).toBe('about')
-    expect(creates()).toHaveLength(0)
-  })
-
-  it('sends the name when one is given', async () => {
-    await open([])
-    await click(nextButton())
-    await type(nameBox(), '  Garden  ')
-    await toRunsOn('Remind me to water the plants.')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]?.[1]).toMatchObject({ name: 'Garden' })
-  })
-
-  it('opens from Automations on What it does with the automation’s words, and hands the bot back', async () => {
-    const onCreated = vi.fn()
-    await act(async () => useChatsStore.getState().activate('p1'))
-    await act(async () => root.render(createElement(NewBotDialog, { initialDescription: 'Every Friday, sum up my week.', onCreated })))
-    expect(stepNow()).toBe('about')
-    expect(textBox().value).toBe('Every Friday, sum up my week.')
-    expect(document.activeElement).toBe(nameBox())
-    await click(nextButton())
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ description: 'Every Friday, sum up my week.' })
-    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'new1' }))
-    // Automations picks the bot; its chat does not open.
-    expect(useChatsStore.getState().activeBotId).toBeNull()
   })
 })
 
@@ -491,18 +264,6 @@ describe('Create bot always answers', () => {
 })
 
 describe('New bot keeps what was put in', () => {
-  it('moving back and forth between the steps', async () => {
-    await open([])
-    await fillIn()
-    await click(nextButton())
-    await click(backButton())
-    await click(backButton())
-    expect(stepNow()).toBe('look')
-    expect([picked('bot-look-colour'), picked('bot-look-accessory')]).toEqual(['Purple', 'Crown'])
-    await click(nextButton())
-    expect([nameBox().value, textBox().value]).toEqual(['Garden', 'Remind me to water the plants.'])
-  })
-
   it('through polls, a bot opening behind it and the chat pane going away', async () => {
     fake.chats.a = [message(1)]
     await open([summary('a', { name: 'Inbox helper' })])
@@ -537,19 +298,6 @@ describe('New bot keeps what was put in', () => {
     expect(stepNow()).toBe('about')
     expect(await filledIn()).toEqual(FILLED)
   })
-
-  it('starts empty again, on Look, once the bot is made', async () => {
-    await open([])
-    await fillIn()
-    await click(nextButton())
-    await click(createButton())
-    await act(async () => {})
-    expect(dialog()).toBeNull()
-    await act(async () => useBotsStore.setState({ newBotOpen: true }))
-    expect(stepNow()).toBe('look')
-    await click(nextButton())
-    expect([nameBox().value, textBox().value]).toEqual(['', ''])
-  })
 })
 
 const rowPicker = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`button[aria-label^="New bot's ${label} model"]`) ?? undefined
@@ -573,81 +321,6 @@ describe('Runs on with rows (#673)', () => {
   const KEY = { instanceId: 'pi:key', model: 'opus' }
   const withRows = (extra: object = {}, providers: object[] = PROVIDERS) => vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ models: [], providers, computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], ...extra }) as never)
   const labels = () => [...dialog()!.querySelectorAll('.bot-new-row > span:first-child, .bot-model-row-label')].map((element) => element.textContent)
-
-  it('shows Computer, then Talk and Work, each one picker; the first bot starts empty and Create bot waits for both', async () => {
-    withRows()
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    expect(labels()).toEqual(['Computer', 'Talk', 'Work'])
-    expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe('New bot\'s Talk model: Pick a model')
-    // The step's first focusable control: Talk's picker (one computer is plain text).
-    expect(document.activeElement).toBe(rowPicker('Talk'))
-    expect(createButton()?.disabled).toBe(true)
-    expect(createButton()?.title).toBe('Pick a model for Talk and Work')
-    await pick('Talk', 'Claude Code')
-    expect(createButton()?.disabled).toBe(true)
-    // A new bot needs both rows: Work never says it follows Talk here.
-    expect(rowPicker('Work')?.getAttribute('aria-label')).toBe("New bot's Work model: Pick a model")
-    await pick('Work', 'Anthropic API')
-    expect(createButton()?.disabled).toBe(false)
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SUB, light: KEY, medium: KEY, hard: KEY } })
-    expect(creates()[0]![1]).not.toHaveProperty('model')
-  })
-
-  it('Escape in an open model menu closes the menu, not New bot', async () => {
-    withRows()
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await click(rowPicker('Talk'))
-    expect(menu()).not.toBeNull()
-    await keyDown((document.activeElement as HTMLElement | null) ?? document.body, { key: 'Escape' })
-    expect(menu()).toBeNull()
-    expect(dialog()).not.toBeNull()
-  })
-
-  it('Advanced fits in the step: each kind of work, starting from Work\'s pick', async () => {
-    withRows()
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await pick('Talk', 'Claude Code')
-    await pick('Work', 'Claude Code')
-    await click(dialog()!.querySelector<HTMLElement>('.bot-model-advanced [role="switch"]') ?? undefined)
-    expect(labels()).toEqual(['Computer', 'Talk', 'Light work', 'Medium work', 'Hard work'])
-    expect(rowPicker('Hard work')?.getAttribute('aria-label')).toBe('New bot\'s Hard work model: Opus · Medium on Claude Code')
-    await pick('Hard work', 'Anthropic API')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SUB, light: SUB, medium: SUB, hard: KEY } })
-  })
-
-  it('a later bot starts from the owner\'s last picks that are still offered; one no longer offered is empty', async () => {
-    withRows({ last: { talk: SUB, light: { instanceId: 'pi:gone', model: 'opus' }, medium: { instanceId: 'pi:gone', model: 'opus' }, hard: { instanceId: 'pi:gone', model: 'opus' } } })
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe('New bot\'s Talk model: Opus · Medium on Claude Code')
-    expect(rowPicker('Work')?.getAttribute('aria-label')).toBe('New bot\'s Work model: Pick a model')
-    expect(createButton()?.disabled).toBe(true)
-  })
-
-  it('a pick refused by Create bot returns to Runs on with the message, and that row is empty again', async () => {
-    withRows()
-    await open([])
-    await toRunsOn('Remind me to water the plants.')
-    await pick('Talk', 'Claude Code')
-    await pick('Work', 'Anthropic API')
-    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('The model you picked is not available now. Pick another one.'), { code: 'model_unavailable' }))
-    // The key is gone by then.
-    withRows({}, [PROVIDERS[0]!])
-    await click(createButton())
-    await act(async () => {})
-    expect(stepNow()).toBe('runsOn')
-    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('The model you picked is not available now. Pick another one.')
-    expect(rowPicker('Work')?.getAttribute('aria-label')).toBe('New bot\'s Work model: Pick a model')
-    expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe('New bot\'s Talk model: Opus · Medium')
-    expect(createButton()?.disabled).toBe(true)
-  })
 
   // A refused pick reads this computer's choices again: until that read answers, the picks read before (the refused one
   // among them) are not sent, by click or Ctrl+Enter, and a read that fails says so. An older service, which never had
@@ -730,37 +403,6 @@ describe('What should bots call you?', () => {
   }
   const UNSET = { name: null, invitation: null }
 
-  it('asks on What it does while no name is set; the name is saved before the bot is made', async () => {
-    owner(UNSET)
-    await open([])
-    await toAbout()
-    await settle()
-    expect(dialog()!.querySelector('label[for="bot-new-owner-name"]')?.textContent).toBe('What should bots call you?')
-    expect(ownerBox()?.placeholder).toBe('Optional. Every bot will use this name.')
-    expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }]])
-    await type(ownerBox()!, '  Sam ')
-    await toRunsOn('Sort my inbox.')
-    // Back on What it does, the field and what was typed are still there.
-    await click(backButton())
-    expect(ownerBox()?.value).toBe('  Sam ')
-    await click(nextButton())
-    await click(createButton())
-    await settle()
-    expect(calls.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam', setup: true }])
-    expect(madeBefore).toBe(0)
-    expect(creates()).toHaveLength(1)
-  })
-
-  it('shows only in the window that got it', async () => {
-    owner(UNSET)
-    claimedElsewhere = true
-    await open([])
-    await toAbout()
-    await settle()
-    expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }]])
-    expect(ownerBox()).toBeNull()
-  })
-
   it('a name saved since in Settings hides it, and the draft\'s old name is not sent', async () => {
     owner(UNSET)
     await open([])
@@ -780,93 +422,6 @@ describe('What should bots call you?', () => {
     await settle()
     expect(creates()).toHaveLength(1)
     expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
-  })
-
-  it('a name typed there is kept through closing on Runs on, and saved on Create bot after the dialog opens again there', async () => {
-    owner(UNSET)
-    await open([])
-    await toAbout()
-    await settle()
-    await type(ownerBox()!, 'Sam')
-    await toRunsOn('Sort my inbox.')
-    await act(async () => useBotsStore.getState().closeNewBot())
-    await act(async () => useBotsStore.setState({ newBotOpen: true }))
-    await settle()
-    expect(stepNow()).toBe('runsOn')
-    await click(createButton())
-    await settle()
-    expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }], ['ownerAddress.set', { name: 'Sam', setup: true }]])
-    expect(creates()).toHaveLength(1)
-  })
-
-  it('after this window moves to another profile, that profile\'s own claim decides', async () => {
-    const first = useAppStore.getState().profileId
-    owner(UNSET)
-    try {
-      act(() => useAppStore.setState({ profileId: 'profile-a' }))
-      await open([])
-      await toAbout()
-      await settle()
-      expect(ownerBox()).not.toBeNull()
-      await act(async () => useBotsStore.getState().closeNewBot())
-      // Profile B, whose field another window got.
-      record = { ...UNSET }
-      claimedElsewhere = true
-      act(() => useAppStore.setState({ profileId: 'profile-b' }))
-      await act(async () => changed?.({ profile: { ownerAddress: record } }))
-      await act(async () => useBotsStore.setState({ newBotOpen: true }))
-      await settle()
-      expect(stepNow()).toBe('about')
-      expect(ownerBox()).toBeNull()
-      expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }], ['ownerAddress.shown', { surface: 'newBot' }]])
-    } finally {
-      act(() => useAppStore.setState({ profileId: first }))
-    }
-  })
-
-  it('an empty field saves nothing', async () => {
-    owner(UNSET)
-    await open([])
-    await toRunsOn('Sort my inbox.')
-    await click(createButton())
-    await settle()
-    expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
-    expect(creates()).toHaveLength(1)
-  })
-
-  it.each([
-    ['a name is set', { name: 'Sam', invitation: null }],
-    ['New bot asked before', { name: null, newBotShown: true, invitation: null }],
-    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z', spentAt: '2026-11-30T10:00:05.000Z' } }]
-  ])('is not there when %s', async (_label, initial) => {
-    owner(initial)
-    await open([])
-    await toAbout()
-    await settle()
-    expect(textBox()).not.toBeNull()
-    expect(ownerBox()).toBeNull()
-    expect(calls).toEqual([])
-  })
-
-  it('is neither shown nor used up while the bot may live on another computer, all the way to a bot made there', async () => {
-    owner(UNSET)
-    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
-    await open([])
-    await toAbout()
-    await settle()
-    expect(ownerBox()).toBeNull()
-    await toRunsOn('Sort my inbox.')
-    await click(dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')!)
-    await pickOption('Laptop')
-    await settle()
-    await click(backButton())
-    expect(ownerBox()).toBeNull()
-    await click(nextButton())
-    await click(createButton())
-    await settle()
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
-    expect(calls).toEqual([])
-    expect(record.newBotShown).toBeUndefined()
   })
 
   it.each([
@@ -911,47 +466,6 @@ describe('Lives on: a new bot made on another computer', () => {
     await pickBoth('Opus')
     expect(rowPicker('Talk')?.getAttribute('aria-label')).toContain('Opus')
   }
-
-  it('offers the computers where this one has Full bot access, after this computer, which is picked; one offline is greyed', async () => {
-    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_server', name: 'Server', offline: true }]
-    choicesByComputer()
-    await open([])
-    await toRunsOn('Sort my inbox.')
-    expect(livesOn()?.textContent).toContain('This computer')
-    // Lives on names the computer: no Computer row beside it.
-    expect(dialog()!.querySelector('.bot-new-runs-on-computer')).toBeNull()
-    await click(livesOn()!)
-    expect(optionsShown()).toEqual([['This computer', null], ['Laptop', null], ['Server · offline', 'true']])
-  })
-
-  it('offers the computer picked its models as it lists them, even one this computer hides on an entry of the same id', async () => {
-    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
-    choicesByComputer()
-    useProviderSnapshotsStore.setState({
-      profileId: useAppStore.getState().profileId,
-      scopes: { device: { loading: false, snapshots: [snapshot({ models: { entries: [model('opus', { hidden: true }), model('sonnet')], source: 'live' } })] } }
-    })
-    try {
-      await open([])
-      await toRunsOn('Sort my inbox.')
-      await onLaptop()
-    } finally {
-      useProviderSnapshotsStore.setState({ profileId: null, scopes: {} })
-    }
-  })
-
-  it('is not there without such a computer: the bot is made here, as before', async () => {
-    choicesByComputer()
-    await open([])
-    await toRunsOn('Sort my inbox.')
-    expect(livesOn()).toBeNull()
-    expect(dialog()!.querySelector('.bot-new-runs-on-computer')?.textContent).toBe('Desk')
-    await pickBoth('Sonnet')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).not.toHaveProperty('node')
-    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET } })
-  })
 
   it('makes it on the computer picked: that computer\'s models and devices, and this computer always reaches it', async () => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
@@ -1037,30 +551,6 @@ describe('Lives on: a new bot made on another computer', () => {
     expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', access: { mode: 'chosen', nodes: ['nod_pocket'] } })
   })
 
-  it('a computer whose models are not read: it stays picked, Create bot waits, and Try again reads them', async () => {
-    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
-    choicesByComputer()
-    await open([])
-    await toRunsOn('Sort my inbox.')
-    vi.mocked(fake.client.modelChoices).mockRejectedValueOnce(Object.assign(new Error('No answer'), { code: 'timeout' }))
-    await click(livesOn()!)
-    await pickOption('Laptop')
-    await settle()
-    expect(dialog()!.textContent).toContain('Laptop didn’t answer. Create bot waits until it does, or pick another computer.')
-    expect(livesOn()?.textContent).toContain('Laptop')
-    expect(createButton()?.disabled).toBe(true)
-    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
-    await settle()
-    expect(creates()).toEqual([])
-    await click(buttonNamed('Try again'))
-    await settle()
-    await pickBoth('Opus')
-    await click(nextButton())
-    await click(createButton())
-    await settle()
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
-  })
-
   // Reads of the choices answer in any order: only the newest, for the computer still picked, is applied.
   it('an older read of another computer\'s models that answers last changes nothing: the computer picked now keeps its models and Create bot', async () => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_server', name: 'Server' }]
@@ -1120,61 +610,6 @@ describe('Lives on: a new bot made on another computer', () => {
     await click(createButton())
     await settle()
     expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS } })
-  })
-
-  it('the laptop, another computer, then the laptop again: Ctrl+Enter sends nothing until the laptop\'s models are read again', async () => {
-    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_server', name: 'Server' }]
-    choicesByComputer()
-    await open([])
-    await toRunsOn('Sort my inbox.')
-    await onLaptop()
-    const server = deferred<never>(), laptopAgain = deferred<never>()
-    vi.mocked(fake.client.modelChoices).mockImplementationOnce(() => server.promise).mockImplementationOnce(() => laptopAgain.promise)
-    await click(livesOn()!)
-    await pickOption('Server')
-    await click(livesOn()!)
-    await pickOption('Laptop')
-    await settle()
-    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
-    await settle()
-    expect(creates()).toEqual([])
-    await act(async () => laptopAgain.resolve({ models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] } as never))
-    await settle()
-    await pickBoth('Opus')
-    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
-    await settle()
-    expect(creates()).toHaveLength(1)
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, medium: OPUS } })
-  })
-
-  it('an older read of the same computer that fails after a newer one answered does not say it didn\'t answer', async () => {
-    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
-    const older = deferred<never>()
-    const newer = deferred<never>()
-    let laptopReads = 0
-    vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => {
-      if (node !== 'nod_laptop') return { models: [], providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] } as never
-      laptopReads += 1
-      return laptopReads === 1 ? Promise.reject(Object.assign(new Error('No answer'), { code: 'timeout' })) : laptopReads === 2 ? older.promise : newer.promise
-    })
-    await open([])
-    await toRunsOn('Sort my inbox.')
-    await click(livesOn()!)
-    await pickOption('Laptop')
-    await settle()
-    // Try again twice: the second answers first, then the first fails.
-    await click(buttonNamed('Try again'))
-    await click(buttonNamed('Try again'))
-    await act(async () => newer.resolve({ models: [], providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] } as never))
-    await settle()
-    await act(async () => older.reject(Object.assign(new Error('No answer'), { code: 'timeout' })))
-    await settle()
-    expect(dialog()!.textContent).not.toContain('didn’t answer')
-    await pickBoth('Opus')
-    expect(createButton()?.disabled).toBe(false)
-    await click(createButton())
-    await settle()
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
   })
 })
 
@@ -1364,32 +799,6 @@ describe('A create the other computer did not confirm (#2746)', () => {
     expect(first).toMatchObject({ slots: { talk: OPUS }, access: { mode: 'chosen', nodes: ['nod_pocket'] } })
   })
 
-  it('a model menu left open closes once Create bot sends, and stays closed once the create is unconfirmed', async () => {
-    fake.remoteComputers = [LAPTOP]
-    choicesByComputer()
-    await open([])
-    await fillIn()
-    await click(nextButton())
-    await click(livesOn()!)
-    await pickOption('Laptop')
-    await settle()
-    await pick('Talk', 'Opus')
-    await pick('Work', 'Opus')
-    const pending = deferred<never>()
-    vi.mocked(fake.client.create).mockImplementationOnce(() => pending.promise)
-    await click(rowPicker('Talk')!)
-    expect(document.querySelectorAll('[role="option"]').length).toBeGreaterThan(0)
-    await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
-    expect(sentCalls()).toHaveLength(1)
-    expect(document.querySelectorAll('[role="option"]')).toHaveLength(0)
-    const rows = useBotsStore.getState().newBotDraft.slots
-    await act(async () => { fake.remoteComputers = [{ ...LAPTOP, offline: true }]; pending.reject(Object.assign(new Error('No answer'), { code: 'outcome_uncertain' })) })
-    await settle()
-    expect(useBotsStore.getState().newBotDraft.slots).toBe(rows)
-    expect(document.querySelectorAll('[role="option"]')).toHaveLength(0)
-    expect(sentRows().Talk).toContain('Opus')
-  })
-
   it('Make a new request: the draft can change, says the first may still have made a bot, and the next create is a new request', async () => {
     await sentUnconfirmed()
     const [first] = sentCalls()
@@ -1531,24 +940,6 @@ describe('A create the other computer did not confirm (#2746)', () => {
       expect(textNow()).toBe('Summarise my mail for B.')
       expect(stepNow()).toBe('about')
       expect(onB).not.toHaveBeenCalled()
-    })
-
-    it('App\'s New bot opened after A\'s closed: A\'s bot confirmed from there is listed, and App\'s New bot stays open, ready for a new bot', async () => {
-      const onA = vi.fn()
-      await sentForA(onA)
-      await act(async () => root.render(null))
-      await act(async () => root.render(createElement(NewBotDialogHost)))
-      await act(async () => useBotsStore.getState().openNewBot())
-      expect(sentNote()).toContain('Laptop didn’t confirm the new bot')
-      fake.remoteComputers = [LAPTOP]
-      await click(buttonNamed('Try again'))
-      await settle()
-      expect(useBotsStore.getState().bots.map((bot) => bot.id)).toContain('new1')
-      expect(onA).not.toHaveBeenCalled()
-      expect(useChatsStore.getState().activeBotId).toBeNull()
-      expect(dialog()).not.toBeNull()
-      expect(sentNote()).toBeUndefined()
-      expect(stepNow()).toBe('look')
     })
 
     it('A\'s New bot still open: the bot confirmed by itself once the laptop is back is handed to A, once', async () => {

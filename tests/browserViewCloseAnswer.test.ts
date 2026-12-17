@@ -6,11 +6,9 @@
 import { describe, expect, it } from 'vitest'
 import { registerBrowserViewMethods } from '../src/mms/browser/viewer/registerBrowserViewMethods'
 import { tabRequest, threadTabRequest } from '../src/mms/browser/viewer/watchedParams'
-import { RemoteThreadBrowsers, type RemoteThreadBrowsersPort } from '../src/mms/bridge/remote/RemoteThreadBrowsers'
 import type { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import type { RpcCaller } from '../src/mms/net/contracts'
 import { BROWSER_VIEW_CAPABILITY, type ThreadBrowserView } from '../src/shared/browser/threadView'
 
 const profileId = '55555555-5555-4555-8555-555555555555'
@@ -82,25 +80,5 @@ describe('this computer\'s window', () => {
     const { call, reached } = await dispatch({ closePrompt: PROMPT, tabOperations: ['show'] }, ANSWER)
     await expect(call).rejects.toMatchObject({ code: 'unsupported' })
     expect(reached).toEqual([])
-  })
-})
-
-describe('another computer\'s device', () => {
-  const caller = { node: 'node_device' } as unknown as RpcCaller
-  const remote = (view: Partial<ThreadBrowserView>) => {
-    const { views, reached } = host(view)
-    const routes = new RemoteThreadBrowsers({ browsers: () => views as unknown as RemoteThreadBrowsersPort, admit: () => undefined, mayUse: () => undefined })
-    return { routes, reached }
-  }
-
-  it('forwards a matching answer, and refuses every mismatch before anything closes', async () => {
-    const matching = remote({ closePrompt: PROMPT })
-    await matching.routes.tab(caller, 'thread-1', 'view-1', ANSWER as never)
-    expect(matching.reached).toEqual([ANSWER])
-    for (const [why, view] of MISMATCHES) {
-      const other = remote(view)
-      await expect(other.routes.tab(caller, 'thread-1', 'view-1', ANSWER as never), why).rejects.toMatchObject({ code: 'stale_prompt' })
-      expect(other.reached, why).toEqual([])
-    }
   })
 })

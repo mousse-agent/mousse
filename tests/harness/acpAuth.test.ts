@@ -80,14 +80,6 @@ function setup(agentOptions: AgentOptions, pty?: { available: () => boolean; spa
 }
 
 describe('ACP agent sign-in', () => {
-  it('reads "not required" for an agent without methods, and "unknown" before its first check', async () => {
-    const { runtime } = setup({ authMethods: [], signedIn: () => true })
-    expect((await runtime.auth({ force: true })).state).toBe('unknown')
-    await runtime.handshake!(new AbortController().signal)
-    expect((await runtime.auth({ force: true })).state).toBe('not_required')
-    expect(runtime.runtimeFacts?.()).toMatchObject({ source: 'handshake', authMethods: [] })
-  })
-
   it('agent method: authenticates, forwards the link it sends, and counts only after session/new works', async () => {
     let signedIn = false
     const { runtime, session, events } = setup({

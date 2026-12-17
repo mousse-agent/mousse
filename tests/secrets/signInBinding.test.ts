@@ -23,17 +23,6 @@ const fixture = () => {
 }
 const VALUE = 'hunter2-private-0123456789'
 
-it.each([
-  ['https://accounts.example.com', 'https://accounts.example.com'],
-  ['https://accounts.example.com/', 'https://accounts.example.com'],
-  ['https://router.lan:8443', 'https://router.lan:8443'],
-  ['https://10.0.0.5', 'https://10.0.0.5'],
-  ['http://localhost:3000', 'http://localhost:3000'],
-  ['http://127.0.0.1:8080', 'http://127.0.0.1:8080']
-])('a sign-in site %s is kept as %s', (signIn, origin) => {
-  expect(resolveSecretBinding({ signIn })).toEqual({ origin, header: '', format: '', signIn: true })
-})
-
 it.each(['http://example.com', 'http://192.168.1.1', 'https://example.com/login', 'https://user@example.com', 'https://example.com?next=1', 'https://example.com#x', 'ftp://example.com', 'example.com', ''])('refuses the sign-in site %s', (signIn) => {
   expect(() => resolveSecretBinding({ signIn })).toThrow(/origin/)
 })

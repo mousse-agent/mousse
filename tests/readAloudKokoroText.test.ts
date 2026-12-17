@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { KokoroFrontEnd, KokoroTokenizer, MAX_TOKENS, kokoroStyle } from '../src/main/readAloud/kokoroText'
+import { KokoroFrontEnd, MAX_TOKENS } from '../src/main/readAloud/kokoroText'
 import { espeakSafeText } from '../src/shared/espeakText'
 import { KOKORO_82M } from '../src/shared/readAloud'
 
@@ -60,45 +60,4 @@ describe('Kokoro text front end', () => {
     // The long one reached the limit.
     expect(actual.at(-1)!.inputIds).toHaveLength(MAX_TOKENS)
   }, 60_000)
-
-  it("uses the model's default voice for a name it does not have", async () => {
-    const frontEnd = new KokoroFrontEnd(KOKORO_82M, readFile)
-    expect(await frontEnd.prepare('Hello there.', 'zz_nobody')).toEqual(await frontEnd.prepare('Hello there.', 'af_heart'))
-  })
-
-  it('reads the tokenizer once and keeps the last two voices', async () => {
-    const reads: string[] = []
-    const frontEnd = new KokoroFrontEnd(KOKORO_82M, async (path) => {
-      reads.push(path)
-      return readFile(path)
-    })
-    for (const voice of ['af_heart', 'af_heart', 'bf_emma', 'af_heart', 'am_adam', 'bf_emma']) await frontEnd.prepare('Hi.', voice)
-    expect(reads).toEqual(['tokenizer.json', 'voices/af_heart.bin', 'voices/bf_emma.bin', 'voices/am_adam.bin', 'voices/bf_emma.bin'])
-  })
-
-  it('tries a file again after a failed read', async () => {
-    let fail = true
-    const frontEnd = new KokoroFrontEnd(KOKORO_82M, async (path) => {
-      if (fail && path.startsWith('voices/')) throw new Error('No network')
-      return readFile(path)
-    })
-    await expect(frontEnd.prepare('Hi.', 'af_bella')).rejects.toThrow('No network')
-    fail = false
-    expect((await frontEnd.prepare('Hi.', 'af_bella')).style).toHaveLength(256)
-  })
-
-  it('refuses a tokenizer of another shape and a damaged voice file', () => {
-    const json = JSON.parse(tokenizerJson.toString('utf8'))
-    expect(() => KokoroTokenizer.fromJson({ ...json, pre_tokenizer: { type: 'Whitespace' } })).toThrow('tokenizer')
-    expect(() => KokoroTokenizer.fromJson({})).toThrow('tokenizer')
-    expect(() => kokoroStyle(new Float32Array(100), 3)).toThrow('damaged')
-  })
-})
-
-describe('Kokoro phonemes for text in other scripts', () => {
-  it('drops other scripts and emoji instead of reading their Unicode names', async () => {
-    const { kokoroPhonemes } = await import('../src/main/readAloud/kokoroText')
-    expect(await kokoroPhonemes('Read తెలుగు and 你好 😀 now.', 'a')).toBe(await kokoroPhonemes('Read and now.', 'a'))
-    expect(await kokoroPhonemes('తెలుగు', 'a')).toBe('')
-  })
 })

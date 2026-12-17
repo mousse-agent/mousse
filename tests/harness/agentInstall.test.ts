@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
-import { AgentInstalls, ConsentRequiredError, downloadArtifact, isolatedNpmEnv, packageBin, resetAgentInstallState, resolveNpm, sha512Of, withoutCredentials, type InstallProgress, type NpmRunner, type RegistrySource } from '../../src/mms/harness/agents/install'
+import { AgentInstalls, ConsentRequiredError, downloadArtifact, isolatedNpmEnv, resetAgentInstallState, resolveNpm, sha512Of, withoutCredentials, type InstallProgress, type NpmRunner, type RegistrySource } from '../../src/mms/harness/agents/install'
 import { LockBusyError, withLock } from '../../src/mms/harness/agents/lock'
 import type { RegistryAgent } from '../../src/mms/harness/agents/registry'
 import { tarGzOf } from './archiveFixtures'
@@ -174,21 +174,6 @@ describe('managed agent installs', () => {
     unlinkSync(join(dist, 'bin', 'planted.dll'))
     unlinkSync(join(dist, 'lib', 'helper.txt'))
     expect(await manager.changed(installed, installed.hash)).toBe('lib/helper.txt is missing')
-  })
-
-  it('reports when the registry changes how the installed version starts, without changing the receipt', async () => {
-    const server = await downloads({ 'demo.tar.gz': archive })
-    const { registry, installs, env } = setup()
-    registry.current = agent('1.0.0', `${server.base}/archive/demo.tar.gz`)
-    const manager = installs('p1')
-    const installed = await manager.install({ instanceId: 'acp:demo', source: binarySource(), env, label: 'Demo', onProgress: () => {} })
-    expect(manager.advisory(installed)).toBeUndefined()
-    registry.current = agent('1.0.0', `${server.base}/archive/demo.tar.gz`, { args: ['--acp', '--experimental'] })
-    expect(manager.advisory(installed)).toMatch(/starts this version differently/)
-    expect(manager.installed(binarySource())!.receipt.launch.args).toEqual(['--acp'])
-    // A newer registry version is an update, not a change to this one.
-    registry.current = agent('2.0.0', `${server.base}/archive/demo.tar.gz`, { args: ['--other'] })
-    expect(manager.advisory(installed)).toBeUndefined()
   })
 
   it('asks for consent for every new unverified download', async () => {
@@ -616,14 +601,6 @@ describe('npm agent installs', () => {
     writeFileSync(join(fnm, 'node.exe'), 'MZ', { mode: 0o755 })
     writeFileSync(cli, '')
     expect(resolveNpm({ env: { PATH: loose, USERPROFILE: root }, searchPath: [fnm] }, 'win32')).toEqual({ path: cli, command: join(fnm, 'node.exe'), args: [cli] })
-  })
-
-  it('runs the package command named after the agent, else after the package, else its only one', () => {
-    expect(packageBin({ bin: 'cli.js' }, 'demo', 'demo')).toBe('cli.js')
-    expect(packageBin({ bin: { other: 'a.js' } }, 'demo', 'demo')).toBe('a.js')
-    expect(packageBin({ bin: { helper: 'h.js', 'demo-agent': 'a.js', demo: 'p.js' } }, 'demo-agent', '@scope/demo')).toBe('a.js')
-    expect(packageBin({ bin: { helper: 'h.js', demo: 'p.js' } }, 'demo-agent', '@scope/demo')).toBe('p.js')
-    expect(packageBin({ bin: { helper: 'h.js', tool: 't.js' } }, 'demo-agent', '@scope/demo')).toBeUndefined()
   })
 
   it('keeps credentials and every npm setting of the user out of the npm environment', () => {

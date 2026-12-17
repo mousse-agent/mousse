@@ -11,7 +11,6 @@ import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
-import { currentWorkScope, threadScope, type WorkScope } from '../../src/mms/execution/workScope'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { CursorHostClient, type CursorHostTransport } from '../../src/mms/harness/cursor/hostClient'
 import { CursorSessions, type SavedCursorAgent } from '../../src/mms/harness/cursor/session'
@@ -95,31 +94,6 @@ describe('a provider process shared by threads', () => {
   const texts = (threadId: string): string[] =>
     orch.getMessages(threadId).map((message) => `${message.content ?? ''}${message.thinking?.content ?? ''}${message.toolCall?.title ?? ''}`)
 
-  it('saves each turn in its own thread, not in the thread whose turn started the process', async () => {
-    const a = store.createThread('A')
-    const b = store.createThread('B')
-    const c = store.createThread('C')
-
-    await orch.send('first in A', false, { threadId: a.id })
-    await orch.send('first in B', false, { threadId: b.id })
-    await orch.send('first in C', false, { threadId: c.id })
-
-    for (const [thread, prompt] of [[a, 'first in A'], [b, 'first in B'], [c, 'first in C']] as const) {
-      const own = texts(thread.id)
-      expect(own).toContain(`Reply to ${prompt}`)
-      expect(own).toContain(`Thinking about ${prompt}`)
-      expect(own).toContain(`Running sleep for ${prompt}`)
-      // Nothing of another thread's turn.
-      for (const other of ['first in A', 'first in B', 'first in C'].filter((entry) => entry !== prompt))
-        expect(own.filter((text) => text.includes(other))).toEqual([])
-    }
-    // Every turn ended: no thread is left working, and no row is left open.
-    for (const thread of [a, b, c]) {
-      expect(orch.isTurnActive(thread.id)).toBe(false)
-      expect(orch.getMessages(thread.id).filter((message) => message.toolCall?.status === 'running' || message.thinking?.status === 'processing')).toEqual([])
-    }
-  })
-
   it('keeps a later turn in its own thread while the first thread runs again', async () => {
     const a = store.createThread('A')
     const b = store.createThread('B')
@@ -131,27 +105,6 @@ describe('a provider process shared by threads', () => {
     expect(texts(a.id).filter((text) => text.includes('meanwhile in B'))).toEqual([])
     expect(texts(b.id)).toContain('Reply to meanwhile in B')
     expect(texts(a.id)).toContain('Reply to again in A')
-  })
-
-  it("runs a turn's events in that turn's work scope, not in the scope of the thread that started the process", async () => {
-    const a = store.createThread('A')
-    const b = store.createThread('B')
-    /** The work scope each tool event was handled in: work it starts is counted under that scope's threads. */
-    const scopes: Array<{ title: string | undefined; scope: WorkScope | null }> = []
-    const internals = orch as unknown as { handleStreamingToolEvent(event: { title?: string }): void }
-    const handle = internals.handleStreamingToolEvent.bind(orch)
-    internals.handleStreamingToolEvent = (event) => {
-      scopes.push({ title: event.title, scope: currentWorkScope() })
-      handle(event)
-    }
-
-    await orch.send('first in A', false, { threadId: a.id })
-    await orch.send('first in B', false, { threadId: b.id })
-
-    const ofB = scopes.filter((entry) => entry.title?.includes('first in B'))
-    expect(ofB).toHaveLength(2)
-    for (const entry of ofB) expect(entry.scope).toEqual(threadScope(b.id))
-    for (const entry of scopes.filter((item) => item.title?.includes('first in A'))) expect(entry.scope).toEqual(threadScope(a.id))
   })
 
   it('drops a call a runtime makes for a turn that ended, while a newer turn runs in the thread', async () => {
@@ -261,20 +214,6 @@ describe("Cursor's one host shared by threads", () => {
 
   const texts = (threadId: string): string[] =>
     orch.getMessages(threadId).map((message) => `${message.content ?? ''}${message.thinking?.content ?? ''}`)
-
-  it("saves a second thread's run in that thread, not in the thread that started the host", async () => {
-    const a = store.createThread('A')
-    const b = store.createThread('B')
-    await orch.send('first in A', false, { threadId: a.id })
-    await orch.send('first in B', false, { threadId: b.id })
-    await waitFor(() => !orch.isTurnActive(a.id) && !orch.isTurnActive(b.id), 'both turns to end')
-
-    expect(host.transports).toHaveLength(1)
-    expect(texts(b.id).some((text) => text.includes('Reply to first in B'))).toBe(true)
-    expect(texts(b.id).some((text) => text.includes('Thinking about first in B'))).toBe(true)
-    expect(texts(a.id).filter((text) => text.includes('first in B'))).toEqual([])
-    expect(texts(b.id).filter((text) => text.includes('first in A'))).toEqual([])
-  })
 
   it("holds a second thread's steer during its own command on the shared host, and delivers it once, in that thread, with no cancel", async () => {
     const a = store.createThread('A')

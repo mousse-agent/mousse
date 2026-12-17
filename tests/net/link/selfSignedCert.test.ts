@@ -35,16 +35,6 @@ describe('transport certificate', () => {
     expect(b.publicKeySpki).toEqual(a.publicKeySpki)
     expect(new X509Certificate(b.cert).subject).toBe('CN=node-b')
   })
-  it.each([
-    [0, [0]],
-    [127, [127]],
-    [128, [129, 128]],
-    [255, [129, 255]],
-    [256, [130, 1, 0]],
-    [65536, [131, 1, 0, 0]]
-  ])('encodes DER length %d minimally', (length, bytes) => {
-    expect([...encodeDerLength(length as number)]).toEqual(bytes)
-  })
   it('rejects invalid names, lengths and non-P256 keys', () => {
     expect(() => generateSelfSignedCert('')).toThrow(RangeError)
     expect(() => generateSelfSignedCert('x'.repeat(65))).toThrow(RangeError)

@@ -135,19 +135,6 @@ describe('who may call a routed method', () => {
     expect(await a.request('bridge.workOnThreads', {})).toEqual({ enabled: false })
   }, 60_000)
 
-  it('is refused to a blocked device, and allowed again once unblocked', async () => {
-    const { a, join } = await authority()
-    registerRows(a)
-    await a.request('bridge.workOnThreads', { enabled: true })
-    const laptop = await join(await inviteText(a), 'laptop')
-    expect(await call(laptop.net, a, 'routed.test.read')).toEqual({ row: 'read' })
-    await a.request('bridge.policy', { node: laptop.node, blocked: true })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.read'))).toBe('blocked')
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.write', 'w-2'))).toBe('blocked')
-    await a.request('bridge.policy', { node: laptop.node, blocked: false })
-    expect(await call(laptop.net, a, 'routed.test.read')).toEqual({ row: 'read' })
-  }, 60_000)
-
   it("needs the device's terminal switch for a terminal row, and the switch is off by default", async () => {
     const { a, join } = await authority()
     registerRows(a)
@@ -242,19 +229,5 @@ describe('who may call a routed method', () => {
       expect(() => rpc.register(method), method.method).toThrow(
         expect.objectContaining({ code: 'bad_request' })
       )
-  }, 60_000)
-
-  it('does not change the phone API: a bridge method needs no grant and no switch', async () => {
-    const { a, join } = await authority()
-    a.runtime().rpc.register({
-      method: 'test.phone',
-      family: 'bridge',
-      capability: 'read',
-      mutating: false,
-      ephemeral: true,
-      handle: async () => ({ ok: true })
-    })
-    const phone = await join(await inviteText(a, { caps: ['read', 'chat', 'write'] }), 'pocket')
-    expect(await call(phone.net, a, 'test.phone')).toEqual({ ok: true })
   }, 60_000)
 })

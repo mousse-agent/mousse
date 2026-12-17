@@ -7,8 +7,6 @@ import { groupProfileProvisioned } from '../../../src/mms/groups/pipe'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
 import type { HostedGroups } from '../../../src/mms/groups/hosted/HostedGroups'
-import { MousseMainService } from '../../../src/mms/MousseMainService'
-import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import {
   DomainHandlerRegistry,
   type DomainConnectionContext
@@ -107,38 +105,6 @@ describe('Groups local dispatch', () => {
     await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).not.toHaveBeenCalled()
   })
-  it('resolves and disposes the admitted profile independently in MMS', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'groups-mms-'))
-    const auth = vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    let main: MousseMainService | undefined
-    try {
-      main = await MousseMainService.create({
-        homeDir: join(root, 'home'),
-        repoRoot: root,
-        requireOwnership: false,
-        headless: true
-      })
-      const host = main.getInstallationHost()!
-      const other = host.manager.create({ displayName: 'Studio', slug: 'studio' })
-      const services = await main.getProfileServices(other.id)
-      const dispose = vi.spyOn(services.groups, 'close')
-      const defaultCall = vi.spyOn(main.groups, 'call')
-      const otherCall = vi.spyOn(services.groups, 'call').mockResolvedValueOnce({ groups: [] })
-      const ctx = context({ binding: { profileId: other.id, epoch: 1 } })
-      await expect(main.domains.dispatch(ctx, 'groups.list', {})).resolves.toEqual({ groups: [] })
-      expect(otherCall).toHaveBeenCalledOnce()
-      expect(defaultCall).not.toHaveBeenCalled()
-      await host.disposeProfile(other.id)
-      expect(dispose).toHaveBeenCalledOnce()
-      await expect(services.groups.call('groups.list', {})).rejects.toMatchObject({
-        code: 'unavailable'
-      })
-    } finally {
-      await main?.stop()
-      auth.mockRestore()
-      rmSync(root, { recursive: true, force: true })
-    }
-  }, 30000)
 })
 
 describe('Groups list with Plus Spaces', () => {

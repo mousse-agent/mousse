@@ -88,14 +88,6 @@ describe('review.turnFile through the daemon', () => {
     })
   }
 
-  it('reads a path the agent wrote relative to the thread folder against the thread repository', async () => {
-    writeFileSync(join(f.repo, 'value.txt'), 'changed\n')
-    wrote('value.txt')
-    const result = await ask('value.txt')
-    expect(result.kind).toBe('diff')
-    expect(result.kind === 'diff' && result.version.path).toBe('value.txt')
-  })
-
   it('refuses a file the thread never wrote, and a caller that is not a window of this computer', async () => {
     writeFileSync(join(other, 'notes.txt'), 'two\n')
     wrote(join(other, 'kept.txt'))

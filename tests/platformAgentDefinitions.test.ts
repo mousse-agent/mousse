@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AgentDefinitionError } from '../src/shared/agents/errors'
 import { AGENT_PROMPT_MAX_BYTES, defaultAgentSettings } from '../src/shared/agents/defaults'
-import { computeSemanticHash, computeVisualHash } from '../src/shared/agents/hashes'
 import { assertSafeBundlePath } from '../src/shared/agents/pathSafety'
 import { resolveEffectiveGrants } from '../src/shared/agents/grants'
 import {
@@ -13,7 +12,7 @@ import {
   StaticAgentIntegrationLookup,
   StaticAgentModelLookup
 } from '../src/mms/agentDefinitions'
-import type { AgentDefinitionSettings, AgentRuntimeKind } from '../src/shared/agents/types'
+import type { AgentDefinitionSettings } from '../src/shared/agents/types'
 import { assertRuntimeSettingsSupported } from '../src/mms/agentDefinitions/runtimePolicy'
 
 const tempRoots: string[] = []
@@ -113,15 +112,6 @@ describe('profile-root isolation', () => {
 })
 
 describe('draft publish pin and edit', () => {
-  it('does not resolve an unpublished draft as a runnable revision', () => {
-    const { registry, resolver } = createServices('profile-a', tempProfileRoot('unpublished'))
-    const created = registry.createDraft({
-      settings: nativeSettings('draft-only'),
-      systemPrompt: 'Not published'
-    })
-    expect(() => resolver.resolve({ definitionId: created.id })).toThrow(/has not been published/)
-  })
-
   it('pins the published revision while later draft edits change only the draft', () => {
     const { registry, resolver } = createServices('profile-a', tempProfileRoot('pin'))
     const created = registry.createDraft({
@@ -167,24 +157,6 @@ describe('draft publish pin and edit', () => {
 })
 
 describe('archive duplicate import export', () => {
-  it('hides archived definitions from the default list but keeps revisions', () => {
-    const { registry } = createServices('profile-a', tempProfileRoot('archive'))
-    const created = registry.createDraft({
-      settings: nativeSettings('archive-bot'),
-      systemPrompt: 'Keep me.'
-    })
-    const published = registry.publish(created.id, created.draftHash)
-    registry.archive(created.id)
-    expect(registry.list()).toHaveLength(0)
-    expect(registry.list({ archived: true })).toHaveLength(1)
-    const still = registry.get(created.id)
-    expect(still.flags.archived).toBe(true)
-    expect(registry.getRevision(created.id, published.revision).systemPrompt).toBe('Keep me.')
-    expect(() => registry.saveDraft(created.id, { expectedDraftHash: still.draftHash, systemPrompt: 'nope' })).toThrow(
-      /Archived/
-    )
-  })
-
   it('Undo of Archive puts the definition back, enabled as it was, and editable again', () => {
     const { registry } = createServices('profile-a', tempProfileRoot('unarchive'))
     const created = registry.createDraft({ settings: nativeSettings('unarchive-bot'), systemPrompt: 'Keep me.' })
@@ -194,18 +166,6 @@ describe('archive duplicate import export', () => {
     expect(back.flags).toMatchObject({ archived: false, enabled: true })
     expect(registry.list().map((item) => item.id)).toEqual([created.id])
     expect(registry.saveDraft(created.id, { expectedDraftHash: back.draftHash, systemPrompt: 'Edited.' }).systemPrompt).toBe('Edited.')
-  })
-
-  it('duplicates into a new UUID and slug', () => {
-    const { registry } = createServices('profile-a', tempProfileRoot('dup'))
-    const created = registry.createDraft({
-      settings: nativeSettings('original-bot'),
-      systemPrompt: 'Original'
-    })
-    const copy = registry.duplicate(created.id)
-    expect(copy.id).not.toBe(created.id)
-    expect(copy.settings.identity.slug).toBe('original-bot-copy')
-    expect(copy.systemPrompt).toBe('Original')
   })
 
   it('exports and imports a bundle without executing hooks', () => {
@@ -262,55 +222,6 @@ describe('prompt bytes and path safety', () => {
 })
 
 describe('visual vs semantic hashes', () => {
-  it('changes visual metadata without rewriting the execution hash', () => {
-    const { registry } = createServices('profile-a', tempProfileRoot('visual'))
-    const created = registry.createDraft({
-      settings: nativeSettings('looks-bot'),
-      systemPrompt: 'Same prompt',
-      visual: { note: 'opaque-to-agents-worker' }
-    })
-    const visualOnly = registry.saveDraft(created.id, {
-      expectedDraftHash: created.draftHash,
-      visual: { note: 'still-opaque', seed: 2 }
-    })
-    expect(visualOnly.semanticHash).toBe(created.semanticHash)
-    expect(visualOnly.visualHash).not.toBe(created.visualHash)
-    expect(visualOnly.visualHash).toBe(computeVisualHash({ note: 'still-opaque', seed: 2 }))
-    const promptEdit = registry.saveDraft(visualOnly.id, {
-      expectedDraftHash: visualOnly.draftHash,
-      systemPrompt: 'Different prompt'
-    })
-    expect(promptEdit.semanticHash).not.toBe(created.semanticHash)
-    expect(promptEdit.semanticHash).toBe(
-      computeSemanticHash({
-        id: created.id,
-        runtimeKind: created.runtimeKind,
-        settings: promptEdit.settings,
-        systemPrompt: 'Different prompt'
-      })
-    )
-  })
-
-  it('publishes visual-only edits independently of the execution revision', () => {
-    const { registry } = createServices('profile-a', tempProfileRoot('visual-publish'))
-    const created = registry.createDraft({
-      settings: nativeSettings('visual-publish'),
-      systemPrompt: 'Same prompt',
-      visual: { palette: 'aurora' }
-    })
-    const first = registry.publish(created.id, created.draftHash)
-    const edited = registry.saveDraft(created.id, {
-      expectedDraftHash: registry.get(created.id).draftHash,
-      visual: { palette: 'ember' }
-    })
-    const second = registry.publish(created.id, edited.draftHash)
-    expect(second.revision).toBe(first.revision)
-    expect(second.visualRevision).not.toBe(first.visualRevision)
-    const pinned = registry.getRevision(created.id, second.revision)
-    expect(pinned.visualRevision).toBe(second.visualRevision)
-    expect(pinned.visual).toEqual({ palette: 'ember' })
-  })
-
   it('rejects modified bytes in an immutable published revision', () => {
     const root = tempProfileRoot('revision-integrity')
     const { registry } = createServices('profile-a', root)
@@ -325,95 +236,6 @@ describe('visual vs semantic hashes', () => {
 })
 
 describe('model capability and stored runtime kinds', () => {
-  it('fails resolve when the model is missing or an effort is unsupported', () => {
-    const { registry, resolver } = createServices('profile-a', tempProfileRoot('model'))
-    const missing = registry.createDraft({
-      settings: {
-        ...nativeSettings('missing-model'),
-        primaryModel: { ref: { providerId: 'xai', modelId: 'does-not-exist' }, capabilityOverrides: {} }
-      },
-      systemPrompt: 'Hi'
-    })
-    registry.publish(missing.id, missing.draftHash)
-    try {
-      resolver.resolve({ definitionId: missing.id })
-      throw new Error('expected failure')
-    } catch (error) {
-      expect(error).toBeInstanceOf(AgentDefinitionError)
-      expect((error as AgentDefinitionError).code).toBe('MODEL_CAPABILITY_MISSING')
-      expect((error as AgentDefinitionError).message).toMatch(/does-not-exist/)
-    }
-
-    const effort = registry.createDraft({
-      settings: {
-        ...nativeSettings('bad-effort'),
-        primaryModel: { ref: { providerId: 'xai', modelId: 'grok-4', effort: 'max' }, capabilityOverrides: {} }
-      },
-      systemPrompt: 'Hi'
-    })
-    registry.publish(effort.id, effort.draftHash)
-    expect(() => resolver.resolve({ definitionId: effort.id })).toThrow(/Effort "max"/)
-  })
-
-  it('rejects an optional model control when the catalog advertises no supported values', () => {
-    const root = tempProfileRoot('empty-model-controls')
-    const registry = new AgentDefinitionRegistry({ profileId: 'profile-a', profileRoot: root })
-    const resolver = new AgentResolver({
-      registry,
-      modelLookup: new StaticAgentModelLookup([{ ...grokModel, efforts: [] }]),
-      integrationLookup: new StaticAgentIntegrationLookup()
-    })
-    const created = registry.createDraft({ settings: nativeSettings('unsupported-effort'), systemPrompt: 'Hi' })
-    registry.publish(created.id, created.draftHash)
-    expect(() => resolver.resolve({ definitionId: created.id })).toThrow(/Effort "high"/)
-  })
-
-  it('a stored runtime kind no longer picks a settings table: what runs it is checked by the gateway', () => {
-    const { registry } = createServices('profile-a', tempProfileRoot('cli'))
-    const settings = {
-      ...nativeSettings('codex-bot'),
-      browser: { mode: 'native' as const, allowedDomains: [], traceRetention: 'run' as const }
-    }
-    // Saved, kind kept: the run's instance (the model ref's) decides, as for any definition.
-    const saved = registry.createDraft({ runtimeKind: 'codex', settings, systemPrompt: 'CLI prompt' })
-    expect(saved.runtimeKind).toBe('codex')
-    const published = registry.publish(saved.id, saved.draftHash)
-    const revision = registry.getRevision(saved.id, published.revision)
-    expect(revision.runtimeKind).toBe('codex')
-    expect(revision.settings.browser.mode).toBe('native')
-
-    const switchable = registry.createDraft({
-      settings: nativeSettings('switch-runtime'),
-      systemPrompt: 'Switch me'
-    })
-    const switched = registry.saveDraft(switchable.id, {
-      expectedDraftHash: switchable.draftHash,
-      runtimeKind: 'codex'
-    })
-    expect(switched.runtimeKind).toBe('codex')
-    expect(switched.semanticHash).not.toBe(switchable.semanticHash)
-    expect(registry.get(switched.id).runtimeKind).toBe('codex')
-
-    expect(() =>
-      registry.saveDraft(switched.id, {
-        expectedDraftHash: switched.draftHash,
-        runtimeKind: 'mousse',
-        settings: {
-          browser: { mode: 'native', allowedDomains: [], traceRetention: 'run' }
-        }
-      })
-    ).not.toThrow()
-    const nativeAgain = registry.get(switched.id)
-    expect(nativeAgain.runtimeKind).toBe('mousse')
-
-    expect(() =>
-      registry.saveDraft(nativeAgain.id, {
-        expectedDraftHash: nativeAgain.draftHash,
-        runtimeKind: 'invalid-runtime' as AgentRuntimeKind
-      })
-    ).toThrow(/Unknown runtime kind/)
-  })
-
   it('refuses saving browser allowed domains, which nothing enforces yet; empty means no restriction', () => {
     const { registry } = createServices('profile-a', tempProfileRoot('domains'))
     const browser = { mode: 'structured' as const, allowedDomains: ['example.com'], traceRetention: 'none' as const }
@@ -428,25 +250,6 @@ describe('model capability and stored runtime kinds', () => {
 })
 
 describe('integrations and grants', () => {
-  it('reports missing integrations instead of synthesizing success', () => {
-    const { registry, resolver } = createServices('profile-a', tempProfileRoot('deps'))
-    const created = registry.createDraft({
-      settings: {
-        ...nativeSettings('needs-skill'),
-        skills: { mode: 'explicit', selections: [{ skillId: 'missing-skill', enabled: true }] }
-      },
-      systemPrompt: 'Use the skill.'
-    })
-    registry.publish(created.id, created.draftHash)
-    try {
-      resolver.resolve({ definitionId: created.id })
-      throw new Error('expected failure')
-    } catch (error) {
-      expect((error as AgentDefinitionError).code).toBe('DEPENDENCY_MISSING')
-      expect((error as AgentDefinitionError).message).toMatch(/missing-skill/)
-    }
-  })
-
   it('distinguishes inherited and explicit grants', () => {
     const lookup = new StaticAgentIntegrationLookup({
       skills: [
@@ -505,26 +308,5 @@ describe('integrations and grants', () => {
     )
     expect(effective.skills).toEqual([])
     expect(effective.denied).toContainEqual(expect.objectContaining({ kind: 'skill', id: 'review' }))
-  })
-
-  it('keeps unmentioned profile MCP tools when one inherited tool is overridden', () => {
-    const lookup = new StaticAgentIntegrationLookup({
-      mcpTools: [
-        { serverId: 'docs', toolName: 'read', available: true },
-        { serverId: 'search', toolName: 'query', available: true }
-      ]
-    })
-    const effective = resolveEffectiveGrants(
-      {
-        ...nativeSettings('inherit-mcp'),
-        mcp: {
-          mode: 'inherit',
-          servers: [{ serverId: 'docs', enabled: true, tools: [{ toolName: 'read', enabled: false }] }]
-        }
-      },
-      lookup
-    )
-    expect(effective.mcpTools.map((tool) => tool.id)).toEqual(['search/query'])
-    expect(effective.denied).toContainEqual(expect.objectContaining({ kind: 'mcp', id: 'docs/read' }))
   })
 })

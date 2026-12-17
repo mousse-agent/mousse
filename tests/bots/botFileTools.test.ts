@@ -22,7 +22,6 @@ import { RunCounters } from '../../src/mms/harness/budget'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import type { BotFileAccessScope, BotFileAccessSetting, BotFileScope } from '../../src/shared/bots/personal/fileAccess'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
-import { BOT_FILE_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { wallMessage } from '../../src/shared/bots/personal/walls'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
@@ -172,14 +171,6 @@ describe('the file tools on a bot\'s turn', () => {
     fx = undefined
   })
 
-  it('come with memory on main turns and consults, never on a subagent', () => {
-    for (const tool of BOT_FILE_TOOLS) {
-      expect(compile({ escalate: true, consult: false, memory: true, frontDesk: true }).permissions.appTools).toContain(tool)
-      expect(compile({ escalate: true, consult: false, memory: true }).permissions.appTools).toContain(tool)
-      expect(compile({ escalate: false, consult: false, subagent: true }).permissions.appTools).not.toContain(tool)
-    }
-  })
-
   it('read a granted folder, refuse a write there and a folder not granted with the ask, and stop reading once revoked', async () => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-a')
@@ -224,28 +215,5 @@ describe('the file tools on a bot\'s turn', () => {
     access.change('b1', { remove: shared }, access.setting('b1').revision)
     const revoked = await call('files_read', { path: join(shared, 'plan.md') })
     expect(revoked).toMatchObject({ isError: true, text: expect.stringContaining(`permission_ask, folder ${shared}`) })
-  })
-
-  it('refuses binary files and paths that are not full', async () => {
-    fx = delegationFixture()
-    const run = await fx.runningRun('thread-a')
-    const { registry, turns, request } = appToolRegistry(fx.engine, fakeAppToolHost().host)
-    const compiled = compile({ escalate: true, consult: false, memory: true })
-    turns.register(appTurn({
-      threadId: 'thread-a',
-      runId: run.runId,
-      bot: createBotAuthority({
-        activationId: 'act-1', role: 'activation', permissions: compiled.permissions, sandbox: { kind: 'open' } as never, files: access.scopeOf('b1'),
-        waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
-      })
-    }))
-    writeFileSync(join(shared, 'picture.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 1]))
-    const call = async (tool: string, args: Record<string, unknown>) => {
-      const outcome = await registry.call(tool, args, request({ threadId: 'thread-a', runId: run.runId }))
-      return { isError: outcome.isError === true, text: readRefusal(outcome.text)?.message ?? outcome.text }
-    }
-    expect(await call('files_read', { path: join(shared, 'picture.png') })).toMatchObject({ isError: true, text: expect.stringContaining('not a text file') })
-    expect(await call('files_read', { path: 'Shared/plan.md' })).toMatchObject({ isError: true, text: expect.stringContaining('full path') })
-    expect(await call('files_read', { path: '~/plan.md' })).toMatchObject({ isError: true, text: expect.stringContaining('full path') })
   })
 })

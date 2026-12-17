@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
-import { ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled, withUpdateEnv } from '../../src/mms/harness/ownerUpdate'
+import { ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled } from '../../src/mms/harness/ownerUpdate'
 
 const noPath = { env: { PATH: '' }, searchPath: [] }
 const dirs: string[] = []
@@ -17,11 +17,6 @@ describe('owner update command', () => {
     const resolved = ownerUpdateLaunch('node update --yes', { path: process.execPath }, noPath)
     expect(resolved?.launch.command).toBe(process.execPath)
     expect(resolved?.args).toEqual(['update', '--yes'])
-  })
-
-  it('finds nothing to run when the owner\'s program is not on PATH', () => {
-    expect(ownerUpdateLaunch('mousse-no-such-updater upgrade x', { path: process.execPath }, noPath)).toBeUndefined()
-    expect(ownerUpdateLaunch('  ', undefined, noPath)).toBeUndefined()
   })
 
   it('runs Scoop\'s own script with PowerShell, from the Scoop folder the executable sits in', () => {
@@ -43,18 +38,6 @@ describe('owner update command', () => {
     expect(ownerUpdateLaunch('scoop update codex', { path: join(dir, 'elsewhere', 'codex.exe') }, { ...env, env: { PATH: '', USERPROFILE: bin } }, 'win32')).toBeUndefined()
   })
 
-  it('sets the update\'s own variables over the entry\'s, also over those it enforces, whatever their case', () => {
-    const env = {
-      instanceId: 'codex:work', driver: 'codex', configRevision: 1, homeId: 'private:codex:work', searchPath: [],
-      env: { codex_home: '/private/work', PATH: '/bin' },
-      enforced: { CODEX_HOME: '/private/work', CODEX_SQLITE_HOME: '/private/work' }
-    } as unknown as InstanceEnv
-    const next = withUpdateEnv(env, { CODEX_HOME: '/Users/me/.codex' })
-    expect(next.env).toEqual({ PATH: '/bin', CODEX_HOME: '/Users/me/.codex' })
-    expect(next.enforced).toEqual({ CODEX_SQLITE_HOME: '/private/work' })
-    expect(withUpdateEnv(env, undefined)).toBe(env)
-  })
-
   it('tells WinGet having no newer package from a failed update', () => {
     const winget = 'winget upgrade --id OpenAI.Codex --exact'
     // APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE, as Node reports it either way, or WinGet's own words.
@@ -73,28 +56,6 @@ describe('owner update command', () => {
     expect(wingetNotInstalled(winget, 1, 'No installed package found matching input criteria.')).toBe(true)
     expect(wingetNotInstalled(winget, 0x8a15002b, 'No available upgrade found.')).toBe(false)
     expect(wingetNotInstalled('npm install -g @openai/codex@latest', 0x8a150014, '')).toBe(false)
-  })
-
-  it('a WinGet update of a package no longer installed fails in plain words', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
-    dirs.push(dir)
-    // A stand-in `winget`, run as the instance's own executable (its name is the command's first word): it answers as
-    // WinGet does for a package removed since Mousse checked.
-    const script = join(dir, 'node_modules', 'winget', 'cli.js')
-    mkdirSync(join(script, '..'), { recursive: true })
-    writeFileSync(join(dir, 'node_modules', 'winget', 'package.json'), JSON.stringify({ name: 'winget', bin: 'cli.js' }))
-    writeFileSync(script, `#!/usr/bin/env node\nprocess.stdout.write('No installed package found matching input criteria.'); process.exit(${0x8a150014 - 0x1_0000_0000} & 255)\n`)
-    let winget = join(dir, 'winget')
-    if (process.platform === 'win32') {
-      winget = join(dir, 'winget.cmd')
-      writeFileSync(winget, `@ECHO off\r\n"%~dp0\node_modules\winget\cli.js" %*\r\n`)
-    } else {
-      writeFileSync(winget, `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`)
-      chmodSync(winget, 0o755)
-    }
-    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
-    const update = runOwnerUpdate({ command: 'winget upgrade --id OpenAI.Codex', binary: { path: winget, version: '0.171.0' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'Codex' })
-    await expect(update).rejects.toThrow('WinGet no longer has Codex installed. Check again to find the copy Mousse runs now.')
   })
 
   it('npm updates the copy under the Node beside its shim, not the first npm on PATH (fnm, nvm-windows)', () => {

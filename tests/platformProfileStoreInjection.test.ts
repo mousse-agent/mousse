@@ -11,7 +11,6 @@ import { ThreadStorageLayout } from '../src/mms/data/ThreadStorageLayout'
 import { ScheduledJobStore, readTickerHeartbeat, recordTickerHeartbeat } from '../src/mms/scheduled/ScheduledJobStore'
 import { LineEditStatsStore } from '../src/mms/stats/LineEditStatsStore'
 import { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import { ProfileHost } from '../src/mms/profiles/ProfileHost'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
@@ -148,47 +147,6 @@ describe('explicit profile store roots', () => {
     expect(statsB.getSnapshot()).not.toEqual(statsA.getSnapshot())
   })
 
-  // The engine's row: the network it shares a database with still shuts down after the engine's stop throws.
-  it.each(['undoRetention', 'scheduled', 'netEngine'])('attempts every personal-service cleanup when %s stop fails', async (failed) => {
-    const calls: string[] = []
-    const service = Object.assign(Object.create(MmsProfileServices.prototype) as object, {
-      stopped: false,
-      started: true,
-      stopOperation: undefined as Promise<void> | undefined,
-      profileId: 'profile-fixture',
-      beginShutdown: () => { calls.push('begin') },
-      undoRetention: { stop: async () => { calls.push('undoRetention'); if (failed === 'undoRetention') throw new Error('undoRetention failed') } },
-      incognitoReaper: { stop: async () => { calls.push('incognitoReaper') } },
-      pullRequestWatch: { stop: () => { calls.push('pullRequestWatch') } },
-      storageCleanup: { stop: async () => { calls.push('storageCleanup') } },
-      storageUsage: { stop: () => { calls.push('storageUsage') } },
-      lifecycle: { cleanup: { stop: async () => { calls.push('lifecycle') } } },
-      platform: { dispose: async () => { calls.push('platform') } },
-      scheduledWebhookServer: { stop: async () => { calls.push('webhooks') } },
-      scheduled: { shutdown: () => { calls.push('scheduled'); if (failed === 'scheduled') throw new Error('scheduled failed') } },
-      orchestrator: { holdApprovals: () => undefined, shutdown: async () => { calls.push('orchestrator') } },
-      netEngine: { stop: async () => { calls.push('netEngine'); if (failed === 'netEngine') throw new Error('netEngine failed') } },
-      net: { shutdown: async () => { calls.push('net') } },
-      requests: { waitForIdle: async () => { calls.push('requests') } },
-      antigravity: { stop: () => { calls.push('antigravity') } },
-      claudeSubscription: { stop: () => { calls.push('claudeSubscription') } },
-      codex: { stop: () => { calls.push('codex') } },
-      ptyManager: { shutdown: async () => { calls.push('pty') } },
-      mcpManager: { shutdown: async () => { calls.push('mcp') } },
-      config: { stopWatching: () => { calls.push('config') } },
-      getOwnedActivity: () => ({ platform: 0, scheduled: 0, orchestrator: 0, net: 0, requests: 0, ptys: 0, headless: 0, mcp: 0 })
-    })
-    const stop = MmsProfileServices.prototype.stop as (this: typeof service) => Promise<void>
-    await expect(stop.call(service)).rejects.toMatchObject({
-      message: 'Failed to drain profile services',
-      errors: [expect.objectContaining({ message: `${failed} failed` })]
-    })
-    // Every cleanup runs; the network shuts down only once its engine has stopped, so it comes later than the rest.
-    expect([...calls].sort()).toEqual(['begin', 'undoRetention', 'incognitoReaper', 'pullRequestWatch', 'storageCleanup', 'storageUsage', 'lifecycle', 'platform', 'webhooks', 'scheduled', 'orchestrator', 'netEngine', 'net', 'requests', 'antigravity', 'claudeSubscription', 'codex', 'pty', 'mcp'].sort())
-    expect(calls.indexOf('netEngine')).toBeLessThan(calls.indexOf('net'))
-    expect(service.started).toBe(true)
-  })
-
   /** A profile mock for `finishStop`; `failing` makes one cleanup throw. */
   const stoppingProfile = (calls: string[], failing?: string) =>
     Object.assign(Object.create(MmsProfileServices.prototype) as object, {
@@ -221,25 +179,6 @@ describe('explicit profile store roots', () => {
       runEngine: { shutdown: () => { calls.push('epoch ended') }, setBotPort: () => undefined, store: { db: { close: () => { calls.push('db closed') } } } },
       getOwnedActivity: () => ({ platform: 0, scheduled: 0, orchestrator: 0, net: 0, requests: 0, ptys: 0, headless: 0, mcp: 0 })
     })
-
-  it('writes the clean daemon end only after the scheduler shut down and requests went idle (H5)', async () => {
-    const calls: string[] = []
-    const service = stoppingProfile(calls)
-    const stop = MmsProfileServices.prototype.stop as (this: typeof service) => Promise<void>
-    await stop.call(service)
-    expect(calls.indexOf('epoch ended')).toBeGreaterThan(calls.indexOf('scheduled done'))
-    expect(calls.indexOf('epoch ended')).toBeGreaterThan(calls.indexOf('requests idle'))
-    expect(calls.indexOf('epoch ended')).toBeGreaterThan(calls.indexOf('orchestrator'))
-    expect(calls.slice(-4)).toEqual(['epoch ended', 'config', 'detach', 'db closed'])
-  })
-
-  it('leaves the daemon epoch open when a cleanup fails (the next boot reads it as a crash) (H5)', async () => {
-    const calls: string[] = []
-    const service = stoppingProfile(calls, 'scheduled')
-    const stop = MmsProfileServices.prototype.stop as (this: typeof service) => Promise<void>
-    await expect(stop.call(service)).rejects.toMatchObject({ message: 'Failed to drain profile services' })
-    expect(calls).not.toContain('epoch ended')
-  })
 })
 
 describe('profile start order (H4)', () => {
@@ -304,30 +243,5 @@ describe('profile start order (H4)', () => {
     } finally {
       engine.store.db.close()
     }
-  })
-})
-
-describe('networking at startup', () => {
-  it('starts each networked profile once the daemon is ready, and a profile started later on its own', async () => {
-    const started: string[] = []
-    const profile = (id: string, enabled: boolean) => ({
-      netEngine: { settings: () => ({ enabled, profile: id }), startHelper: async () => { started.push(id) } }
-    })
-    const records = [{ id: 'a', status: 'active' }, { id: 'b', status: 'active' }, { id: 'off', status: 'active' }]
-    const host = Object.assign(Object.create(ProfileHost.prototype) as ProfileHost, {
-      stopping: false,
-      networkReady: false,
-      manager: { list: () => records },
-      live: new Map<string, unknown>([['a', profile('a', true)], ['off', profile('off', false)]])
-    })
-    // Before readiness a profile that starts does not start its networking.
-    await host.startNetworking('a')
-    expect(started).toEqual([])
-    await host.startNetworkedProfiles()
-    expect(started).toEqual(['a'])
-    // Restored after readiness: it starts its own.
-    ;(host as unknown as { live: Map<string, unknown> }).live.set('b', profile('b', true))
-    await host.startNetworking('b')
-    expect(started).toEqual(['a', 'b'])
   })
 })

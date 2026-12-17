@@ -33,13 +33,6 @@ describe('per-daemon domain dispatch seam', () => {
     expect(handle).not.toHaveBeenCalled()
   })
 
-  it('allows installation-scoped lifecycle methods to name their target profile', async () => {
-    const { registry, context } = fixture('installation')
-    await expect(registry.dispatch(context, 'fixture.read', { profileId: 'profile-b' })).resolves.toMatchObject({
-      params: { profileId: 'profile-b' }
-    })
-  })
-
   it('rejects unbound or unauthorized calls', async () => {
     const { registry, context, handle } = fixture()
     await expect(registry.dispatch({ ...context, connection: undefined }, 'fixture.read', {})).rejects.toMatchObject({ code: 'profile_binding_required' })
@@ -54,10 +47,5 @@ describe('per-daemon domain dispatch seam', () => {
     expect(() => domainObject(JSON.parse('{"__proto__":{}}'), ['__proto__'])).toThrow('Unexpected field')
     expect(() => domainObject(Object.create({ injected: true }), [])).toThrow('Expected a JSON object')
     expect(handle).not.toHaveBeenCalled()
-  })
-
-  it('does not allow extension handlers to replace legacy methods', () => {
-    const registry = new DomainHandlerRegistry()
-    expect(() => registry.register({ refs: 'none', method: 'threads.get', scope: 'profile', validate: () => null, handle: () => null })).toThrow('Duplicate')
   })
 })

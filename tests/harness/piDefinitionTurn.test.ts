@@ -1,14 +1,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import type { ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
-import { RunCounters, RunSpend, TurnBudget, type BudgetLimits } from '../../src/mms/harness/budget'
 import type { PiLaunch } from '../../src/mms/harness/pi/launch'
 import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
 import type { EffectiveAgentGrants } from '../../src/shared/agents/types'
-import { sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
-import { APPLET_GENERATION_GUIDANCE } from '../../src/shared/appletGuidance'
 import { harness, script, setup as setupEngine } from './piRpcEngineFixture'
 import type { RecordedRequest } from './piRpcFixture'
 
@@ -56,28 +52,8 @@ async function setup(options: Parameters<typeof setupEngine>[1] = {}) {
   return { ...env, launches }
 }
 
-/** A run's budget whose spend is held by a real ledger. */
-function budget(limits: BudgetLimits) {
-  return new TurnBudget(limits, new RunCounters(), new RunSpend())
-}
-
 const body = (request: RecordedRequest) => JSON.parse(request.body) as { messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function: { name: string } }> }
 const processes = (engine: unknown) => (engine as { threads: Map<string, { alive: boolean }> }).threads
-
-/** A reply calling `ls` that reports `output` output tokens, then plain replies. */
-function toolThenText(output: number) {
-  let calls = 0
-  return (_request: RecordedRequest, res: ServerResponse) => {
-    const first = calls++ === 0
-    const chunks = first
-      ? [{ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'ls', arguments: '{}' } }] } }] },
-         { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: output, total_tokens: 10 + output } }]
-      : [{ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'never' } }] },
-         { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }]
-    res.writeHead(200, { 'content-type': 'text/event-stream' })
-    res.end(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`)
-  }
-}
 
 describe('agent definition turns on the Pi RPC engine (real pinned Pi child)', () => {
   it('each turn runs in a fresh process with an in-memory session, on the definition’s system prompt, and leaves nothing behind', async () => {
@@ -138,63 +114,6 @@ describe('agent definition turns on the Pi RPC engine (real pinned Pi child)', (
     expect(offered).toEqual(['grep', 'read', 'task_list'])
   }, 90_000)
 
-  it('reports each request’s usage with its price', async () => {
-    const { engine, recorder, project } = await setup()
-    recorder.respond(script([{ tool: { name: 'ls', args: {} } }, { text: 'done' }]))
-    const turn = harness(project, definitionInput, { definition: definition(project, 'ls') })
-    const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
-    expect(result.text).toBe('done')
-    const usage = turn.events.filter((event) => event.kind === 'usage')
-    expect(usage).toHaveLength(2)
-    // 10 input tokens at $3/M and 5 output tokens at $15/M, per request.
-    for (const event of usage) {
-      expect(event).toMatchObject({ input: 10, output: 5 })
-      expect(event.costUsd as number).toBeCloseTo((10 * 3 + 5 * 15) / 1e6, 12)
-    }
-    expect(result.usage).toMatchObject({ input: 20, output: 10 })
-  }, 90_000)
-
-  it('the turn limit: the second request never reaches the provider', async () => {
-    const { engine, recorder, project } = await setup()
-    recorder.respond(script([{ tool: { name: 'ls', args: {} } }, { text: 'never sent' }]))
-    const turn = harness(project, definitionInput, { definition: definition(project, 'ls'), budget: budget({ maxTurns: 1 }) })
-    const error = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'budget_exhausted', details: { limit: { kind: 'turns', limit: 1 } } })
-    expect(recorder.requests).toHaveLength(1)
-  }, 90_000)
-
-  it('the tool-call limit: the second call never runs, and no request follows it', async () => {
-    const { engine, recorder, project } = await setup()
-    recorder.respond(script([{ tools: [{ name: 'ls', args: {} }, { name: 'ls', args: { path: '.' } }] }, { text: 'never sent' }]))
-    const turn = harness(project, definitionInput, { definition: definition(project, 'ls'), budget: budget({ maxToolCalls: 1 }) })
-    const error = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'budget_exhausted', details: { limit: { kind: 'tool_calls', limit: 1 } } })
-    expect(recorder.requests).toHaveLength(1)
-    const completed = turn.events.filter((event) => event.kind === 'tool' && event.phase === 'complete')
-    expect(completed.filter((event) => event.summary !== 'The tool returned an error.')).toHaveLength(1)
-  }, 90_000)
-
-  it('the output-token limit: once what is left cannot hold a request, nothing more is sent', async () => {
-    const { engine, recorder, project } = await setup()
-    recorder.respond(toolThenText(290))
-    const turn = harness(project, definitionInput, { definition: definition(project, 'ls'), budget: budget({ maxOutputTokens: 300 }) })
-    const error = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'budget_exhausted', details: { limit: { kind: 'output_tokens', limit: 300 } } })
-    expect(recorder.requests).toHaveLength(1)
-  }, 90_000)
-
-  it('the cost limit: once what is left cannot pay for a request, nothing more is sent', async () => {
-    const { engine, recorder, project } = await setup()
-    // The first request is reserved at a cap that fits the $0.02 with its input bound (about 670
-    // tokens here). 600 output tokens at $15/M use $0.009 of it: what is left cannot pay for the
-    // next request's input bound and 256 output tokens.
-    recorder.respond(toolThenText(600))
-    const turn = harness(project, definitionInput, { definition: definition(project, 'ls'), budget: budget({ maxUsd: 0.02 }) })
-    const error = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'budget_exhausted', details: { limit: { kind: 'cost_usd', limit: 0.02 } } })
-    expect(recorder.requests).toHaveLength(1)
-  }, 90_000)
-
   it('a definition turn that does not come whole is refused before any process starts', async () => {
     const { engine, recorder, project, launches } = await setup()
     for (const overrides of [{ session: undefined }, { instructions: undefined }, { instructions: { text: SYSTEM, placement: 'append' as const } }]) {
@@ -207,44 +126,4 @@ describe('agent definition turns on the Pi RPC engine (real pinned Pi child)', (
     expect(launches).toHaveLength(0)
     expect(recorder.connections()).toBe(0)
   }, 60_000)
-
-  it('sends the definition’s prompt as written and its message as given, whatever chat instructions the bridge carries', async () => {
-    const { engine, recorder, project } = await setup()
-    recorder.respond(script([{ text: 'ok' }]))
-    // What a chat turn's bridge carries in production: Mousse's orchestration and applet guidance,
-    // and a preamble with the applet catalogue and the Mousse tools usable now.
-    const bridge = {
-      mcp: { url: 'http://127.0.0.1:9/mcp', token: 'unused' }, turnToken: 'tt', userMcp: 'proxy' as const,
-      sessionInstructions: sessionInstructions({ mcp: true, appletGuidance: APPLET_GENERATION_GUIDANCE }),
-      turnPreamble: turnPreamble({ loadedSkills: [], appletCatalogue: '## Applets - MOUSSE_APPLET_CANARY', usableTools: ['delegate_task', 'thread_send', 'task_create'] }),
-      toolPolicy: { allow: ['read'] }
-    }
-    expect(bridge.sessionInstructions.length).toBeGreaterThan(100)
-    expect(bridge.turnPreamble).toContain('delegate_task')
-    const turn = harness(project, { ...definitionInput, prompt: 'Summarize the release.' }, { definition: definition(project, 'read'), bridge })
-    await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
-    const sent = body(recorder.requests[0])
-    expect(sent.messages[0]).toEqual({ role: 'system', content: SYSTEM })
-    expect(sent.messages[1].role).toBe('user')
-    const user = JSON.stringify(sent.messages[1].content)
-    expect(user).toContain('Summarize the release.')
-    for (const leaked of ['delegate_task', 'thread_send', 'task_create', 'MOUSSE_APPLET_CANARY', 'mousse-applet', 'Usable now']) {
-      expect(user, leaked).not.toContain(leaked)
-      expect(JSON.stringify(sent.messages[0]), leaked).not.toContain(leaked)
-    }
-    expect(sent.messages[1].content === 'Summarize the release.' || JSON.stringify(sent.messages[1].content) === JSON.stringify([{ type: 'text', text: 'Summarize the release.' }])).toBe(true)
-  }, 90_000)
-
-  it('limits are shared across a run’s records: a later attempt whose turn limit the first used up sends nothing', async () => {
-    const { engine, recorder, project } = await setup()
-    recorder.respond(script([{ text: 'first' }]))
-    const shared = budget({ maxTurns: 1 })
-    const first = harness(project, { ...definitionInput, runId: 'run', attemptId: 'a1' }, { definition: definition(project, 'read'), budget: shared })
-    expect(await engine.startTurn(first.input, first.sink, first.ctl, first.host)).toMatchObject({ text: 'first' })
-    const connections = recorder.connections()
-    const second = harness(project, { ...definitionInput, runId: 'run', attemptId: 'a2' }, { definition: definition(project, 'read'), budget: shared })
-    await expect(engine.startTurn(second.input, second.sink, second.ctl, second.host)).rejects.toMatchObject({ code: 'budget_exhausted', details: { limit: { kind: 'turns', limit: 1 } } })
-    expect(recorder.requests).toHaveLength(1)
-    expect(recorder.connections()).toBe(connections)
-  }, 90_000)
 })

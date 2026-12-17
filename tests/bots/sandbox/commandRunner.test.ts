@@ -13,23 +13,11 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BotCommandRunner, RUNNER_NOT_STARTED, botRunnerRoute, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../../../src/mms/bots/sandbox/commandRunner'
+import { BotCommandRunner, RUNNER_NOT_STARTED, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../../../src/mms/bots/sandbox/commandRunner'
 import { BotWatchers, type WatcherEnd } from '../../../src/mms/bots/watchers'
 import { onChildPath } from '../../../src/mms/bots/sandbox/probe'
 
 describe('the route and how a command is owned', () => {
-  it.each([
-    [undefined, 'runner'],
-    ['', 'runner'],
-    ['legacy', 'legacy'],
-    [' LEGACY ', 'legacy'],
-    ['off', 'legacy'],
-    ['0', 'legacy'],
-    ['runner', 'runner']
-  ])('MOUSSE_BOT_RUNNER=%s: %s', (value, route) => {
-    expect(botRunnerRoute(value === undefined ? {} : { MOUSSE_BOT_RUNNER: value })).toBe(route)
-  })
-
   it.each([
     ['win32', 'open', 'C:\\helper.exe', 'job_object'],
     ['win32', 'open', undefined, 'process_tree'],

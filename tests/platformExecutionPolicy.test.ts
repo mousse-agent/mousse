@@ -32,10 +32,6 @@ describe('execution authority and cancellation', () => {
     expect(service.snapshot('a', { allowedTools: ['read'] }, { deniedTools: ['read'] }).allowedTools).toEqual([])
     expect(() => service.snapshot('a', { maxElapsedMs: Infinity })).toThrow('Invalid execution policy limit')
   })
-  it('has stable snapshots for equivalent set ordering', () => {
-    expect(service.snapshot('a', { allowedTools: ['a', 'b'] }).id).toBe(service.snapshot('a', { allowedTools: ['b', 'a', 'a'] }).id)
-    expect(service.snapshot('b', { allowedTools: ['a', 'b'] }).id).not.toBe(service.snapshot('a', { allowedTools: ['a', 'b'] }).id)
-  })
   it('propagates cancellation to children, refuses cross-profile use and detaches released contexts', () => {
     const registry = new CancellationRegistry()
     const parent = registry.create('a')

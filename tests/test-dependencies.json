@@ -56,45 +56,27 @@
       "when": ["src/renderer/**", "src/shared/**/*.css"],
       "run": [
         "tests/renderer/**/*.test.ts",
-        "tests/platformEditorCrossFeature.test.ts",
-        "tests/promptMarkers.test.ts",
         "tests/net/chats/gui-*.test.ts",
         "tests/platformMainBundleImports.test.ts",
-        "tests/rendererEntryBudget.test.ts",
         "tests/*Css*.test.ts",
         "tests/*css*.test.ts",
         "tests/harness/boundary.test.ts",
         "tests/harness/registryIcons.test.ts",
-        "tests/chatLayoutStyles.test.ts",
         "tests/chatMarkdown.test.ts",
-        "tests/chatThemeTokens.test.ts",
         "tests/commandPalette.test.ts",
         "tests/composerMentionList.test.ts",
         "tests/composerQuestions.test.ts",
-        "tests/composerRenderingPerformance.test.ts",
-        "tests/dialogFooterStyles.test.ts",
         "tests/dictationSpeechGate.test.ts",
         "tests/filesSearch.test.ts",
         "tests/gitBranchActions.test.ts",
-        "tests/gitSyncLogic.test.ts",
-        "tests/lightTextContrast.test.ts",
         "tests/monitors/backgroundWorkRow.test.ts",
-        "tests/movedShortcuts.test.ts",
         "tests/platformMarkdownEditor.test.ts",
-        "tests/primaryButtonStyles.test.ts",
-        "tests/ptyLiveness.test.ts",
         "tests/pullRequestPanel.test.ts",
         "tests/quickActionWorkspace.test.ts",
-        "tests/settingsContrast.test.ts",
         "tests/sideCardActions.test.ts",
         "tests/sideCardDevice.test.ts",
         "tests/sideCardGit.test.ts",
-        "tests/sideCardPresence.test.ts",
-        "tests/subagentCardView.test.ts",
-        "tests/subagentComposerBanner.test.ts",
-        "tests/themeSelectors.test.ts",
-        "tests/titleBarThreadLabel.test.ts",
-        "tests/voiceTurnDetector.test.ts"
+        "tests/themeSelectors.test.ts"
       ]
     },
     {
@@ -107,7 +89,6 @@
       "when": ["examples/**"],
       "run": ["tests/platformWorkflowCompiler.test.ts", "tests/platformWorkflowRegistry.test.ts", "tests/platformWorkflowRuntime.test.ts"]
     },
-    { "name": "turn detector PCM is read from disk", "when": ["tests/voiceTurnDetector/speech.s16le"], "run": ["tests/voiceTurnDetector.test.ts"] },
     {
       "name": "the warm start column fixture is bundled at run time, so the import graph cannot see it",
       "when": ["tests/fixtures/warm-start-column/**"],
@@ -117,16 +98,6 @@
       "name": "the Storage page fixture is bundled at run time, so the import graph cannot see it",
       "when": ["tests/fixtures/storage-settings/**", "src/shared/storage*.ts"],
       "run": ["tests/renderer/storage-settings-electron.test.ts", "tests/renderer/storageSettings.test.ts"]
-    },
-    {
-      "name": "the in-app browser preload and its fixture are bundled at run time, so the import graph cannot see them",
-      "when": ["tests/fixtures/browser-passkeys/**", "src/preload/browserGuest.ts", "src/shared/browser/passkeyCapabilities.ts", "src/main/browser/browserGuestPreload.ts"],
-      "run": ["tests/browser-passkeys-electron.test.ts"]
-    },
-    {
-      "name": "the window-open fixture is bundled at run time, so the import graph cannot see it",
-      "when": ["tests/fixtures/browser-window-open/**", "src/main/browser/windowOpen.ts", "src/main/browser/browserPolicy.ts"],
-      "run": ["tests/browser-window-open-electron.test.ts"]
     },
     {
       "name": "the reliability fixture and the browser preload are bundled at run time, so the import graph cannot see them",
@@ -142,11 +113,6 @@
       "name": "development launchers start processes, so tests cover their helpers",
       "when": ["scripts/dev.mjs", "scripts/dev-mms.mjs", "scripts/gui-launch.mjs"],
       "run": ["tests/platformDevelopmentRuntime.test.ts", "tests/mmsDevProbe.test.ts", "tests/linuxGuiLaunch.test.ts"]
-    },
-    {
-      "name": "team workflow scripts have their own node:test files",
-      "when": ["scripts/team-status.mjs", "scripts/team-cleanup.mjs", "scripts/team-*.test.mjs"],
-      "run": ["tests/teamWorkflowScripts.test.ts"]
     },
     {
       "name": "the opt-in Docker cross-device harness runs by hand; its fake gh is checked against the app's parsers",

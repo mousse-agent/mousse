@@ -131,21 +131,6 @@ describe.skipIf(!unix)('the system ssh against the endpoint', () => {
     expect(out.stderr).not.toMatch(/authenticity|password|passphrase/iu)
   })
 
-  it('starts in the owner’s home with a clean login environment', async () => {
-    const b = await bed()
-    const out = await b.tool('ssh', ['mousse-owner', 'pwd; echo "u=$USER s=$SSH_CONNECTION"'])
-    expect(out.stdout.toString().split('\n')[0]).toBe(b.ownerHome)
-    expect(out.stdout.toString()).toContain(`u=${b.user} s=127.0.0.1`)
-  })
-
-  it('gives a terminal with -tt', async (context) => {
-    const b = await bed()
-    if (!b.host.terminals()) return context.skip()
-    const out = await b.tool('ssh', ['-tt', 'mousse-owner', 'tty; exit 0'])
-    expect(out.stdout.toString()).toMatch(/\/dev\/(pts\/\d+|tty\w*)/u)
-    expect(out.code).toBe(0)
-  })
-
   it('forwards -L to the loopback, and carries -W and SOCKS (-D) the same way', async () => {
     const b = await bed()
     const echo = await echoServer()

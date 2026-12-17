@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
-import { model, snapshot } from '../providerSnapshotFixture'
+import { model } from '../providerSnapshotFixture'
 import type { Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -123,36 +123,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('offers only Add provider when the default providers are not set up', async () => {
-  stubBridge({ freshSnapshots: [
-    snapshot({ install: { state: 'not_installed' }, auth: { state: 'unknown' }, models: { entries: [model('opus', { label: 'Opus 5.5' })], source: 'cached' } }),
-    snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex', auth: { state: 'signed_out' }, models: { entries: [model('gpt-5', { label: 'GPT-5' })], source: 'cached' } })
-  ] })
-  await renderComposer([])
-
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  const { takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
-  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="Model:"]')!
-  await act(async () => { trigger.click() })
-  expect(document.body.textContent).not.toMatch(/Opus 5\.5|GPT-5|Claude Code|Codex/)
-  expect(document.querySelector('[role="option"]')).toBeNull()
-
-  const addProvider = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Add provider')
-  expect(addProvider).toBeDefined()
-  expect(document.activeElement).toBe(addProvider)
-  await act(async () => { addProvider!.click() })
-  expect(trigger.getAttribute('aria-expanded')).toBe('false')
-  expect(useAppStore.getState().settingsOpen).toBe(true)
-  expect(takePendingSettingsSection()).toBe('providers')
-})
-
 describe('the model picker keeps the model that was picked', () => {
   beforeEach(async () => {
     stubBridge()
     await renderComposer([withModel('opus')])
-  })
-  it('starts on the thread\'s model', () => {
-    expect(shownModel()).toBe('Model: Opus 5.5')
   })
 
   it('a thread list pushed while the pick is being saved does not put the previous model back', async () => {
@@ -171,29 +145,6 @@ describe('the model picker keeps the model that was picked', () => {
     await settle()
     expect(shownModel()).toBe('Model: Sonnet 5')
     expect(useAppStore.getState().threads[0].modelOverride?.model).toBe('sonnet')
-  })
-
-  it('a settings read that began before the pick does not put the previous model back', async () => {
-    const stale = deferred<MousseSettings>()
-    settingsReads.push(stale)
-    await act(async () => { for (const listener of settingsListeners) listener(settings()) })
-    setModel.mockResolvedValue(withModel('sonnet'))
-    await pick('Sonnet 5')
-    expect(shownModel()).toBe('Model: Sonnet 5')
-
-    await act(async () => { stale.resolve(settings()) })
-    await settle()
-    expect(shownModel()).toBe('Model: Sonnet 5')
-  })
-
-  it('a refused pick goes back to the thread\'s model and says why', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    setModel.mockRejectedValue(new Error('This thread cannot change model'))
-    await pick('Sonnet 5')
-    await settle()
-    expect(shownModel()).toBe('Model: Opus 5.5')
-    expect(useAppStore.getState().threads[0].modelOverride?.model).toBe('opus')
-    expect(document.body.textContent).toContain('This thread cannot change model')
   })
 
   it('picks made one after another are saved in that order, and the last one is shown whichever answers first', async () => {

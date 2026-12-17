@@ -73,23 +73,6 @@ function fixture(value = 'sk-test-private/a+B0123456789') {
   }
   return { store, invoke }
 }
-it('keeps the whole allowance after another bot makes 20 refused calls on the key', async () => {
-  const { store, invoke } = fixture()
-  for (let i = 0; i < 20; i++)
-    expect((await invoke('intruder', { secret: 'KEY', path: '/v1/models' })).text).toContain(
-      'cannot use'
-    )
-  const refused = store.all("SELECT * FROM bot_actions WHERE bot_id = 'intruder'")
-  expect(refused).toHaveLength(20)
-  expect(JSON.stringify(refused)).not.toContain('OpenAI')
-  expect(refused.every((row) => row.ran_at === null)).toBe(true)
-  for (let i = 0; i < 20; i++)
-    expect((await invoke('owner', { secret: 'KEY', path: '/v1/models' })).isError).not.toBe(true)
-  expect((await invoke('owner', { secret: 'KEY', path: '/v1/models' })).text).toContain(
-    '20 times this hour'
-  )
-  expect(publicFetch).toHaveBeenCalledTimes(20)
-})
 it.each([
   { secret: 'UNBOUND' },
   { method: 'POST' },

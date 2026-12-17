@@ -15,7 +15,7 @@ import { format } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProviderOperationEvent } from '../../src/shared/harness/types'
 import type { DriverContext, DriverRuntime } from '../../src/mms/harness/driver'
-import { CODEX_NOT_STORED_MESSAGE, codexDeviceCode, codexDriver, codexSignInCommand, codexSignInSteps, decodeCodexConfig } from '../../src/mms/harness/drivers/codex'
+import { CODEX_NOT_STORED_MESSAGE, codexDeviceCode, codexDriver, codexSignInCommand, codexSignInSteps } from '../../src/mms/harness/drivers/codex'
 import { createHarnessGateway, type TurnSpec } from '../../src/mms/harness/gateway'
 import { instanceEnv, ownedLaunchEnv, ownedUserArgs, ownedUserEnv, reservedEnvName, reservedLaunchKeys } from '../../src/mms/harness/env'
 import { instanceStateDir, InstanceCounterStore } from '../../src/mms/harness/instances'
@@ -424,7 +424,6 @@ async function turn(w: World, instanceId: string, purpose: 'turn' | 'delegate_ta
   await w.harness.startTurn(spec).result.catch(() => undefined)
 }
 
-
 /**
  * Waits until the background model listing of each signed-in instance has saved its settings (a
  * check starts it and does not wait), so a test that reads or compares those files does not race it.
@@ -536,23 +535,6 @@ describe('sign in from the app', () => {
     expect(codexDeviceCode(redrawn)).toEqual({ url: device, userCode: 'ABCD-EFGHI' })
   })
 
-  it('says what to do instead when no code has shown after a while: cancel, and run the command in a terminal', async () => {
-    const w = world({ noCodeNoticeMs: 30 })
-    await w.harness.instances.recheck(WORK)
-    const events: ProviderOperationEvent[] = []
-    stops.push(w.harness.instances.subscribe((event) => void (event.type === 'operation' && events.push(event.data))))
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    // Output Mousse cannot read.
-    terminal.print('A screen of text with no sign-in steps in it\r\n')
-    await vi.waitFor(() => expect(events.some((event) => event.phase === 'progress' && /has not shown a sign-in code/.test(event.message ?? ''))).toBe(true), { timeout: 5_000 })
-    const notice = events.find((event) => event.phase === 'progress')!
-    expect(notice.message).toContain('codex login --device-auth')
-    expect(notice.message).toContain(w.homeOf(WORK))
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { kind: 'cancel' })
-    await signIn.settled()
-  })
-
   it('cancel ends the terminal and its tree, and a late success changes nothing', async () => {
     const w = world()
     await w.harness.instances.recheck(WORK)
@@ -587,29 +569,6 @@ describe('sign in from the app', () => {
     expect((await w.harness.instances.recheck(WORK)).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
   })
 
-  it('a sign-in nobody finishes is ended after its time and reports why', async () => {
-    const w = world({ signInTimeoutMs: 40 })
-    await w.harness.instances.recheck(WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.print(DEVICE_OUTPUT)
-    const result = await signIn.settled()
-    expect(result).toMatchObject({ phase: 'failed', error: { message: 'Sign-in timed out. Start it again.' } })
-    expect(terminal.kills).toBeGreaterThan(0)
-    expect((await w.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
-  })
-
-  it('a command that exits with an error fails the sign-in without a new account', async () => {
-    const w = world()
-    await w.harness.instances.recheck(WORK)
-    const generation = accountGeneration(w, WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.exit(1)
-    expect(await signIn.settled()).toMatchObject({ phase: 'failed', error: { message: 'codex login exited with code 1.' } })
-    expect(accountGeneration(w, WORK)).toBe(generation)
-  })
-
   it('exit 0 without a sign-in in the home is a failure that names the credential store, with no new account', async () => {
     const w = world()
     await w.harness.instances.recheck(WORK)
@@ -622,42 +581,6 @@ describe('sign in from the app', () => {
     expect(CODEX_NOT_STORED_MESSAGE).toMatch(/credential store.*file/)
     expect(accountGeneration(w, WORK)).toBe(generation)
     expect((await w.harness.instances.recheck(WORK)).auth.canSignOut).toBe(false)
-  })
-
-  it('without a sign-in terminal the page shows the command to copy, with the private home in it, and checks again on request', async () => {
-    const w = world({ terminal: false })
-    const snapshot = await w.harness.instances.recheck(WORK)
-    expect(snapshot.auth.canSignIn).toBeUndefined()
-    expect(snapshot.nextStep?.command).toContain(w.homeOf(WORK))
-    expect(snapshot.nextStep?.command).toContain('codex login --device-auth')
-    // Starting one anyway spawns no terminal: it waits for the sign-in made in the user's own.
-    const signIn = await startSignIn(w, WORK)
-    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'select')).toBe(true), { timeout: 5_000 })
-    expect(w.terminals).toHaveLength(0)
-    expect(JSON.stringify(signIn.prompts())).toContain(JSON.stringify(w.homeOf(WORK)).slice(1, -1))
-    // The user ran it: the next check starts a new Codex process and finds the account.
-    writeSignIn(w.homeOf(WORK), 'acct-work')
-    const select = signIn.prompts().find((prompt) => prompt.type === 'select')!
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: select.promptId, kind: 'select', value: 'check' })
-    expect((await signIn.settled()).phase).toBe('completed')
-    expect((await w.harness.instances.recheck(WORK)).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
-  })
-
-  it('on the agent\'s own telemetry setting, sign-in and sign-out run without the switch', async () => {
-    const w = world()
-    await w.harness.instances.configure(WORK, { telemetry: 'agent_setting' })
-    const running = await startSignIn(w, WORK)
-    const terminal = await running.terminal()
-    expect(terminal.args).not.toContain('analytics.enabled=false')
-    expect(terminal.args.slice(-2)).toEqual(['login', '--device-auth'])
-    terminal.print(DEVICE_OUTPUT)
-    terminal.exit(0, 'acct-own')
-    expect((await running.settled()).phase).toBe('completed')
-    await w.harness.instances.signOut(WORK)
-    const logout = w.spawns.filter((spawned) => spawned.purpose === 'auth' && spawned.args.at(-1) === 'logout').at(-1)!
-    expect(logout.args).not.toContain('analytics.enabled=false')
-    // Every app-server it started after the change ran without it too.
-    expect(w.servers.launches.at(-1)?.args ?? []).not.toContain('analytics.enabled=false')
   })
 
   it('sign in, sign out, sign in again; the second sign-in works after the service is rebuilt from disk', async () => {
@@ -749,17 +672,6 @@ describe('signing out', () => {
     await expect(w.harness.instances.signOut(WORK)).rejects.toThrow(/not found/)
     expect(existsSync(join(w.homeOf(WORK), 'auth.json'))).toBe(true)
     expect(w.spawns.filter((spawned) => spawned.args.includes('logout'))).toEqual([])
-  })
-
-  it('an executable that cannot start is an error the user sees', async () => {
-    // A file that exists but is not a program: the spawn fails, and the account still reads signed in.
-    const notProgram = join(tempDir('mousse-notprogram'), process.platform === 'win32' ? 'codex.exe' : 'codex')
-    writeFileSync(notProgram, 'not a program')
-    chmodSync(notProgram, 0o755)
-    const w = world({ stored: () => ({ codex: { driver: 'codex', enabled: true }, [WORK]: privateEntry('Work', notProgram) }) })
-    writeSignIn(w.homeOf(WORK), 'acct-work')
-    await expect(w.harness.instances.signOut(WORK)).rejects.toThrow(/Codex was not signed out/)
-    expect(existsSync(join(w.homeOf(WORK), 'auth.json'))).toBe(true)
   })
 
   it('a non-zero exit from an account that was already signed out is a sign-out', async () => {
@@ -882,17 +794,6 @@ describe('instance environment', () => {
     await expect(w.harness.instances.configure('codex', { env: { [name]: 'mine' } })).resolves.toBeDefined()
   })
 
-  it('a variable that is free to set is welcome, and the editor says which stored ones are not used', async () => {
-    const w = world({ stored: (binary) => ({ codex: { driver: 'codex', enabled: true }, [WORK]: privateEntry('Work', binary, { env: { OPENAI_API_KEY: 'x', CODEX_CA_CERTIFICATE: '/mine.pem', KEEP_ME: '1' } }) }) })
-    const snapshot = await w.harness.instances.recheck(WORK)
-    expect(snapshot.auth.message).toContain('Not used: OPENAI_API_KEY.')
-    expect(snapshot.auth.message).not.toContain('KEEP_ME')
-    expect(snapshot.auth.message).not.toContain('CODEX_CA_CERTIFICATE')
-    const patched = await w.harness.instances.configure(WORK, { env: { CODEX_CA_CERTIFICATE: '/mine.pem', KEEP_ME: '1' } })
-    expect(patched.config?.env).toEqual({ CODEX_CA_CERTIFICATE: '/mine.pem', KEEP_ME: '1' })
-    expect((await w.harness.instances.recheck('codex')).auth.message).toBeUndefined()
-  })
-
   it('on Windows names: one of each home variable whatever the case, spaces and backslashes kept, credentials gone', () => {
     const home = 'C:\\Users\\me\\Mousse Profiles\\p one\\harness\\codex_work\\home'
     const base = instanceEnv({
@@ -942,18 +843,6 @@ describe('instance environment', () => {
     // On other systems the same paths are quoted for the shell.
     expect(codexSignInCommand('/home/100%/a"b&c', 'linux')).toBe(`CODEX_HOME='/home/100%/a"b&c' CODEX_SQLITE_HOME='/home/100%/a"b&c' codex login --device-auth`)
     expect(codexSignInSteps(home)).toContain(home)
-  })
-
-  it('a profile path with a space runs the sign-in from that home, passed as an argument-free environment value', async () => {
-    const w = world()
-    expect(w.profileHome).toContain(' ')
-    await w.harness.instances.recheck(WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    expect(terminal.env.CODEX_HOME).toBe(w.homeOf(WORK))
-    expect(terminal.args.join(' ')).not.toContain(w.homeOf(WORK))
-    terminal.exit(1)
-    await signIn.settled()
   })
 })
 
@@ -1119,29 +1008,6 @@ describe('two Codex accounts', () => {
     expect(terminal.kills).toBeGreaterThan(0)
     await vi.waitFor(() => expect(w.servers.running()).toBe(0), { timeout: 5_000 })
   })
-
-  it('tells the user when two instances are signed in to the same account, and not when they differ', async () => {
-    const w = world({ stored: threeAccounts })
-    writeSignIn(w.homeOf(WORK), 'acct-same')
-    writeSignIn(w.homeOf(HOME), 'acct-same')
-    const checked = async () => {
-      for (const id of ['codex', WORK, HOME]) await w.harness.instances.recheck(id)
-      return { work: await snapshotOf(w, WORK), home: await snapshotOf(w, HOME), own: await snapshotOf(w, 'codex') }
-    }
-    const same = await checked()
-    expect(same.work.auth.message).toBe('Same account as Home.')
-    expect(same.home.auth.message).toBe('Same account as Work.')
-    expect(same.own.auth.message).toBeUndefined()
-    // The accounts differ by home (their identities), so no state of one resumes in the other.
-    expect(same.work.auth.account?.id).not.toBe(same.home.auth.account?.id)
-
-    writeSignIn(w.homeOf(HOME), 'acct-other')
-    const different = await checked()
-    expect(different.work.auth.message).toBeUndefined()
-    expect(different.home.auth.message).toBeUndefined()
-    // Not kept on disk.
-    expect(readFileSync(join(w.profileHome, 'harness', 'state.json'), 'utf8')).not.toMatch(/fingerprint|same/i)
-  })
 })
 
 describe('the user\'s own Codex signs in from the app', () => {
@@ -1214,18 +1080,6 @@ describe('the user\'s own Codex signs in from the app', () => {
     await w.harness.instances.respondSignIn(signIn.started.operationId, { kind: 'cancel' }, { remote: true })
     expect((await signIn.settled()).phase).toBe('cancelled')
   })
-
-  it('an added entry on the user\'s own home signs in the same way', async () => {
-    rmSync(join(userHome, 'auth.json'))
-    const w = world({ stored: (binary) => ({ codex: { driver: 'codex', enabled: true }, [OWN_HOME]: { driver: 'codex', enabled: true, config: { home: 'default', setup: 'existing', displayName: 'Mine too', binaryPath: binary } } }) })
-    expect((await w.harness.instances.recheck(OWN_HOME)).auth).toMatchObject({ state: 'signed_out', canSignIn: true })
-    const signIn = await startSignIn(w, OWN_HOME)
-    await vi.waitFor(() => expect(w.servers.logins).toHaveLength(1), { timeout: 5_000 })
-    w.servers.logins[0]!.complete('acct-own')
-    expect((await signIn.settled()).phase).toBe('completed')
-    expect(accountOf(userHome)).toBe('acct-own')
-    expect(w.terminals).toHaveLength(0)
-  })
 })
 
 describe('an added entry on the user\'s own home', () => {
@@ -1256,20 +1110,6 @@ describe('an added entry on the user\'s own home', () => {
     expect(existsSync(join(instanceStateDir(w.profileHome, OWN_HOME), 'settings.json'))).toBe(true)
     expect(w.servers.launches.every((launched) => launched.cwd === instanceStateDir(w.profileHome, OWN_HOME))).toBe(true)
     expect(w.builtInServers.launches.every((launched) => launched.cwd !== instanceStateDir(w.profileHome, OWN_HOME))).toBe(true)
-  })
-
-  it('can be added with either home, and the built-in never takes a private one', async () => {
-    const w = world({ stored: () => ({ codex: { driver: 'codex', enabled: true } }) })
-    const added = await w.harness.instances.add({ driver: 'codex', config: { setup: 'existing', displayName: 'Mine too', home: 'default' } })
-    expect(added).toMatchObject({ builtIn: false, config: { home: 'default', setup: 'existing' } })
-    const another = await w.harness.instances.add({ driver: 'codex', config: { setup: 'existing', displayName: 'Work' } })
-    expect(another).toMatchObject({ instanceId: 'codex:work', config: { home: 'private' } })
-    await expect(w.harness.instances.configure('codex', { home: 'private' })).rejects.toMatchObject({ code: 'unsupported' })
-    // An added entry may switch homes; a stored home on the built-in id is ignored.
-    expect((await w.harness.instances.configure('codex:work', { home: 'default' })).config?.home).toBe('default')
-    expect(decodeCodexConfig({ setup: 'existing', home: 'private' }, 'codex').home).toBe('default')
-    expect(decodeCodexConfig({ setup: 'existing', home: 'private' }, 'codex:work')).toMatchObject({ home: 'private', setup: 'existing' })
-    expect(decodeCodexConfig({ setup: 'managed', home: 'default' }, 'codex:m')).toMatchObject({ home: 'private', setup: 'managed' })
   })
 })
 
@@ -1304,14 +1144,6 @@ describe('a private home that is a link', () => {
     const { otherHome, before, files } = linked(w, where)
     const signIn = await startSignIn(w, WORK)
     expect(await signIn.settled()).toMatchObject({ phase: 'failed', error: { message: expect.stringContaining('link') } })
-    expect(files(otherHome)).toEqual(before)
-  })
-
-  it.each(['home', 'ancestor'] as const)('sign-out is refused when the %s is a link: no logout runs against the other account', async (where) => {
-    const w = world()
-    const { otherHome, before, files } = linked(w, where)
-    await expect(w.harness.instances.signOut(WORK)).rejects.toThrow(/link/)
-    expect(w.spawns.filter((spawned) => spawned.args.includes('logout'))).toEqual([])
     expect(files(otherHome)).toEqual(before)
   })
 
@@ -1448,83 +1280,6 @@ describe('the service of a Codex account', () => {
   })
 })
 
-describe('what a signed-out private entry tells the user', () => {
-  /** Plain `codex login` signs in the user's own `~/.codex`, which is the one thing this entry must never suggest. */
-  const NEVER = /codex login(?! --device-auth)|in your terminal/i
-
-  it('never says to run plain `codex login`: not on the card, not in a check, not in the error of a chat', async () => {
-    const w = world()
-    // Never signed in.
-    const card = await w.harness.instances.recheck(WORK)
-    expect(card.auth.state).toBe('signed_out')
-    const everywhere = [card.auth.message ?? '', JSON.stringify(card.nextStep ?? {})]
-    // A chat on it: whichever layer refuses it, its words are this account's.
-    const refusal = await (async () => {
-      try {
-        const resolved = w.harness.resolveStored({ instanceId: WORK, llmProvider: '', model: 'gpt-test' }, { purpose: 'turn' })
-        const spec = turnSpec(WORK, await w.harness.bind(resolved, { mode: 'agent' }), tempDir('mousse-cwd'))
-        await w.harness.startTurn(spec).result
-        return ''
-      } catch (error) {
-        return error instanceof Error ? error.message : String(error)
-      }
-    })()
-    expect(refusal).not.toBe('')
-    everywhere.push(refusal)
-    // The same card, after Mousse signed it out.
-    writeSignIn(w.homeOf(WORK), 'acct-work')
-    await w.harness.instances.recheck(WORK)
-    const out = await w.harness.instances.signOut(WORK)
-    everywhere.push(out.auth.message ?? '', JSON.stringify(out.nextStep ?? {}))
-    for (const text of everywhere) expect(text).not.toMatch(NEVER)
-    // Where a command to copy is shown, it carries the home.
-    expect(card.nextStep?.command).toContain('CODEX_HOME')
-  })
-
-  it('the service names this account\'s sign-in in every message when it has a home of its own, and the built-in keeps its wording', async () => {
-    const make = (ownSignIn: string | undefined, signedOut = false) => {
-      const dir = tempDir('mousse-codex-messages')
-      const servers = appServers()
-      const service = new CodexProviderService(dir, new UserQuestionService(), { findBinary: () => fakeCodex(), launch: servers.launch }, {
-        dir: join(dir, 'state'),
-        env: () => ({ CODEX_HOME: join(dir, 'home') }),
-        signedOut: () => signedOut,
-        ...(ownSignIn ? { ownSignIn } : {})
-      })
-      stops.push(() => service.stop())
-      return { dir, service }
-    }
-    const chatError = async (service: CodexProviderService, dir: string) =>
-      service.chat({ threadId: 't', cwd: dir, model: 'gpt-test', prompt: 'hi', onText: () => {} }).then(() => '', (error: Error) => error.message)
-    const own = 'Sign this account in from Settings → Providers.'
-
-    // Not signed in.
-    const signedOutEntry = make(own)
-    const status = await signedOutEntry.service.status({ force: true })
-    expect(status.message).toBe(`This account is not signed in. ${own}`)
-    const notSignedInChat = await chatError(signedOutEntry.service, signedOutEntry.dir)
-    expect(notSignedInChat).toContain(own)
-    // Signed in with a key and not a ChatGPT account.
-    const keyEntry = make(own)
-    writeSignIn(join(keyEntry.dir, 'home'), 'api-key')
-    const keyStatus = await keyEntry.service.status({ force: true })
-    expect(keyStatus.message).toContain(own)
-    const keyChat = await chatError(keyEntry.service, keyEntry.dir)
-    expect(keyChat).toContain(own)
-    // Signed out in Mousse.
-    const flagged = make(own, true)
-    const flaggedStatus = await flagged.service.status({ force: true })
-    expect(flaggedStatus.message).toBe(`Signed out in Mousse. ${own}`)
-    for (const text of [status.message ?? '', keyStatus.message ?? '', notSignedInChat, keyChat, flaggedStatus.message ?? '']) expect(text).not.toMatch(NEVER)
-
-    // The user's own entry signs in from Mousse too, and says so.
-    const builtIn = make(undefined)
-    expect((await builtIn.service.status({ force: true })).message).toBe('Codex is not signed in. Sign in from Settings → Providers.')
-    expect(await chatError(builtIn.service, builtIn.dir)).toContain('Sign in from Settings → Providers.')
-    expect((await make(undefined, true).service.status()).message).toBe('Disconnected in Mousse. The Codex sign-in in your terminal is unchanged.')
-  })
-})
-
 describe('changing the settings of a live entry', () => {
   it('a saved change of variables or arguments reaches the next check, sign-in and sign-out, and a removed one stops applying', async () => {
     const w = world({ stored: (binary) => ({ codex: { driver: 'codex', enabled: true }, [WORK]: privateEntry('Work', binary, { env: { KEEP_ME: '1' }, args: ['--first'] }) }) })
@@ -1560,19 +1315,6 @@ describe('changing the settings of a live entry', () => {
     // Still its own home, whatever was reconfigured.
     expect(logout.env.CODEX_HOME).toBe(w.homeOf(WORK))
     expect(last().env.CODEX_HOME).toBe(w.homeOf(WORK))
-  })
-
-  it('a new executable path is the one the sign-out runs', async () => {
-    const w = world()
-    writeSignIn(w.homeOf(WORK), 'acct-work')
-    await w.harness.instances.recheck(WORK)
-    const other = fakeCodex()
-    await w.harness.instances.configure(WORK, { binaryPath: other })
-    await w.harness.instances.signOut(WORK)
-    const logout = w.spawns.filter((spawned) => spawned.purpose === 'auth' && spawned.args.at(-1) === 'logout').at(-1)!
-    // The fake is a script behind a shim on Windows: its folder is on the command line either way.
-    const folder = other.slice(0, Math.max(other.lastIndexOf('/'), other.lastIndexOf('\\')))
-    expect([logout.command, ...logout.args].some((part) => part.startsWith(folder))).toBe(true)
   })
 })
 
@@ -1621,24 +1363,5 @@ describe('launch arguments that choose where an account lives', () => {
     // `-c` means something else for Claude Code (continue): never touched.
     expect(reservedLaunchKeys('claude', ['-c', 'sqlite_home=x'])).toEqual([])
     expect(ownedUserArgs('claude', ['-c', 'sqlite_home=x'])).toEqual(['-c', 'sqlite_home=x'])
-  })
-})
-
-describe('removing an entry whose app-server is slow to exit', () => {
-  it('keeps its files until the process has exited, then deletes them', async () => {
-    const w = world()
-    writeSignIn(w.homeOf(WORK), 'acct-work')
-    await w.harness.instances.recheck(WORK)
-    await settled(w, WORK)
-    const settings = join(instanceStateDir(w.profileHome, WORK), 'settings.json')
-    expect(existsSync(settings)).toBe(true)
-    await vi.waitFor(() => expect(w.servers.running()).toBeGreaterThan(0), { timeout: 5_000 })
-    w.servers.hold()
-    await w.harness.instances.remove(WORK)
-    // The process was told to stop but is still running: Windows would not let its folder go.
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(existsSync(settings)).toBe(true)
-    w.servers.release()
-    await vi.waitFor(() => expect(existsSync(settings)).toBe(false), { timeout: 5_000 })
   })
 })

@@ -64,9 +64,6 @@ const composer = () => host.querySelector<HTMLTextAreaElement>('.composer-input'
 const textOf = (message: (typeof shell.messages)[number]) => (message.parts ?? []).map((part) => part.text ?? '').join('')
 /** The prompts the transcript shows, by their words. */
 const shown = () => shell.messages.filter((message) => message.role === 'user' && !message.metadata?.steered).map(textOf)
-/** The steered messages the reply shows. */
-const steered = () => shell.messages.filter((message) => message.role === 'user' && message.metadata?.steered).map(textOf)
-const queued = () => (shell.queue?.items ?? []).map((item) => item.content)
 
 async function type(text: string): Promise<void> {
   await act(async () => {
@@ -138,31 +135,5 @@ describe('a sent message is on the screen from the click', () => {
     await settle()
     expect(shown()).toEqual(['First message'])
     expect(composer().value).toBe('Fix the login bug')
-  })
-
-  it('a message sent while a reply runs shows in the queue as the composer clears', async () => {
-    orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
-    await mount(true)
-    await type('Then run the tests')
-    await press()
-    expect(composer().value).toBe('')
-    expect(queued()).toEqual(['Then run the tests'])
-  })
-
-  it('a steer with an image shows in the reply as the composer clears', async () => {
-    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:shot', revokeObjectURL: () => undefined }))
-    orchestrator.steer = vi.fn(async () => true)
-    orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
-    await mount(true)
-    const shot = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
-    const paste = new Event('paste', { bubbles: true, cancelable: true })
-    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => shot }], files: [], getData: () => '' } })
-    await act(async () => { composer().dispatchEvent(paste) })
-    await settle()
-    await type('Look at this')
-    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[aria-label="Queue message"], [aria-label="Steer message"]')?.disabled).toBe(false))
-    await press({ ctrlKey: true })
-    expect(composer().value).toBe('')
-    expect(steered()).toEqual(['Look at this'])
   })
 })

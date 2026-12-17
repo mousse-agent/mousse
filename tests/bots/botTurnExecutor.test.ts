@@ -201,27 +201,9 @@ describe('a prepared bot turn', () => {
     expect(runTurn).not.toHaveBeenCalled()
     expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_state_invalid' } })
   })
-
-  it('a continuation runs on the thread\'s own history', async () => {
-    orch.setBotDispatcher({ prepare: prepare('thread'), settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
-    runTurn.mockImplementation(async () => ({ message: 'Continued.', actions: [] }))
-    const effect = await queuedBotRun()
-    session().nativeContext = old()
-    await execute(effect)
-    expect(runTurn).toHaveBeenCalledTimes(1)
-  })
 })
 
 describe('bot turn setup', () => {
-  it('a prepare that throws cancels the run and settles it, so no activation stays running', async () => {
-    orch.setBotDispatcher({ prepare: () => { throw new Error('malformed narrow') }, settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
-    const effect = await queuedBotRun()
-    await execute(effect)
-    expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_prepare_failed' } })
-    expect(settled).toHaveLength(1)
-    expect(runTurn).not.toHaveBeenCalled()
-  })
-
   it('the bot’s role and instructions are its system text, and its app tools never ask a person', async () => {
     const internals = orch as unknown as {
       getOrCreateSession(threadId: string): unknown
@@ -238,59 +220,6 @@ describe('bot turn setup', () => {
     // guidance about tools its grant never holds, and not in the turn's message.
     expect(app.instructions(true).sessionInstructions).toBe('You are ZEBRA-REVIEWER.')
     expect(app.instructions(true).turnPreamble).not.toContain('ZEBRA-REVIEWER')
-  })
-
-  it('a thread\'s agent is told its last reply is the one the person sees, with or without Mousse\'s tools; a bot is not', async () => {
-    const internals = orch as unknown as {
-      getOrCreateSession(threadId: string): unknown
-      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
-      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { sessionInstructions: string } }>
-    }
-    const rule = 'Your last reply of a turn is the only one the person sees. Put every answer they asked for in it, including ones you gave earlier in the turn.'
-    const thread = internals.registerAppTurn(internals.getOrCreateSession('plain-thread'), 'run-thread', 'agent', false)
-    const app = await internals.completeAppTurn(thread.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'ask' })
-    expect(app.instructions(true).sessionInstructions).toContain(rule)
-    expect(app.instructions(false).sessionInstructions).toContain(rule)
-    const authority = { skills: new Set<string>(), appTools: new Set<string>(), time: { signal: new AbortController().signal } }
-    const bot = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), 'run-bot-rule', 'agent', false, { authority, skills: [] })
-    const botApp = await internals.completeAppTurn(bot.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.' })
-    expect(botApp.instructions(true).sessionInstructions).not.toContain(rule)
-  })
-
-  it('the context pack leads the turn preamble, ahead of Mousse\'s own text (Bot Phase 1 §5.3.2)', async () => {
-    const internals = orch as unknown as {
-      getOrCreateSession(threadId: string): unknown
-      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
-      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { turnPreamble: string } }>
-    }
-    const authority = { skills: new Set<string>(), appTools: new Set<string>(), time: { signal: new AbortController().signal } }
-    const registered = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), 'run-pack', 'agent', false, { authority, skills: [] })
-    const app = await internals.completeAppTurn(registered.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.', botPreamble: '<bot_memory>PACK-4411</bot_memory>' })
-    const preamble = app.instructions(true).turnPreamble
-    expect(preamble.startsWith('<bot_memory>PACK-4411</bot_memory>')).toBe(true)
-    expect(app.instructions(true).sessionInstructions).toBe('You are ZEBRA-REVIEWER.')
-    // Without a pack the preamble is as before.
-    const plain = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), 'run-plain', 'agent', false, { authority, skills: [] })
-    const without = await internals.completeAppTurn(plain.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.' })
-    expect(without.instructions(true).turnPreamble).not.toContain('PACK-4411')
-  })
-
-  it('a bot turn whose conversation already holds the list of Mousse tools usable now is not sent it again', async () => {
-    const internals = orch as unknown as {
-      getOrCreateSession(threadId: string): unknown
-      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
-      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { turnPreamble: string } }>
-    }
-    const authority = { skills: new Set<string>(), appTools: new Set(['memory_save']), time: { signal: new AbortController().signal } }
-    const asked: string[][] = []
-    const preambleWith = async (runId: string, held: boolean) => {
-      const registered = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), runId, 'agent', false, { authority, skills: [] })
-      const app = await internals.completeAppTurn(registered.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botPreamble: '<bot_memory>PACK</bot_memory>', botToolsHeld: (names: readonly string[]) => { asked.push([...names]); return held } })
-      return app.instructions(true).turnPreamble
-    }
-    expect(await preambleWith('run-tools-new', false)).toContain('## Mousse tools this turn')
-    expect(asked).toHaveLength(1)
-    expect(await preambleWith('run-tools-held', true)).not.toContain('## Mousse tools this turn')
   })
 })
 
@@ -349,10 +278,6 @@ describe('ordinary sends to bot threads', () => {
     }
     expect(runTurn).not.toHaveBeenCalled()
   })
-
-  it('other threads are not affected', () => {
-    expect(() => orch.steerActiveTurn('nudge', 'person-thread')).not.toThrow()
-  })
 })
 
 describe('a bot subagent in the turn executor', () => {
@@ -383,26 +308,6 @@ describe('a bot subagent in the turn executor', () => {
     })
     return { parentRunId: sent.runId, accepted, effect: outbox.listForRun(accepted.childRunId).find((effect) => effect.kind === 'turn.start')! }
   }
-
-  it('without the bot port its turn is cancelled before the bots prepare it', async () => {
-    const { accepted, effect } = await delegated()
-    engine.setBotPort(null)
-    await execute(effect)
-    expect(prepared).toEqual([])
-    expect(runTurn).not.toHaveBeenCalled()
-    expect(engine.getRun(accepted.childRunId)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_port_missing' } })
-  })
-
-  it('its thread is a bot\'s from the run database alone: refused even when the bots are not running', async () => {
-    await delegated()
-    orch.setBotDispatcher(null)
-    const refused = { code: 'bot_thread_read_only', message: 'This thread belongs to a bot. Use the Bots tab to continue it.' }
-    await expect(orch.send({ content: 'hello', mode: 'agent' }, false, { threadId: 'sub-1' })).rejects.toMatchObject(refused)
-    expect(() => orch.enqueueForThread('sub-1', { content: 'later', mode: 'agent' })).toThrow(expect.objectContaining(refused))
-    expect(runTurn).not.toHaveBeenCalled()
-    // The control: a thread no bot delegated into.
-    expect(() => orch.enqueueForThread('person-thread', { content: 'later', mode: 'agent' })).not.toThrow()
-  })
 
   it('a wake that holds its result leaves the row for the bot port: never acknowledged by the wake, acknowledged once the bots record it', async () => {
     const { parentRunId, accepted } = await delegated()

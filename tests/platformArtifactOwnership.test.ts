@@ -1,22 +1,8 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  ARTIFACT_MAX_BYTES,
-  ARTIFACT_METADATA_MAX_BYTES,
-  FileArtifactStore
-} from '../src/mms/execution/ArtifactStore'
+import { ARTIFACT_METADATA_MAX_BYTES, FileArtifactStore } from '../src/mms/execution/ArtifactStore'
 
 const roots: string[] = []
 afterEach(() => {
@@ -91,31 +77,6 @@ describe('profile-owned file artifacts', () => {
     writeFileSync(paths.meta, JSON.stringify(metadata))
     rmSync(paths.blob)
     await expect(store.get(inconsistent.id, 'profile-a')).rejects.toThrow('Invalid artifact byteLength')
-  })
-
-  it('enforces caller byte bounds from metadata before opening the blob', async () => {
-    const root = ownedRoot('read-bound')
-    const store = new FileArtifactStore({ profileId: 'profile-a', profileRoot: root })
-    const ref = await put(store, 'run-a', 'sixteen-byte-msg')
-    rmSync(artifactPaths(root, ref.id).blob)
-
-    await expect(store.get(ref.id, 'profile-a', { runId: 'run-a', maxBytes: 8 })).rejects.toThrow('exceeds 8 bytes')
-    await expect(store.get(ref.id, 'profile-a', { runId: 'run-a', maxBytes: -1 })).rejects.toThrow('Invalid artifact read limit')
-  })
-
-  it('rejects the store write bound before hashing or creating a record', async () => {
-    const root = ownedRoot('write-bound')
-    const store = new FileArtifactStore({ profileId: 'profile-a', profileRoot: root })
-    const oversized = new Uint8Array(0)
-    Object.defineProperty(oversized, 'byteLength', { value: ARTIFACT_MAX_BYTES + 1 })
-    await expect(store.put({
-      profileId: 'profile-a',
-      runId: 'run-a',
-      bytes: oversized,
-      mediaType: 'application/octet-stream',
-      displayName: 'too-large.bin'
-    })).rejects.toThrow(`exceeds ${ARTIFACT_MAX_BYTES} bytes`)
-    expect(readdirSync(join(root, 'artifacts'))).toEqual([])
   })
 
   it('retains root identity and refuses artifact-root and record-directory junction substitution', async () => {

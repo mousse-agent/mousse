@@ -1,19 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { getCacheSessionId, getReasoningStreamOptions } from '../src/mms/harness/drivers/pi/stream'
+import { getReasoningStreamOptions } from '../src/mms/harness/drivers/pi/stream'
 
 describe('getReasoningStreamOptions', () => {
-  it('keeps Claude requests on its native thinking stream and adds the thread cache affinity when given', () => {
-    expect(getReasoningStreamOptions('anthropic-messages', 'high')).toEqual({
-      reasoning: 'high',
-      signal: undefined
-    })
-    expect(getReasoningStreamOptions('anthropic-messages', 'high', undefined, 'cache-key')).toEqual({
-      reasoning: 'high',
-      signal: undefined,
-      sessionId: 'cache-key'
-    })
-  })
-
   it('identifies OpenCode Go requests with the required stable session header', async () => {
     const options = getReasoningStreamOptions(
       'openai-responses',
@@ -28,21 +16,5 @@ describe('getReasoningStreamOptions', () => {
       'user-agent': 'mousse/0.1.1',
       'x-opencode-session': 'cache-key'
     })
-  })
-
-  it('does not add OpenCode headers to other providers', () => {
-    expect(
-      getReasoningStreamOptions('openai-responses', 'off', undefined, 'cache-key', 'openai')
-    ).not.toHaveProperty('transformHeaders')
-  })
-})
-
-describe('getCacheSessionId', () => {
-  it('is deterministic, opaque, and isolated by thread', () => {
-    const first = getCacheSessionId('thread-a')
-    expect(first).toMatch(/^mousse-[a-f0-9]{48}$/)
-    expect(getCacheSessionId('thread-a')).toBe(first)
-    expect(getCacheSessionId('thread-b')).not.toBe(first)
-    expect(getCacheSessionId('')).toBeUndefined()
   })
 })

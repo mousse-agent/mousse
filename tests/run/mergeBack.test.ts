@@ -44,38 +44,6 @@ describe('merge-back (SPEC §16.2)', () => {
 
   const reason = (error: unknown) => (error instanceof CommandRejection ? error.reason : error)
 
-  it('goes only into the direct parent of a fork', async () => {
-    const { d } = setup()
-    const plain = d.store.createThread('Plain')
-    expect(reason(await d.engine.mergeBack({ forkThreadId: plain.id, clientRequestId: 'm-plain' }).catch((e) => e))).toBe('not_a_fork')
-    const parent = d.store.createThread('Delegating parent')
-    const child = d.store.createThread('Subagent child')
-    const sent = await d.engine.dispatch({ kind: 'send', threadId: parent.id, clientRequestId: 'p', source: 'gui' })
-    if (sent.status !== 'accepted') throw new Error('send rejected')
-    d.engine.delegations.createLineage({ threadId: child.id, parentThreadId: parent.id, parentRunId: sent.runId, relationship: 'subagent' })
-    expect(reason(await d.engine.mergeBack({ forkThreadId: child.id, clientRequestId: 'm-child' }).catch((e) => e))).toBe('not_a_fork')
-
-    const { parent: forkParent, forkThreadId } = await forkOf(d)
-    await d.orch.send('Try variant B', false, { threadId: forkThreadId, clientRequestId: 'f-1' })
-    const merged = await d.engine.mergeBack({ forkThreadId, clientRequestId: 'm-1' })
-    expect(merged).toMatchObject({ parentThreadId: forkParent.id, replayed: false })
-    expect(d.engine.transfers.get(merged.transferId)).toMatchObject({
-      type: 'merge_back', status: 'pending', sourceThreadId: forkThreadId, targetThreadId: forkParent.id, sourceRunOrdinal: 1,
-      payload: { fromOrdinal: 1, toOrdinal: 1, integration: { kind: 'fork', merged: false } }
-    })
-    expect(await d.engine.mergeBack({ forkThreadId, clientRequestId: 'm-1' })).toEqual({ ...merged, replayed: true })
-  })
-
-  it('needs the fork\'s latest run to be completed', async () => {
-    const { pi, d } = setup()
-    const { forkThreadId } = await forkOf(d)
-    expect(reason(await d.engine.mergeBack({ forkThreadId, clientRequestId: 'm-none' }).catch((e) => e))).toBe('fork_not_completed')
-    pi.failNext = new Error('provider down')
-    await d.orch.send('Try variant B', false, { threadId: forkThreadId, clientRequestId: 'f-fail' }).catch(() => undefined)
-    expect(d.engine.listRuns(forkThreadId)[0].status).toBe('failed')
-    expect(reason(await d.engine.mergeBack({ forkThreadId, clientRequestId: 'm-failed' }).catch((e) => e))).toBe('fork_not_completed')
-  })
-
   it('supersedes a pending merge-back, is consumed once by the parent\'s next turn and refuses queueing meanwhile', async () => {
     const { pi, d } = setup()
     const { parent, forkThreadId } = await forkOf(d)

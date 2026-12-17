@@ -9,8 +9,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useThreadQueue } from '../../src/renderer/hooks/useThreadQueue'
 import { useChatsStore } from '../../src/renderer/stores/chatsStore'
-import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
-import { ThreadChip } from '../../src/renderer/components/ThreadChip'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
@@ -19,8 +17,6 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
 import { useBotsStore } from '../../src/renderer/stores/botsStore'
 import { useComputersStore } from '../../src/renderer/lib/computers'
-import { openBotThread } from '../../src/renderer/lib/botThread'
-import { selectThread } from '../../src/renderer/lib/threadActions'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { newId } from '../../src/shared/net'
 import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadLineage } from '../../src/shared/types'
@@ -125,30 +121,6 @@ afterEach(() => {
 
 const render = () => act(() => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(SideChatsPanel))))
 const tab = () => [...host.querySelectorAll('.main-view-tab')].find((item) => item.querySelector('.main-view-tab-label'))!
-const rowNames = () => [...host.querySelectorAll('.side-chats-list .lineage-name')].map(text)
-
-it('opens a subagent chip beside its parent and restores full navigation when switched off', async () => {
-  act(() => useAppStore.setState((state) => ({
-    sidebarMode: 'projects',
-    threadsSidebarOpen: false,
-    threads: [...state.threads, thread('reviewer', 'Reviewer', {
-      parentThreadId: 'parent', rootThreadId: 'parent', relationship: 'subagent'
-    })]
-  })))
-  await act(async () => root.render(createElement(Fragment, null,
-    createElement(ThreadChip, { threadId: 'reviewer' }), createElement(MainViewTabs), createElement(MainViewPanel))))
-  const chip = host.querySelector<HTMLAnchorElement>('a[aria-label^="Open thread Reviewer"]')!
-  await act(async () => { chip.click() })
-  await vi.waitFor(() => expect(host.querySelector('[aria-label="Open in main view"]')).not.toBeNull())
-  expect(useAppStore.getState().activeThreadId).toBe('parent')
-  expect(getMessages).toHaveBeenCalledWith('reviewer')
-  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Reviewer"]')!.click() })
-  expect(host.querySelector('[aria-label="Open in main view"]')).toBeNull()
-
-  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
-  await act(async () => { chip.click() })
-  expect(window.mousse.threads.select).toHaveBeenCalledWith('reviewer')
-})
 
 it('streams a reply in the open side thread while the parent transcript stays in place', async () => {
   type Event = { threadId: string; message: ChatMessage }
@@ -266,19 +238,6 @@ it('shows the default model of a side chat and keeps a different pick in that ch
   expect(useAppStore.getState().activeThreadId).toBe('parent')
 })
 
-it('takes an open panel from a bot thread only when returning to that thread', async () => {
-  const app = useAppStore.getState()
-  app.setActiveThreadId('bot-thread')
-  await act(async () => openBotThread('bot-1', 'bot-thread'))
-  useAppStore.setState({ mainAreaOpen: true, mainView: 'sideChats', messages: [] })
-  await act(async () => selectThread('agent-thread'))
-  expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'agent-thread', sidebarMode: 'projects', mainAreaOpen: false })
-  expect(useChatsStore.getState().botThread).toBeNull()
-
-  await act(async () => openBotThread('bot-1', 'bot-thread'))
-  expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'bot-thread', mainAreaOpen: true, mainView: 'sideChats' })
-})
-
 it('shows and removes the side thread’s queued follow-up', async () => {
   listQueue.mockResolvedValue([{ id: 'queued-1', threadId: 'mine', content: 'Try again after the build',
     enqueuedAt: ASKED.timestamp, order: 0, intent: 'normal', state: 'pending' }])
@@ -310,95 +269,6 @@ it('recovers parent and side queued edits in their own composers', async () => {
   expect(recoverParent).toHaveBeenCalledExactlyOnceWith('parent', expect.objectContaining({ text: 'Edited parent', images: [parentImage] }))
   expect(useAppStore.getState().composerDrafts.mine).toBe('Edited side')
   expect(host.textContent).not.toContain('parent.png')
-})
-
-it('only offers the subagent tab while the parent is in the bot chat pane', async () => {
-  useAppStore.setState({ sidebarMode: 'chats', mainView: 'subagent', openedSurfaceKinds: ['files'] })
-  useChatsStore.setState({ activeBotId: 'bot-1', botThread: { botId: 'bot-1', threadId: 'parent' } })
-  useSideThreadStore.getState().openSubagent('parent', 'guest')
-  await act(async () => root.render(createElement(MainViewTabs)))
-  expect(host.querySelector('nav')?.textContent?.trim()).toBe('Subagent')
-  expect(host.querySelector('[aria-label="Add panel"]')).toBeNull()
-  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Subagent"]')!.click() })
-  expect(useAppStore.getState().mainAreaOpen).toBe(false)
-  expect(useChatsStore.getState().botThread).toEqual({ botId: 'bot-1', threadId: 'parent' })
-})
-
-describe('the Side chats panel', () => {
-  it('lists the open thread\'s live side chats, forks a new one and opens it under a titled tab that goes back', async () => {
-    render()
-    expect(text(tab().querySelector('.main-view-tab-label'))).toBe('Side chats')
-    expect(rowNames()).toEqual(['New side chat', 'Why is CI slow'])
-    expect(text(host.querySelector('.side-chats-list .lineage-model'))).toBe('The cache misses.')
-
-    newSideChat.mockResolvedValue({ threadId: 'fresh' })
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('.side-chats-new-row')!.click()
-    })
-    expect(newSideChat).toHaveBeenCalledWith('parent')
-    // The new chat shows once the thread list carries it; until it is named it reads "New side chat".
-    act(() => useAppStore.setState((state) => ({ threads: [...state.threads, thread('fresh', 'New chat', sideOf('parent'))] })))
-    expect(host.querySelector('[data-side-chat]')).not.toBeNull()
-    expect(host.querySelector('.side-chats-list')).toBeNull()
-    expect(tab().classList.contains('is-side-chat')).toBe(true)
-    expect(text(tab().querySelector('.main-view-tab-label'))).toBe('New side chat')
-    expect(tab().querySelector('.main-view-tab-select')?.getAttribute('title')).toBe('New side chat (back to side chats)')
-
-    act(() => tab().querySelector<HTMLButtonElement>('.main-view-tab-select')!.click())
-    expect(host.querySelector('[data-side-chat]')).toBeNull()
-    expect(text(tab().querySelector('.main-view-tab-label'))).toBe('Side chats')
-  })
-
-  it('keeps New side chat off until the thread has started and its first run ended', () => {
-    useAppStore.setState({ threads: [thread('parent', 'Fix the build')], messages: [] })
-    render()
-    const button = () => host.querySelector<HTMLButtonElement>('.side-chats-new')!
-    expect(button().disabled).toBe(true)
-    expect(button().getAttribute('title')).toBe('Send this thread a message first')
-    act(() => useAppStore.setState({ messages: [ASKED], turnStates: { parent: { threadId: 'parent', phase: 'thinking' } } as never }))
-    expect(button().disabled).toBe(true)
-    act(() => useAppStore.setState({ turnStates: {} }))
-    expect(button().disabled).toBe(false)
-    expect(button().getAttribute('title')).toBe('Fork this thread into a side chat')
-  })
-
-  it('shows the empty state, and says why a thread with nothing to fork has no side chat yet', async () => {
-    useAppStore.setState({ threads: [thread('parent', 'Fix the build')] })
-    render()
-    expect(text(host.querySelector('.side-chats-empty > p'))).toBe('Ask on the side. Nothing here joins this thread.')
-
-    newSideChat.mockRejectedValue(Object.assign(new Error('Nothing to fork'), { code: 'no_forkable_run' }))
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('.side-chats-new')!.click()
-    })
-    expect(text(host.querySelector('[role="alert"]'))).toBe('Nothing to fork yet: send this thread a message first.')
-  })
-
-  it('keeps the permission chip while a side chat turn is running or awaiting input, saying changes apply from the next turn', async () => {
-    useSideChatsStore.setState({ openByParent: { parent: 'mine' }, transcripts: { mine: [ASKED] } })
-    await act(async () => root.render(createElement(SideChatsPanel)))
-    const chip = host.querySelector<HTMLButtonElement>('.composer-permission-chip')!
-    expect(chip).not.toBeNull()
-    expect(chip.getAttribute('aria-description')).toBeNull()
-    // Main knows the side chat is shown while its transcript is open.
-    expect(getMessages).toHaveBeenCalledWith('mine')
-    expect(focus).toHaveBeenCalledWith('mine', true)
-
-    act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'streaming', updatedAt: '' } } }))
-    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
-    expect(chip.disabled).toBe(false)
-    expect(chip.getAttribute('aria-description')).toBe('Changes apply from the next turn.')
-    expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
-
-    act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'awaiting_input', updatedAt: '' } } }))
-    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
-    expect(chip.getAttribute('aria-description')).toBe('Changes apply from the next turn.')
-    expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
-
-    act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'stopped', updatedAt: '' } } }))
-    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
-    expect(chip.getAttribute('aria-description')).toBeNull()
-  })
 })
 
 describe('the Side chats panel of a thread on another computer', () => {

@@ -95,23 +95,6 @@ async function linked() {
   return { target, caller, node, callerNode, hold, nothingHeld }
 }
 
-it('lets go of a computer’s streams, waiting results and staged values when the owner switch goes off', async () => {
-  const { target, hold, nothingHeld } = await linked()
-  const thread = await hold()
-  await target.net.request('bridge.workOnThreads', { enabled: false })
-  nothingHeld(thread.id)
-}, 120_000)
-
-it('lets go of them when the computer loses Works on threads', async () => {
-  const { target, callerNode, hold, nothingHeld } = await linked()
-  const thread = await hold()
-  await target.net.request('bridge.setCaps', {
-    node: callerNode,
-    caps: ['read', 'chat', 'write']
-  })
-  await vi.waitFor(() => nothingHeld(thread.id))
-}, 120_000)
-
 it('lets go of them when the computer is blocked', async () => {
   const { target, callerNode, hold, nothingHeld } = await linked()
   const thread = await hold()

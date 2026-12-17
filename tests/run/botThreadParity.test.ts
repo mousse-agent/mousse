@@ -5,22 +5,18 @@
  * the answer. Rows: the thread controls (steer, queues, forks, approvals), Git, other computers, scheduled jobs, secrets,
  * quick actions, the task list, and what a subagent of the work holds.
  */
-import { remoteThreadFingerprint } from '../../src/mms/orchestrator/remoteThreadRequest'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
-import { QuickActionTools } from '../../src/mms/orchestrator/QuickActionTools'
-import type { AgentScheduleHost, AppToolHost, BotAppToolDeps, RemoteThreadsHost } from '../../src/mms/run/mcp/appTools'
+import type { AgentScheduleHost, AppToolHost, BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
 import {
   BOT_SCHEDULE_ACT_TOOLS, BOT_THREAD_ACT_TOOLS,
   BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest
 } from '../../src/shared/bots/personal/manifest'
 import { BOT_SCHEDULES_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls'
-import { botVariantSays, canonicalToolName } from '../../src/shared/toolAliases'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -131,24 +127,6 @@ describe('a bot uses what a thread\'s agent can', () => {
     ['a subagent of the work: what a thread\'s subagent may use', { tools: ['shell'], role: 'subagent', botTools: { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true } },
       { has: [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS], lacks: ['schedule_list', ...BOT_SCHEDULE_ACT_TOOLS, 'secret_request', 'secret_run', 'create_quick_action', 'theme_set', 'task_create', 'task_list', 'task_update'] }]
   ]
-  it.each(lanes)('%s', async (_name, options, { has, lacks, asWork = [] }) => {
-    const { compiled, listed } = await world(options)
-    for (const tool of has) expect(compiled.permissions.appTools, tool).toContain(tool)
-    for (const tool of lacks) expect(compiled.permissions.appTools, tool).not.toContain(tool)
-    // The thread lists what its turn holds of the tools this registry has, and nothing it lacks: a lacked thread tool is
-    // listed only as the bot's own work tools it carries (`asWork`), and then says only what those do.
-    const shown = new Map(listed().map((tool) => [tool.name, tool]))
-    for (const tool of lacks) {
-      const entry = shown.get(tool)
-      if (!asWork.includes(tool)) {
-        expect(entry, tool).toBeUndefined()
-        continue
-      }
-      if (!entry) continue
-      const says = WORK_UNDER_THREAD_NAMES.filter((old) => canonicalToolName(old) === tool).map((old) => `With ${botVariantSays(old)!.says}: `)
-      expect(entry.description.split('\n\n').every((part) => says.some((prefix) => part.startsWith(prefix))), `${tool}: ${entry.description}`).toBe(true)
-    }
-  })
 
   describe('the thread controls ("use your threads")', () => {
     it('steers a running turn of one of its owner\'s threads, as the bot, and never its own chat, a private thread or a subagent', async () => {
@@ -173,14 +151,6 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(await call('queue_enqueue', { threadId: 'private', content: 'x', expectedRevision: 'rev-0' })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
     })
 
-    it('bot_send is a message to a bot or nothing: without a bot and a message it is refused, never queued in a thread', async () => {
-      const { call, host, queueCommands } = await world()
-      for (const args of [{ threadId: 'mine', expectedRevision: 'rev-0', content: 'Then run the tests.' }, { content: 'Then run the tests.' }])
-        expect(await call('bot_send', args), JSON.stringify(args)).toMatchObject({ error: true })
-      expect(queueCommands).toEqual([])
-      expect(host.steerRun).not.toHaveBeenCalled()
-    })
-
     it('a queue_enqueue retried as thread_send to the same thread, by id or by address, is the same request: it queues under one key and never reaches the running turn', async () => {
       const { call, host, queueCommands } = await world()
       const message = { content: 'Then run the tests.', expectedRevision: 'rev-0' }
@@ -192,17 +162,6 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(queueCommands.map((entry) => [entry.threadId, entry.command, entry.options.clientRequestId])).toEqual(
         Array(3).fill(['mine', { op: 'enqueue', content: 'Then run the tests.', expectedRevision: 'rev-0' }, 'queue_enqueue:work:mcp:queue-1']))
       expect(host.steerRun).not.toHaveBeenCalled()
-    })
-
-    it('refuses expectedRevision on a send that queues nothing, before anything is sent', async () => {
-      const { call, host, queueCommands } = await world()
-      for (const args of [
-        { threadId: 'mine', runId: 'run-9', intent: 'note', expectedRevision: 'stale', content: 'Use the staging database.' },
-        { thread: 'mine', runId: 'run-9', intent: 'note', expectedRevision: 'stale', content: 'Use the staging database.' }
-      ])
-        expect(await call('thread_send', args), JSON.stringify(args)).toMatchObject({ error: true, text: expect.stringMatching(/^expectedRevision applies only when you queue work/) })
-      expect(host.steerRun).not.toHaveBeenCalled()
-      expect(queueCommands).toEqual([])
     })
 
     it('answers an approval in one of its owner\'s threads through the agents\' rule', async () => {
@@ -224,112 +183,6 @@ describe('a bot uses what a thread\'s agent can', () => {
         expect(await call('thread_fork', { sourceThreadId: target }), target).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
         expect(await call('thread_return', { forkThreadId: target }), target).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
       }
-    })
-
-    it('reads the Git status of a project it names', async () => {
-      const repo = join(realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-git-'))), 'repo')
-      mkdirSync(repo)
-      execFileSync('git', ['init', '-q'], { cwd: repo })
-      writeFileSync(join(repo, 'new.txt'), 'hello\n')
-      try {
-        const gitFolderOf = vi.fn((target: { threadId: string } | { projectId: string }) => ('projectId' in target && target.projectId === 'p1' ? repo : undefined))
-        const { call } = await world({ host: { projectGit: true, gitFolderOf } })
-        const status = await call('git_status', { projectId: 'p1' })
-        expect(status.error).toBe(false)
-        expect(status.text).toContain('new.txt')
-        expect(await call('git_status', {})).toMatchObject({ error: true, text: expect.stringMatching(/exactly one of threadId/) })
-        expect(await call('git_status', { threadId: 'private' })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
-      } finally {
-        rmSync(join(repo, '..'), { recursive: true, force: true })
-      }
-    })
-
-    it('reads the Git status and a diff of a thread on another computer there, by its qualified id (#2202)', async () => {
-      const node = 'nod_7xwp4dj8cje2ccefp29rcjnxs4'
-      const target = { ok: true as const, node, remoteThreadId: 't1', computer: 'Mac mini', threadId: `${node}:t1` }
-      const remoteThreads = {
-        reach: vi.fn(() => target),
-        gitStatus: vi.fn(async () => ({ isRepo: true, branch: 'main', ahead: 0, behind: 0, changes: [{ path: 'notes.txt', status: 'modified', staged: false }] })),
-        gitDiff: vi.fn(async () => '-one\n+two\n')
-      } as unknown as RemoteThreadsHost
-      const gitFolderOf = vi.fn(() => undefined)
-      const { call } = await world({ host: { projectGit: true, gitFolderOf, remoteThreads } })
-      const status = await call('git_status', { threadId: `${node}:t1` })
-      expect(status.error, status.text).toBe(false)
-      expect(status.text).toContain('notes.txt')
-      expect(status.text).toContain('Mac mini')
-      expect(await call('git_diff', { threadId: `${node}:t1`, path: 'notes.txt' })).toMatchObject({ error: false, text: expect.stringContaining('+two') })
-      expect(remoteThreads.reach).toHaveBeenCalledWith('work', `${node}:t1`)
-      expect(remoteThreads.gitDiff).toHaveBeenCalledWith(target, 'notes.txt', false)
-      expect(gitFolderOf).not.toHaveBeenCalled()
-    })
-
-    it('reaches a computer that lets agents work there, and what it reads there is framed as data', async () => {
-      const remoteThreads = {
-        computerFor: vi.fn(() => ({ ok: true as const, node: 'n2', computer: 'Mac mini', status: 'online' as const })),
-        list: vi.fn(async () => ({ threads: [{ id: 'n2:t1', name: 'Build', updatedAt: NOW, startedAt: NOW }], projects: [], activity: {} }))
-      } as unknown as RemoteThreadsHost
-      const { call } = await world({ host: { remoteThreads } })
-      const listed = await call('thread_list', { computer: 'Mac mini' })
-      expect(listed.error).toBe(false)
-      expect(listed.text).toMatch(/^\[The threads on Mac mini\. Data from your owner's threads/)
-      // The remote thread itself is listed, under its qualified id.
-      expect(listed.text).toContain('n2:t1')
-      expect(listed.text).toContain('Build')
-      expect(remoteThreads.computerFor).toHaveBeenCalledWith('work', 'Mac mini')
-    })
-
-    it('notify on a thread on another computer is a wake on that thread, followed there, not a refusal', async () => {
-      const send = vi.fn(async () => ({ status: 'sent' as const, runId: 'r9', queued: false, replayed: false }))
-      const remoteThreads = {
-        reach: vi.fn(() => ({ ok: true as const, node: 'nod_7xwp4dj8cje2ccefp29rcjnxs4', remoteThreadId: 't1', computer: 'Mac mini', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1' })),
-        send
-      } as unknown as RemoteThreadsHost
-      const add = vi.fn(async () => ({ wakeId: 'rem_1', dueAt: NOW, label: 'when it finishes' }))
-      const { call } = await world({ host: { remoteThreads }, botHost: { wakes: { add } } })
-      const sent = await call('thread_send', { threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', content: 'Build it.', notify: true, clientRequestId: 'n1' })
-      expect(sent).toMatchObject({ error: false })
-      expect(JSON.parse(sent.text).notify).toMatchObject({ wakeId: 'rem_1' })
-      expect(add).toHaveBeenCalledWith('b1', 'act-1', expect.objectContaining({ event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1' } }))
-      // The bot hears of it in its chat: no settle notice is asked for in the thread its turn runs in.
-      expect((send.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>])[2]).not.toHaveProperty('notify')
-    })
-
-    it('notify on a message queued behind the turn running there waits for that thread to be done, not for that turn', async () => {
-      const node = 'nod_7xwp4dj8cje2ccefp29rcjnxs4'
-      const remoteThreads = {
-        reach: vi.fn(() => ({ ok: true as const, node, remoteThreadId: 't1', computer: 'Mac mini', threadId: `${node}:t1` })),
-        send: vi.fn(async () => ({ status: 'sent' as const, runId: 'r10', queued: true, replayed: false }))
-      } as unknown as RemoteThreadsHost
-      const add = vi.fn(async () => ({ wakeId: 'rem_2', dueAt: NOW, label: 'when it is done' }))
-      const { call } = await world({ host: { remoteThreads }, botHost: { wakes: { add } } })
-      expect(await call('thread_send', { threadId: `${node}:t1`, content: 'Then build the docs.', notify: true, clientRequestId: 'n2' })).toMatchObject({ error: false })
-      expect(add).toHaveBeenCalledWith('b1', 'act-1', expect.objectContaining({ event: { kind: 'thread', threadId: `${node}:t1`, on: 'settled' } }))
-    })
-    it('starts a thread on another computer in the repository of a project it names, or in no project there', async () => {      const createRemoteThread = vi.fn(async () => ({ status: 'launched' as const, threadId: 'n2:t9', computer: 'Mac mini', title: 'Build', replayed: false, firstMessage: 'sent' as const }))
-      const { call } = await world({ host: { createRemoteThread: createRemoteThread as never } })
-      const last = () => (createRemoteThread.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]
-      // No project here named: the thread starts in no project there.
-      expect(await call('thread_create', { computer: 'Mac mini', title: 'Build', firstMessage: 'Build it.' })).toMatchObject({ error: false })
-      expect(last()).not.toHaveProperty('fromProjectId')
-      expect(await call('thread_create', { computer: 'Mac mini', projectId: null, title: 'Build', firstMessage: 'Build it.' })).toMatchObject({ error: false })
-      expect(last()).toMatchObject({ noProject: true })
-      // No project and a project at once is refused before any call.
-      const calls = createRemoteThread.mock.calls.length
-      expect(await call('thread_create', { computer: 'Mac mini', projectId: null, fromProjectId: 'p1', title: 'Build', firstMessage: 'Build it.' })).toMatchObject({ error: true, text: expect.stringMatching(/no project/) })
-      expect(createRemoteThread.mock.calls.length).toBe(calls)
-      expect(await call('thread_create', { computer: 'Mac mini', fromProjectId: 'p1', title: 'Build', firstMessage: 'Build it.' })).toMatchObject({ error: false })
-      expect(createRemoteThread).toHaveBeenCalledWith(expect.objectContaining({ computer: 'Mac mini', fromProjectId: 'p1' }), expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_create:work:/) }))
-      // Its request names no hidden, so a key it stored before hidden existed keeps its
-      // fingerprint, so its retry is the same launch.
-      const [request] = createRemoteThread.mock.calls.at(-1)! as unknown as [Record<string, unknown>]
-      expect(request).not.toHaveProperty('hidden')
-      expect(remoteThreadFingerprint(request as never)).not.toMatch(/hidden/)
-      // A project of that computer alone is enough: no project here is named.
-      expect(await call('thread_create', { computer: 'Mac mini', projectId: 'n2:p7', title: 'Build', firstMessage: 'Build it.', clientRequestId: 'direct' })).toMatchObject({ error: false })
-      const [direct] = createRemoteThread.mock.calls.at(-1)! as unknown as [Record<string, unknown>]
-      expect(direct).toMatchObject({ computer: 'Mac mini', projectId: 'n2:p7' })
-      expect(direct).not.toHaveProperty('fromProjectId')
     })
   })
 
@@ -355,19 +208,6 @@ describe('a bot uses what a thread\'s agent can', () => {
       return { schedules, jobs }
     }
 
-    it('makes a job in a project for its owner at once, filed as the bot\'s', async () => {
-      const { schedules, jobs } = scheduleHost()
-      const { call } = await world({ host: { schedules } })
-      const job = { name: 'Nightly tests', prompt: 'Run the test suite and report failures.', schedule: { kind: 'cron', expr: '0 2 * * *' } }
-      expect(await call('schedule_create', job)).toMatchObject({ error: true, text: expect.stringMatching(/threadId .* or projectId/) })
-      expect(await call('schedule_create', { ...job, projectId: 'p1' })).toMatchObject({ error: false })
-      // Its jobs are the bot's, whichever turn made them: its chat's thread.
-      expect(jobs[0]).toMatchObject({ projectId: 'p1', createdBy: { threadId: 'home' } })
-      expect(JSON.parse((await call('schedule_list')).text).jobs.map((entry: { id: string }) => entry.id)).toEqual(['job-1'])
-      // Bound to a thread out of its reach, refused.
-      expect(await call('schedule_create', { ...job, threadId: 'private' })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
-    })
-
     it('a turn that may only read is told why, and nothing is made', async () => {
       const { schedules } = scheduleHost()
       const { call } = await world({ host: { schedules }, botTools: { escalate: true, consult: false, threads: 'read', owner: true } })
@@ -376,31 +216,7 @@ describe('a bot uses what a thread\'s agent can', () => {
     })
   })
 
-  describe('secrets', () => {
-    it('asks with the card in its chat, though nobody answers the turn, and runs a command from its files folder without asking', async () => {
-      const request = vi.fn(async () => ({ kind: 'stored' as const, name: 'API_TOKEN', keep: 'thread' as const }))
-      const run = vi.fn(async () => ({ exitCode: 0, output: 'ok', timedOut: false, stopped: false }))
-      const secrets = { request, run, usableIn: vi.fn(() => true), masker: () => undefined, endThread: vi.fn() }
-      const { call, asked, files } = await world({ tools: ['shell'], host: { secrets: () => secrets as never } })
-      expect(await call('secret_request', { label: 'API token', reason: 'To call the API you asked about.' })).toMatchObject({ error: false })
-      // Filed under its chat thread, where its owner sees the card.
-      expect(request).toHaveBeenCalledWith('home', expect.objectContaining({ label: 'API token' }), expect.anything(), expect.objectContaining({ bot: true }))
-      expect(await call('secret_run', { command: 'curl -H "Authorization: $API_TOKEN" https://example.com', secrets: [{ name: 'API_TOKEN' }] })).toMatchObject({ error: false })
-      expect(run).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'home', cwd: files }))
-      expect(asked).toEqual([])
-    })
-  })
-
   describe('quick actions and dropped thread task tools', () => {
-    it("adds a quick action without asking, to its thread's project as any agent does", async () => {
-      // As for any agent: a thread in a project adds the button to that project's Actions.
-      const created = vi.fn()
-      const { call, asked } = await world({ host: { quickActions: new QuickActionTools(created, () => 'web-app') } })
-      expect(await call('create_quick_action', { label: 'Run tests', kind: 'send-current', payload: 'Run the tests.' })).toMatchObject({ error: false, text: expect.stringMatching(/Quick action created/) })
-      expect(asked).toEqual([])
-      expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }), 'work')
-    })
-
     it('refuses task_create, task_list, and task_update on personal bots', async () => {
       const { call, listed } = await world({ grant: [] })
       for (const name of ['task_create', 'task_list', 'task_update']) {

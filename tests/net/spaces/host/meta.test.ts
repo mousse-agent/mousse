@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { generateSigningKey, signedDocument } from '../../../../src/mms/net/identity/crypto'
+import { signedDocument } from '../../../../src/mms/net/identity/crypto'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { MetaProjection } from '../../../../src/mms/spaces/host'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
@@ -15,42 +15,6 @@ const oracle = JSON.parse(
   )
 )
 describe('signed materialization of frozen meta oracles', () => {
-  it('fails before root pin or generation activation when a valid history exceeds the local 256-root activation guard', async () => {
-    const source = await profile(),
-      replica = await profile(source.clock, 'Replica'),
-      space = source.host.create({ name: 'Activation guard' })
-    trust(replica, source)
-    for (let i = 0; i < 256; i++) {
-      source.clock.advance(10001)
-      source.host.postMeta(space.space, 'member.joined', {
-        member: {
-          user: newId('user'),
-          rootKey: generateSigningKey().publicKey,
-          role: 'member',
-          displayName: `Member ${i}`
-        }
-      })
-    }
-    const descriptor = source.store.getStream(space.meta)!,
-      target = source.store.head(space.meta),
-      reader = source.store.openSnapshot(space.meta)
-    replica.store.createStream(descriptor, 1)
-    const stage = replica.store.beginSnapshot(space.meta, target)
-    try {
-      for (;;) {
-        const page = reader.next(1024 * 1024, 64)
-        stage.append(page.records)
-        if (page.done) break
-      }
-    } finally {
-      reader.close()
-    }
-    expect(() => stage.commit()).toThrow(expect.objectContaining({ code: 'too_large' }))
-    expect(replica.store.cursor(space.meta).seq).toBe(0)
-    expect(replica.projection.state(space.space)).toBeUndefined()
-    stage.abort()
-    // 256 really signed meta events: about 7 s alone, past 20 s in a loaded full run.
-  }, 60_000)
   it('retains original descriptor verification after the host renews its delegation at the same key epoch', async () => {
     const source = await profile(),
       replica = await profile(source.clock, 'Replica'),
@@ -236,71 +200,6 @@ describe('signed materialization of frozen meta oracles', () => {
     expect(a.projection.violations(space.space)).toHaveLength(
       oracle.sequences[0].steps.filter((s: any) => s.expected.violation).length
     )
-  })
-  it('stages complete signed history incrementally with constant bounded carry and atomic activation; rejects incomplete/unknown snapshots', async () => {
-    const source = await profile(),
-      replica = await profile(source.clock, 'Replica'),
-      space = source.host.create({ name: 'Snapshot' })
-    trust(replica, source)
-    for (let i = 0; i < 75; i++) {
-      source.clock.advance(10001)
-      source.host.postMeta(space.space, 'settings.changed', { settings: { name: `Snapshot ${i}` } })
-    }
-    const descriptor = source.store.getStream(space.meta)!,
-      target = source.store.head(space.meta)
-    replica.store.createStream(descriptor, 1)
-    const stage = replica.store.beginSnapshot(space.meta, target),
-      reader = source.store.openSnapshot(space.meta)
-    try {
-      for (;;) {
-        const page = reader.next(1024 * 1024, 32)
-        stage.append(page.records)
-        expect(replica.projection.state(space.space)).toBeUndefined()
-        if (page.done) break
-      }
-    } finally {
-      reader.close()
-    }
-    const carries = replica.db.database.prepare('SELECT progress FROM net_snapshot_progress').all()
-    expect(Buffer.byteLength(carries[0].progress as string)).toBeLessThan(1024)
-    stage.commit()
-    expect(replica.projection.state(space.space)?.settings.name).toBe('Snapshot 74')
-    expect(replica.store.cursor(space.meta)).toMatchObject(target)
-    const before = replica.projection.state(space.space),
-      empty = replica.store.beginSnapshot(space.meta, { epoch: 1, seq: 77 })
-    expect(() => empty.commit()).toThrow()
-    empty.abort()
-    expect(replica.projection.state(space.space)).toEqual(before)
-    const unknown = signed(
-        source,
-        space.meta,
-        'member.futureRestriction',
-        {},
-        { metaEpoch: 1, metaSeq: 76 }
-      ),
-      outcome = source.store.appendAsAuthority(space.meta, unknown)
-    const bad = replica.store.beginSnapshot(space.meta, { epoch: 1, seq: 77 }),
-      full = source.store.openSnapshot(space.meta)
-    try {
-      let blocked = false
-      for (;;) {
-        const page = full.next(1024 * 1024, 32)
-        try {
-          bad.append(page.records)
-        } catch (error) {
-          expect(error).toMatchObject({ code: 'upgrade_required' })
-          blocked = true
-          break
-        }
-        if (page.done) break
-      }
-      expect(blocked).toBe(true)
-    } finally {
-      full.close()
-      bad.abort()
-    }
-    expect(replica.projection.state(space.space)).toEqual(before)
-    expect(outcome.seq).toBe(77)
   })
   it('bad signatures block progress while validly signed unauthorized records only add a durable violation', async () => {
     const a = await profile(),

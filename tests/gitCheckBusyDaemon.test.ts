@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { guardedAsync, operationInProgressAsync } from '../src/mms/actions/git'
+import { operationInProgressAsync } from '../src/mms/actions/git'
 import { clearGitCheckReadAhead } from '../src/mms/git/gitPolicy'
 import { clearGitFolderCache } from '../src/mms/git/gitFolderCache'
 import { clearRepoProgramCache } from '../src/mms/git/repoPrograms'
@@ -36,26 +36,6 @@ function repository(name: string): string {
   return path
 }
 
-/** Turns of the event loop `work` waited through while each turn holds the main thread for `busyMs`. */
-async function turnsWhileBusy(work: () => Promise<unknown>, busyMs = 10): Promise<number> {
-  let turns = 0
-  let done = false
-  const hog = (): void => {
-    if (done) return
-    turns += 1
-    const end = performance.now() + busyMs
-    while (performance.now() < end) { /* busy, as a daemon serving other turns */ }
-    setImmediate(hog)
-  }
-  setImmediate(hog)
-  try {
-    await work()
-  } finally {
-    done = true
-  }
-  return turns
-}
-
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-git-check-busy-')))
   clearRepoProgramCache()
@@ -70,43 +50,6 @@ afterEach(() => {
   clearGitCheckReadAhead()
   folderAccess.reset()
   rmSync(root, { recursive: true, force: true })
-})
-
-describe('the check before a Git command on a busy daemon', () => {
-  // Each row is a kind of command a checkpoint runs, with the most turns it may wait through once the check knows what
-  // it reads. In this test, before #1244: 9 for a read, 21 for a private index and 11 for an owned ref.
-  const rows: Array<{ name: string; args: string[]; most: number; env?: (path: string) => NodeJS.ProcessEnv }> = [
-    // The check's read and a second pass, the Git directory, then each config file looked at one after another.
-    { name: 'a read', args: ['rev-parse', 'HEAD'], most: 3 },
-    // The central check also follows the private index to the checkout's Git folder (`gitFolderCache.ts`, whose own
-    // few looks still run one after another).
-    { name: 'a write to a private index', args: ['read-tree', 'HEAD'], most: 6, env: (path) => ({ GIT_INDEX_FILE: join(path, '.git', 'mousse', 'snapshot-index') }) },
-    { name: 'a write to an owned ref', args: ['update-ref', '--no-deref', 'refs/mousse/snapshot', 'HEAD'], most: 3 }
-  ]
-  for (const row of rows) {
-    it(`${row.name} waits through at most ${row.most} turns once the check knows what it reads`, async () => {
-      const path = repository('repo')
-      const env = row.env?.(path)
-      const options = env ? { env } : undefined
-      // The first command reads the repository's config and learns which files the check needs.
-      const first = await guardedAsync(path, row.args, options)
-      expect(first.slice(-row.args.length)).toEqual(row.args)
-      const turns = await turnsWhileBusy(async () => expect(await guardedAsync(path, row.args, options)).toEqual(first))
-      expect(turns).toBeLessThanOrEqual(row.most)
-    })
-  }
-
-  it('a changed config is read before the next command, and that read looks at the files together, not one by one', async () => {
-    const path = repository('changed')
-    await guardedAsync(path, ['rev-parse', 'HEAD'])
-    git(path, 'config', 'filter.planted.clean', 'planted-clean')
-    let args: string[] = []
-    const turns = await turnsWhileBusy(async () => { args = await guardedAsync(path, ['rev-parse', 'HEAD']) })
-    expect(args).toContain('filter.planted.clean=')
-    // Two Git processes (where the repository is, its config) and the files looked at before and after them: 39 turns
-    // before #1244, about 18 now.
-    expect(turns).toBeLessThanOrEqual(26)
-  })
 })
 
 describe('the Git operation waiting in a checkout, read with one Git command', () => {

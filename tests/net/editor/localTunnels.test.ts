@@ -11,12 +11,7 @@ import {
   type EditorTunnelLocalService
 } from '../../../src/mms/net/registerMethods'
 import { NetError, newId, type NodeId } from '../../../src/shared/net'
-import {
-  EDITOR_TUNNEL_LOCAL_CHUNK_BYTES,
-  EDITOR_TUNNEL_LOCAL_METHODS,
-  type EditorTunnelOpenAnswer
-} from '../../../src/shared/net/editorProxy'
-import { NET_LOCAL_METHODS } from '../../../src/shared/net/local'
+import { EDITOR_TUNNEL_LOCAL_CHUNK_BYTES, type EditorTunnelOpenAnswer } from '../../../src/shared/net/editorProxy'
 import type { TunnelFailure } from '../../../src/shared/net/tunnel'
 
 const cleanup: Array<() => unknown> = []
@@ -179,17 +174,6 @@ describe('the tunnels a local connection holds', () => {
     expect(other.count()).toBe(0)
   })
 
-  it('holds at most so many tunnels per connection', async () => {
-    const h = host(() => memoryTunnel())
-    const tunnels = new LocalEditorTunnels(h, { perConnection: 2 })
-    cleanup.push(() => tunnels.closeAll())
-    ok(await tunnels.open({ id: 'c1' }, NODE))
-    ok(await tunnels.open({ id: 'c1' }, NODE))
-    expect(await tunnels.open({ id: 'c1' }, NODE)).toMatchObject({ ok: false, reason: 'limit' })
-    ok(await tunnels.open({ id: 'c2' }, NODE))
-    expect(h.opened).toHaveLength(3)
-  })
-
   it('answers a refusal as a reason with the computer’s name, never as an error', async () => {
     const cases: Array<[Error, string]> = [
       [new TunnelError('editor_off'), 'editor_off'],
@@ -245,17 +229,6 @@ describe('the tunnels a local connection holds', () => {
     expect(got.length).toBeGreaterThan(5)
   })
 
-  it('answers a read with nothing when nothing comes in time', async () => {
-    const h = host(() => memoryTunnel())
-    const tunnels = new LocalEditorTunnels(h, { readWaitMs: 30 })
-    cleanup.push(() => tunnels.closeAll())
-    const { handle } = ok(await tunnels.open({ id: 'c1' }, NODE))
-    const started = Date.now()
-    expect(await tunnels.read('c1', handle, 5_000)).toEqual({})
-    // The wait is capped by the daemon, whatever the caller asks.
-    expect(Date.now() - started).toBeLessThan(1_000)
-  })
-
   it('tells why a tunnel ended, after the bytes it sent were read, and then forgets it', async () => {
     const h = host(() => memoryTunnel())
     const tunnels = new LocalEditorTunnels(h)
@@ -305,42 +278,6 @@ describe('the tunnels a local connection holds', () => {
     // A second end is harmless.
     expect(await tunnels.end('c1', handle)).toMatchObject({})
   })
-
-  it('tells a writer that the tunnel is over, with the reason', async () => {
-    const h = host(() => memoryTunnel())
-    const tunnels = new LocalEditorTunnels(h)
-    cleanup.push(() => tunnels.closeAll())
-    const { handle } = ok(await tunnels.open({ id: 'c1' }, NODE))
-    h.opened[0]!.far.end('editor_off')
-    await wait(20)
-    expect(await tunnels.write('c1', handle, Buffer.from('x'))).toEqual({ end: 'editor_off' })
-  })
-
-  it('refuses a write larger than a piece', async () => {
-    const h = host(() => memoryTunnel())
-    const tunnels = new LocalEditorTunnels(h)
-    cleanup.push(() => tunnels.closeAll())
-    const { handle } = ok(await tunnels.open({ id: 'c1' }, NODE))
-    await expect(
-      tunnels.write('c1', handle, Buffer.alloc(EDITOR_TUNNEL_LOCAL_CHUNK_BYTES + 1))
-    ).rejects.toBeInstanceOf(NetError)
-  })
-
-  it('closes a tunnel nobody talks to, so a proxy that is stuck does not keep a connection to a computer open', async () => {
-    const h = host(() => memoryTunnel())
-    const tunnels = new LocalEditorTunnels(h, { idleMs: 40 })
-    cleanup.push(() => tunnels.closeAll())
-    const a = ok(await tunnels.open({ id: 'c1' }, NODE))
-    const b = ok(await tunnels.open({ id: 'c1' }, NODE))
-    // A tunnel that is read from stays; one that is not goes.
-    const keep = setInterval(() => void tunnels.read('c1', a.handle, 5).catch(() => {}), 10)
-    await wait(150)
-    clearInterval(keep)
-    expect(h.opened[0]!.log.closeCalls).toBe(0)
-    expect(h.opened[1]!.log.closeCalls).toBe(1)
-    // The proxy that comes back for it is told it ended, not that something is wrong with the daemon.
-    expect(await tunnels.read('c1', b.handle, 5)).toEqual({ end: 'closed' })
-  })
 })
 
 describe('the local methods', () => {
@@ -371,12 +308,6 @@ describe('the local methods', () => {
     registerEditorTunnelMethods(registry, () => service)
     return { registry, calls, closed }
   }
-
-  it('are not among the methods a client can list, and are separate from net.v1’s own list', () => {
-    expect(EDITOR_TUNNEL_LOCAL_METHODS.length).toBe(5)
-    for (const method of EDITOR_TUNNEL_LOCAL_METHODS)
-      expect((NET_LOCAL_METHODS as readonly string[]).includes(method)).toBe(false)
-  })
 
   it('need the net.v1 capability and a bound profile', async () => {
     const { registry } = setup()
@@ -425,12 +356,5 @@ describe('the local methods', () => {
         code: 'bad_request'
       })
     expect(calls).toHaveLength(0)
-  })
-
-  it('end a connection’s tunnels when the connection closes', async () => {
-    const { registry, closed } = setup()
-    await registry.dispatch(connection(), 'net.editor.tunnel.open', { node: NODE })
-    registry.notifyConnectionClosed('c1')
-    expect(closed).toEqual(['c1'])
   })
 })

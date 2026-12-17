@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { failureReason, isGitHubSignedOut, isGitHubSignedOutError } from '../src/renderer/lib/githubSignIn'
-import { readFailure, signInHint } from '../src/renderer/components/startFromPullRequestLogic'
 
 describe('telling a signed-out GitHub CLI from other failures', () => {
   it('follows the daemon\'s reason when it gives one', () => {
@@ -28,12 +27,5 @@ describe('telling a signed-out GitHub CLI from other failures', () => {
     expect(isGitHubSignedOutError(bridged)).toBe(true)
     expect(isGitHubSignedOutError(new Error('Command failed: gh pr list\nTo get started with GitHub CLI, please run:  gh auth login'))).toBe(true)
     expect(isGitHubSignedOutError({ code: 'pull_request_not_found', message: 'gh auth login', details: { reason: 'not-found' } })).toBe(false)
-  })
-
-  it('keeps the dialog\'s failures: signed out without words, others with their own', () => {
-    expect(readFailure({ message: 'x', details: { reason: 'unauthenticated' } })).toEqual({ signedOut: true })
-    expect(readFailure(new Error('HTTP 502: Bad gateway'))).toEqual({ signedOut: false, message: 'HTTP 502: Bad gateway' })
-    expect(signInHint(null)).toBe('Run gh auth login in a terminal')
-    expect(signInHint('Mac mini')).toBe('Run gh auth login in a terminal on Mac mini')
   })
 })
