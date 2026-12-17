@@ -236,6 +236,8 @@ import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
 import { MousseImportService } from './profiles/mousseImport/MousseImportService'
 import { EXTENSION_INSTALL_MS, type MousseImportTarget } from './profiles/mousseImport/apply'
 import { findNormalMousseProfile } from './profiles/mousseImport/plan'
+import { liveKeyImportHost, readMousseApiKeys, saveImportedApiKeys } from './profiles/mousseImport/keys'
+import { piInstanceId } from '../shared/providerInstances'
 import { currentAppFlavour } from '../shared/appFlavour'
 import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
 import type { AutomationIndex, ManagerTurn } from '../shared/automations'
@@ -3312,7 +3314,12 @@ export class MmsProfileServices {
         await this.extensions.ready
         // A registry that does not answer leaves that extension out; the question is not held open by it.
         await this.extensions.installer.install(request, AbortSignal.timeout(EXTENSION_INSTALL_MS))
-      }
+      },
+      importApiKeys: (from) => saveImportedApiKeys(readMousseApiKeys(from.home, liveKeyImportHost()), {
+        has: (providerId) => this.providerAuth.has(providerId),
+        save: (providerId, key) => this.providerAuth.setApiKey(providerId, key.key, key.env),
+        saved: (providerId) => instances?.recheck(piInstanceId(providerId)).then(() => undefined, () => undefined)
+      })
     }
   }
 

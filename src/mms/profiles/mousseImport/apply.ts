@@ -26,6 +26,8 @@ export interface MousseImportTarget {
   /** Ids of the extensions installed here already. */
   installedExtensions?(): Promise<string[]>
   installExtension?(request: ExtensionInstallRequest): Promise<void>
+  /** Reads the normal app's API keys and saves them with this app's own vault (`keys.ts`); absent: keys stay. */
+  importApiKeys?(from: MousseImportPlan['from']): Promise<MousseImportResult['keys']>
 }
 
 /** The longest one extension's install may take: a registry that does not answer leaves that extension out. */
@@ -95,7 +97,7 @@ function remapSelection<T extends { instanceId?: string } | undefined>(selection
 
 /**
  * Applies a plan through the profile's own services, in this order: provider entries (so the model choices can name
- * them), settings, projects, skills, wallpapers, extensions. One item that fails is reported and the rest go on; only
+ * them), their API keys, settings, projects, skills, wallpapers, extensions. One item that fails is reported and the rest go on; only
  * the settings, which every other item leans on, fail the whole import.
  */
 export async function applyMousseImport(plan: MousseImportPlan, target: MousseImportTarget): Promise<MousseImportResult> {
@@ -131,6 +133,15 @@ export async function applyMousseImport(plan: MousseImportPlan, target: MousseIm
       } catch (error) {
         result.providers.notBrought.push({ instanceId: instance.instanceId, reason: message(error) })
       }
+    }
+  }
+
+  // API keys, after the entries they belong to; sign-ins never come.
+  if (target.importApiKeys) {
+    try {
+      result.keys = await target.importApiKeys(plan.from)
+    } catch {
+      result.keys = { brought: 0, state: 'skipped', reason: 'The keys could not be brought.' }
     }
   }
 

@@ -53,5 +53,7 @@ export function mousseImportBrought(result: MousseImportResult): string {
 export function mousseImportSummary(result: MousseImportResult): string {
   const brought = mousseImportBrought(result)
   const done = brought ? `Brought ${brought}.` : 'Nothing to bring.'
-  return result.keys.state === 'brought' ? `${done} Sign in again where a provider asks.` : `${done} Sign in or add keys where a provider asks.`
+  if (result.keys.state === 'brought') return `${done} Sign in again where a provider asks.`
+  const why = result.keys.state === 'skipped' && result.keys.reason ? ` API keys stayed in Mousse: ${result.keys.reason}` : ''
+  return `${done}${why} Sign in or add keys where a provider asks.`
 }
