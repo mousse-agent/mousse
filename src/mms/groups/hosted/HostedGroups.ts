@@ -15,7 +15,7 @@ import type {
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import { HOST_RECORD_TTL_MS, loadDeviceKey, newDeviceKey, signedHostRequest, type HostAction } from './record'
 
-export type SpacesRoute = 'group' | 'status' | 'list' | 'reserve'
+export type SpacesRoute = 'group' | 'status' | 'list' | 'reserve' | 'resolve'
 export type SpacesReply = { status: number; body: Uint8Array }
 
 /** A failure before Plus answered, by the helper's fixed code (`not_linked`, `unavailable`, ...). */
@@ -33,6 +33,8 @@ export interface SpacesTransport {
   /** A stable, non-secret name for the signed-in account, when known. */
   account(): string | undefined
   post(route: SpacesRoute, body: Uint8Array): Promise<SpacesReply>
+  /** The running helper's hello features (`plus-spaces-resolve`, ...). */
+  features?(): readonly string[]
 }
 
 /** Where the device keys live: the profile's encrypted vault (PKCS#8 DER, base64). */
