@@ -637,7 +637,7 @@ function clipboardShortcut(held: Modifier[], code: string, mac: boolean): boolea
 }
 
 /**
- * The editing commands a key combination stands for on a Mac (`macEditingCommands`, read as Playwright reads it:
+ * The editing commands a key combination stands for on a Mac (`macEditingCommands`, read the way browser drivers read it:
  * modifiers in the order Shift, Control, Alt, Meta, then the key's code), less those that insert text: the key's own
  * text does that.
  */

@@ -1802,6 +1802,45 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'A Group hosted by Mousse Plus is created with the profile’s own Plus sign-in on the computer itself; only a local window may call them.'
   },
   {
+    methods: [
+      'groups.history',
+      'groups.invite',
+      'groups.pending.list',
+      'groups.pending.decide',
+      'groups.commands.status',
+      'groups.channels.create',
+      'groups.channels.update',
+      'groups.permissions',
+      'groups.join.preview',
+      'groups.join',
+      'groups.join.status',
+      'groups.join.cancel'
+    ],
+    reason:
+      'Group history, invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
+  },
+  {
+    methods: ['groups.capabilities'],
+    reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
+  },
+  {
+    methods: ['groups.watch', 'groups.unwatch'],
+    reason: 'Live Group updates are sent on the connection of a local window only; a window of another computer is never subscribed.'
+  },
+  {
+    methods: [
+      'groups.bots.register',
+      'groups.bots.remove',
+      'groups.bots.list',
+      'groups.bots.pending',
+      'groups.bots.mentions',
+      'groups.bots.reply',
+      'groups.bots.reply.status'
+    ],
+    reason:
+      'Bots in a Group are run by the computer’s own bot bridge through the profile’s Groups client; windows are not offered them and other computers may not call them.'
+  },
+  {
     methods: ['quickActions.get', 'quickActions.change'],
     reason: "A window reads and changes its own computer's quick actions; another computer reads them with quickActions.list."
   },
