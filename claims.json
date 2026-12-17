@@ -244,10 +244,13 @@
         "src/cli/cliLaunch.ts",
         "tests/daemonCommand.test.ts",
         "src/mms/harness/vendors/codex/directOneShot.ts",
-        "tests/harness/codexDirectImports.test.ts"
+        "tests/harness/codexDirectImports.test.ts",
+        "electron.vite.config.ts",
+        "scripts/compact-main.mjs",
+        "tests/compactMain.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T15:20:02.384Z"
+      "expiresAt": "2026-12-17T16:01:01.453Z"
     },
     {
       "task": "relay-names-and-trust",
