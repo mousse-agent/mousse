@@ -41,12 +41,17 @@ export function compactMainPlugin() {
     name: 'compact-main',
     apply: 'build',
     enforce: 'post',
-    async renderChunk(code, chunk, outputOptions) {
-      return compactMainChunk(code, {
-        fileName: chunk.fileName,
-        format: outputOptions.format,
-        sourcemap: Boolean(outputOptions.sourcemap)
-      })
+    // Vite's built-in target transform runs after user plugins and expands whitespace again.
+    // Rollup's hook order places this after that transform, before ASCII escaping in generateBundle.
+    renderChunk: {
+      order: 'post',
+      handler(code, chunk, outputOptions) {
+        return compactMainChunk(code, {
+          fileName: chunk.fileName,
+          format: outputOptions.format,
+          sourcemap: Boolean(outputOptions.sourcemap)
+        })
+      }
     }
   }
 }

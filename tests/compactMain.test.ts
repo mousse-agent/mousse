@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 import { toAsciiSource } from '../scripts/ascii-source.mjs'
 import { compactMainChunk, compactMainPlugin } from '../scripts/compact-main.mjs'
@@ -77,6 +78,24 @@ describe('compactMainChunk', () => {
     const fnSource = new Function(evalBody)() as string
     const runWorker = new Function(`const fn = (${fnSource}); return fn([1, 2, 3]);`)
     expect(runWorker()).toBe(12)
+  })
+
+  it('keeps the final Vite output compact after target transpilation', async () => {
+    const result = await build({
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [{
+        name: 'test-main-entry',
+        resolveId: id => id === 'fixture.js' ? id : null,
+        load: id => id === 'fixture.js' ? 'export function double(value) { return value * 2 }' : null
+      }, compactMainPlugin()],
+      build: {
+        write: false, target: 'es2022', minify: false,
+        rollupOptions: { input: 'fixture.js', preserveEntrySignatures: 'strict', output: { format: 'es' } }
+      }
+    })
+    if (!('output' in result)) throw new Error('Expected a single build')
+    expect(result.output[0].code).toContain('function double(value){return value*2}')
   })
 
   it('returns a source map when requested and configures a build-only post plugin', async () => {
