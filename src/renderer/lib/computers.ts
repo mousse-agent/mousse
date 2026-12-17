@@ -433,28 +433,67 @@ export function threadIdOfHere(id: string, computers = useComputersStore.getStat
   return here ? qualified.id : id
 }
 
+/** What a thread list holds for reading links: the computers its rows name, and its threads by their id there. */
+interface ThreadIndex {
+  nodes: ReadonlySet<string>
+  byId: ReadonlyMap<string, readonly string[]>
+}
+
+/** One index per thread list: every link a window draws reads the same one, built once when the list changes. */
+const threadIndexes = new WeakMap<readonly Pick<Thread, 'id' | 'node'>[], ThreadIndex>()
+
+function threadIndex(threads: readonly Pick<Thread, 'id' | 'node'>[]): ThreadIndex {
+  const held = threadIndexes.get(threads)
+  if (held) return held
+  const nodes = new Set<string>()
+  const byId = new Map<string, string[]>()
+  for (const thread of threads) {
+    if (thread.node) nodes.add(thread.node)
+    const id = parseQualifiedId(thread.id)?.id ?? thread.id
+    const same = byId.get(id)
+    if (same) same.push(thread.id)
+    else byId.set(id, [thread.id])
+  }
+  const index = { nodes, byId }
+  threadIndexes.set(threads, index)
+  return index
+}
+
 /**
  * Whether a link's `<node>:<id>` names its computer by an id this window doesn't know, once the computers are read: not
  * this computer, none of its devices, and no thread it lists. An older link names its computer that way: written there
  * with that computer's old networking id for itself, which none of the user's other computers on the new networking
  * names it by (each names the computers it pairs with by ids of its own, `docs/plans/computer-ids.md`).
  */
-export function unplacedNode(
+function unknownNode(
   id: string,
   computers: Pick<ComputersState, 'loaded' | 'selfNode' | 'listed' | 'devices' | 'byNode'>,
-  threads: readonly Pick<Thread, 'node'>[]
+  threads: readonly Pick<Thread, 'id' | 'node'>[]
 ): boolean {
   const node = parseQualifiedId(id)?.node
   if (!node || !computers.loaded || node === computers.selfNode || computers.byNode[node]) return false
   return !computers.listed.some((device) => device.node === node) && !computers.devices.some((device) => device.node === node)
-    && !threads.some((thread) => thread.node === node)
+    && !threadIndex(threads).nodes.has(node)
+}
+
+/**
+ * Whether a link names its computer by an id this window doesn't know (`unknownNode`), as far as a real read of the
+ * computers can say: some are listed, or threads of other computers are routed. With networking off, its key locked or
+ * the read failed, nothing says which computers there are, and the link reads as before (its computer not connected).
+ */
+export function unplacedNode(
+  id: string,
+  computers: Pick<ComputersState, 'loaded' | 'routed' | 'selfNode' | 'listed' | 'devices' | 'byNode'>,
+  threads: readonly Pick<Thread, 'id' | 'node'>[]
+): boolean {
+  return (computers.routed || computers.listed.length > 0) && unknownNode(id, computers, threads)
 }
 
 /**
  * The thread a link names, as this window reads it (`threadIdOfHere`). An older link that names its computer by an id
- * this window doesn't know (`unplacedNode`) is read by its thread's id: the one thread this window lists with that id
+ * this window doesn't know (`unknownNode`) is read by its thread's id: the one thread this window lists with that id
  * there, on whichever computer (or this one), since thread ids are unique. With none, or more than one, it stays as
- * written, and its chip says that its computer can't be told.
+ * written, and its chip says that its computer can't be told (`unplacedNode`).
  */
 export function linkedThreadIdHere(
   linked: string,
@@ -462,10 +501,9 @@ export function linkedThreadIdHere(
   threads: readonly Pick<Thread, 'id' | 'node'>[]
 ): string {
   const threadId = threadIdOfHere(linked, computers)
-  if (!unplacedNode(threadId, computers, threads)) return threadId
-  const id = parseQualifiedId(threadId)!.id
-  const found = threads.filter((thread) => (parseQualifiedId(thread.id)?.id ?? thread.id) === id)
-  return found.length === 1 ? found[0]!.id : threadId
+  if (!unknownNode(threadId, computers, threads)) return threadId
+  const found = threadIndex(threads).byId.get(parseQualifiedId(threadId)!.id)
+  return found?.length === 1 ? found[0]! : threadId
 }
 
 /**

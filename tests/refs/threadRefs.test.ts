@@ -69,6 +69,9 @@ describe('a link copied on A', () => {
     // Only computers of the old networking, which name A by its node, or none: the link as before.
     expect(agentThreadRefLink(places(a), 'thread-1', () => [old])).toBeUndefined()
     expect(agentThreadRefLink(places(a), 'thread-1', () => undefined)).toBeUndefined()
+    expect(agentThreadRefLink(places(a), 'thread-1', () => [])).toBeUndefined()
+    // One of each: the old computer reads only the old link, and B reads that one by its thread's id, so it stays.
+    expect(agentThreadRefLink(places(a), 'thread-1', () => [old, a.rows.get('B')!])).toBeUndefined()
     expect(agentThreadRefLink(places(a), qualifyId(old, 'thread-3'), () => [old])).toBeUndefined()
   })
 

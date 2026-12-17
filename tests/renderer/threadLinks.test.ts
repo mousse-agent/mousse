@@ -579,6 +579,15 @@ describe('a thread link in a thread\'s reply', () => {
       expect(select).toHaveBeenCalledWith('t-fix')
     })
 
+    it('an older link with networking off says its computer is not connected, as before, never that it can’t tell', async () => {
+      const OLD = 'nod_3sgqzw1bm3zhskkjv5bza33apt'
+      installPreload(fake, { threads: { select }, platformRequest: { request: vi.fn(async () => ({ enabled: false, features: {} })) } })
+      render(`[CEO 2-page PDF](mousse://thread/${OLD}:t-plan)`)
+      await act(async () => {})
+      expect(links()[0]!.dataset.state).toBe('offline')
+      expect(said(links()[0]!)).toEqual(['CEO 2-page PDF', 'Another computer is not connected, so this thread cannot be opened now.'])
+    })
+
     it('says its computer is offline, or not sharing, from what the window already holds', async () => {
       computers('closed')
       // Listed, but its computer is not connected: the row says so.

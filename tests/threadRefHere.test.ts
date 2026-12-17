@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { NO_COMPUTERS, threadIdOfHere, useComputersStore } from '../src/renderer/lib/computers'
+import { NO_COMPUTERS, linkedThreadIdHere, threadIdOfHere, unplacedNode, useComputersStore } from '../src/renderer/lib/computers'
 import { chipThreadLinks, threadChipLabel, threadChipTokenFor, type ThreadChipRegistry } from '../src/renderer/lib/composerThreadChips'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import type { Thread } from '../src/shared/types'
@@ -45,6 +45,39 @@ describe('a reference to this computer', () => {
     })
     expect(chipped.value).not.toContain('mousse://')
     expect([...registry.values()]).toEqual([link])
+  })
+})
+
+describe('an older link naming a computer this window doesn’t know', () => {
+  const OLD = 'nod_3sgqzw1bm3zhskkjv5bza33apt'
+  const desk = 'nod_desk0000000000000000000000'
+  const device = { node: desk, name: 'Desk', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open' } as never
+  const read = { ...NO_COMPUTERS, loaded: true }
+
+  it('is unplaced only once the computers were really read: some listed, or threads of other computers routed', () => {
+    const threads = [{ id: `${desk}:t-plan`, node: desk }]
+    expect(unplacedNode(`${OLD}:t-plan`, { ...read, routed: true }, threads)).toBe(true)
+    expect(unplacedNode(`${OLD}:t-plan`, { ...read, listed: [device] }, threads)).toBe(true)
+    // Networking off, its key locked, or the read failed: nothing says which computers there are.
+    expect(unplacedNode(`${OLD}:t-plan`, read, threads)).toBe(false)
+    expect(unplacedNode(`${OLD}:t-gone`, read, threads)).toBe(false)
+    // A thread the window lists with that id is still the one the link names, read or not.
+    expect(linkedThreadIdHere(`${OLD}:t-plan`, read, threads)).toBe(`${desk}:t-plan`)
+    expect(linkedThreadIdHere(`${OLD}:t-plan`, { ...read, routed: true }, threads)).toBe(`${desk}:t-plan`)
+  })
+
+  it('reads the window’s threads once per list, however many links ask', () => {
+    const rows = Array.from({ length: 50 }, (_, i) => ({ id: `${desk}:t-${i}`, node: desk }))
+    let reads = 0
+    const threads = new Proxy(rows, { get(target, key, receiver) { if (typeof key === 'string' && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver) } })
+    const computers = { ...read, routed: true }
+    expect(linkedThreadIdHere(`${OLD}:t-7`, computers, threads)).toBe(`${desk}:t-7`)
+    const first = reads
+    for (let i = 0; i < 20; i++) {
+      linkedThreadIdHere(`${OLD}:t-${i}`, computers, threads)
+      unplacedNode(`${OLD}:t-${i}`, computers, threads)
+    }
+    expect(reads).toBe(first)
   })
 })
 

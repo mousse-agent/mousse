@@ -16,7 +16,8 @@
   overflow-wrap: anywhere;
 }
 
-:is(a, button).thread-chip:not([data-state='missing']):hover {
+/* A subagent notice's row draws its own hover box (`subagent-card.css`): no underline there too. */
+:is(a, button).thread-chip:not([data-state='missing'], .subagent-notice-row *):hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
