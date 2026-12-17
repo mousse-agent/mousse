@@ -275,7 +275,8 @@ export async function appBuild(): Promise<string> {
   const key = sha256(JSON.stringify({
     ...runtimeContext(),
     sources: sourceTreeDigest(),
-    viteConfig: fileDigest(join(projectRoot, 'electron.vite.config.ts'))
+    viteConfig: ['electron.vite.config.ts', 'scripts/compact-main.mjs', 'scripts/esm-shim-placement.mjs', 'scripts/ascii-source.mjs']
+      .map(path => fileDigest(join(projectRoot, path)))
   })).slice(0, 20)
   const name = `app-${key}`
   const directory = join(root, name)
