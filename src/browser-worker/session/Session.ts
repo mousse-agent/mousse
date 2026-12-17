@@ -41,10 +41,10 @@ import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScr
 import { captureViewportScreenshot } from '../observation/screenshot'
 import { framesInside, placeAttachedFrame, type FrameBounds, type FrameTreeEntry, type FrameTreeNode } from './frameTree'
 import { MAX_WAIT_MS, SCREENCAST_MAX_HEIGHT, ViewerCaptures, type ViewerTabInfo } from '../observation/screencast'
-import { labelledControl, prepareActionableTarget, readControlValue, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
+import { labelledControl, prepareActionableTarget, readFilledText, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
 import { frameStepAt, pointInFrame } from '../action/framePoint'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../action/fileChooser'
-import { actionOutcome, UNCHECKED_ACTION_MESSAGE } from '../action/outcome'
+import { actionOutcome, fillReadBack, UNCHECKED_ACTION_MESSAGE } from '../action/outcome'
 import { dispatchAction, dispatchHumanInput, type ActionDispatched, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { browserNoteForPerson, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
@@ -1394,11 +1394,10 @@ export class ManagedSession {
         // The cursor ends where the drag dropped.
         if (this.cursor && target && 'from' in target) this.cursor = { ...this.cursor, x: target.to.point.x, y: target.to.point.y, at: this.clock().getTime() }
       }
-      const readBack = request.action.type === 'fill' && target && !('from' in target) && !target.secret ? target : undefined
-      if (readBack) {
-        const value = await readControlValue(this.requireChrome().cdp, readBack.cdpSessionId, readBack.objectId, abort.signal)
-        if (value.value !== (request.action as { text: string }).text) fail('not_actionable', 'Fill did not stick')
-      }
+      // A fill is read back once, as the field shows it: never typed again (the text may already be in).
+      const filled = request.action.type === 'fill' && target && !('from' in target) && !target.secret
+        ? fillReadBack(request.action.text, await readFilledText(this.requireChrome().cdp, target.cdpSessionId, target.objectId, abort.signal))
+        : undefined
       const observation = await this.observe({ tabId: tab.publicId })
       if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
       if (request.expected && !this.matchWait(observation, request.expected, expectedNode)) {
@@ -1414,8 +1413,8 @@ export class ManagedSession {
       }
       // Verified only when something confirmed the effect; otherwise it ran and nothing checked it. A navigation Chromium
       // dropped (`replaced`: a 204, another navigation) loaded nothing, though the tab's old page reads as ready.
-      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded: navigation?.state === 'ready' && !navigation.replaced, expected: Boolean(request.expected) })
-      const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
+      const outcome = actionOutcome(request.action, { readBack: filled?.matched, stateRead: actionEffect?.stateRead, loaded: navigation?.state === 'ready' && !navigation.replaced, expected: Boolean(request.expected) })
+      const message = withChooserGuidance(undefined, request.action, choosers) ?? filled?.message ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome, dispatched: true, observation,
         artifactIds: [...(observation.screenshot ? [observation.screenshot.artifactId] : []), ...downloads.map((item) => item.artifactId)],

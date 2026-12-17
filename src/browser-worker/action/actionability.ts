@@ -226,34 +226,39 @@ export async function prepareActionableTarget(
   }
 }
 
-export async function readControlValue(
+/**
+ * What a filled field shows: a field's value, or a rich editor's text (the whole editor's, the target being any part
+ * of it). A target that is neither (a wrapper the click went through) is read by the field that has the focus.
+ */
+export async function readFilledText(
   cdp: CdpTransport,
   cdpSessionId: string,
   objectId: string,
   signal?: AbortSignal
-): Promise<{ value: string; valueLength: number; type: string; checked?: boolean; selected?: string[] }> {
-  const result = await cdp.send<{ result: { value?: { value?: string; valueLength?: number; type?: string; checked?: boolean; selected?: string[] } } }>('Runtime.callFunctionOn', {
+): Promise<FilledText> {
+  const read = await cdp.send<{ result?: { value?: { value?: unknown; editor?: unknown } } }>('Runtime.callFunctionOn', {
     objectId,
     functionDeclaration: `function() {
-      const el = this;
-      const type = el instanceof HTMLInputElement ? el.type : '';
-      const secret = type === 'password';
-      const selected = el instanceof HTMLSelectElement ? [...el.options].filter((o) => o.selected).map((o) => o.value) : [];
-      return {
-        value: secret ? '' : String(el.value ?? ''),
-        valueLength: typeof el.value === 'string' ? el.value.length : 0,
-        type,
-        checked: !!(el.checked),
-        selected
-      };
+      const field = (node) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement;
+      const target = this && this.nodeType === 3 ? this.parentElement : this;
+      let active = target && target.ownerDocument ? target.ownerDocument.activeElement : null;
+      while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+      const el = field(target) || (target && target.isContentEditable) || !active || !(field(active) || active.isContentEditable) ? target : active;
+      if (el && el.isContentEditable && !field(el)) {
+        let host = el;
+        while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
+        return { value: String(host.innerText ?? host.textContent ?? ''), editor: true };
+      }
+      return { value: el && el.value != null ? String(el.value) : '', editor: false };
     }`,
     returnByValue: true
   }, { sessionId: cdpSessionId, signal })
-  return {
-    value: result.result?.value?.value ?? '',
-    valueLength: result.result?.value?.valueLength ?? 0,
-    type: result.result?.value?.type ?? '',
-    checked: result.result?.value?.checked,
-    selected: result.result?.value?.selected
-  }
+  const value = read.result?.value
+  return { value: typeof value?.value === 'string' ? value.value : '', editor: value?.editor === true }
+}
+
+/** What a field shows (`readFilledText`): its value, or a rich editor's text. */
+export interface FilledText {
+  value: string
+  editor: boolean
 }
