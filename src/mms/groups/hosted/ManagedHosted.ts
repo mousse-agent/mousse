@@ -5,6 +5,7 @@ import { atomicWriteFileSync } from '../../data/AtomicFs'
 import type { CreationResult, GroupCreateRequest } from '../../../shared/groups'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
+import { groupProfileHasIssuers } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import { SpacesTransportError, type SpacesReply, type SpacesTransport } from './HostedGroups'
 
@@ -58,6 +59,8 @@ export function childOrigin(origin: string): string | undefined {
   }
   if (url.protocol !== 'wss:' || url.username || url.password || url.search || url.hash || url.pathname !== '/')
     return undefined
+  // The child trusts hosted nodes by name (WebPKI); it refuses an IP literal, so MMS does too.
+  if (url.hostname.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(url.hostname)) return undefined
   return `https://${url.host}`
 }
 
@@ -87,7 +90,9 @@ export class ManagedHosted {
   constructor(
     private readonly path: string,
     private readonly transport: SpacesTransport,
-    private readonly child: ManagedChild
+    private readonly child: ManagedChild,
+    /** The profile home, to read whether its chat profile pins Plus's issuer keys. */
+    private readonly home?: string
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
   }
@@ -98,7 +103,15 @@ export class ManagedHosted {
     if (!MANAGED_FEATURES.every((feature) => features.includes(feature))) return false
     if (!(await this.transport.available().catch(() => false))) return false
     const capabilities = await this.child.listed()
-    return MANAGED_OPS.every((op) => capabilities.includes(op))
+    if (!MANAGED_OPS.every((op) => capabilities.includes(op))) return false
+    // The client lists the managed operations even without issuer pins, then refuses them: stay on HTTPS until
+    // it has pins, before any opId is claimed here.
+    return this.issuersReady()
+  }
+
+  /** Whether the client can check Plus's passes: its profile pins issuer keys. */
+  private issuersReady(): boolean {
+    return !!this.home && groupProfileHasIssuers(this.home)
   }
 
   owns(opId: string): boolean {

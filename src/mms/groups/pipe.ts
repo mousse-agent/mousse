@@ -60,6 +60,20 @@ export function groupProfileProvisioned(home: string): boolean {
   return !!home && isAbsolute(home) && installed(join(home, 'groups', 'profile.json'))
 }
 
+/**
+ * Whether this profile's chat profile pins Mousse Plus issuer keys. Without them the client refuses hosted Groups
+ * (`unsupported`), so a new hosted create stays on HTTPS. Reads only the public `plusIssuers` list.
+ */
+export function groupProfileHasIssuers(home: string): boolean {
+  if (!groupProfileProvisioned(home)) return false
+  try {
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8')) as { plusIssuers?: unknown }
+    return Array.isArray(profile?.plusIssuers) && profile.plusIssuers.length > 0
+  } catch {
+    return false
+  }
+}
+
 // Provisioning owns the directory and its contents. MMS never reads the keys.
 export function spawnGroupClient(home: string): GroupChild | undefined {
   const path = findClient()

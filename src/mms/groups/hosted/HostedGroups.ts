@@ -146,6 +146,20 @@ export class HostedGroups {
     this.journal = next
   }
 
+  private managed?: {
+    on(): Promise<boolean>
+    owns(opId: string): boolean
+    create(request: GroupCreateRequest): Promise<CreationResult>
+    status(opId: string): Promise<CreationResult>
+  }
+  /**
+   * Hosted Groups through the chat Group client over WSS (issue #3287 D3). While it is on, new creations go there;
+   * this HTTPS client stays as the fallback for a helper without `plus-spaces-resolve`, and for its own journal.
+   */
+  useManaged(managed: HostedGroups['managed']) {
+    this.managed = managed
+  }
+
   private keyName = (opId: string) => `${this.profileId}:${opId}`
 
   async state(): Promise<HostedGroupsState> {
@@ -167,9 +181,17 @@ export class HostedGroups {
     // One request per opId at a time: a second click joins the first.
     const running = this.inflight.get(request.opId)
     if (running) return running
-    const done = this.createOnce(request).finally(() => this.inflight.delete(request.opId))
+    const done = this.route(request).finally(() => this.inflight.delete(request.opId))
     this.inflight.set(request.opId, done)
     return done
+  }
+
+  private async route(request: GroupCreateRequest): Promise<CreationResult> {
+    // An opId already sent over HTTPS stays there; a new one goes to the child when it can.
+    const managed = this.managed
+    if (managed && !this.load().operations[request.opId] && (managed.owns(request.opId) || (await managed.on())))
+      return managed.create(request)
+    return this.createOnce(request)
   }
 
   private async createOnce(request: GroupCreateRequest): Promise<CreationResult> {
@@ -273,6 +295,7 @@ export class HostedGroups {
 
   /** Reconciles a create whose answer was lost; never sends the create itself. */
   async status(operationId: string): Promise<CreationResult> {
+    if (this.managed?.owns(operationId)) return this.managed.status(operationId)
     const operation = this.load().operations[operationId]
     if (!operation) return { state: 'failed', errorCode: 'not_found' }
     const settled = this.settled(operation)
