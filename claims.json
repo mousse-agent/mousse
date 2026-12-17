@@ -72,6 +72,20 @@
       "expiresAt": "2026-12-16T18:15:47.985Z"
     },
     {
+      "task": "issue-3287-hosted-group-create",
+      "session": "Aeonix-223633",
+      "machine": "Aeonix",
+      "branch": "issue-3287-hosted-group-create",
+      "paths": [
+        "src/mms/groups",
+        "src/renderer/stores/profileGroups.ts",
+        "src/renderer/stores/hostedGroupCreation.ts",
+        "src/shared/groups.ts"
+      ],
+      "claimedAt": "2026-12-17T03:51:15.734Z",
+      "expiresAt": "2026-12-17T05:51:15.734Z"
+    },
+    {
       "task": "prune-low-signal-tests",
       "session": "animatrix-k-5abe85",
       "machine": "animatrix-k",
