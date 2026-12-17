@@ -616,7 +616,7 @@ export function keyPress(name: string, mac = process.platform === 'darwin'): Key
     text = key
   }
   const codes = named ?? letter
-  if (codes && clipboardShortcut(held, codes.code, mac)) fail('policy_denied', `"${name}" is not sent: copy, cut and paste would use the clipboard of the computer, which is the person's. Use fill or type to put text in a field.`)
+  if (codes && clipboardShortcut(held, codes.code, mac)) fail('policy_denied', `Not sent: ${name} is a clipboard key (copy, cut or paste), and it would read or change the person's clipboard. Text goes in with fill or type.`)
   // Control, Alt or Command held: a shortcut, which types nothing.
   const types = held.every((modifier) => modifier === 'shift')
   const main = { key, ...(codes ? { code: codes.code, keyCode: codes.keyCode } : {}), ...(text && types ? { text } : {}) }

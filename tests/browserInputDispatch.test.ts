@@ -154,7 +154,7 @@ describe("the agent's key combinations hold their modifiers", () => {
 
   it("never sends copy, cut or paste: they reach the clipboard of the person's computer", () => {
     for (const [name, onMac] of [['Control+v', false], ['ControlOrMeta+v', true], ['Meta+c', true], ['Control+x', false], ['Control+Shift+V', false], ['Shift+Delete', false]] as const) {
-      expect(() => keyPress(name, onMac), name).toThrow(/copy, cut and paste/)
+      expect(() => keyPress(name, onMac), name).toThrow(/clipboard key/)
     }
     expect(keyPress('Shift+Delete', true).commands).toEqual(['deleteForward'])
     expect(keyPress('Control+Alt+v', false).main?.key).toBe('v')
