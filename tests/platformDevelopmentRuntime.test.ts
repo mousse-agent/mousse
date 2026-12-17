@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, tmpdir, userInfo } from 'node:os'
 import { join, relative, isAbsolute, resolve } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { developmentRuntime, developmentDaemonInvocation, developmentUsesGlobalHome } from '../scripts/development-runtime.mjs'
 
 const fixture = mkdtempSync(join(tmpdir(), 'mousse-platform-dev-'))
@@ -59,6 +59,21 @@ describe('worktree development runtime', () => {
 
 it('rejects a shared global development home before starting processes', () => {
   expect(() => developmentRuntime(first, { MOUSSE_HOME: join(homedir(), '.mousse') })).toThrow('Development cannot share')
+})
+
+it("rejects the account's own global home when HOME points elsewhere, before any daemon is stopped", () => {
+  // A scratch HOME (as an agent's run sets) and the real home inherited in MOUSSE_HOME. Only paths are compared.
+  vi.stubEnv('HOME', join(fixture, 'scratch-home'))
+  vi.stubEnv('USERPROFILE', join(fixture, 'scratch-home'))
+  try {
+    const env = { MOUSSE_HOME: join(userInfo().homedir, '.mousse') }
+    expect(() => developmentRuntime(first, env)).toThrow('Development cannot share')
+    // dev.mjs and dev-mms.mjs build this first, so neither reaches a service stop or start.
+    expect(() => developmentDaemonInvocation(first, env)).toThrow('Development cannot share')
+    expect(() => developmentRuntime(first, { MOUSSE_HOME: join(fixture, 'scratch-home', '.mousse') })).toThrow('Development cannot share')
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 describe('shared global development home', () => {
