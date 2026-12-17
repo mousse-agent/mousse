@@ -36,19 +36,65 @@ describe('toolPathSafety', () => {
     expect(resolveToolPath(gitBashPath, cwd).toLowerCase().startsWith('c:\\c\\')).toBe(false)
   })
 
-  it('blocks filesystem-wide bash searches but allows project-local ones', () => {
-    expect(isFilesystemWideBashCommand('grep -rl "Subagent Lab" /')).toBe(true)
-    expect(
-      isFilesystemWideBashCommand(
-        'grep -rl "Subagent Lab issue-tracker CLI" / 2>/dev/null | head; find / -type d -name cli'
-      )
-    ).toBe(true)
-    expect(isFilesystemWideBashCommand('find / -path /proc -prune -o -type d -name cli -print')).toBe(
-      true
-    )
-    expect(isFilesystemWideBashCommand('find . -name package.json')).toBe(false)
-    expect(isFilesystemWideBashCommand('grep -R pattern ./src')).toBe(false)
-    expect(isFilesystemWideBashCommand('ls -la')).toBe(false)
+  // A search from a filesystem or drive root is refused (it can take hours); a search under any folder runs.
+  const searchesUnderAFolder = [
+    "find /home/me/project -name '*.ts'",
+    'find "/home/me/project" -name x',
+    'grep -R foo /home/me/project/src',
+    'rg foo /var/tmp/x',
+    'rg foo /proc/self',
+    'find /c/Users/me/project -name x',
+    'find C:\\Users\\me\\project -name x',
+    'grep -R foo "C:\\Users\\me\\src"',
+    'dir C:\\Users\\me /s',
+    'Get-ChildItem C:\\src -Recurse',
+    'find . -name package.json',
+    'grep -R pattern ./src',
+    'grep -E "a|b" src',
+    'ls -la',
+    'cd / && ls',
+    'dir C:\\'
+  ]
+  const searchesFromARoot = [
+    'find /',
+    'find / -name x',
+    "find '/' -name x",
+    'find "/" -name x',
+    'find /* -name x',
+    'find /. -name x',
+    'grep -R foo /',
+    'grep -rl "Subagent Lab" /',
+    'rg foo /',
+    'rg foo "/"',
+    'grep -R foo src /',
+    'find . / -name x',
+    'grep -rl "Subagent Lab issue-tracker CLI" / 2>/dev/null | head; find / -type d -name cli',
+    'find / -path /proc -prune -o -type d -name cli -print',
+    'cat list | grep -E "a|b" /',
+    'echo $(find / -name x)',
+    'find /c/',
+    'find /c',
+    'find /mnt/c/ -name x',
+    'find C:\\',
+    'find C:/ -name x',
+    'find.exe C:\\ -name x',
+    'find "C:\\" -name x',
+    "rg foo 'D:\\'",
+    'grep -R foo C:',
+    'dir C:\\ /s',
+    'dir "C:\\" /s /b',
+    'dir /s C:\\*.log',
+    'Get-ChildItem C:\\ -Recurse',
+    'Get-ChildItem -Path "C:\\" -Recurse -Filter *.ts',
+    'gci / -r'
+  ]
+
+  it.each(searchesUnderAFolder)('runs a search under a folder: %s', (command) => {
+    expect(isFilesystemWideBashCommand(command)).toBe(false)
+  })
+
+  it.each(searchesFromARoot)('refuses a search from a filesystem or drive root: %s', (command) => {
+    expect(isFilesystemWideBashCommand(command)).toBe(true)
   })
 
   it('clamps bash timeouts and defaults when missing', () => {
@@ -132,5 +178,16 @@ describe('ProjectFileTools path safety integration', () => {
     )
     expect(result.isError).toBe(true)
     expect(result.text).toMatch(/filesystem-wide/i)
+  })
+
+  it('runs a search under an absolute folder path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-bash-folder-'))
+    roots.push(root)
+    await writeFile(join(root, 'marker.ts'), 'x\n')
+    const tools = new ProjectFileTools()
+
+    const result = await tools.execute('bash', { command: `find ${root} -name '*.ts'` }, root)
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('marker.ts')
   })
 })

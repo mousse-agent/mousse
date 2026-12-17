@@ -3,7 +3,7 @@ import { Type, type Tool } from '@earendil-works/pi-ai'
 import type { FileService } from '../../files/FileService'
 import type { GitService } from '../../git/GitService'
 import type { LineEditStatsStore } from '../../stats/LineEditStatsStore'
-import { isFilesystemWideBashCommand } from '../../orchestrator/toolPathSafety'
+import { FILESYSTEM_WIDE_SEARCH_REFUSAL, isFilesystemWideBashCommand } from '../../orchestrator/toolPathSafety'
 import { runProjectGitTool } from '../../git/scopedRead'
 import { projectGitToolDefinitions } from '../../run/mcp/appTools/projectGit'
 import { killProcessTree } from '../../execution/processTree'
@@ -14,12 +14,19 @@ const MAX_COMMAND_OUTPUT = 32_000
 const BLOCKED_COMMAND_PATTERNS = [
   /\brm\s+-rf\b/i,
   /\bdel\s+\/s\b/i,
-  /\bformat\b/i,
+  // Formatting a disk: `format C:`, `format.com D: /q`, `Format-Volume`. Not `git log --format=…` or `npm run format`.
+  /(?:^|[\s;&|(\\/])format(?:\.com|\.exe)?\s+["']?[a-zA-Z]:/i,
+  /\bFormat-Volume\b/i,
   /\bmkfs\b/i,
   /\bdd\s+if=/i,
   /\bshutdown\b/i,
   /\breboot\b/i
 ]
+
+/** Commands `run_command` never runs: deleting trees, formatting disks, shutting down. */
+export function isBlockedCommand(fullCommand: string): boolean {
+  return BLOCKED_COMMAND_PATTERNS.some((pattern) => pattern.test(fullCommand))
+}
 
 export class ProjectGitTools {
   constructor(
@@ -137,16 +144,11 @@ export class ProjectGitTools {
     }
 
     const fullCommand = [command, ...args].join(' ')
-    if (BLOCKED_COMMAND_PATTERNS.some((pattern) => pattern.test(fullCommand))) {
+    if (isBlockedCommand(fullCommand)) {
       return { text: `Blocked command: ${fullCommand}`, isError: true }
     }
     if (isFilesystemWideBashCommand(fullCommand)) {
-      return {
-        text:
-          'Blocked filesystem-wide shell command. Search/list only inside the project/worktree ' +
-          '(e.g. `find .`, `grep -R pattern .`). Root paths like `/` or `C:\\` are not allowed.',
-        isError: true
-      }
+      return { text: FILESYSTEM_WIDE_SEARCH_REFUSAL, isError: true }
     }
 
     return new Promise((resolve) => {
