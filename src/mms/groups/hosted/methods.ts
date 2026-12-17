@@ -26,17 +26,20 @@ export async function hostedListMerge(
   chat: () => Promise<GroupCalls['groups.list'][1]>
 ): Promise<GroupCalls['groups.list'][1]> {
   if (params.cursor !== undefined || !(await hosted.state()).available) return chat()
-  let page: GroupCalls['groups.list'][1] = { groups: [] }
-  try {
-    page = await chat()
-  } catch {
-    // No local chat Groups: the hosted ones still show.
-  }
   let own: GroupCalls['groups.list'][1]['groups'] = []
   try {
     own = hosted.list()
   } catch {
     // An unreadable journal hides nothing the chat client shows.
+  }
+  let page: GroupCalls['groups.list'][1]
+  try {
+    page = await chat()
+  } catch (error) {
+    // With no hosted Groups the chat failure stands, as on master: the window keeps local Chats and tries again.
+    if (!own.length) throw error
+    // The hosted Groups still show, marked so the window can tell the chat side did not answer.
+    return { groups: own, chatUnavailable: true }
   }
   const seen = new Set(page.groups.map((group) => group.groupId))
   return { ...page, groups: [...page.groups, ...own.filter((group) => !seen.has(group.groupId))] }

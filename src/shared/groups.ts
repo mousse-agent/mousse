@@ -59,7 +59,8 @@ export type GroupReceipt = Channel & {
   sequence: string
 }
 export type GroupCalls = {
-  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
+  // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
+  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true }]
   'groups.info': [Group, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & { after?: string }, GroupPage]
