@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { groupProfileProvisioned } from '../../../src/mms/groups/pipe'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
 import type { HostedGroups } from '../../../src/mms/groups/hosted/HostedGroups'
@@ -128,11 +129,11 @@ describe('Groups list with Plus Spaces', () => {
     list: () => [],
     owns: () => false
   } as unknown as HostedGroups
-  const dispatch = (installed: boolean) => {
+  const dispatch = (installed: boolean, home = '', provisioned?: (home: string) => boolean) => {
     const domains = new DomainHandlerRegistry()
     const start = vi.fn(() => undefined)
     const check = vi.fn(() => installed)
-    const groups = new GroupService('one', '', vi.fn(), start, check)
+    const groups = new GroupService('one', home, vi.fn(), start, check, provisioned ?? (() => true))
     registerGroupMethods(domains, async () => groups, async () => hosted)
     return { list: () => domains.dispatch(context(), 'groups.list', {}), start, check }
   }
@@ -141,6 +142,23 @@ describe('Groups list with Plus Spaces', () => {
     const { list, start } = dispatch(false)
     expect(await list()).toEqual({ groups: [] })
     expect(start).not.toHaveBeenCalled()
+  })
+
+  it('lists hosted Groups with no alert and starts nothing when the profile has no chat profile', async () => {
+    // Hosted Groups keep their own files in groups/; only groups/profile.json makes a chat profile.
+    const home = mkdtempSync(join(tmpdir(), 'groups-home-'))
+    try {
+      mkdirSync(join(home, 'groups'))
+      writeFileSync(join(home, 'groups', 'hosted.json'), '{}')
+      const { list, start } = dispatch(true, home, groupProfileProvisioned)
+      expect(await list()).toEqual({ groups: [] })
+      expect(start).not.toHaveBeenCalled()
+      writeFileSync(join(home, 'groups', 'profile.json'), '{}')
+      expect(await list()).toEqual({ groups: [], chatUnavailable: true })
+      expect(start).toHaveBeenCalled()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('marks the list when the installed chat Group client does not answer', async () => {
