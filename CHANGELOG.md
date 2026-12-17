@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Agents can now work on pages with a CAPTCHA, a cookie wall, or a sign-in or access error: the page opens with a short note instead of failing.
 - Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
+- Agents fill forms more reliably: an empty fill clears a field, typed text goes after what is there, shortcuts like Ctrl+A and Ctrl+Enter reach the page, and rich text editors get the text once.
 - A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
 - Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
 - Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
