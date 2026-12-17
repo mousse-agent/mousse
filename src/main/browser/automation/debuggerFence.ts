@@ -22,9 +22,9 @@ const TAB_CDP_METHODS: ReadonlySet<string> = new Set([
   // Turning on the domains a session reads and acts through (`AttachedPageSession.attach`, `collectStructuredObservation`).
   'Accessibility.enable', 'DOM.enable', 'Page.enable', 'Runtime.enable', 'Page.setLifecycleEventsEnabled',
   // Reading the page: its tree, layout, frames and fields (`collectStructuredObservation`, `readViewportScroll`,
-  // `prepareActionableTarget`, `selectPicker`, page signs, the person's view of what is under a press).
+  // `prepareActionableTarget`, `selectPicker`, the person's view of what is under a press).
   'Accessibility.getFullAXTree', 'Accessibility.getPartialAXTree',
-  'DOM.describeNode', 'DOM.getContentQuads', 'DOM.getDocument', 'DOM.getNodeForLocation', 'DOM.resolveNode',
+  'DOM.describeNode', 'DOM.getContentQuads', 'DOM.getNodeForLocation', 'DOM.resolveNode',
   'DOMSnapshot.enable', 'DOMSnapshot.captureSnapshot', 'DOMSnapshot.disable',
   'Page.getFrameTree', 'Page.getLayoutMetrics', 'Page.createIsolatedWorld',
   'Runtime.evaluate', 'Runtime.callFunctionOn', 'Runtime.getProperties', 'Runtime.releaseObject', 'Runtime.releaseObjectGroup',
