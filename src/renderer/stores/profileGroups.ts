@@ -173,11 +173,14 @@ export const CHAT_EDIT_METHODS = [
   'groups.permissions'
 ] as const satisfies readonly (keyof GroupsAdapter & GroupMethod)[]
 export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
+// Join request approvals need all three: read, decide, and read back a lost decision.
+const APPROVAL_METHODS = ['groups.pending.list', 'groups.pending.decide', 'groups.commands.status'] as const
+type ApprovalMethod = (typeof APPROVAL_METHODS)[number]
 export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
 > &
-  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | 'groups.commands.status'>> & {
+  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod>> & {
     chat: ProfileChat
     creation?: GroupCreationAdapter
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
@@ -246,6 +249,10 @@ export function profileGroups(profile: string) {
     if (has('groups.commands.status'))
       port['groups.commands.status'] = (input) => call('groups.commands.status', input)
     else delete port['groups.commands.status']
+    // Approvals need the status read too, to settle a lost decision.
+    for (const method of ['groups.pending.list', 'groups.pending.decide'] as const)
+      if (APPROVAL_METHODS.every(has)) port[method] = ((input: never) => call(method, input)) as never
+      else delete port[method]
     if (has('groups.invite')) port['groups.invite'] = (input) => call('groups.invite', input)
     else delete port['groups.invite']
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
