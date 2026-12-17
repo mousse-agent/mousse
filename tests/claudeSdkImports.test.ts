@@ -206,6 +206,21 @@ describe('deferred @anthropic-ai/sdk and pi-ai anthropic-messages imports', () =
     expect(constructedWith).toHaveLength(0)
   })
 
+  it.each(['list models', 'check key'])('does not send a request when cancelled during SDK loading (%s)', async (operation) => {
+    const { fetchClaudeSdkModels } = await import('../src/mms/providers/claudeSdkProvider')
+    const { checkClaudeApiKey } = await import('../src/mms/harness/claude/apiKey')
+    const controller = new AbortController()
+    const list = vi.fn()
+    modelsListImpl = list
+    const request = operation === 'list models'
+      ? fetchClaudeSdkModels({ type: 'api_key', key: 'sk-ant-api-1' }, undefined, controller.signal)
+      : checkClaudeApiKey({ apiKey: 'sk-ant-api-1', baseUrl: 'https://proxy.example', signal: controller.signal })
+    controller.abort(new Error('cancelled'))
+    await expect(request).rejects.toThrow('cancelled')
+    expect(sdkLoads).toBe(1)
+    expect(list).not.toHaveBeenCalled()
+  })
+
   it('defers SDK load in checkClaudeApiKey, preserves client options, abort, and 401/403 APIError mapping', async () => {
     const { checkClaudeApiKey } = await import('../src/mms/harness/claude/apiKey')
 
