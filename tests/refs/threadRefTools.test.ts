@@ -81,6 +81,48 @@ describe('a copied reference in an agent tool', () => {
     const deleted = await tool('thread_read', { threadId: `${ref.split(':')[0]}:never-here` })
     expect(refusalOf(deleted)?.message).toBe('This thread was deleted.')
   }, 60_000)
+
+  it('returns a thread’s link naming this computer by its computer id while it has others, so a bot’s link opens on each of them', async () => {
+    const services = mms as unknown as { orchestrator: { mcpToolHost(): AppToolHost }; runEngine: Parameters<typeof appToolRegistry>[0] }
+    const caller = mms.threads.createThread('Caller', undefined, undefined, { started: true })
+    const target = mms.threads.createThread('CEO 2-page PDF', undefined, undefined, { started: true })
+    const sent = await services.runEngine.dispatch({ kind: 'send', threadId: caller.id, clientRequestId: 'caller-send', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('caller run not accepted')
+    services.runEngine.markStarting(sent.runId)
+    services.runEngine.markRunning(sent.runId)
+    const window = { mms, globalSequence: () => 0, connection: { id: 'c-gui', clientType: 'gui' } } as unknown as HandlerContext
+    const { link: copied } = (await dispatchMethod(window, 'refs.threadLink', { thread: target.id })) as { link: string }
+    const self = parseThreadLink(copied)!.split(':')[0]!
+    expect(self).toMatch(/^cmp_/)
+
+    // This computer with another of the user's computers: its thread links carry it, by the old networking's id for
+    // itself (`homeId`), which none of its computers on the new networking knows it by (each names it its own way).
+    const host = services.orchestrator.mcpToolHost()
+    const OLD_SELF = `nod_${'s'.repeat(26)}`
+    let paired = true
+    host.remoteThreads = {
+      self: () => OLD_SELF,
+      paired: () => paired,
+      homeId: (id: string) => (paired && !id.includes(':') ? `${OLD_SELF}:${id}` : id),
+      homes: () => [],
+      reach: () => ({ local: true })
+    } as unknown as AppToolHost['remoteThreads']
+    const { registry, turns, request } = appToolRegistry(services.runEngine, host)
+    turns.register(appTurn({ threadId: caller.id, runId: sent.runId }))
+    const tool = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: caller.id, runId: sent.runId }))
+
+    const read = await tool('thread_read', { threadId: target.id, view: 'summary' })
+    expect(refusalOf(read), read.text).toBeUndefined()
+    expect(JSON.parse(read.text).link).toBe(`mousse://thread/${self}:${target.id}`)
+    // An agent passes that link back, as its guidance says: it is the same thread.
+    const again = await tool('thread_read', { threadId: JSON.parse(read.text).link, view: 'summary' })
+    expect(JSON.parse(again.text)).toMatchObject({ threadId: target.id })
+
+    // A computer with no other computer keeps the plain link.
+    paired = false
+    const alone = await tool('thread_read', { threadId: target.id, view: 'summary' })
+    expect(JSON.parse(alone.text).link).toBe(`mousse://thread/${target.id}`)
+  }, 60_000)
 })
 
 describe('the edge every tool call passes', () => {

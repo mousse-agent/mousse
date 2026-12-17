@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Bot, MessageSquare } from '../lib/icons'
-import { UNKNOWN_COMPUTER_NAME, threadComputerState, threadIdOfHere, useComputers, type Computer } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, UNPLACED_THREAD_TEXT, linkedThreadIdHere, threadComputerState, unplacedNode, useComputers, type Computer } from '../lib/computers'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { groupFolderMissing, groupProjects } from '../lib/projectGroups'
 import { projectHues } from '../lib/projectHues'
@@ -33,13 +33,16 @@ const CARD_OPEN_DELAY_MS = 350
  * `not-shared`: it runs on another computer that is not connected, or no longer shares its threads with this one (a row
  * of the merged lists says so, or, for a thread the window never listed, the device list). `missing`: not listed here,
  * and its service says it no longer has it, so deleted. `unknown`: not listed here, and its service has not said yet
- * (`useUnlistedThread`), or could not: a plain link, never deleted or archived.
+ * (`useUnlistedThread`), or could not: a plain link, never deleted or archived. `unplaced`: an older link that names its
+ * computer by an id this computer doesn't know (`unplacedNode`), for a thread it lists nowhere: it can't tell which
+ * computer that is, and says so, never that a computer is not connected.
  */
 export type ThreadChipState =
   | { kind: 'listed'; title: string; status: ThreadLinkStatus; archived: boolean }
   | { kind: 'offline' | 'not-shared'; title?: string; computer: string }
   | { kind: 'missing' }
   | { kind: 'unknown'; checking: boolean }
+  | { kind: 'unplaced' }
 
 /** The words a chip says for a thread's status; a quiet thread says nothing. */
 const STATUS_WORDS: Record<ThreadLinkStatus, string | null> = {
@@ -66,7 +69,8 @@ export function threadChipState(
   notSharing: boolean,
   computers: Readonly<Record<string, Computer>>,
   lastPhase?: TurnPhase,
-  lookup?: UnlistedThread | null
+  lookup?: UnlistedThread | null,
+  unplaced = false
 ): ThreadChipState {
   const thread = listed ?? (lookup?.kind === 'found' ? lookup.thread : undefined)
   const node = thread?.node ?? parseQualifiedId(threadId)?.node
@@ -79,6 +83,7 @@ export function threadChipState(
     return { kind: 'listed', title, status: threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun), archived: thread.archivedAt !== undefined }
   }
   if (node) {
+    if (unplaced) return { kind: 'unplaced' }
     // Not listed, but its computer's other rows say it stopped sharing, or the device list says it is not connected.
     if (notSharing) return { kind: 'not-shared', computer: computerName }
     if (!computer || !computer.online) return { kind: 'offline', computer: computerName }
@@ -100,6 +105,8 @@ function stateWords(state: ThreadChipState): string | null {
       return `${state.computer} is not sharing`
     case 'missing':
       return 'Deleted'
+    case 'unplaced':
+      return 'its computer isn’t known here'
     case 'unknown':
       return null
   }
@@ -175,6 +182,7 @@ function ThreadLinkCard({ id, thread, note, anchorRef }: { id: string; thread: T
 function unreachableText(state: ThreadChipState, threadId: string): string {
   if (state.kind === 'offline') return `${state.computer} is not connected, so this thread cannot be opened now.`
   if (state.kind === 'not-shared') return `${state.computer} no longer shares its threads with this computer.`
+  if (state.kind === 'unplaced') return UNPLACED_THREAD_TEXT
   if (state.kind === 'unknown') return state.checking ? '' : `${threadUnreachableText(threadId)} Click to try again.`
   return threadMissingText(threadId)
 }
@@ -199,9 +207,12 @@ export function ThreadChip({ threadId: written, label, botId, sender, modelIcon 
   const isRef = parseRef(written) !== undefined
   const linked = useThreadRefTarget(written, isRef)
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
+  // An older one that names its computer by an id this computer doesn't know is read by its thread's id
+  // (`linkedThreadIdHere`).
   const computers = useComputers(parseQualifiedId(linked) !== undefined || isRef)
   const { byNode } = computers
-  const threadId = threadIdOfHere(linked, computers)
+  const threadId = useAppStore((state) => linkedThreadIdHere(linked, computers, state.threads))
+  const unplaced = useAppStore((state) => unplacedNode(threadId, computers, state.threads))
   const listed = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const activity = useAppStore((state) => state.threadActivity[threadId])
   const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
@@ -210,15 +221,15 @@ export function ThreadChip({ threadId: written, label, botId, sender, modelIcon 
   const checkingComputer = !listed && node !== undefined && !byNode[node] && !notSharing && !computers.loaded
   // A thread this window does not list, on a computer it reaches: its service says whether it still has it. Until it
   // answers, or when it cannot, the link is neither live nor deleted.
-  const ask = !checkingComputer && threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase).kind === 'unknown'
+  const ask = !checkingComputer && threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase, undefined, unplaced).kind === 'unknown'
   const lookup = useUnlistedThread(threadId, ask)
   const thread = listed ?? (lookup?.kind === 'found' ? lookup.thread : undefined)
   const state: ThreadChipState = checkingComputer
     ? { kind: 'unknown', checking: true }
-    : threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase, lookup)
+    : threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase, lookup, unplaced)
   const title = 'title' in state && state.title !== undefined ? state.title : null
   const words = stateWords(state)
-  const remote = state.kind === 'offline' || state.kind === 'not-shared'
+  const remote = state.kind === 'offline' || state.kind === 'not-shared' || state.kind === 'unplaced'
   const senderTitle = sender ? sender.title || 'Agent thread' : undefined
   const shown = label ?? title ?? senderTitle ?? (remote ? 'A thread on another computer' : 'A thread')
   const name = [typeof label === 'string' ? label : title ?? senderTitle ?? (remote ? 'Thread on another computer' : 'Thread'), words].filter(Boolean).join(', ')

@@ -71,16 +71,24 @@ export type ThreadRefOpening =
  * thread here or on another computer once that computer's id is known; otherwise the link as today.
  */
 export function threadRefLinkOf(places: ThreadRefPlaces, threadId: string): string {
+  return knownThreadRefLink(places, threadId) ?? threadLink(threadId)
+}
+
+/**
+ * `threadRefLinkOf`'s reference, or undefined while this computer can't name the thread's computer by its id (its own id
+ * could not be loaded, or that computer has not proven its id yet).
+ */
+export function knownThreadRefLink(places: ThreadRefPlaces, threadId: string): string | undefined {
   if (parseRef(threadId)) return threadRefLink(parseRef(threadId)!)
   const qualified = parseQualifiedId(threadId)
   const here = !qualified || qualified.node === places.selfNode?.()
   const id = qualified?.id ?? threadId
   const computer = here ? places.self() : places.computers?.()?.computerOf(qualified!.node as NodeId)
-  if (!computer) return threadLink(threadId)
+  if (!computer) return undefined
   try {
     return threadRefLink({ computer, id })
   } catch {
-    return threadLink(threadId)
+    return undefined
   }
 }
 

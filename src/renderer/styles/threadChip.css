@@ -61,16 +61,18 @@
   color: var(--danger);
 }
 
-/* Archived, deleted, or on a computer that is not connected or not sharing: secondary text. */
+/* Archived, deleted, on a computer that is not connected or not sharing, or one this computer can't tell: secondary text. */
 .thread-chip[data-archived],
 .thread-chip[data-state='missing'],
 .thread-chip[data-state='offline'],
-.thread-chip[data-state='not-shared'] {
+.thread-chip[data-state='not-shared'],
+.thread-chip[data-state='unplaced'] {
   color: var(--text-secondary);
 }
 
 .thread-chip[data-state='offline'] .thread-chip-icon,
-.thread-chip[data-state='not-shared'] .thread-chip-icon {
+.thread-chip[data-state='not-shared'] .thread-chip-icon,
+.thread-chip[data-state='unplaced'] .thread-chip-icon {
   color: var(--warning);
 }
 
