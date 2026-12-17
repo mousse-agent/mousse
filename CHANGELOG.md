@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In the side panel browser, agents can fill a field by its label, and are told when a page shows a CAPTCHA, a cookie wall or a sign-in form.
 - An open chat Group now shows new messages and member changes as they happen.
 - Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
