@@ -55,6 +55,22 @@
       "expiresAt": "2026-12-17T09:12:21.663Z"
     },
     {
+      "task": "fix-bot-send-hang",
+      "session": "animatrix-k-535994",
+      "machine": "animatrix-k",
+      "branch": "fix-bot-send-hang",
+      "paths": [
+        "src/renderer/stores/botsStore.ts",
+        "src/renderer/stores/botSendRetry.ts",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/hooks/useThreadQueue.ts",
+        "src/renderer/chat/components/agent-elements/message-list.tsx",
+        "src/mms/bots/chat/BotChatService.ts"
+      ],
+      "claimedAt": "2026-12-17T17:35:09.616Z",
+      "expiresAt": "2026-12-17T19:35:09.616Z"
+    },
+    {
       "task": "fix-hide-all-models",
       "session": "animatrix-k-e2bae7",
       "machine": "animatrix-k",
