@@ -71,14 +71,21 @@ const row = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((item) => item.textContent?.trim() === label)
 
 describe('the profile footer with Mousse ID', () => {
-  it('shows the linked email, the plan, Manage in dashboard and Sign out', async () => {
+  it('never shows the linked email in the clear: scrambled until clicked, beside the plan, Manage in dashboard and Sign out', async () => {
     await render()
-    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID: ada@example.com, Mousse profile: Work')
-    expect(trigger().querySelector('strong')?.textContent).toBe('ada@example.com')
+    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID, Mousse profile: Work')
+    expect(trigger().getAttribute('title')).toBe('Mousse ID')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
+    expect(trigger().textContent).not.toContain('ada@example.com')
     await openMenu()
-    const identity = document.querySelector('.profile-account-identity')?.textContent
-    expect(identity).toContain('ada@example.com')
-    expect(identity).toContain('Mousse ID · Plus')
+    const identity = document.querySelector('.profile-account-identity')!
+    expect(identity.textContent).toContain('Mousse ID')
+    expect(identity.textContent).toContain('Plus')
+    expect(identity.textContent).not.toContain('ada@example.com')
+    const email = identity.querySelector<HTMLButtonElement>('.hidden-email')!
+    expect(email.getAttribute('aria-label')).toBe('Show email')
+    await act(async () => email.click())
+    expect(email.getAttribute('aria-label')).toBe('ada@example.com. Hide email')
     expect(document.querySelector('.profile-account-hint')).toBeNull()
     expect(row('Sign out')!.hasAttribute('aria-describedby')).toBe(false)
     expect(accountRows()).toEqual(['Manage in dashboard', 'Account settings', 'Sign out'])

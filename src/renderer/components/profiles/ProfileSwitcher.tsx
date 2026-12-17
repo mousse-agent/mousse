@@ -11,11 +11,12 @@ import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
 import { runWithToast } from '../../lib/actionToast'
 import { planLine } from '../netEngine/plusRows'
-import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
+import { openPlusDashboard, plusAccountEmail, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
 import { PlusAvatar } from './PlusAvatar'
 import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
+import { HiddenEmail } from '../ui/HiddenEmail'
 import './profile-switcher.css'
 import { errorText } from '../../lib/errorText'
 
@@ -373,7 +374,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       <PlusAvatar plus={plusAccount.plus} large />
       {plusLinked && <>
         <strong>{accountName}</strong>
-        <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
+        {plusPlan && <span>{plusPlan}</span>}
+        {plusAccountEmail(plusAccount.plus) && <HiddenEmail key={plusAccountEmail(plusAccount.plus)} email={plusAccountEmail(plusAccount.plus)!} className="profile-account-email" />}
         {/* Plus names the email only on a browser sign-in; an older sign-in on this computer never saved it. */}
         {!plusAccount.plus?.linkedAccount && <span id="profile-account-hint" className="profile-account-hint">Sign out and sign in again to show your email.</span>}
       </>}
@@ -443,7 +445,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {avatar(selected)}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
-        type="button" aria-label={withAccount ? `${signedIn ? `Mousse ID: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
+        type="button" aria-label={withAccount ? `${signedIn ? accountName : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
         title={withAccount ? (signedIn ? accountName : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>
