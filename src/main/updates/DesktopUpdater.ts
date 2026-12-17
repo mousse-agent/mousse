@@ -1,6 +1,7 @@
+import { compareVersions } from '../../shared/net/version'
 import { channelForVersion, type UpdateChannel, type UpdateState } from '../../shared/updates'
 import { normalizeReleaseNotes, type RawReleaseNotes } from './releaseNotes'
-import type { UpdaterRecordStore } from './updaterRecord'
+import type { UpdaterRecord, UpdaterRecordStore } from './updaterRecord'
 import type { RemoteUpdateError } from '../../shared/remoteUpdates'
 
 /** The part of electron-updater's `AppUpdater` this module drives. */
@@ -70,13 +71,20 @@ export interface DesktopUpdaterOptions {
   clearTimer?: (handle: unknown) => void
 }
 
+type CheckResult = Awaited<ReturnType<UpdaterBackend['checkForUpdates']>>
+
 /**
- * A stable build always follows stable, even when a nightly saved a nightly choice in the same
- * user data folder. A nightly build may follow stable when that was chosen.
+ * A stable build follows stable, even when a nightly saved a nightly choice in the same user data folder, unless it
+ * was installed while following nightlies. A nightly build may follow stable when that was chosen.
  */
-function channelFor(currentVersion: string, chosen: UpdateChannel | undefined): UpdateChannel {
-  const own = channelForVersion(currentVersion)
-  return own === 'stable' ? 'stable' : (chosen ?? own)
+function channelFor(currentVersion: string, record: UpdaterRecord): UpdateChannel {
+  if (channelForVersion(currentVersion) === 'stable' && record.stableFromNightly !== currentVersion) return 'stable'
+  return record.channel ?? 'nightly'
+}
+
+function isNothingToUpdate(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && NOTHING_TO_UPDATE.has(code)
 }
 
 function errorMessage(error: unknown): string {
@@ -121,7 +129,7 @@ export class DesktopUpdater {
     this.state = {
       phase: options.disabledReason ? 'disabled' : 'idle',
       currentVersion: options.currentVersion,
-      channel: channelFor(options.currentVersion, kept.channel),
+      channel: channelFor(options.currentVersion, kept),
       ...(options.disabledReason ? { disabledReason: options.disabledReason } : {}),
       releaseNotes: [],
       omittedReleaseCount: 0,
@@ -192,7 +200,7 @@ export class DesktopUpdater {
   setChannel(channel: UpdateChannel): Promise<UpdateState> {
     return this.enqueue(async () => {
       if (['disabled', 'downloading', 'installing'].includes(this.state.phase)) return this.state
-      if (channelFor(this.options.currentVersion, channel) !== channel) return this.state
+      if (channelFor(this.options.currentVersion, { ...this.options.store.read(), channel }) !== channel) return this.state
       this.options.store.write({ ...this.options.store.read(), channel })
       this.update({ channel, phase: 'idle' }, ['availableVersion', 'downloadPercent', 'error'])
       if (this.backendPromise) this.applyChannel(await this.backendPromise)
@@ -214,7 +222,7 @@ export class DesktopUpdater {
     if (manual && !offered) this.update({ phase: 'checking' }, ['error'])
     try {
       const backend = await this.loadBackend()
-      const result = await backend.checkForUpdates()
+      const result = await this.checkNewest(backend)
       this.failures = 0
       const info = result?.isUpdateAvailable ? result.updateInfo : undefined
       if (!info) {
@@ -232,8 +240,7 @@ export class DesktopUpdater {
       }
       this.schedule(CHECK_INTERVAL_MS)
     } catch (error) {
-      const code = (error as { code?: unknown }).code
-      if (typeof code === 'string' && NOTHING_TO_UPDATE.has(code)) {
+      if (isNothingToUpdate(error)) {
         this.failures = 0
         this.update({ phase: 'up-to-date', lastCheckedAt: this.now() }, ['availableVersion', 'error'])
         this.schedule(CHECK_INTERVAL_MS)
@@ -283,7 +290,9 @@ export class DesktopUpdater {
     this.installRelease = release
     this.update({ phase: 'installing' }, ['error', 'notAppliedVersion'])
     const record = this.options.store.read()
-    this.options.store.write({ ...record, install: { from: this.state.currentVersion, to: target, at: this.now() } })
+    // A stable build installed from the nightly channel keeps following nightlies.
+    const fromNightly = this.state.channel === 'nightly' && channelForVersion(target) === 'stable' ? { stableFromNightly: target } : {}
+    this.options.store.write({ ...record, ...fromNightly, install: { from: this.state.currentVersion, to: target, at: this.now() } })
     try {
       const backend = await this.loadBackend()
       await this.options.prepareInstall()
@@ -360,14 +369,53 @@ export class DesktopUpdater {
   }
 
   private applyChannel(backend: UpdaterBackend): void {
-    const nightly = this.state.channel === 'nightly'
+    this.useFeed(backend, this.state.channel)
+  }
+
+  /** Points the backend at the stable or the nightly releases. */
+  private useFeed(backend: UpdaterBackend, feed: UpdateChannel): void {
+    const nightly = feed === 'nightly'
     backend.channel = nightly ? 'nightly' : 'latest'
     backend.allowPrerelease = nightly
-    backend.fullChangelog = nightly
+    backend.fullChangelog = this.state.channel === 'nightly'
     // Setting the channel turns downgrades on. Moving from a nightly to stable therefore waits
     // for a stable release newer than this build instead of going back, which could leave saved
     // data newer than the app can read.
     backend.allowDowngrade = false
+  }
+
+  /**
+   * Stable follows stable releases only. Nightly gets the newest build of either kind: electron-updater's nightly
+   * feed skips stable releases, so both feeds are checked and the higher version wins.
+   */
+  private async checkNewest(backend: UpdaterBackend): Promise<CheckResult> {
+    if (this.state.channel === 'stable') {
+      this.useFeed(backend, 'stable')
+      return backend.checkForUpdates()
+    }
+    // A feed with nothing to update to counts as no update; both feeds empty is reported as such.
+    let empty: unknown = null
+    const check = async (feed: UpdateChannel): Promise<CheckResult> => {
+      this.useFeed(backend, feed)
+      try {
+        return await backend.checkForUpdates()
+      } catch (error) {
+        if (!isNothingToUpdate(error)) throw error
+        empty = error
+        return null
+      }
+    }
+    const stable = await check('stable')
+    const nightly = await check('nightly')
+    const stableOffer = stable?.isUpdateAvailable ? stable : null
+    const nightlyOffer = nightly?.isUpdateAvailable ? nightly : null
+    if (stableOffer && nightlyOffer && compareVersions(stableOffer.updateInfo.version, nightlyOffer.updateInfo.version) === 1) {
+      // The backend downloads what its last check offered, which was the nightly: check stable again.
+      return check('stable')
+    }
+    if (stableOffer || nightlyOffer) return nightlyOffer ?? stableOffer
+    if (!stable && !nightly && empty) throw empty
+    return nightly ?? stable
   }
 
   private onProgress(percent: number): void {

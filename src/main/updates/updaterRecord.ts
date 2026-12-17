@@ -6,6 +6,8 @@ import type { UpdateChannel } from '../../shared/updates'
 export interface UpdaterRecord {
   /** Set only when the user picked a channel; otherwise the build's own channel applies. */
   channel?: UpdateChannel
+  /** A stable version installed while following nightlies: that build keeps following nightlies. */
+  stableFromNightly?: string
   /** Written just before the installer runs, so the next launch can tell whether it applied. */
   install?: { from: string; to: string; at: number }
 }
@@ -28,6 +30,7 @@ export function updaterRecordFile(path: string): UpdaterRecordStore {
         const install = raw.install as UpdaterRecord['install'] | undefined
         return {
           ...(isChannel(raw.channel) ? { channel: raw.channel } : {}),
+          ...(typeof raw.stableFromNightly === 'string' ? { stableFromNightly: raw.stableFromNightly } : {}),
           ...(install && typeof install.from === 'string' && typeof install.to === 'string' && typeof install.at === 'number'
             ? { install: { from: install.from, to: install.to, at: install.at } }
             : {})

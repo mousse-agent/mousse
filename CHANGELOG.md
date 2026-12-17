@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
 - With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
