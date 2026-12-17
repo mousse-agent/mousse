@@ -10,7 +10,9 @@ import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
  * A daemon killed (SIGKILL, in a child process: `tests/support/runKillChild.ts`) while a thread's turn is cut off at
  * one point, with a message queued behind it, then started again on the same home. The cut-off turn ends
  * `interrupted` and the transcript says so; it never runs again and nothing reaches the provider twice; the queued
- * message runs once, after it; the thread is left idle.
+ * message runs once, after it; the thread is left idle. An approval the cut-off turn asked outlives the restart, and
+ * the queued message never answers it: the message waits until the person answers on the card, then runs after the
+ * continue turn that answer starts.
  */
 describe('restart recovery of a turn cut off by a killed daemon', () => {
   let bundle: string
@@ -41,6 +43,8 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
 
   interface Result {
     timedOut: boolean
+    /** In `approval`, a moment after the restart, before the person answers the card. */
+    held: { queue: number; sent: string[]; pending: number } | null
     transcript: string[]
     live: string[]
     runs: Array<{ clientRequestId: string | null; status: string; interruptedBy: string | null }>
@@ -58,6 +62,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
   const SCENARIOS = ['starting', 'accepted', 'streaming', 'tool', 'uncertain', 'steer', 'steer-taken', 'steer-held', 'steer-held-device', 'approval', 'question'] as const
   /** What the provider was sent in the first process: `cut` reached it unless the turn died before its start. */
   const sentFirst = (scenario: string): string[] => (scenario === 'starting' || scenario === 'accepted' ? ['first:earlier'] : ['first:earlier', 'first:cut'])
+  const CONTINUE = 'Continue where you left off.'
 
   for (const scenario of SCENARIOS) {
     const taken = scenario === 'steer-taken'
@@ -72,16 +77,20 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       expect(killed.status === 0).toBe(false)
       if (!['starting', 'accepted', 'steer-taken'].includes(scenario)) expect(existsSync(join(home, 'killed'))).toBe(true)
 
-      const restarted = runChild(['restart', home])
+      const restarted = runChild(['restart', home, scenario])
       expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
       expect(restarted.status).toBe(0)
       const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
       const prompts = readFileSync(join(home, 'prompts.log'), 'utf-8').trim().split('\n')
       expect(result.timedOut).toBe(false)
 
+      // The saved approval outlives the restart and the queued message waits behind it, unsent; it never answers the card.
+      const asking = scenario === 'approval'
+      expect(result.held).toEqual(asking ? { queue: 1, sent: [], pending: 1 } : null)
+
       // Nothing reaches the provider twice: the cut-off turn is not sent again, and the queued message runs once
-      // (a steer the provider took runs no more).
-      expect(prompts).toEqual([...sentFirst(scenario), ...(taken ? [] : ['restart:next'])])
+      // (a steer the provider took runs no more). Once the person allows the request, its continue turn runs first.
+      expect(prompts).toEqual([...sentFirst(scenario), ...(asking ? [`restart:${CONTINUE}`] : []), ...(taken ? [] : ['restart:next'])])
       expect(result.restarted).toEqual([])
       // The cut-off run ends by the restart, not left queued; the queued message's run completed.
       // A steered message's own run ended when it joined the turn; back in the queue, it runs as a new one.
@@ -91,11 +100,13 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
         : taken ? [['c-2', 'cancelled', 'user']] : [['c-2', 'completed', null]]
       // A steer held for a compaction was never drained before the kill (docs/design/steer-and-interruptions.md §2.8).
       if (scenario === 'steer-held' || scenario === 'steer-held-device') expect(existsSync(join(home, 'cuts.log'))).toBe(false)
-      expect(result.runs.map(({ clientRequestId, status, interruptedBy }) => [clientRequestId?.startsWith('queue:') ? 'queue' : clientRequestId, status, interruptedBy]).sort()).toEqual([
+      const label = (id: string | null) => (id?.startsWith('queue:') ? 'queue' : id?.startsWith('approval-run:') ? 'continue' : id)
+      expect(result.runs.map(({ clientRequestId, status, interruptedBy }) => [label(clientRequestId), status, interruptedBy]).sort()).toEqual([
         ['c-0', 'completed', null],
         cutOff,
-        ...queuedRun
-      ])
+        ...queuedRun,
+        ...(asking ? [['continue', 'completed', null]] : [])
+      ].sort())
       expect(result.note).toEqual([expect.objectContaining({ runIds: [expect.any(String)] })])
       expect(result.note[0].queuedRunIds ?? []).toEqual([])
       // The transcript shows the message, that its turn was cut off by the restart, then the queued message and its reply.
@@ -112,6 +123,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
           expect(transcript.at(-1)).toBe(INTERRUPTED)
         } else {
           expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(INTERRUPTED))
+          if (asking) expect(transcript.indexOf('user:next')).toBeGreaterThan(transcript.indexOf(`assistant:reply to ${CONTINUE}`))
           expect(transcript.at(-1)).toBe('assistant:reply to next')
         }
       }

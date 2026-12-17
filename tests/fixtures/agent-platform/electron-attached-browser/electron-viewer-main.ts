@@ -103,6 +103,13 @@ async function main(): Promise<void> {
   // refused while the window is hidden, at once.
   const taken = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId, chooser: true })
   evidence.agentWhileHeld = await call('act', { sessionId, tabId, observationId: opened.observation.observationId, generation: 1, action: { type: 'scroll', direction: 'down' } }).then(() => 'ok', (error: { code?: string }) => error.code ?? 'error')
+  // Their reload reloads the tab's page, never the window around it (the debugger's own reload would take the window).
+  await host.webContents.executeJavaScript('window.fixtureHostMark = "kept"')
+  await guest.executeJavaScript('window.fixtureGuestMark = "old"')
+  evidence.personReload = await call<{ ok: boolean }>('human.input', { sessionId, tabId, controlLeaseId: taken.controlLeaseId, input: { kind: 'reload' } })
+    .then((result) => result.ok, (error: { code?: string; message?: string }) => `${error.code}: ${error.message}`)
+  evidence.hostMarkAfterPersonReload = host.isDestroyed() ? 'gone' : await host.webContents.executeJavaScript('window.fixtureHostMark ?? "reloaded"')
+  evidence.guestMarkAfterPersonReload = guest.isDestroyed() ? 'gone' : await guest.executeJavaScript('window.fixtureGuestMark ?? "reloaded"')
   if (process.env.MOUSSE_LIVE_WINDOW) {
     host.show()
     update = await next(update, 2_000)
