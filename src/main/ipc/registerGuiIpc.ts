@@ -330,6 +330,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_CHAT_METHODS,
   ...GROUP_EDIT_METHODS,
   'groups.capabilities',
+  'groups.watch',
+  'groups.unwatch',
   ...HOSTED_GROUP_METHODS,
   ...CHAT_RESOURCE_METHODS,
   ...CHAT_NETWORK_METHODS,

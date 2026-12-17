@@ -37,6 +37,8 @@ function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, 
     createElement(ComposerNoticeSource, { notice: thread.draftMoved ? { tone: 'info', title: QUEUE_DRAFT_MOVED_NOTICE, onDismiss: thread.dismissDraftMoved } : null }),
     createElement(ComposerNoticeSource, { notice: thread.notice ? { tone: 'info', title: thread.notice, onDismiss: thread.clearNotice } : null }),
     createElement(ComposerNoticeSlot),
+    // The transcript's prompt of the turn now starting, before it is saved.
+    thread.opening && createElement('p', { className: 'opening-prompt', 'data-opening-id': thread.opening.id }, thread.opening.content),
     createElement(QueuedMessages, { queue: thread }))
 }
 
@@ -643,24 +645,29 @@ describe('the first queued message when its turn starts', () => {
   }
   const ids = () => rows().map((item) => item.dataset.queuedId)
 
-  it('stays first in the queue after the daemon takes it, and leaves as its prompt shows', async () => {
+  /** The prompt the transcript shows for the turn now starting, before it is saved. */
+  const opening = () => host.querySelector<HTMLElement>('.opening-prompt')?.dataset.openingId ?? null
+
+  it('leaves the queue as the daemon takes it, and is the starting turn’s prompt until its saved prompt shows', async () => {
     await start([queued('a', 'one'), queued('b', 'two')])
-    // The daemon took A for its turn; its prompt is not in the transcript yet.
+    // The daemon took A for its turn; its prompt is not saved yet. It shows as that turn's prompt, above its Working
+    // row, never in the queue under it.
     await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two')] }) })
-    expect(ids()).toEqual(['a', 'b'])
-    // It takes no change on its way.
-    expect(button('a', 'Send')!.disabled).toBe(true)
-    // Its prompt shows: it leaves the queue in the same render.
+    expect(ids()).toEqual(['b'])
+    expect(opening()).toBe('a')
+    // Its saved prompt shows: it hands over in the same render.
     render({ id: 'p2', queueItemId: 'a' })
     expect(ids()).toEqual(['b'])
+    expect(opening()).toBeNull()
   })
 
-  it('says its turn is starting while it waits for its prompt, not what it waited for before', async () => {
+  it('is the starting turn’s prompt whatever it waited for before', async () => {
     await start([queued('a', 'one', { waitsFor: 'finish' })])
     expect(row('a').querySelector('.queued-message-state')?.textContent).toBe('Waits for the last turn to finish')
     // The last turn finished and the daemon took A for the next one, still being set up.
     await act(async () => { push!({ threadId: 't1', items: [] }) })
-    expect(row('a').querySelector('.queued-message-state')?.textContent).toBe('Next turn is starting')
+    expect(ids()).toEqual([])
+    expect(opening()).toBe('a')
   })
 
   it('stays as long as its turn is being set up, then waits a while for its prompt', async () => {
@@ -671,12 +678,12 @@ describe('the first queued message when its turn starts', () => {
       render({ id: 'p1' }, true)
       await act(async () => { push!({ threadId: 't1', items: [] }) })
       await act(async () => { vi.advanceTimersByTime(60_000) })
-      expect(ids()).toEqual(['a'])
-      expect(row('a').querySelector('.queued-message-state')?.textContent).toBe('Next turn is starting')
+      expect(ids()).toEqual([])
+      expect(opening()).toBe('a')
       // The setup ends: its prompt is due; with none, it leaves after the usual while.
       render({ id: 'p1' })
       await act(async () => { vi.advanceTimersByTime(STARTING_ITEM_HOLD_MS) })
-      expect(ids()).toEqual([])
+      expect(opening()).toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -690,9 +697,10 @@ describe('the first queued message when its turn starts', () => {
       render({ id: 'p2' })
       expect(ids()).toEqual(['b'])
       await act(async () => { push!({ threadId: 't1', items: [] }) })
-      expect(ids()).toEqual(['b'])
-      await act(async () => { vi.advanceTimersByTime(STARTING_ITEM_HOLD_MS) })
       expect(ids()).toEqual([])
+      expect(opening()).toBe('b')
+      await act(async () => { vi.advanceTimersByTime(STARTING_ITEM_HOLD_MS) })
+      expect(opening()).toBeNull()
     } finally {
       vi.useRealTimers()
     }
