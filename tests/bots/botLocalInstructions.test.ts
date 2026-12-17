@@ -117,7 +117,7 @@ describe('the compact system text keeps every rule', () => {
   it('the sign-in rule leaves the browser to the owner, as the browser group says', () => {
     const text = compact('chat', botAllowedOf(EVERYTHING))
     expect(text).not.toContain('never ask your owner to sign in for you')
-    expect(botCatalogueGroup('browser', 'compact')!.guidance).toContain('ask your owner to sign in')
+    expect(botCatalogueGroup('browser', 'compact')!.guidance).toContain('your owner can sign in by taking over your browser')
   })
 
   it('names every catalogue group, by the same ids as the full index', () => {

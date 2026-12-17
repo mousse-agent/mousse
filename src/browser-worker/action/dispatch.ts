@@ -103,6 +103,12 @@ async function guardSignInField(cdp: CdpTransport, target: ActionableTarget, obj
   }, { sessionId: target.cdpSessionId, signal })
 }
 
+/** What a dispatched action learned of its own effect. */
+export interface ActionDispatched {
+  /** A `check` read the box in the state asked for (`false`: a control with no state to read). */
+  stateRead?: boolean
+}
+
 export async function dispatchAction(
   cdp: CdpTransport,
   cdpSessionId: string,
@@ -110,7 +116,7 @@ export async function dispatchAction(
   target: ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined,
   signal?: AbortSignal,
   chooser?: AgentChooserWatch
-): Promise<void> {
+): Promise<ActionDispatched | undefined> {
   switch (action.type) {
     case 'navigate':
       await cdp.send('Page.navigate', { url: browserNavigationUrl(action.url) }, { sessionId: cdpSessionId, timeoutMs: 30_000, signal })
@@ -202,8 +208,7 @@ export async function dispatchAction(
     case 'check': {
       if (!target || 'from' in target) fail('invalid_action', 'Check requires a target')
       if (target.disabled) fail('not_actionable', 'Target is disabled')
-      await setChecked(cdp, cdpSessionId, target, action.checked, signal)
-      return
+      return { stateRead: await setChecked(cdp, cdpSessionId, target, action.checked, signal) }
     }
     case 'scroll': {
       const one = target && !('from' in target) ? target : undefined
@@ -310,24 +315,25 @@ async function stillAt(cdp: CdpTransport, sessionId: string, target: ActionableT
  * Clicks a checkbox, radio button or switch into the state asked for, then reads that it took, as a person looks at
  * the box after clicking it. Fails, never reports success, while the box shows another state, and says whether the page
  * refused the click or the box had moved from under it. Never clicks a second time: the first click may have reached
- * the page. A control with no state to read is clicked once when asked to be checked, and not read again, as before.
+ * the page. A control with no state to read is clicked once when asked to be checked, and not read again. Returns
+ * whether the box was read in the state asked for: `false` for a control with no state to read.
  */
-async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<void> {
+async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<boolean> {
   const read = async () => (await readChecked(cdp, cdpSessionId, target.objectId, signal)).state
   const before = await readChecked(cdp, cdpSessionId, target.objectId, signal)
-  if (before.state === wanted) return
+  if (before.state === wanted) return true
   const click = () => mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
   if (before.state === null) {
     if (wanted) await click()
-    return
+    return false
   }
   if (before.radio && !wanted) fail('not_actionable', 'A radio button is not unchecked by clicking it: choose another option in its group')
   await click()
-  if (await read() === wanted) return
+  if (await read() === wanted) return true
   // A page may apply a click a frame later (it redraws the box, or answers the click in its own handler).
   await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
   const after = await read()
-  if (after === wanted) return
+  if (after === wanted) return true
   // Still under the point it was clicked at: the click reached it, and the page did not take it.
   if (await stillAt(cdp, cdpSessionId, target, signal)) {
     fail('not_actionable', `The page did not take the click: the checkbox is still ${stateWord(after)}. Read the page again to see why before trying another way.`)
@@ -917,14 +923,11 @@ async function followNavigation(cdp: CdpTransport, cdpSessionId: string, url: st
     cdp.off('Browser.downloadWillBegin', onPageDownload)
   })
   const { frameId, loaderId, ...navigation } = outcome
-  // A page that opened is a failure only when it is nothing but a human check or a consent wall, or
-  // the site refused it; what else it shows comes as notes the agent may deal with.
+  // A page that opened is never a failure: what it shows (a check, a wall, an error status) comes as notes.
   if (frameId && options.signs) {
     const signs = await options.signs(frameId).catch(() => undefined)
     const response = loaderId ? responses.byLoader.get(loaderId) : undefined
     const opened = signs || response ? classifyOpenedPage({ ...signs, url: signs?.url ?? navigation.url }, response) : undefined
-    // The page is there (a person may get past it in this tab): the navigation failed, the tab stays.
-    if (opened?.problem) return { url: navigation.url, state: 'failed', problem: opened.problem }
     if (opened?.notes.length) return { ...navigation, notes: [...(navigation.notes ?? []), ...opened.notes] }
   }
   return navigation
@@ -975,9 +978,9 @@ export const CHECK_APPEARS_MS = 5_000
 
 /**
  * What a page that opened shows (`readPageSigns`), waiting on a page that answered an error status
- * with scripts of its own until a human check or a wall appears, or `CHECK_APPEARS_MS` pass: such a
- * page is read for what a person can do about it, never by its status alone. A page with no
- * scripts (a plain refusal) is read at once.
+ * with scripts of its own until a human check or a wall appears, or `CHECK_APPEARS_MS` pass, so its
+ * notes say what it shows, not only its status. A page with no scripts (a plain refusal) is read at
+ * once.
  */
 export async function readOpenedPageSigns(cdp: CdpTransport, cdpSessionId: string, frameId: string, waitMs = CHECK_APPEARS_MS): Promise<BrowserPageSigns | undefined> {
   const until = Date.now() + waitMs
@@ -1084,21 +1087,28 @@ const PAGE_SIGNS_FUNCTION = `function (...shadowFrames) {
   return { status, title: document.title, url: location.href, ...(humanCheck ? { humanCheck } : {}), ...(consent ? { consent } : {}), ...(signInForm ? { signInForm } : {}), ...(scripted ? { scripted } : {}) }
 }`
 
-export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+/**
+ * Waits for the page of `cdpSessionId` to load after a navigation. Resolves true when its main frame reported a load
+ * (or a same-document navigation), false when nothing did within the wait (at most 8 s): the caller then cannot say
+ * the page loaded.
+ */
+export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
   await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, { sessionId: cdpSessionId })
-  // Unknown (a transport with no frame tree): any same-document navigation of this session counts.
+  // Unknown (a transport with no frame tree): any lifecycle event or same-document navigation of this session counts.
   const mainFrameId = await mainFrame(cdp, cdpSessionId).then((frame) => frame.id, () => undefined)
-  await new Promise<void>((resolve, reject) => {
+  return await new Promise<boolean>((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup()
-      resolve()
+      resolve(false)
     }, Math.min(timeoutMs, 8_000))
     const onEvent = (params: unknown, sessionId?: string) => {
       if (sessionId && sessionId !== cdpSessionId) return
-      const name = (params as { name?: string } | undefined)?.name
-      if (name === 'DOMContentLoaded' || name === 'load' || name === 'networkIdle') {
+      const event = params as { name?: string; frameId?: string } | undefined
+      // A child frame's load is not this page's.
+      if (mainFrameId && event?.frameId && event.frameId !== mainFrameId) return
+      if (event?.name === 'DOMContentLoaded' || event?.name === 'load' || event?.name === 'networkIdle') {
         cleanup()
-        resolve()
+        resolve(true)
       }
     }
     const onAbort = () => {
@@ -1112,7 +1122,7 @@ export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeo
       const frameId = (params as { frameId?: string } | undefined)?.frameId
       if (mainFrameId && frameId && frameId !== mainFrameId) return
       cleanup()
-      resolve()
+      resolve(true)
     }
     const cleanup = () => {
       clearTimeout(timer)

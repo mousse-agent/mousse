@@ -162,15 +162,15 @@ describe('a failed navigation comes back in its class', () => {
     expect(cdp.listeners()).toBe(0)
   })
 
-  it('says truly what the browser refused: an unsafe port, its own rules, an untrusted certificate (never offering to get around it)', () => {
+  it('says truly what the browser refused: an unsafe port, its own rules, an untrusted certificate, as facts', () => {
     const lines = (code: string) => browserProblemForAgent({ kind: 'browser-refused', reason: code === 'net::ERR_UNSAFE_PORT' ? 'unsafe-port' : code.startsWith('net::ERR_CERT') ? 'certificate' : 'browser-rules', code, host: 'fixture.test' })
     expect(lines('net::ERR_UNSAFE_PORT')).toMatch(/^This browser won't open that address: its port is one browsers refuse \(net::ERR_UNSAFE_PORT\)/)
     expect(lines('net::ERR_BLOCKED_BY_CLIENT')).toMatch(/^This browser's own rules refuse that address/)
-    expect(lines('net::ERR_CERT_AUTHORITY_INVALID')).toMatch(/^fixture\.test's certificate is not trusted \(net::ERR_CERT_AUTHORITY_INVALID\), so this browser won't open it\. Check the address; don't try to get around it/)
-    for (const code of ['net::ERR_UNSAFE_PORT', 'net::ERR_BLOCKED_BY_CLIENT', 'net::ERR_CERT_AUTHORITY_INVALID']) expect(lines(code)).not.toMatch(/blocked this browser|try again later|proceed|bypass|ignore/i)
+    expect(lines('net::ERR_CERT_AUTHORITY_INVALID')).toBe("fixture.test's certificate is not trusted (net::ERR_CERT_AUTHORITY_INVALID), so this browser won't open it.")
+    for (const code of ['net::ERR_UNSAFE_PORT', 'net::ERR_BLOCKED_BY_CLIENT', 'net::ERR_CERT_AUTHORITY_INVALID']) expect(lines(code)).not.toMatch(/blocked this browser|try again later|proceed|bypass|ignore|get around|don't|ask the person/i)
   })
 
-  it('an error status with no page: 401 a sign-in, 403 a refusal, 429 a wait, 404 and 5xx a page the tab shows', async () => {
+  it('an error status with no page is a page the tab shows, with a note of the status: 401, 403, 429, 404 and 5xx alike', async () => {
     const cdp = new NavigationTransport()
     const answered = async (status: number, headers: Record<string, string> = {}) => {
       cdp.navigate.mockImplementationOnce(async () => {
@@ -179,17 +179,19 @@ describe('a failed navigation comes back in its class', () => {
       })
       return navigateTab(cdp, 'tab', 'https://fixture.test/x', quick).catch((error: unknown) => error)
     }
-    expect(await answered(403)).toMatchObject({ code: 'site_blocked', problem: { kind: 'blocked', code: 'HTTP 403' } })
-    expect(await answered(401)).toMatchObject({ code: 'needs_person', problem: { kind: 'needs-you', reason: 'sign-in', code: 'HTTP 401' } })
+    expect(await answered(403)).toEqual({ url: 'https://fixture.test/x', state: 'ready', notes: [{ kind: 'http-status', status: 403 }] })
+    expect(await answered(401)).toEqual({ url: 'https://fixture.test/x', state: 'ready', notes: [{ kind: 'http-status', status: 401 }] })
     expect(await answered(429, { 'Retry-After': '30' })).toEqual({ url: 'https://fixture.test/x', state: 'ready', notes: [{ kind: 'http-status', status: 429, retryAfterSeconds: 30 }] })
     expect(await answered(404)).toEqual({ url: 'https://fixture.test/x', state: 'ready', notes: [{ kind: 'http-status', status: 404 }] })
     expect(await answered(503)).toMatchObject({ state: 'ready', notes: [{ kind: 'http-status', status: 503 }] })
-    expect(browserNoteForAgent({ kind: 'http-status', status: 429, retryAfterSeconds: 30 })).toBe('The site asked to slow down (HTTP 429): wait 30 s before loading it again.')
-    expect(browserNoteForAgent({ kind: 'http-status', status: 404 })).toMatch(/^The page was not found \(HTTP 404\)\. It is open and can be read/)
-    expect(browserNoteForAgent({ kind: 'http-status', status: 500 })).toMatch(/^The site had an error \(HTTP 500\)\. The page is open and can be read/)
+    expect(browserNoteForAgent({ kind: 'http-status', status: 429, retryAfterSeconds: 30 })).toBe('The site asked to slow down (HTTP 429, Retry-After 30 s). The page is open.')
+    expect(browserNoteForAgent({ kind: 'http-status', status: 404 })).toBe('The page was not found (HTTP 404). It is open.')
+    expect(browserNoteForAgent({ kind: 'http-status', status: 500 })).toBe('The site had an error (HTTP 500). The page is open.')
+    expect(browserNoteForAgent({ kind: 'http-status', status: 401 })).toBe('The site asks for a sign-in (HTTP 401). The page is open.')
+    expect(browserNoteForAgent({ kind: 'http-status', status: 403 })).toBe('The site refused access (HTTP 403). The page is open.')
   })
 
-  it('a page that opened is a failure only when it is nothing but a check or a wall; else notes, never an order to stop', async () => {
+  it('a page that opened is never a failure: a check, a wall, 401 or 403 open as pages with plain notes', async () => {
     const cdp = new NavigationTransport()
     const open = async (signs: Record<string, unknown>) => {
       const waiting = navigateTab(cdp, 'tab', 'https://fixture.test/account', { ...quick, signs: async () => signs })
@@ -198,11 +200,12 @@ describe('a failed navigation comes back in its class', () => {
       cdp.lifecycle('load')
       return waiting
     }
-    expect(await open({ status: 200, humanCheck: 'page' })).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'human-check' } })
-    expect(await open({ status: 200, consent: 'wall' })).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'consent' } })
-    expect(await open({ status: 403 })).toMatchObject({ state: 'failed', problem: { kind: 'blocked', code: 'HTTP 403' } })
-    expect(await open({ status: 401 })).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'sign-in' } })
-    expect(await open({ status: 401, signInForm: true })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'sign-in-form' }] })
+    expect(await open({ status: 200, humanCheck: 'page' })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'human-check', covers: true }] })
+    expect(await open({ status: 403, humanCheck: 'page' })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'human-check', covers: true }, { kind: 'http-status', status: 403 }] })
+    expect(await open({ status: 200, consent: 'wall' })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'consent-wall' }] })
+    expect(await open({ status: 403 })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'http-status', status: 403 }] })
+    expect(await open({ status: 401 })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'http-status', status: 401 }] })
+    expect(await open({ status: 401, signInForm: true })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'sign-in-form' }, { kind: 'http-status', status: 401 }] })
     expect(await open({ status: 200, signInForm: true, title: 'Sign in' })).toEqual({ url: 'https://fixture.test/account', state: 'ready', notes: [{ kind: 'sign-in-form' }] })
     expect(await open({ status: 200, humanCheck: 'part' })).toMatchObject({ state: 'ready', notes: [{ kind: 'human-check' }] })
     expect(await open({ status: 200, consent: 'banner' })).toMatchObject({ state: 'ready', notes: [{ kind: 'cookie-banner' }] })
@@ -210,12 +213,15 @@ describe('a failed navigation comes back in its class', () => {
     // What a page controls alone (its title, its classes) decides nothing.
     expect(await open({ status: 200, title: 'Just a moment...' })).toEqual({ url: 'https://fixture.test/account', state: 'ready' })
     expect(await open({ status: 200, title: 'Welcome' })).toEqual({ url: 'https://fixture.test/account', state: 'ready' })
-    // The notes' words: what to deal with, or whom to ask; never "don't retry" or "stop".
-    for (const note of [{ kind: 'sign-in-form' }, { kind: 'cookie-banner' }, { kind: 'human-check' }] as const) {
-      for (const reader of ['agent', 'bot'] as const) expect(browserNoteForAgent(note, reader)).not.toMatch(/don't retry|stop|work around/i)
+    // The notes' words are facts about the page: never "don't retry", "get around it" or "ask the person".
+    const notes = [{ kind: 'sign-in-form' }, { kind: 'cookie-banner' }, { kind: 'consent-wall' }, { kind: 'human-check' }, { kind: 'human-check', covers: true }, { kind: 'http-status', status: 403 }, { kind: 'http-status', status: 401 }, { kind: 'http-status', status: 429 }] as const
+    for (const note of notes) {
+      for (const reader of ['agent', 'bot'] as const) expect(browserNoteForAgent(note, reader)).not.toMatch(/retry|stop|work around|get around|ask the person|ask your owner|you may|try once/i)
     }
-    expect(browserNoteForAgent({ kind: 'sign-in-form' }, 'agent')).toMatch(/Fill it if you have what it needs/)
-    expect(browserNoteForAgent({ kind: 'sign-in-form' }, 'bot')).toMatch(/ask your owner to sign in/)
+    expect(browserNoteForAgent({ kind: 'human-check', covers: true })).toBe('A human check covers this page.')
+    expect(browserNoteForAgent({ kind: 'consent-wall' })).toBe('A consent dialog covers this page.')
+    expect(browserNoteForAgent({ kind: 'sign-in-form' }, 'agent')).toBe('This page shows a sign-in form.')
+    expect(browserNoteForAgent({ kind: 'sign-in-form' }, 'bot')).toMatch(/Your owner can sign in here by taking over your browser/)
   })
 })
 
@@ -404,5 +410,23 @@ describe('waiting for a page to load after an action', () => {
     await waited
     expect(Date.now() - started).toBeLessThan(1_000)
     expect(cdp.listenerCount('Page.navigatedWithinDocument')).toBe(0)
+  })
+  it("says whether the page loaded: only its main frame's load counts, and a wait that runs out says no", async () => {
+    const cdp = new NavigationTransport()
+    const send = cdp.send.bind(cdp)
+    cdp.send = (async <T>(method: string) => method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', url: 'https://fixture.test/' } } } as T : send<T>(method)) as typeof cdp.send
+    // Nothing loads (a page that hangs, a Back with no history): the wait runs out and confirms nothing.
+    expect(await waitForLoad(cdp, 'tab', 50)).toBe(false)
+    // A child frame's load, or another tab's, is not this page's.
+    const waited = waitForLoad(cdp, 'tab', 200)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    cdp.lifecycle('load', 'child')
+    cdp.lifecycle('load', 'main', 'new', 'other')
+    expect(await waited).toBe(false)
+    const loads = waitForLoad(cdp, 'tab', 5_000)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    cdp.lifecycle('DOMContentLoaded')
+    expect(await loads).toBe(true)
+    expect(cdp.listeners()).toBe(0)
   })
 })

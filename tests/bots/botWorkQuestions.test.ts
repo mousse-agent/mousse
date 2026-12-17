@@ -30,7 +30,7 @@ import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_END_TURN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText } from '../../src/shared/bots/personal/questions'
 import { capturedRows } from '../../src/mms/bots/memory/capture'
-import { keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
+import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, start, type BotFixture } from './botFixture'
@@ -649,11 +649,14 @@ describe("the bot's browser", () => {
     // A Stop ends an ask the work left open in its browser (`browser_request_human`): only `stopped` says so.
     expect(ended.filter((input) => input.activationId === workId).at(-1)).toEqual({ botId, activationId: workId, stopped: true })
   })
-  it("shows the screenshot its work took with the question's bubble, before the owner answers, and not again in its report", async () => {
+  it("shows the screenshot its work attached (files_attach) with the question's bubble, before the owner answers, and not again in its report", async () => {
     const { workId } = await handOff('Flat hunt', 'w1')
     const work = await start(f, workId)
-    // The work takes a screenshot of the page (botBrowserScreenshot.test.ts: what browser_screenshot keeps), then asks.
-    expect(keepToolImages({ activationId: workId, filesFolder: work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: PNG }] })).toContain('Your owner sees')
+    // The work takes a screenshot of the page, saved and not shown (botBrowserScreenshot.test.ts), attaches it, then asks.
+    const said = keepToolImages({ activationId: workId, filesFolder: work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: PNG }], share: false })
+    const saved = /Saved in your files folder: (.+?)\. Your owner sees it only when you show it/.exec(said ?? '')?.[1]
+    expect(saved, said).toBeDefined()
+    expect(keepToolFiles(workId, [{ name: saved!.split(/[\\/]/).at(-1)!, path: saved! }])).toHaveLength(1)
     await tool('question_ask', work.prepared, work.payload.threadId, FLATS)
     const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!
     expect(bubble.attachments).toEqual([expect.objectContaining({ name: expect.stringMatching(/^browser-screenshot-.+\.png$/) })])

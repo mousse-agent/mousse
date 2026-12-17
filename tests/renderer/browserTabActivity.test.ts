@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
- * A thread agent uses the in-app browser with nothing to allow: the toolbar says who is using the tab, a shield over
- * the page takes the person's first touch while an agent step runs (main then gives the tab back to them), and the
- * person's use of the toolbar, address bar and picker is reported so the agent gives way.
+ * A thread agent uses the in-app browser with nothing to allow: the toolbar's take-over toggle says who has the tab
+ * and takes it over or hands it straight back, a shield over the page takes the person's first touch while an agent
+ * step runs (main then gives the tab back to them), and the person's use of the toolbar, address bar and picker is
+ * reported so the agent gives way.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -64,6 +65,15 @@ const state = (activity: AttachedTabActivity, owner: InAppBrowserState['owner'] 
   ({ profileId: 'profile_a', uiTabId: tabId, threadId: 'thread_a', sessionId, owner, lifecycle: 'agent-controlled', generation: 1, activity })
 const shield = () => host.querySelector<HTMLElement>('.browser-agent-shield')
 const toolbar = () => host.querySelector<HTMLElement>('.browser-toolbar')!
+const toggle = () => host.querySelector<HTMLButtonElement>('.browser-toolbar button[aria-label="Take over"]')
+/** A press on the toggle as a pointer makes it: down in the toolbar first, then the click. */
+const press = async () => {
+  await act(async () => {
+    toggle()!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    toggle()!.click()
+  })
+  await settle()
+}
 
 describe('a thread agent in the in-app browser', () => {
   it('needs nothing allowed: no switch and no consent panel', async () => {
@@ -86,7 +96,7 @@ describe('who is using the tab', () => {
     await show()
     act(() => emit(state('idle')))
     expect(shield()).toBeNull()
-    expect(host.querySelector('.browser-activity')).toBeNull()
+    expect(host.querySelector('.browser-activity')?.getAttribute('data-state')).toBe('idle')
     act(() => emit(state('agent-busy')))
     expect(shield()).not.toBeNull()
     expect(host.querySelector('.browser-activity')?.getAttribute('data-state')).toBe('agent-busy')
@@ -196,13 +206,40 @@ describe('who is using the tab', () => {
     expect(registerTab.mock.calls.find(([input]: [{ localTabId: string }]) => input.localTabId === restored)?.[0]).toMatchObject({ agentOpened: true })
   })
 
-  it('offers Resume agent for a tab the agent handed over, and sends it to that tab', async () => {
+  it('offers the take-over toggle only while an agent\'s session is on the tab', async () => {
     await show()
+    // Who uses a tab with no session arrives too: there is nobody to take it from.
+    act(() => emit({ profileId: 'profile_a', uiTabId: tabId, activity: 'user-active' } as InAppBrowserState))
+    expect(toggle()).toBeNull()
+    act(() => emit(state('idle')))
+    expect(toggle()?.getAttribute('aria-pressed')).toBe('false')
+    act(() => emit(state('idle', 'disconnected')))
+    expect(toggle()).toBeNull()
+  })
+
+  it('takes the tab over with the toggle and hands it straight back; a tab the agent handed over is resumed too', async () => {
+    await show()
+    act(() => emit(state('idle')))
+    // A press on the toggle is the take over itself, not the person's use of the toolbar.
+    await press()
+    expect(reported).toEqual([{ localTabId: tabId, kind: 'take-over' }])
+    act(() => emit(state('user-active')))
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+    await press()
+    expect(reported.at(-1)).toEqual({ localTabId: tabId, kind: 'hand-back' })
+    expect(resumeAgent).not.toHaveBeenCalled()
+    // The agent waits for the tab: a press hands it back at once.
+    act(() => emit(state('agent-waiting')))
+    await press()
+    expect(reported.at(-1)).toEqual({ localTabId: tabId, kind: 'hand-back' })
+    // The agent handed the tab over (`browser_request_human`): the hand back resumes it on that tab.
     act(() => emit(state('waiting-human', 'human')))
     expect(host.querySelector('.browser-activity')?.getAttribute('data-state')).toBe('waiting-human')
-    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Resume agent')!.click())
+    await press()
+    expect(reported.at(-1)).toEqual({ localTabId: tabId, kind: 'hand-back' })
     expect(resumeAgent).toHaveBeenCalledWith(tabId)
-    // Take control is gone: the person takes over by using the page.
+    expect(reported.filter((entry) => entry.kind === 'input')).toEqual([])
+    // Take control is gone from the menu: the toggle is the one control.
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Browser menu"]')!.click())
     const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)
     expect(items).not.toContain('Take control')
