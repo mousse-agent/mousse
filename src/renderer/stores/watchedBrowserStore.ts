@@ -36,12 +36,14 @@ import { BrowserInputChannel, viewerPlatform, type ChannelHealth } from './brows
  *   (whatever is on screen); every input goes on the hold's numbered channel (`BrowserInputChannel`) and
  *   is answered. Whether input arrives is known per browser (`inputHealth`), and a refusal is said once
  *   (`inputNote`).
- * - **There is no switch**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back by
+ * - **Using the page takes it**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back by
  *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text, a tab they open,
  *   show or close), and at once
  *   on their clear signals: they send a message to the browser's user (`answered`), close its view (`closePane`), or the
- *   view leaves the screen for longer than a moment (`viewShown`); and on Give back. A browser open in a real window, or
- *   taken while the agent asked for the person, goes back only on those signals (the person answers).
+ *   view leaves the screen for longer than a moment (`viewShown`); and on the take-over toggle's hand back. A browser open
+ *   in a real window, or taken while the agent asked for the person, goes back only on those signals (the person answers).
+ * - **The take-over toggle keeps it**: a hold taken with it (`takeOver` with `keep`) is `kept`: no idle time runs out
+ *   on it, and it goes back only on those clear signals.
  */
 
 /** How often a service that cannot push pictures is asked for one while the browser is seen. */
@@ -86,8 +88,11 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
   error: string | null
   /** The error's details (Chromium's code for a page that failed), for its tooltip. */
   errorDetail: string | null
-  /** This window's hold of each browser: its id, and the computer the browser runs on. */
-  holds: Record<string, { id: string; computer: string }>
+  /**
+   * This window's hold of each browser: its id, and the computer the browser runs on. `kept`: taken with the take-over
+   * toggle, it stays until the person hands it back (no idle time runs out).
+   */
+  holds: Record<string, { id: string; computer: string; kept?: true }>
   /** Whether this window's input reaches each browser (absent: nothing waits for an answer). */
   inputHealth: Record<string, ChannelHealth>
   /** The last refusal of this window's input, per browser, said once ("Page changed · click again"); `detail` for its tooltip. */
@@ -96,8 +101,11 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
   openPane(key: string): void
   /** Closes the larger view; a browser this window holds goes back with it (`key`: the view's own, else the one open). */
   closePane(key?: string): void
-  /** Take over (`force`: from another window that holds it) and Give back. */
-  takeOver(key: string, force?: boolean): Promise<void>
+  /**
+   * Take over (`force`: from another window that holds it; `keep`: with the take-over toggle, so the hold is `kept`), and
+   * give back (the toggle's hand back, and every clear signal).
+   */
+  takeOver(key: string, force?: boolean, keep?: boolean): Promise<void>
   giveBack(key: string): Promise<void>
   /**
    * The person sent the browser's user a message (an answer to its ask, or more work): a browser this window holds
@@ -125,7 +133,7 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
   /**
    * The person lets the browser's user go on from its ask on the page this window holds (`ask`): pending input reaches
    * the page first, the service answers that ask alone, then this window gives back that same hold so its user works.
-   * Nothing else (Give back, going idle, a message, hiding a view) ever answers an ask. Once at a time, never retried.
+   * Nothing else (`giveBack`, going idle, a message, hiding a view) ever answers an ask. Once at a time, never retried.
    */
   resume(key: string): Promise<void>
   /**
@@ -459,7 +467,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         set({ pane: null, error: null, errorDetail: null })
         if (closing) void handBack(closing)
       },
-      takeOver: (key, force) => act(key, async () => {
+      takeOver: (key, force, keep) => act(key, async () => {
         const legacy = config.methods.legacy
         if (!legacyService) {
           try {
@@ -473,7 +481,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         const answer = await call(legacy!.control, params(key, { control: 'owner' }))
         adoptHold(key, { id: LEGACY_HOLD, lastSeq: 0, computer: 'this computer' })
         return answer
-      }),
+      }).then(() => { if (keep) keepHold(key) }),
       giveBack: (key) => act(key, async () => {
         const hold = get().holds[key]
         // What the person did before Give back reaches the page first.
@@ -694,14 +702,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
 
   /**
    * The person's last input was now: the browser goes back by itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` from now, unless
-   * it was taken while the agent asked for them.
+   * it was taken while the agent asked for them, or with the take-over toggle (`kept`).
    */
   function armIdle(key: string): void {
     const armed = idle.get(key)
     if (armed) clearTimeout(armed)
     idle.delete(key)
     const hold = useStore.getState().holds[key]
-    if (!hold || hold.id === LEGACY_HOLD || idlePaused.has(key)) return
+    if (!hold || hold.id === LEGACY_HOLD || hold.kept || idlePaused.has(key)) return
     idle.set(key, setTimeout(() => {
       idle.delete(key)
       if (useStore.getState().holds[key]?.id !== hold.id) return
@@ -712,11 +720,23 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     }, WATCHED_BROWSER_IDLE_GIVE_BACK_MS))
   }
 
+  /** The hold this window has was taken with the take-over toggle: it stays until handed back, with no idle time. */
+  function keepHold(key: string): void {
+    const hold = useStore.getState().holds[key]
+    if (!hold || hold.kept) return
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
+    useStore.setState((state) => (state.holds[key]?.id === hold.id ? { holds: { ...state.holds, [key]: { ...hold, kept: true } } } : state))
+  }
+
   /** This window holds the browser (taken now, or picked up again after a reload): its channel and heartbeat. */
   function adoptHold(key: string, hold: WatchedBrowserHold): void {
     if (givenBack.has(hold.id)) return
     const known = useStore.getState().holds[key]
     if (known?.id === hold.id && channels.has(key)) return
+    // A hold that moves to another of its pages (a tab the person opens or shows) stays kept, if it was.
+    const kept = known?.kept === true
     dropHold(key)
     const legacy = hold.id === LEGACY_HOLD
     const channel = new BrowserInputChannel({
@@ -731,7 +751,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       }
     })
     channels.set(key, channel)
-    useStore.setState((state) => ({ holds: { ...state.holds, [key]: { id: hold.id, computer: hold.computer } } }))
+    useStore.setState((state) => ({ holds: { ...state.holds, [key]: { id: hold.id, computer: hold.computer, ...(kept ? { kept: true as const } : {}) } } }))
     if (legacy) return
     // Taken, or picked up after a reload with nothing done yet: it goes back unless the person uses it.
     armIdle(key)

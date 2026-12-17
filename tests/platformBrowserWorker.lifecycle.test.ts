@@ -68,10 +68,11 @@ describe('managed browser setup_required', () => {
     expect(windowedChromeUserAgent('1')).toBeUndefined()
   })
 
-  it('starts without the automation mark only when the session marks each page itself', () => {
+  it('always starts without the automation mark, headless or with a window', () => {
     const base = { executablePath: 'chrome', userDataDir: '/isolated-browser-profile' }
-    expect(chromeLaunchArgs(base)).not.toContain('--disable-blink-features=AutomationControlled')
-    expect(chromeLaunchArgs({ ...base, automationMarkedPerPage: true })).toContain('--disable-blink-features=AutomationControlled')
+    expect(chromeLaunchArgs(base)).toContain('--disable-blink-features=AutomationControlled')
+    expect(chromeLaunchArgs({ ...base, headless: false })).toContain('--disable-blink-features=AutomationControlled')
+    expect(chromeLaunchArgs(base)).not.toContain('--enable-automation')
   })
 
   it('fails closed with setup_required when no certified binary exists', async () => {

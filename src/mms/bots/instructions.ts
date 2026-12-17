@@ -260,7 +260,7 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
   ],
   browser: [
     "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, you and your owner share one tab list (the browser group). Each turn starts with no browser session; call browser_open with no url to pick your tab up again (the one in front).",
-    "- With the browser, a screenshot is saved in your files folder and shown to your owner by itself (its result says where, or that it was not kept): save another copy only when your owner asks for one by name.",
+    "- With the browser, a screenshot is saved in your files folder (its result says where, or that it was not kept); your owner sees one only when you show it in your message.",
     "- With the browser, a site that needs a sign-in can be signed in to by the owner in your browser (they open it from your message); ask them, and it stays signed in for you."
   ],
   mcp: [

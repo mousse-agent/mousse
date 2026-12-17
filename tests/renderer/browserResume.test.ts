@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 /**
  * Resume in the desktop's watched browsers (a thread's Browser panel, a bot's): the agent's ask on the page shown is said
- * on the line under the picture, with how many more wait on other pages, and Resume shows only while this window holds
- * that page and has its ask. Resume sends what the person typed first, answers that ask alone, and then gives back that
- * same hold. Give back, a message or hiding the view never answers an ask; a refused or late Resume is never sent again
- * and never releases a hold this window took since.
+ * on the line under the picture, with how many more wait on other pages, and the take-over toggle shows that page as
+ * the person's. Its hand back is the Resume: it takes the page here first if this window does not hold it, sends what
+ * the person typed first, answers that ask alone, and then gives back that same hold. A hand back with no ask on the
+ * page shown, a message or hiding the view never answers one; a refused or late Resume is never sent again and never
+ * releases a hold this window took since.
  */
 import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -102,6 +103,9 @@ const methods = () => calls.map((call) => call.method)
 const resumes = () => calls.filter((call) => call.method === 'browser.view.resume').map((call) => call.params)
 const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').map((call) => (call.params.request as { holdId: string }).holdId)
 const state = () => useThreadBrowserStore.getState()
+const toggle = () => host.querySelector<HTMLButtonElement>('.watched-browser-bar button[aria-label="Take over"]')
+const pressed = () => toggle()?.getAttribute('aria-pressed') === 'true'
+const press = () => act(() => toggle()!.click())
 
 async function openView(): Promise<void> {
   act(() => root.render(createElement(BrowserPanel)))
@@ -115,73 +119,89 @@ const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({
 const take = () => act(async () => { await state().takeOver('thread_a') })
 
 describe('Resume in a thread\'s browser', () => {
-  it('says the shown page\'s ask and how many more wait; Resume sends typed input first, answers that ask, then gives back that hold', async () => {
+  it('says the shown page\'s ask and how many more wait; the hand back sends typed input first, answers that ask, then gives back that hold', async () => {
     await openView()
     expect(note()).toContain(`The agent asks: ${REASON}`)
     expect(host.querySelector('.watched-browser-asks')?.textContent).toBe('+1')
-    // Not this window's page yet: no Resume.
+    // The agent waits for the person on this page: the toggle shows it as theirs (Play), and there is no other button.
+    expect(pressed()).toBe(true)
     expect(button('Resume The agent')).toBeUndefined()
+    expect(button('Give back')).toBeUndefined()
     await take()
-    expect(button('Resume The agent')).toBeDefined()
-    expect(button('Give back')).toBeDefined()
+    expect(pressed()).toBe(true)
     state().send('thread_a', { kind: 'type', text: 'done' })
-    act(() => button('Resume The agent')!.click())
+    press()
     await vi.waitFor(() => expect(releases()).toEqual(['hold_1']))
     const order = methods().filter((method) => ['browser.view.send', 'browser.view.resume', 'browser.view.hold'].includes(method)).slice(-3)
     expect(order).toEqual(['browser.view.send', 'browser.view.resume', 'browser.view.hold'])
     expect(resumes()).toEqual([expect.objectContaining({ threadId: 'thread_a', holdId: 'hold_1', requestId: 'ask_1', viewId: expect.any(String) })])
     expect(state().holds.thread_a).toBeUndefined()
-    expect(button('Resume The agent')).toBeUndefined()
+    expect(pressed()).toBe(false)
   })
 
-  it('Give back never answers an ask, and Resume is offered only for the held page\'s own ask', async () => {
+  it('a hand back while this window does not hold the page takes it first, then answers its ask and gives that hold back', async () => {
+    await openView()
+    expect(state().holds.thread_a).toBeUndefined()
+    press()
+    await vi.waitFor(() => expect(releases()).toEqual(['hold_1']))
+    const order = calls.filter((call) => ['browser.view.resume', 'browser.view.hold'].includes(call.method))
+      .map((call) => call.method === 'browser.view.hold' ? (call.params.request as { op: string }).op : 'resume')
+    expect(order).toEqual(['take', 'resume', 'release'])
+    expect(resumes()).toEqual([expect.objectContaining({ holdId: 'hold_1', requestId: 'ask_1' })])
+    expect(pressed()).toBe(false)
+  })
+
+  it('a hand back answers only the shown page\'s own ask: with the ask on another page, or none, it only gives the hold back', async () => {
     await openView()
     await take()
-    act(() => button('Give back')!.click())
+    // The ask is on the other page: the hand back answers nothing here, though the reasons read the same.
+    push({ ask: { tabId: 'tab_2', requestId: 'ask_2' } })
+    expect(pressed()).toBe(true)
+    press()
     await vi.waitFor(() => expect(releases()).toEqual(['hold_1']))
     expect(resumes()).toEqual([])
     await take()
     expect(state().holds.thread_a?.id).toBe('hold_2')
-    // The ask is on the other page: no Resume here, though the reasons read the same.
-    push({ ask: { tabId: 'tab_2', requestId: 'ask_2' } })
-    expect(button('Resume The agent')).toBeUndefined()
-    // An ask-only change back to this page offers it again; null clears it, and the reason with it.
+    // An ask-only change back to this page makes it the person's again; null clears it, and the reason with it.
     push({ ask: { tabId: 'tab_1', requestId: 'ask_1' } })
-    expect(button('Resume The agent')).toBeDefined()
     push({ ask: null, asks: null, hostAsks: [] })
-    expect(button('Resume The agent')).toBeUndefined()
     expect(note()).not.toContain('asks:')
     expect(host.querySelector('.watched-browser-asks')).toBeNull()
+    expect(pressed()).toBe(true)
+    press()
+    await vi.waitFor(() => expect(releases()).toEqual(['hold_1', 'hold_2']))
     expect(resumes()).toEqual([])
   })
 
-  it('goes when the page closes or another page is shown, and an older host that names no ask offers none', async () => {
+  it('goes when another page is shown, and an older host that names no ask is never answered by a hand back', async () => {
     await openView()
     await take()
     push({ tabId: 'tab_2', tab: { url: 'https://example.test/tab_2', title: 'Page tab_2' } })
     expect(state().views.thread_a?.ask).toBeUndefined()
-    expect(button('Resume The agent')).toBeUndefined()
-    push({ tabs: [], tabOperations: ['show', 'new'] })
-    expect(button('Resume The agent')).toBeUndefined()
     act(() => root.unmount())
     root = createRoot(host)
     useThreadBrowserStore.setState(threadInitial)
     const { ask: _a, hostAsks: _h, asks: _r, tabOperations: _o, ...older } = view
-    view = { ...older, open: true, tabId: 'tab_1', tabs: [tab('tab_1')] }
+    view = { ...older, open: true, control: 'bot', holder: 'bot', tabId: 'tab_1', tabs: [tab('tab_1')] }
     await openView()
+    expect(pressed()).toBe(false)
     await take()
-    expect(button('Resume The agent')).toBeUndefined()
+    press()
+    await vi.waitFor(() => expect(releases()).toHaveLength(1))
+    expect(resumes()).toEqual([])
   })
 
-  it('sends one Resume however often it is pressed, and a refused one is said, read again, and not sent again', async () => {
+  it('sends one Resume however often it is asked for, and a refused one is said, read again, and not sent again', async () => {
     await openView()
     await take()
     let release!: () => void
     resumeGate = new Promise<void>((resolve) => { release = resolve })
     refuseResume = { code: 'stale_ask', message: 'The agent no longer asks on this page.' }
-    act(() => button('Resume The agent')!.click())
+    press()
     act(() => { void state().resume('thread_a') })
     await vi.waitFor(() => expect(resumes()).toHaveLength(1))
+    // On its way: the toggle cannot be pressed again.
+    expect(toggle()!.disabled).toBe(true)
     const reads = calls.filter((call) => call.method === 'browser.view.get').length
     await act(async () => { release(); await Promise.resolve() })
     await vi.waitFor(() => expect(state().error).toBe('The agent no longer asks on this page.'))
@@ -196,7 +216,7 @@ describe('Resume in a thread\'s browser', () => {
     await take()
     let release!: () => void
     resumeGate = new Promise<void>((resolve) => { release = resolve })
-    act(() => button('Resume The agent')!.click())
+    press()
     await vi.waitFor(() => expect(resumes()).toHaveLength(1))
     await act(async () => { await state().tab('thread_a', { op: 'new' }) })
     expect(state().holds.thread_a?.id).toBe('hold_new')
@@ -211,7 +231,7 @@ describe('Resume in a thread\'s browser', () => {
     await take()
     let release!: () => void
     resumeGate = new Promise<void>((resolve) => { release = resolve })
-    act(() => button('Resume The agent')!.click())
+    press()
     await vi.waitFor(() => expect(resumes()).toHaveLength(1))
     push({ stalled: 'offline' })
     expect(state().holds.thread_a).toBeUndefined()
@@ -226,7 +246,7 @@ describe('Resume in a thread\'s browser', () => {
     await openView()
     await take()
     refuseResume = { code: 'computer_outdated', message: 'Update Mousse on that computer.' }
-    act(() => button('Resume The agent')!.click())
+    press()
     await vi.waitFor(() => expect(state().error).toBe('Update Mousse on that computer.'))
     expect(resumes()).toHaveLength(1)
     expect(releases()).toEqual([])
@@ -261,14 +281,16 @@ describe('Resume in a bot\'s browser', () => {
     }) as never)
   })
 
-  it('offers Resume for the held page\'s ask, answers that ask, then gives back that hold', async () => {
+  it('the hand back answers the held page\'s ask, then gives back that hold', async () => {
     useAppStore.setState({ sidebarMode: 'chats' })
     act(() => root.render(createElement(Harness)))
     await vi.waitFor(() => expect(host.querySelector('aside.watched-browser-pane')).not.toBeNull())
     await vi.waitFor(() => expect(note()).toContain(`Helper asks: ${REASON}`))
     expect(button('Resume Helper')).toBeUndefined()
+    expect(pressed()).toBe(true)
+    expect(toggle()!.title).toBe('Hand back to Helper')
     await act(async () => { await useBotBrowserStore.getState().takeOver('bot_a') })
-    act(() => button('Resume Helper')!.click())
+    press()
     await vi.waitFor(() => expect(calls.some((call) => call.method === 'bots.browser.hold' && (call.params.request as { op: string }).op === 'release')).toBe(true))
     const order = calls.map((call) => call.method).filter((method) => method === 'bots.browser.resume' || method === 'bots.browser.hold').slice(-2)
     expect(order).toEqual(['bots.browser.resume', 'bots.browser.hold'])

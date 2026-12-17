@@ -97,7 +97,7 @@ function harness() {
     claim: (uiTabId, thread) => { registry.reassignThread(uiTabId, thread) },
     closable: (uiTabId, thread) => agentOpened.has(uiTabId) && owners.get(uiTabId) === thread,
     ownBotTab: (uiTabId, thread) => botTabs.has(uiTabId) && owners.get(uiTabId) === thread,
-    personBusyElsewhere: (uiTabId) => [...owners.keys()].some((id) => id !== uiTabId && backend.activityFor(id).userActive()),
+    personBusyElsewhere: (uiTabId) => [...owners.keys()].some((id) => id !== uiTabId && backend.activityFor(id).inputActive()),
     open: async ({ threadId: thread, activate }) => {
       window.opened.push(activate)
       const uiTabId = `uitab_new_${window.opened.length}`
@@ -202,6 +202,37 @@ describe('who is using a tab', () => {
     clock.advance(USER_ACTIVE_LEASE_MS - 1)
     expect(activity.state()).toBe('user-active')
     clock.advance(1)
+    expect(activity.state()).toBe('idle')
+  })
+
+  it('is the person\'s from a take over until they hand it back, with no lease running out, and the agent\'s at once after', () => {
+    const clock = new FakeClock()
+    const activity = new TabActivity(clock)
+    let preempted = 0
+    activity.onPreempt(() => { preempted += 1 })
+    const step = activity.beginAgent()
+    activity.takeOver()
+    // A running step stops, as on the person's input.
+    expect(preempted).toBe(1)
+    step()
+    clock.advance(10 * 60_000)
+    expect(activity.state()).toBe('user-active')
+    // Taken over with their hands off it: typing elsewhere takes nothing from them.
+    expect(activity.userActive()).toBe(true)
+    expect(activity.inputActive()).toBe(false)
+    activity.noteUserInput('window')
+    expect(activity.inputActive()).toBe(true)
+    // Handed back: no lease runs on, even right after their input.
+    activity.handBack()
+    expect(activity.state()).toBe('idle')
+    expect(activity.userActive()).toBe(false)
+    // The address bar in use still holds it; a hand back ends only the take over and the lease.
+    activity.takeOver()
+    activity.pin('address')
+    activity.handBack()
+    expect(activity.state()).toBe('user-active')
+    activity.unpin('address')
+    clock.advance(USER_ACTIVE_LEASE_MS)
     expect(activity.state()).toBe('idle')
   })
 
@@ -473,7 +504,8 @@ describe('an agent\'s tabs', () => {
     const switched = await h.tabsCall(session.id, 'tabs.switch', { tabId: byTitle(tabs, 'uitab_b').id })
     expect(switched.ok, JSON.stringify(switched.error)).toBe(true)
     const clicked = await h.click(session, { tabId: byTitle(tabs, 'uitab_b').id })
-    expect(clicked.result).toMatchObject({ outcome: 'verified' })
+    // It ran (nothing checks a click's effect).
+    expect(clicked.result).toMatchObject({ outcome: 'unverified', dispatched: true })
     expect(h.sleeps).toEqual([])
     expect(h.pairs.get('uitab_b')!.page.result).toBe('saved::pwlen=0')
     expect(h.activity('uitab_a').state()).toBe('user-active')
@@ -659,6 +691,27 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
+  it('says a step that loads a page is verified only when the page reported loading', async () => {
+    const h = harness()
+    h.add('uitab_a', threadId)
+    const session = await h.open()
+    const go = async (requestId: string, url: string) => {
+      const observation = await h.observe(session.id)
+      const done = await h.backend.call(req('act', {
+        requestId, sessionId: session.id, tabId: observation.tabId, generation: observation.generation,
+        observationId: observation.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 1_000,
+        action: { type: 'navigate', url }
+      }))
+      expect(done.ok, JSON.stringify(done.error)).toBe(true)
+      return (done.result as BrowserActionResult).outcome
+    }
+    expect(await go('req_loads', 'http://127.0.0.1/loads')).toBe('verified')
+    // Nothing reports loading within the wait: the step ran, and nothing confirmed it.
+    h.hooks.slowLoad = true
+    expect(await go('req_hangs', 'http://127.0.0.1/hangs')).toBe('unverified')
+    await h.backend.shutdown()
+  })
+
   it('lets go of a tab moved to another thread, so that thread\'s agent can open it', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
@@ -754,6 +807,26 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
+  it("ends the person's take over of its tab when the session that drove it closes, and keeps it while another still drives it", async () => {
+    const h = harness()
+    h.add('uitab_a', threadId)
+    h.add('uitab_b', threadId)
+    const driver = await h.backend.call(req('session.open', { uiTabId: 'uitab_b', threadId, runId: 'run_2' }))
+    const driverId = (driver.result as { session: BrowserSessionRecord }).session.id
+    h.activity('uitab_b').takeOver()
+    // A session that only listed the tab leaves the take over alone: it holds past the press's own lease.
+    const lister = await h.open()
+    expect((await h.listTabs(lister.id)).map((tab) => tab.title)).toContain('uitab_b')
+    expect((await h.backend.call(req('session.close', { sessionId: lister.id }))).ok).toBe(true)
+    h.clock.advance(USER_ACTIVE_LEASE_MS)
+    expect(h.activity('uitab_b').userActive()).toBe(true)
+    // The one that drove it closes: no toggle shows on a tab no agent is on, so nothing would end it.
+    expect((await h.backend.call(req('session.close', { sessionId: driverId }))).ok).toBe(true)
+    expect(h.activity('uitab_b').userActive()).toBe(false)
+    expect(h.activity('uitab_b').state()).toBe('idle')
+    await h.backend.shutdown()
+  })
+
   it('opens no new tab while the person has the browser the agent handed them', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
@@ -807,7 +880,7 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     expect((await h.click(session, { turn: 'run_1/turn_1' })).error).toMatchObject({ message: USER_CONFLICT_MESSAGE })
     expect(h.sleeps).toEqual([...CONFLICT_BACKOFF_MS])
     h.sleeps.length = 0
-    expect((await h.click(session, { turn: 'run_1/turn_1', tabId: tabB })).result).toMatchObject({ outcome: 'verified' })
+    expect((await h.click(session, { turn: 'run_1/turn_1', tabId: tabB })).result).toMatchObject({ outcome: 'unverified', dispatched: true })
     const again = await h.click(session, { turn: 'run_1/turn_1', tabId: byTitle(await h.listTabs(session.id), 'uitab_a').id })
     expect(again.error).toMatchObject({ code: 'human_controlled', message: USER_CONFLICT_REPEAT_MESSAGE })
     expect(h.sleeps).toEqual([])

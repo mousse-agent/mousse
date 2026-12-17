@@ -1,10 +1,11 @@
 /**
- * A bot's browser_screenshot reaches its owner (no browser: a scripted browser service): with the bot's files folder the
- * picture is saved under `images/<date>/`, waits for the activation's next message (`takeToolImages`), and the bot is
- * told where it is; the model still gets the picture alone. Without a files folder nothing is saved or kept.
+ * A bot's browser_screenshot is saved, never sent to its owner by itself (no browser: a scripted browser service): with
+ * the bot's files folder the picture is saved under `images/<date>/`, nothing waits for the activation's next message
+ * (`takeToolImages`), and the bot is told where it is and that its owner sees it only when it shows it; the model still
+ * gets the picture alone. Without a files folder nothing is saved or kept.
  *
- * What can keep a screenshot from its owner, and the bot is told so instead of a promise: its images folder is a link
- * out of its files folder; the message already carries as many pictures as it shows.
+ * What keeps a screenshot from being saved, and the bot is told so: its images folder is a link out of its files folder.
+ * How many pictures one message shows does not limit what is saved, as none rides along with the message.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -87,6 +88,9 @@ async function screenshot(activationId: string, filesFolder?: string) {
   return run.screenshot()
 }
 
+/** The path a screenshot's result says it was saved at. */
+const savedAt = (text: string) => /\[Saved in your files folder: (.+?)\. Your owner sees it only when you show it/.exec(text)?.[1]
+
 const filesFolder = () => {
   const files = join(realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-shot-'))), 'files')
   folders.push(join(files, '..'))
@@ -94,7 +98,7 @@ const filesFolder = () => {
 }
 
 describe("a bot's browser screenshot", () => {
-  it('with its files folder is saved there, waits for its next message, and the bot is told where; without one, none of that', async () => {
+  it('with its files folder is saved there, is not sent with its next message, and the bot is told where; without one, none of that', async () => {
     const files = filesFolder()
     const kept = await screenshot('act-kept', files)
     // The control: the same screenshot with no files folder.
@@ -104,22 +108,25 @@ describe("a bot's browser screenshot", () => {
       // The model sees the picture as before: no note rides along with it.
       expect(result.image).toStrictEqual({ data: PNG.toString('base64'), mimeType: 'image/png' })
     }
-    // Kept for this activation's next message, as the PNG the browser took, under images/<date>/ in its files folder.
-    const saved = takeToolImages('act-kept')
-    expect(saved).toHaveLength(1)
-    expect(saved[0]!.path.startsWith(join(files, 'images'))).toBe(true)
-    expect(saved[0]!.path).toMatch(/[\\/]images[\\/]\d{4}-\d{2}-\d{2}[\\/]browser-screenshot-[^\\/]+\.png$/)
-    expect(readFileSync(saved[0]!.path).equals(PNG)).toBe(true)
-    // The bot is told where, on one line after the tool's own output; without a files folder the output is unchanged.
+    // Saved as the PNG the browser took, under images/<date>/ in its files folder; nothing waits for the next message.
+    expect(takeToolImages('act-kept')).toEqual([])
+    const saved = savedAt(kept.text)
+    expect(saved, kept.text).toBeDefined()
+    expect(saved!.startsWith(join(files, 'images'))).toBe(true)
+    expect(saved!).toMatch(/[\\/]images[\\/]\d{4}-\d{2}-\d{2}[\\/]browser-screenshot-[^\\/]+\.png$/)
+    expect(readFileSync(saved!).equals(PNG)).toBe(true)
+    // The bot is told where, and how its owner sees it, on one line after the tool's own output; without a files folder
+    // the output is unchanged.
     const lines = kept.text.split('\n')
-    expect(lines.at(-1)).toContain(saved[0]!.path)
+    expect(lines.at(-1)).toContain(saved!)
+    expect(lines.at(-1)).not.toContain('Your owner sees this picture under your next message')
     // Each screenshot is its own artifact: the outputs match apart from its id.
     const sameShot = (text: string) => text.replace(/"artifactId":"[^"]+"/g, '"artifactId":"<id>"')
     expect(sameShot(lines.slice(0, -1).join('\n'))).toBe(sameShot(plain.text))
     expect(takeToolImages('act-plain')).toEqual([])
   })
 
-  it('is not kept through a link out of the files folder, and the bot is told its owner does not see it', async () => {
+  it('is not kept through a link out of the files folder, and the bot is told it was not saved', async () => {
     const files = filesFolder()
     const outside = join(files, '..', 'outside')
     mkdirSync(outside)
@@ -132,8 +139,8 @@ describe("a bot's browser screenshot", () => {
     const result = await screenshot('act-link', files)
     expect(result.isError, result.text).toBe(false)
     expect(result.image?.data).toBe(PNG.toString('base64'))
-    expect(result.text).not.toContain('Your owner sees')
-    expect(result.text).toContain('Not saved or shown to your owner')
+    expect(savedAt(result.text)).toBeUndefined()
+    expect(result.text).toContain('Not saved in your files folder')
     expect(readdirSync(outside, { recursive: true })).toEqual([])
     expect(takeToolImages('act-link')).toEqual([])
   })
@@ -153,15 +160,20 @@ describe("a bot's browser screenshot", () => {
     expect(readFileSync(saved!).equals(PNG)).toBe(true)
   })
 
-  it('past the pictures one message shows, is not kept, and the bot is told so', async () => {
+  it('past the pictures one message shows, is still saved, as none rides along with the message', async () => {
     const files = filesFolder()
     const run = browser().turn('act-many', files)
     await run.open()
-    for (let n = 0; n < MAX_IMAGES_PER_MESSAGE; n += 1) expect((await run.screenshot()).text).toContain('Your owner sees this picture')
-    const past = await run.screenshot()
-    expect(past.isError, past.text).toBe(false)
-    expect(past.text).not.toContain('Your owner sees')
-    expect(past.text).toContain('Not saved or shown to your owner')
-    expect(takeToolImages('act-many')).toHaveLength(MAX_IMAGES_PER_MESSAGE)
+    const paths = new Set<string>()
+    for (let n = 0; n <= MAX_IMAGES_PER_MESSAGE; n += 1) {
+      const result = await run.screenshot()
+      expect(result.isError, result.text).toBe(false)
+      const saved = savedAt(result.text)
+      expect(saved, result.text).toBeDefined()
+      expect(readFileSync(saved!).equals(PNG)).toBe(true)
+      paths.add(saved!)
+    }
+    expect(paths.size).toBe(MAX_IMAGES_PER_MESSAGE + 1)
+    expect(takeToolImages('act-many')).toEqual([])
   })
 })

@@ -118,6 +118,53 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     expect(host.querySelector('.browser-preview')).not.toBeNull()
   })
 
+  it('its take-over toggle takes the agent\'s browser and keeps it, hands it straight back, and a hold taken there goes back when the preview leaves the screen', async () => {
+    const { UNSEEN_GIVE_BACK_MS } = await import('../../src/renderer/stores/watchedBrowserStore')
+    let takes = 0
+    setThreadBrowserTransport((async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params })
+      const threadId = params.threadId as string
+      if (method === 'browser.view.hold') {
+        const request = params.request as { op: string }
+        if (request.op === 'take') views[threadId] = { ...views[threadId]!, control: 'owner', holder: 'this-view' }
+        if (request.op === 'release') views[threadId] = { ...views[threadId]!, control: 'bot', holder: 'bot' }
+        return { browser: views[threadId], ...(request.op === 'take' ? { hold: { id: `hold_${++takes}`, lastSeq: 0, computer: 'This PC' } } : {}) }
+      }
+      if (method === 'browser.view.unwatch') return { ok: true }
+      return { browser: views[threadId] }
+    }) as never)
+    const holdOps = () => calls.filter((call) => call.method === 'browser.view.hold').map((call) => (call.params.request as { op: string }).op).filter((op) => op !== 'renew')
+    const toggle = () => host.querySelector<HTMLButtonElement>('.browser-preview button[aria-label="Take over"]')
+    await act(async () => root.render(createElement(Chat, { threadId: 'thread_local', remote: false })))
+    await settle()
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+    expect(toggle()!.title).toBe('Take over from the agent')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await act(async () => toggle()!.click())
+      await wait(50)
+      expect(holdOps()).toEqual(['take'])
+      expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+      expect(toggle()!.title).toBe('Hand back to the agent')
+      // The preview takes no input: the hold it took stays past the idle time all the same.
+      await wait(20_000)
+      expect(holdOps()).toEqual(['take'])
+      await act(async () => toggle()!.click())
+      await wait(50)
+      expect(holdOps()).toEqual(['take', 'release'])
+      expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+      // Taken again, then dismissed: off the screen, the hold goes back after a moment.
+      await act(async () => toggle()!.click())
+      await wait(50)
+      await act(async () => button('Dismiss browser preview')!.click())
+      await wait(UNSEEN_GIVE_BACK_MS + 60)
+      expect(holdOps()).toEqual(['take', 'release', 'take', 'release'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows nothing and watches nothing while the agent has no browser open', async () => {
     await act(async () => root.render(createElement(Chat, { threadId: 'thread_none', remote: false })))
     await settle()

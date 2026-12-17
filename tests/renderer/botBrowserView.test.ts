@@ -92,6 +92,9 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 const takeOver = (key = 'noobesh') => act(async () => { await useBotBrowserStore.getState().takeOver(key) })
 /** The one line under the split view's picture. */
 const paneLine = () => host.querySelector('.watched-browser-pane .watched-browser-note')!
+/** The take-over toggle in the split view's bar; `handBack()` is it while it shows Play (the person has the browser). */
+const toggle = () => host.querySelector<HTMLButtonElement>('.watched-browser-pane .watched-browser-bar button[aria-label="Take over"]') ?? undefined
+const handBack = () => toggle()?.getAttribute('aria-pressed') === 'true' ? toggle() : undefined
 const holdOps = () => calls.filter(([method]) => method === 'bots.browser.hold').map(([, params]) => (params as { request: { op: string } }).request.op).filter((op) => op !== 'renew')
 
 async function open() {
@@ -701,7 +704,7 @@ describe('a bot of this computer, in its in-app tabs', () => {
 })
 
 describe('the split view', () => {
-  it('Expand opens the bot\'s browser beside its chat with no switch: one line says who uses it, a click on the page takes it and lands, Give back (only while held) and closing the view give it back, and a wheel turn takes it too', async () => {
+  it('Expand opens the bot\'s browser beside its chat with one switch, the take-over toggle: one line says who uses it, a click on the page takes it and lands, the toggle\'s hand back and closing the view give it back, and a wheel turn takes it too', async () => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await open()
     const expand = button('Expand Noobesh\'s browser')!
@@ -714,10 +717,12 @@ describe('the split view', () => {
     expect(host.querySelector('.bot-chat-pane')!.contains(pane)).toBe(false)
     expect(pane.querySelector<HTMLInputElement>('input')!.value).toBe('https://bank.example.com/statements')
     expect(pane.querySelector('[data-agent-cursor]')).not.toBeNull()
-    // The thread browser's bar, with no switch in it: one line under the picture says who is using the browser.
+    // The thread browser's bar, with one switch in it (the take-over toggle, the bot's now): one line under the picture
+    // says who is using the browser.
     expect(pane.querySelector('.browser-toolbar .browser-url-form .browser-url-input')).not.toBeNull()
     expect(button('Open in a window')).toBeUndefined()
-    expect(button('Take over')).toBeUndefined()
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+    expect(toggle()!.title).toBe('Take over from Noobesh')
     expect(button('Give back')).toBeUndefined()
     expect(paneLine().textContent).toBe('Noobesh is using it')
     // The split view is watched at its width (up to 960) and 15 a second; the preview it covers is not.
@@ -737,13 +742,13 @@ describe('the split view', () => {
       { kind: 'pointer', type: 'down', x: 640, y: 180, button: 'left', buttons: 1, clicks: 1 },
       { kind: 'pointer', type: 'up', x: 640, y: 180, button: 'left', buttons: 0, clicks: 1 }
     ])
-    // Held: the line says so, Give back shows in it, and pictures come faster.
+    // Held: the line says so, the toggle shows Play, and pictures come faster.
     expect(paneLine().querySelector('span')!.textContent).toBe('You\'re using it. Noobesh waits.')
-    expect(paneLine().contains(button('Give back')!)).toBe(true)
+    expect(handBack()!.title).toBe('Hand back to Noobesh')
     expect(watches().at(-1)).toMatchObject({ width: 960, fps: 30 })
-    await click(button('Give back'))
+    await click(handBack())
     expect(calls).toContainEqual(['bots.browser.hold', { botId: 'noobesh', viewId: expect.any(String), request: { op: 'release', holdId: 'hold_1' } }])
-    expect(button('Give back')).toBeUndefined()
+    expect(handBack()).toBeUndefined()
     expect(paneLine().textContent).toBe('Noobesh is using it')
     // A wheel turn on the page takes it too, then scrolls by it, at the page's pixels.
     const before = sentInputs().length
@@ -787,6 +792,34 @@ describe('the split view', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
       expect(holdOps()).toEqual(['take', 'release'])
       expect(paneLine().textContent).toBe('Noobesh is using it')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the take-over toggle takes the browser over and keeps it past the idle time, input and all; a second press hands it straight back', async () => {
+    fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
+    await open()
+    await click(button('Expand Noobesh\'s browser'))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await click(toggle())
+      expect(holdOps()).toEqual(['take'])
+      expect(handBack()).toBeDefined()
+      expect(paneLine().querySelector('span')!.textContent).toBe('You\'re using it. Noobesh waits.')
+      expect(paneLine().getAttribute('title')).toBe('It stays yours until you hand it back, send a message or close the browser.')
+      // Neither the idle time nor the person's input in between lets it go by itself.
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      act(() => { useBotBrowserStore.getState().send('noobesh', { kind: 'keys', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0, text: 'a' }) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(holdOps()).toEqual(['take'])
+      await click(handBack())
+      expect(holdOps()).toEqual(['take', 'release'])
+      expect(paneLine().textContent).toBe('Noobesh is using it')
+      // Taken with the toggle again: closing the view still gives it back.
+      await click(toggle())
+      await click(button('Close the browser view'))
+      expect(holdOps()).toEqual(['take', 'release', 'take', 'release'])
     } finally {
       vi.useRealTimers()
     }
@@ -1131,7 +1164,7 @@ describe('the person\'s input in the split view', () => {
     })
     await settle()
     expect(calls).toContainEqual(['bots.browser.hold', { botId: 'noobesh', viewId: expect.any(String), request: { op: 'take', force: true, platform: expect.any(String) } }])
-    expect(button('Give back')).toBeDefined()
+    expect(useBotBrowserStore.getState().holds.noobesh).toBeDefined()
   })
 
   it('shows the page\'s dialog over it, and the person\'s answer goes to the page', async () => {
@@ -1321,7 +1354,7 @@ describe('the split view used as the thread browser is', () => {
     })
     await settle()
     expect(calls).toContainEqual(['bots.browser.hold', expect.objectContaining({ request: expect.objectContaining({ op: 'take' }) })])
-    expect(button('Give back')).toBeDefined()
+    expect(handBack()).toBeDefined()
     expect(sentInputs().map((sent) => sent.input)).toEqual([
       { kind: 'pointer', type: 'move', x: 640, y: 180, button: 'none', buttons: 0 },
       { kind: 'pointer', type: 'down', x: 640, y: 180, button: 'left', buttons: 1, clicks: 1 },
@@ -1354,7 +1387,7 @@ describe('the split view used as the thread browser is', () => {
       frameOf().dispatchEvent(new MouseEvent('pointercancel', { bubbles: true, clientX: 420, clientY: 140, button: 0, buttons: 0 }))
     })
     await settle()
-    expect(button('Give back')).toBeDefined()
+    expect(handBack()).toBeDefined()
     expect(sentInputs()).toEqual([])
   })
 
@@ -1452,7 +1485,7 @@ describe('the split view used as the thread browser is', () => {
     await act(async () => { frameOf().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 420, clientY: 140, button: 2 })) })
     const paste = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((entry) => entry.querySelector('span')?.textContent === 'Paste')
     await click(paste)
-    await click(button('Give back'))
+    await click(handBack())
     // Taken over again, as a new hold.
     const first = HOLD.id
     HOLD.id = 'hold_2'
@@ -1625,14 +1658,14 @@ describe('the browser of a bot on another computer', () => {
     // Below Full: the bot's computer ends the view, and the hold it had there with it.
     const helper = await showRemote({ ...STUDIO, level: 'full' })
     await takeOver(helper.id)
-    expect(button('Give back')).toBeDefined()
+    expect(handBack()).toBeDefined()
     // The bot's computer ended the hold with the view: this window no longer holds it, nor renews it.
     browser = { ...browser, control: 'bot', holder: 'bot' }
     delete browser.hold
     await remoteStall(helper.id, 'forbidden')
     expect(useBotBrowserStore.getState().holds[helper.id]).toBeUndefined()
     await lower({ ...STUDIO })
-    expect(button('Give back')).toBeUndefined()
+    expect(handBack()).toBeUndefined()
     expect(paneLine().textContent).toBe('Art helper is using it · Needs Full bot access on Studio')
 
     // Offline: a renewal that can't reach it says the hold is gone too.
@@ -1649,7 +1682,7 @@ describe('the browser of a bot on another computer', () => {
     }) as never, (listener) => { pushes.add(listener); return () => pushes.delete(listener) })
     await act(async () => useBotBrowserStore.getState().load(helper.id, false))
     await takeOver(helper.id)
-    expect(button('Give back')).toBeDefined()
+    expect(handBack()).toBeDefined()
     expect(useBotBrowserStore.getState().holds[helper.id]).toBeDefined()
     away = true
     browser = { ...browser, control: 'bot', holder: 'bot' }
@@ -1658,7 +1691,7 @@ describe('the browser of a bot on another computer', () => {
     await settle()
     expect(useBotBrowserStore.getState().holds[helper.id]).toBeUndefined()
     await lower({ ...STUDIO, level: 'full', offline: true })
-    expect(button('Give back')).toBeUndefined()
+    expect(handBack()).toBeUndefined()
     expect(host.querySelector('.watched-browser-pane .watched-browser-frame')!.classList.contains('is-takeable')).toBe(false)
   })
 })

@@ -1,9 +1,10 @@
-import { Bot, CircleAlert, CircleCheck, User, X } from '../../lib/icons'
+import { CircleAlert, CircleCheck, X } from '../../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { useAppStore } from '../../stores/appStore'
 import type { AttachedTabActivity } from '../../../shared/browser/attached'
 import type { InAppBrowserState } from '../../../shared/browser/inApp'
 import { MousseLogoOutline } from '../MousseLogoOutline'
+import { BrowserTakeOverToggle } from './BrowserTakeOverToggle'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 
@@ -28,32 +29,37 @@ export function browserTabActivity(state: Pick<InAppBrowserState, 'activity' | '
 }
 
 const ACTIVITY_TEXT: Record<Exclude<AttachedTabActivity, 'idle'>, string> = {
-  'agent-busy': 'Agent is acting in this tab — click the page to take over',
+  'agent-busy': 'Agent is acting in this tab',
   'agent-waiting': 'Agent waiting to use this tab',
   'user-active': 'You’re using this tab',
   'waiting-human': 'The agent handed this tab to you'
 }
 
+/** Whether the person has an in-app tab: they use it (or took it over), the agent waits for them, or it handed it to them. */
+export function browserTabHeld(activity: AttachedTabActivity): boolean {
+  return activity === 'user-active' || activity === 'agent-waiting' || activity === 'waiting-human'
+}
+
 /**
- * Who is using the active tab, beside the address bar: the agent while one of its steps runs (or waits for the person
- * to finish), the person while they use it. Nothing when the tab is idle. A tab the agent handed over offers it back.
+ * Who has the active tab, beside the address bar, while an agent's session is on it: the take-over toggle, with what
+ * changes said to screen readers. The agent has it (idle, or one of its steps running): a press takes it over until the
+ * person hands it back. The person has it (using it, the agent waiting for them, or handed it): a press hands it back.
+ * Using the page still takes it for a few seconds by itself, as before.
  */
-export function BrowserActivityIndicator({ activity, busy, onResume }: {
+export function BrowserActivityIndicator({ activity, busy, onTakeOver, onHandBack }: {
   activity: AttachedTabActivity
   busy: boolean
-  onResume: () => void
+  onTakeOver: () => void
+  onHandBack: () => void
 }) {
-  if (activity === 'idle') return null
-  const agent = activity === 'agent-busy' || activity === 'agent-waiting'
-  const Icon = agent ? Bot : User
-  const text = ACTIVITY_TEXT[activity]
+  const held = browserTabHeld(activity)
+  const text = activity === 'idle' ? '' : ACTIVITY_TEXT[activity]
+  const action = held ? 'Hand back to the agent' : 'Take over from the agent'
   return (
-    <div className={`browser-activity browser-activity-${activity}`} title={text} data-state={activity}>
-      <Icon size={14} className="browser-activity-icon" aria-hidden="true" />
+    <div className={`browser-activity browser-activity-${activity}`} data-state={activity}>
       <span className="sr-only" role="status">{text}</span>
-      {activity === 'waiting-human' && (
-        <button type="button" className="browser-activity-resume" disabled={busy} onClick={onResume}>Resume agent</button>
-      )}
+      <BrowserTakeOverToggle held={held} busy={busy} user="the agent" waiting={activity === 'agent-waiting' || activity === 'waiting-human'}
+        title={text ? `${text} · ${action}` : action} onToggle={held ? onHandBack : onTakeOver} />
     </div>
   )
 }
