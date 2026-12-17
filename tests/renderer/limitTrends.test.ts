@@ -29,4 +29,10 @@ describe('limit trend steps', () => {
     expect(month.map((ms) => new Date(ms).getHours())).toEqual(Array(30).fill(0))
     expect(month[0]).toBe(new Date(2026, 9, 21).getTime())
   })
+
+  it('with a max age, an account that stopped reporting drops out instead of holding its last value', () => {
+    const points: Array<[number, number]> = [[0, 10]]
+    expect(trendValues({ id: 'seven_day', points }, [0, 10, 20, 30], 35, 25)).toEqual([10, 10, null, null])
+    expect(trendValues({ id: 'seven_day', points }, [0, 10, 20, 30], 35)).toEqual([10, 10, 10, 10])
+  })
 })
