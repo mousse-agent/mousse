@@ -60,6 +60,8 @@ export interface GroupBotBridgeStore {
 export interface GroupBotTurns {
   mention(input: {
     mousseBotId: string
+    /** The Group bot mentioned: one message mentioning two Group bots asks each its own question. */
+    groupBotId: string
     groupId: string
     channelId: string
     messageId: string
@@ -259,6 +261,7 @@ export class GroupBotBridge {
         if (seen || !binding.allowed.includes(mention.memberId)) continue
         const { reply } = await this.turns.mention({
           mousseBotId: binding.mousseBotId,
+          groupBotId: binding.botId,
           groupId: binding.groupId,
           channelId: mention.channelId,
           messageId: mention.messageId,
