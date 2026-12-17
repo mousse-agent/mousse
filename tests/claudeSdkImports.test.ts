@@ -1,4 +1,4 @@
-import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage, type Model } from '@earendil-works/pi-ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TEST_MODEL: Model<'anthropic-messages'> = {
@@ -14,7 +14,7 @@ const TEST_MODEL: Model<'anthropic-messages'> = {
   maxTokens: 128_000
 }
 
-const TEST_CONTEXT: Context = { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] }
+const TEST_CONTEXT = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 0 }] })
 
 const replyMessage = (text: string): AssistantMessage => ({
   role: 'assistant',

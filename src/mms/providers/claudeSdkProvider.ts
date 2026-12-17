@@ -17,8 +17,8 @@ import {
   type Model,
   type MutableModels,
   type ProviderAuth,
-  type Context,
-  type StreamOptions
+  type StreamOptions,
+  type TranscriptContext
 } from '@earendil-works/pi-ai'
 
 export const CLAUDE_PROVIDER_ID = 'anthropic'
@@ -111,7 +111,7 @@ export async function fetchClaudeSdkModels(
 function streamClaude(
   method: 'stream' | 'streamSimple',
   model: Model<'anthropic-messages'>,
-  context: Context,
+  context: TranscriptContext,
   options?: StreamOptions
 ): AssistantMessageEventStream {
   // Validate synchronously before returning a stream. An injected client owns its own authentication.
