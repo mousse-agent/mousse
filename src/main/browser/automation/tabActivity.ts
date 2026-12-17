@@ -47,10 +47,15 @@ export const AGENT_WHEEL_TAIL_MAX_MS = 1_000
  * be told from the agent's and is not counted; their next input, or any input on the window around the page, is.
  *
  * One agent step runs in a tab at a time (`acquireStep`): a second step waits for the first to end.
+ *
+ * The person may also take the tab over on purpose (`takeOver`, the toolbar's take-over toggle): it is theirs with no
+ * lease running out until they hand it back (`handBack`), which ends their lease at once. The agent meets it as it meets
+ * their input: it waits, gives way, and may open a new tab behind it.
  */
 export class TabActivity {
   private lastInputAt = Number.NEGATIVE_INFINITY
   private readonly pins = new Set<ActivityPin>()
+  private taken = false
   private busy = 0
   private waiting = 0
   private readonly synthetic: Record<UserInputKind, number> = { pointer: 0, key: 0, wheel: 0 }
@@ -70,10 +75,48 @@ export class TabActivity {
 
   state(): AttachedTabActivity { return this.current }
 
-  /** The person is using the tab: input in the last few seconds, or the address bar or picker in use. A closed tab is nobody's. */
+  /**
+   * The person is using the tab: input in the last few seconds, the address bar or picker in use, or the tab taken over
+   * (`takeOver`). A closed tab is nobody's.
+   */
   userActive(): boolean {
+    return this.taken ? !this.disposed : this.inputActive()
+  }
+
+  /**
+   * The person's hands are on the tab now: input in the last few seconds, or the address bar or picker in use. A tab
+   * only taken over is not: typing in another tab would take no keyboard focus from them.
+   */
+  inputActive(): boolean {
     if (this.disposed) return false
     return this.pins.size > 0 || this.clock.now() - this.lastInputAt < this.leaseMs
+  }
+
+  /** Taken over on purpose: the tab is the person's until `handBack`, and a running agent step stops. */
+  takeOver(): void {
+    if (this.disposed) return
+    this.taken = true
+    this.lastInputAt = this.clock.now()
+    this.preemptIfBusy()
+    this.refresh()
+  }
+
+  /** Handed back to the agent: the take over and the person's lease end at once. The address bar or picker in use still hold it. */
+  handBack(): void {
+    if (this.disposed) return
+    this.taken = false
+    this.lastInputAt = Number.NEGATIVE_INFINITY
+    this.refresh()
+  }
+
+  /**
+   * The agent's session left the tab: a take over has no one left to hold it from, and no toggle shows to end it. The
+   * person's input lease, and the address bar or picker in use, still hold it.
+   */
+  endTakeOver(): void {
+    if (this.disposed || !this.taken) return
+    this.taken = false
+    this.refresh()
   }
 
   /** The address bar or element picker is in use on this tab. */
@@ -190,6 +233,7 @@ export class TabActivity {
     if (this.disposed) return
     this.disposed = true
     this.pins.clear()
+    this.taken = false
     this.lastInputAt = Number.NEGATIVE_INFINITY
     if (this.timer !== undefined) this.clock.clearTimeout(this.timer)
     this.timer = undefined
@@ -239,7 +283,7 @@ export class TabActivity {
     if (this.timer !== undefined) this.clock.clearTimeout(this.timer)
     this.timer = undefined
     // The lease ends on its own: the state is read again then.
-    if (this.pins.size === 0 && this.userActive()) {
+    if (this.pins.size === 0 && !this.taken && this.inputActive()) {
       const remaining = Math.max(1, this.lastInputAt + this.leaseMs - this.clock.now())
       this.timer = this.clock.setTimeout(() => { this.timer = undefined; this.refresh() }, remaining)
     }

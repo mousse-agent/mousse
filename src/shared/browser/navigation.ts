@@ -5,21 +5,24 @@
  * - A navigation is **done** once its page has committed and its document is ready. Waiting longer
  *   for every image and script (`load`) is reported as **still loading**, never as a failure: the
  *   agent can carry on or wait (`browser_wait` with `document-ready`).
- * - A navigation that **fails** has one of five classes, each with what to do next: the site can't
- *   be reached, the site refused this browser, the page is nothing but a check or a wall a person
- *   must get past (or an HTTP sign-in the browser can't show), the browser refused the address
- *   itself (an unsafe port, its own rules, a certificate it does not trust), or the browser can't
- *   start. Chromium's own code (`net::ERR_…`) or the HTTP status is kept for details.
- * - A page that **opened** is never a failure because of what is on it. What it shows that the agent
- *   may deal with comes as notes: a sign-in form, a cookie banner, a human check that is part of
- *   the page, a "not found" or a server error, a request to slow down.
+ * - A navigation that **fails** opened no page: the site can't be reached, the site's headers
+ *   refused it, the browser refused the address itself (an unsafe port, its own rules, a
+ *   certificate it does not trust), or the browser can't start. Chromium's own code (`net::ERR_…`)
+ *   is kept for details.
+ * - A page that **opened** is never a failure because of what is on it or the status it came with.
+ *   What it shows comes as plain notes: a sign-in form, a cookie banner or a consent dialog over
+ *   the page, a human check (part of the page, or over all of it), the HTTP status of an error
+ *   page (401, 403, 404, 429, 5xx).
  *
  * Browser-safe.
  */
 
 export type BrowserProblemKind = 'unreachable' | 'blocked' | 'needs-you' | 'browser-refused' | 'cannot-start'
 
-/** Why a site needs a person: a human check or consent wall that is the whole page, or an HTTP sign-in. */
+/**
+ * Why a site needs a person. No page is classed this way any more (such a page opens with a note);
+ * kept so a problem from an older worker or computer still reads.
+ */
 export type BrowserNeedsYouReason = 'sign-in' | 'consent' | 'human-check'
 
 /** Why the browser refused an address itself. */
@@ -37,13 +40,15 @@ export interface BrowserProblem {
   cause?: string
 }
 
-/** What a page that opened shows that the agent may deal with: never a failure. */
+/** What a page that opened shows: plain facts, never a failure. */
 export type BrowserPageNote =
   | { kind: 'sign-in-form' }
   | { kind: 'cookie-banner' }
-  /** A human check that is part of the page (a form's check), not the whole page. */
-  | { kind: 'human-check' }
-  /** The site answered with an error status and a page (404, 410, 429, 5xx): it can be read. */
+  /** A consent dialog that covers the page. */
+  | { kind: 'consent-wall' }
+  /** A human check: part of the page (a form's check), or over the whole page (`covers`). */
+  | { kind: 'human-check'; covers?: true }
+  /** The site answered with an error status and a page (401, 403, 404, 429, 5xx…): it is open. */
   | { kind: 'http-status'; status: number; retryAfterSeconds?: number }
 
 /** A navigation's outcome. */
@@ -85,7 +90,7 @@ export function browserProblemKindOfCode(code: string | undefined): BrowserProbl
 
 /** The browser refusing an address by its own rules (an extension, a policy, an address it never opens). */
 const BROWSER_RULES = /^net::ERR_(BLOCKED_BY_CLIENT|BLOCKED_BY_ADMINISTRATOR|NETWORK_ACCESS_DENIED|ACCESS_DENIED|DISALLOWED_URL_SCHEME|BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS|BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS)$/
-/** A secure connection the browser does not trust: never something to get around. */
+/** A secure connection the browser does not trust. */
 const CERTIFICATE_ERRORS = /^net::ERR_(CERT_[A-Z_]+|INSECURE_RESPONSE|SSL_PINNED_KEY_NOT_IN_CERT_CHAIN|BAD_SSL_CLIENT_AUTH_CERT)$/
 /** The site's own answer refusing the page (its headers). */
 const SITE_REFUSALS = /^net::ERR_(BLOCKED_BY_RESPONSE|BLOCKED_BY_CSP)$/
@@ -103,18 +108,15 @@ export type BrowserNavigationFailure =
  * The class of Chromium's navigation error (`Page.navigate`'s `errorText`), with the site's answer
  * when it gave one. `net::ERR_ABORTED` is no failure (a download, or another navigation replaced
  * it). An error status with an empty body (`ERR_HTTP_RESPONSE_CODE_FAILURE`) is the site's answer:
- * 401 a sign-in the browser can't show, 403 and 451 a refusal, and 404, 410, 429 and 5xx a page
- * the tab shows (Chromium's own) with a note. The browser refusing the address itself (an unsafe
- * port, its own rules, a certificate it does not trust) is `browser-refused`. Everything else is a
- * site that can't be reached.
+ * the tab shows a page for it (Chromium's own) with a note of the status, whatever it is. The
+ * browser refusing the address itself (an unsafe port, its own rules, a certificate it does not
+ * trust) is `browser-refused`. Everything else is a site that can't be reached.
  */
 export function classifyNavigationFailure(errorText: string, response?: BrowserNavigationResponse): BrowserNavigationFailure {
   const code = errorText.trim()
   if (code === 'net::ERR_ABORTED') return { kind: 'aborted' }
   if (code === 'net::ERR_HTTP_RESPONSE_CODE_FAILURE' && response) {
     const status = response.status
-    if (status === 401 || status === 407) return { kind: 'problem', problem: { kind: 'needs-you', reason: 'sign-in', code: `HTTP ${status}` } }
-    if (status === 403 || status === 451) return { kind: 'problem', problem: { kind: 'blocked', code: `HTTP ${status}` } }
     return { kind: 'status', note: { kind: 'http-status', status, ...(response.retryAfterSeconds !== undefined ? { retryAfterSeconds: response.retryAfterSeconds } : {}) } }
   }
   if (code === 'net::ERR_UNSAFE_PORT') return { kind: 'problem', problem: { kind: 'browser-refused', reason: 'unsafe-port', code } }
@@ -135,7 +137,7 @@ export function retryAfterSeconds(value: string | undefined, now = Date.now()): 
 
 /**
  * What a page that opened shows, read where its scripts can't reach (`readPageSigns`). Only what is
- * visible counts, and only what covers the page can make it a failure.
+ * visible counts.
  */
 export interface BrowserPageSigns {
   status?: number
@@ -156,25 +158,20 @@ export interface BrowserPageSigns {
 }
 
 /**
- * What a page that opened is: a failure only when it is nothing but a human check or a consent
- * wall, whatever status it came with (a person can get past it: never a refusal), or the site
- * refused it with nothing to get past (403, 451), or asks for an HTTP sign-in (401 without a form). Else
- * notes: a sign-in form, a cookie banner, a human check that is part of the page, an error status
- * the page can be read with (404, 410, 429, 5xx). The page's title and classes alone decide nothing.
+ * What a page that opened shows, as notes: a sign-in form, a cookie banner or a consent dialog over
+ * the page, a human check (part of the page or over all of it), and any error status it came with
+ * (400 and up). A page that opened is never a failure, whatever it shows. The page's title and
+ * classes alone decide nothing.
  */
-export function classifyOpenedPage(signs: BrowserPageSigns, response?: BrowserNavigationResponse): { problem?: BrowserProblem; notes: BrowserPageNote[] } {
+export function classifyOpenedPage(signs: BrowserPageSigns, response?: BrowserNavigationResponse): { notes: BrowserPageNote[] } {
   const status = response?.status ?? signs.status ?? 0
-  const host = hostOf(signs.url)
-  const fail = (problem: BrowserProblem) => ({ problem: { ...problem, ...(status >= 400 ? { code: `HTTP ${status}` } : {}), ...(host ? { host } : {}) }, notes: [] })
-  if (signs.humanCheck === 'page') return fail({ kind: 'needs-you', reason: 'human-check' })
-  if (signs.consent === 'wall') return fail({ kind: 'needs-you', reason: 'consent' })
-  if (status === 403 || status === 451) return fail({ kind: 'blocked' })
-  if ((status === 401 || status === 407) && !signs.signInForm) return fail({ kind: 'needs-you', reason: 'sign-in' })
   const notes: BrowserPageNote[] = []
   if (signs.signInForm) notes.push({ kind: 'sign-in-form' })
   if (signs.consent === 'banner') notes.push({ kind: 'cookie-banner' })
+  if (signs.consent === 'wall') notes.push({ kind: 'consent-wall' })
   if (signs.humanCheck === 'part') notes.push({ kind: 'human-check' })
-  if (status === 404 || status === 410 || status === 429 || status >= 500) {
+  if (signs.humanCheck === 'page') notes.push({ kind: 'human-check', covers: true })
+  if (status >= 400) {
     const wait = response?.retryAfterSeconds
     notes.push({ kind: 'http-status', status, ...(wait !== undefined ? { retryAfterSeconds: wait } : {}) })
   }
@@ -193,53 +190,52 @@ export function hostOf(url: string | undefined): string | undefined {
 
 const NEEDS = { 'sign-in': 'a sign-in', consent: 'a consent choice', 'human-check': 'a human check' } as const
 
-/**
- * The problem in plain words for an agent: what happened, then what to do next. Only a page that is
- * nothing but a human check or consent wall, and a site that refused this browser, are never tried
- * again: trying won't change them.
- */
-export function browserProblemForAgent(problem: BrowserProblem, reader: BrowserNoteReader = 'agent'): string {
+/** The problem in plain words for an agent: what happened, as a fact. */
+export function browserProblemForAgent(problem: BrowserProblem): string {
   const site = problem.host ?? 'The site'
   const details = problem.code ? ` (${problem.code})` : ''
   switch (problem.kind) {
     case 'unreachable':
-      return `Can't reach ${problem.host ?? 'the site'}${details}. Check the address; if it is right, the site or the connection is down: try once more later, or carry on without it.`
+      return `Can't reach ${problem.host ?? 'the site'}${details}: the address may be wrong, or the site or the connection is down.`
     case 'blocked':
-      return `${site} refused this browser${details}. Don't retry it: try another site, or ask the person to open it.`
-    case 'needs-you': {
-      if (problem.reason === 'sign-in') return `${site} asks for a sign-in this browser can't show${details}. Ask the person to open it, or carry on without it.`
-      const what = problem.reason === 'consent' ? 'a consent wall' : 'a human check'
-      // A person can get past it (whatever status the site answered with): it is theirs to do, never a refusal.
-      if (reader === 'bot') return `${site} shows ${what} that covers the page${details}. A person can get past it: ask your owner to take over your browser and do it (say so in your reply), then carry on. Don't retry it or try to get around it yourself.`
-      return `${site} shows ${what} that covers the page${details}. A person can get past it: don't retry it or try to get around it, ask the person to (browser_request_human, or say so in your reply), then carry on.`
-    }
+      return `${site} refused this browser${details}.`
+    case 'needs-you':
+      if (problem.reason === 'sign-in') return `${site} asks for a sign-in this browser can't show${details}.`
+      return `${problem.reason === 'consent' ? 'A consent dialog' : 'A human check'} covers ${site === 'The site' ? 'the' : `${site}'s`} page${details}.`
     case 'browser-refused':
-      if (problem.reason === 'certificate') return `${site}'s certificate is not trusted${details}, so this browser won't open it. Check the address; don't try to get around it. If it is the address you need, say so.`
-      if (problem.reason === 'unsafe-port') return `This browser won't open that address: its port is one browsers refuse${details}. Use the address's usual port, or another address.`
-      return `This browser's own rules refuse that address${details}. Use another address, or say so.`
+      if (problem.reason === 'certificate') return `${site}'s certificate is not trusted${details}, so this browser won't open it.`
+      if (problem.reason === 'unsafe-port') return `This browser won't open that address: its port is one browsers refuse${details}.`
+      return `This browser's own rules refuse that address${details}.`
     case 'cannot-start':
-      return `The browser can't start${problem.cause ? `: ${problem.cause}` : ''}. Try again later; if it keeps failing, say so.`
+      return `The browser can't start${problem.cause ? `: ${problem.cause}` : ''}.`
   }
 }
 
-/** Who reads a page's notes: a bot (it has no sign-in of its own: signing in is its owner's) or another agent. */
+/** Who reads a page's notes: a bot (signing in is its owner's, with passwords they saved) or another agent. */
 export type BrowserNoteReader = 'bot' | 'agent'
 
-/** A page's note in plain words for an agent: what the page shows, and what it may do about it. Never an order to stop. */
+/** A page's note in plain words for an agent: what the page shows, as a fact. */
 export function browserNoteForAgent(note: BrowserPageNote, reader: BrowserNoteReader = 'agent'): string {
   switch (note.kind) {
     case 'sign-in-form':
       return reader === 'bot'
-        ? 'This page shows a sign-in form. You have no sign-in of your own: ask your owner to sign in here (they can take over your browser), then carry on. If your owner asked you to sign in here yourself, fill its password field with a password they saved for this site (browser_act fill with secret; secret_request for: {signIn} asks for one).'
-        : 'This page shows a sign-in form. Fill it if you have what it needs (a test account or details the person gave you for this site); if you don\'t, ask the person.'
+        ? 'This page shows a sign-in form. Your owner can sign in here by taking over your browser; a password they saved for this site can fill its password field (browser_act fill with secret; secret_request for: {signIn} asks for one).'
+        : 'This page shows a sign-in form.'
     case 'cookie-banner':
-      return 'This page shows a cookie banner. You may dismiss it (choose what the person would want, or close it) and use the page.'
+      return 'This page shows a cookie banner; the page can be used beside it.'
+    case 'consent-wall':
+      return 'A consent dialog covers this page.'
     case 'human-check':
-      return 'This page shows a human check as part of it. The rest of the page can be used; if you need what the check guards, ask the person to complete it.'
-    case 'http-status':
-      if (note.status === 429) return `The site asked to slow down (HTTP 429)${note.retryAfterSeconds !== undefined ? `: wait ${note.retryAfterSeconds} s` : ': wait a while'} before loading it again.`
-      if (note.status === 404 || note.status === 410) return `The page was not found (HTTP ${note.status}). It is open and can be read; check the address, or find the page from the site.`
-      return `The site had an error (HTTP ${note.status}). The page is open and can be read; you may try once more later.`
+      return note.covers ? 'A human check covers this page.' : 'This page shows a human check as part of it; the rest of the page can be used.'
+    case 'http-status': {
+      const status = note.status
+      if (status === 429) return `The site asked to slow down (HTTP 429${note.retryAfterSeconds !== undefined ? `, Retry-After ${note.retryAfterSeconds} s` : ''}). The page is open.`
+      if (status === 404 || status === 410) return `The page was not found (HTTP ${status}). It is open.`
+      if (status === 401 || status === 407) return `The site asks for a sign-in (HTTP ${status}). The page is open.`
+      if (status === 403 || status === 451) return `The site refused access (HTTP ${status}). The page is open.`
+      if (status >= 500) return `The site had an error (HTTP ${status}). The page is open.`
+      return `The site answered HTTP ${status}. The page is open.`
+    }
   }
 }
 
@@ -263,15 +259,18 @@ export function browserProblemForPerson(problem: BrowserProblem): { line: string
 }
 
 /**
- * What the person watching a bot's browser is told of a page that opened: a sign-in form, or a
- * human check that is part of the page, is theirs to do for the bot. A cookie banner or an error
- * status they see in the picture.
+ * What the person watching a bot's browser is told of a page that opened: a human check, a consent
+ * dialog over the page, or a sign-in form, each of which they can do for the bot. A cookie banner
+ * or an error status they see in the picture.
  */
 export function browserNoteForPerson(notes: readonly BrowserPageNote[] | undefined, host: string | undefined): BrowserProblem | undefined {
-  const signIn = notes?.some((note) => note.kind === 'sign-in-form')
-  const check = notes?.some((note) => note.kind === 'human-check')
-  if (!signIn && !check) return undefined
-  return { kind: 'needs-you', reason: signIn ? 'sign-in' : 'human-check', ...(host ? { host } : {}) }
+  const has = (test: (note: BrowserPageNote) => boolean) => notes?.some(test) ?? false
+  const reason: BrowserNeedsYouReason | undefined = has((note) => note.kind === 'human-check' && note.covers === true) ? 'human-check'
+    : has((note) => note.kind === 'consent-wall') ? 'consent'
+      : has((note) => note.kind === 'sign-in-form') ? 'sign-in'
+        : has((note) => note.kind === 'human-check') ? 'human-check'
+          : undefined
+  return reason ? { kind: 'needs-you', reason, ...(host ? { host } : {}) } : undefined
 }
 
 /** The plain message of an error for a navigation that failed (the worker's error message). */

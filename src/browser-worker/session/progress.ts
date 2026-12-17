@@ -45,7 +45,7 @@ export function unknownEffectCode(error: unknown): 'cancelled' | 'timeout' | 'wo
 }
 
 /** Message of the `no_progress` refusal. */
-export const NO_PROGRESS_MESSAGE = 'Repeated browser action made no observable progress; refresh or request human takeover'
+export const NO_PROGRESS_MESSAGE = 'Same action as the last ones, and the page did not change'
 
 /**
  * Counts the same action repeated while the page stays as it was. An action that differs (another URL, key, text,

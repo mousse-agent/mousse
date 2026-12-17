@@ -29,6 +29,8 @@ class Contents extends EventEmitter {
   getURL() { return this.page.url }
   getTitle() { return this.page.title }
   send(channel: string, payload: unknown) { this.sent.push({ channel, payload }) }
+  /** The window's own script, as a step that types moves the keyboard to a tab's view: nothing to move here. */
+  async executeJavaScript() { return undefined }
   destroy() { this.destroyed = true; this.page.destroyed = true; this.emit('destroyed') }
 }
 
@@ -490,7 +492,7 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await a.guest.debugger.waitUntilHeld('Input.dispatchMouseEvent')
     a.guest.emit('input-event', {}, { type: 'mouseDown' })
     release()
-    expect((await action).result).toMatchObject({ outcome: 'verified' })
+    expect((await action).result).toMatchObject({ outcome: 'unverified' })
     expect(w.activityOf('local_a')).not.toBe('user-active')
     // A key the person presses while the click is in flight is theirs: the click stops and is not sent again.
     release = a.guest.debugger.holdMethod('Input.dispatchMouseEvent')
@@ -559,13 +561,13 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await a.guest.debugger.waitUntilHeld('Input.dispatchMouseEvent')
     a.guest.emit('input-event', {}, { type: 'mouseWheel' })
     release()
-    expect((await scrolling).result).toMatchObject({ outcome: 'verified' })
+    expect((await scrolling).result).toMatchObject({ outcome: 'unverified' })
     a.guest.emit('input-event', {}, { type: 'gestureScrollBegin' })
     w.clock.advance(100)
     a.guest.emit('input-event', {}, { type: 'mouseWheel' })
     expect(w.activityOf('local_a')).not.toBe('user-active')
     // The next step runs at once.
-    expect((await step({ type: 'click' })).result).toMatchObject({ outcome: 'verified' })
+    expect((await step({ type: 'click' })).result).toMatchObject({ outcome: 'unverified' })
     expect(w.sleeps).toEqual([])
     // The person's own scroll, after the agent's has settled, is theirs.
     w.clock.advance(1_000)
@@ -594,6 +596,47 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     expect(observed.error).toBeUndefined()
     expect((observed.result as BrowserObservation).tabId).toBe(tabOf('local_b'))
     expect((await w.invoke(a.uiTabId, 'observe', { sessionId })).error?.code).toBe('policy_denied')
+    await w.host.shutdown()
+  })
+
+  it('keeps a tab taken over with the toggle the person\'s until handed back: the agent gives way there, opens its new tab behind it and types in that one at once', async () => {
+    const w = await window()
+    const a = await w.tab('local_a', 'thread_host')
+    const opened = await w.invoke(a.uiTabId, 'session.open', { uiTabId: a.uiTabId, threadId: 'thread_host' })
+    const session = (opened.result as { session: BrowserSessionRecord }).session
+    /** A click on Save, or a key press (a step that types, which waits while the person types in any tab). */
+    const act = async (step: 'click' | 'key') => {
+      const observation = (await w.invoke(a.uiTabId, 'observe', { sessionId: session.id })).result as BrowserObservation
+      const save = observation.elements.find((entry) => entry.name === 'Save')!
+      return w.invoke(a.uiTabId, 'act', {
+        requestId: `req_${randomUUID()}`, sessionId: session.id, tabId: observation.tabId, generation: observation.generation,
+        observationId: observation.observationId, controlLeaseId: session.controlLeaseId,
+        action: step === 'click' ? { type: 'click', target: { kind: 'ref', ref: save.ref } } : { type: 'key', key: 'Enter' }
+      })
+    }
+    w.host.reportActivity(w.owner as never, { localTabId: 'local_a', kind: 'take-over' })
+    expect(w.activityOf('local_a')).toBe('user-active')
+    w.clock.advance(60_000)
+    expect(w.activityOf('local_a')).toBe('user-active')
+    // The agent waits for the person as it does for their input, then gives way.
+    const refused = await act('click')
+    expect(refused.error?.code).toBe('human_controlled')
+    expect(w.sleeps.length).toBeGreaterThan(0)
+    // Its new tab opens behind the one taken over, and it types there with no wait: the person's hands are off.
+    const created = w.invoke(a.uiTabId, 'tabs.new', { sessionId: session.id })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const command = w.owner.sent.find((event) => event.channel === 'browser:tab-command')!.payload as { activate: boolean; requestId: string }
+    expect(command.activate).toBe(false)
+    await w.tab('local_new', 'thread_host', command.requestId)
+    expect((await created).error).toBeUndefined()
+    const waited = w.sleeps.length
+    const typed = await act('key')
+    expect(typed.error).toBeUndefined()
+    expect(typed.result).toMatchObject({ outcome: 'unverified' })
+    expect(w.sleeps).toHaveLength(waited)
+    // Handed back: the agent's at once, with no lease running on.
+    w.host.reportActivity(w.owner as never, { localTabId: 'local_a', kind: 'hand-back' })
+    expect(w.activityOf('local_a')).toBe('idle')
     await w.host.shutdown()
   })
 

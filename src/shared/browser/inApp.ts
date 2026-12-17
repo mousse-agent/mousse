@@ -12,9 +12,13 @@ export interface InAppBrowserCursor { uiTabId: string; profileId: string; cursor
 /**
  * The person's use of a tab outside its page, reported by the window: a click or key in the toolbar or on the agent's
  * shield (`input`), and the address bar or element picker in use (`pin` until `unpin`). Each keeps the tab the person's.
+ * The toolbar's take-over toggle takes the tab on purpose (`take-over`) until it hands it back (`hand-back`), which
+ * gives it to the agent at once.
  */
 export type InAppBrowserActivity =
   | { localTabId: string; kind: 'input' }
+  | { localTabId: string; kind: 'take-over' }
+  | { localTabId: string; kind: 'hand-back' }
   | { localTabId: string; kind: 'pin' | 'unpin'; pin: 'address' | 'picker' }
 
 /** What main asks the window to do with its tabs: for an agent (`browser_tabs`), or for a page that opened a new tab. */

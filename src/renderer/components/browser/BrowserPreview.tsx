@@ -3,7 +3,8 @@ import { Globe, Maximize, X } from '../../lib/icons'
 import type { WatchedBrowserView } from '../../../shared/browser/watched'
 import { watchedPageKey } from '../../stores/watchedBrowserStore'
 import { WatchedBrowserFrame } from './WatchedBrowserFrame'
-import type { WatchedBrowserStatus } from './WatchedBrowserPane'
+import type { WatchedBrowserStatus, WatchedTakeOverToggle } from './WatchedBrowserPane'
+import { BrowserTakeOverToggle } from './BrowserTakeOverToggle'
 import './browserPreview.css'
 
 type Position = { x: number; y: number }
@@ -90,9 +91,10 @@ type PreviewView = Pick<WatchedBrowserView, 'open' | 'frame' | 'cursor' | 'tab' 
  * A small view-only picture of a watched browser tab, laid over the bottom right of its positioned area (the
  * stylesheet's `--browser-preview-right` moves it in). Its header drags it; the place is kept under `positionKey`.
  * It shows while `status` is live; `dismissed` shows only a chip that brings it back. Its owner decides when it
- * may show, what it watches and how long a dismissal lasts.
+ * may show, what it watches and how long a dismissal lasts. The page itself is view-only here; the take-over toggle
+ * (`takeOver`, where its owner offers it) takes it from the agent and hands it back, as in the larger view.
  */
-export function BrowserPreview({ view, label, title, favicon, status, dismissed, positionKey, onExpand, onDismiss, onShow }: {
+export function BrowserPreview({ view, label, title, favicon, status, dismissed, positionKey, takeOver, onExpand, onDismiss, onShow }: {
   view: PreviewView | undefined
   /** The browser's name: the preview's and the Expand button's. */
   label: string
@@ -103,6 +105,8 @@ export function BrowserPreview({ view, label, title, favicon, status, dismissed,
   status: WatchedBrowserStatus | undefined
   dismissed: boolean
   positionKey: string
+  /** The take-over toggle, and who has the page otherwise ("the agent", a bot's name). */
+  takeOver?: WatchedTakeOverToggle & { user: string }
   onExpand(): void
   onDismiss(): void
   onShow(): void
@@ -127,6 +131,7 @@ export function BrowserPreview({ view, label, title, favicon, status, dismissed,
       <span className="browser-preview-title" title={title}>{title}</span>
       <span className={`browser-preview-dot${waiting || status.attention ? '' : ' is-live'}`} role="img"
         aria-label={waiting ? 'Loading preview' : status.text} title={waiting ? 'Loading preview' : status.detail ?? status.text} />
+      {takeOver && <BrowserTakeOverToggle held={takeOver.held} busy={takeOver.busy} waiting={takeOver.waiting} user={takeOver.user} size={13} onToggle={takeOver.press} />}
       <button type="button" className="browser-toolbar-btn" aria-label={`Expand ${label}`} title="Expand" onClick={onExpand}><Maximize size={13} /></button>
       <button type="button" className="browser-toolbar-btn" aria-label="Dismiss browser preview" title="Dismiss" onClick={onDismiss}><X size={14} /></button>
     </figcaption>
