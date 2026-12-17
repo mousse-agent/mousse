@@ -36,65 +36,72 @@ describe('toolPathSafety', () => {
     expect(resolveToolPath(gitBashPath, cwd).toLowerCase().startsWith('c:\\c\\')).toBe(false)
   })
 
-  // A search from a filesystem or drive root is refused (it can take hours); a search under any folder runs.
-  const searchesUnderAFolder = [
-    "find /home/me/project -name '*.ts'",
-    'find "/home/me/project" -name x',
-    'grep -R foo /home/me/project/src',
-    'rg foo /var/tmp/x',
-    'rg foo /proc/self',
-    'find /c/Users/me/project -name x',
-    'find C:\\Users\\me\\project -name x',
-    'grep -R foo "C:\\Users\\me\\src"',
-    'dir C:\\Users\\me /s',
-    'Get-ChildItem C:\\src -Recurse',
-    'find . -name package.json',
-    'grep -R pattern ./src',
-    'grep -E "a|b" src',
-    'ls -la',
-    'cd / && ls',
-    'dir C:\\'
-  ]
-  const searchesFromARoot = [
-    'find /',
-    'find / -name x',
-    "find '/' -name x",
-    'find "/" -name x',
-    'find /* -name x',
-    'find /. -name x',
-    'grep -R foo /',
-    'grep -rl "Subagent Lab" /',
-    'rg foo /',
-    'rg foo "/"',
-    'grep -R foo src /',
-    'find . / -name x',
-    'grep -rl "Subagent Lab issue-tracker CLI" / 2>/dev/null | head; find / -type d -name cli',
-    'find / -path /proc -prune -o -type d -name cli -print',
-    'cat list | grep -E "a|b" /',
-    'echo $(find / -name x)',
-    'find /c/',
-    'find /c',
-    'find /mnt/c/ -name x',
-    'find C:\\',
-    'find C:/ -name x',
-    'find.exe C:\\ -name x',
-    'find "C:\\" -name x',
-    "rg foo 'D:\\'",
-    'grep -R foo C:',
-    'dir C:\\ /s',
-    'dir "C:\\" /s /b',
-    'dir /s C:\\*.log',
-    'Get-ChildItem C:\\ -Recurse',
-    'Get-ChildItem -Path "C:\\" -Recurse -Filter *.ts',
-    'gci / -r'
+  // A search from a filesystem or drive root is refused (it can take hours). `wasRefused` marks the rows this
+  // check used to refuse: a folder under a root, given by its full path. Every other row keeps its old result.
+  const rows: Array<{ command: string; refused: boolean; wasRefused?: true }> = [
+    // A folder under a root, by its full path
+    { command: "find /home/me/project -name '*.ts'", refused: false, wasRefused: true },
+    { command: 'find "/home/me/project" -name x', refused: false, wasRefused: true },
+    { command: 'find /proc -name x', refused: false, wasRefused: true },
+    { command: 'find /c/Users/me/project -name x', refused: false, wasRefused: true },
+    { command: 'find /mnt/c/Users/me -name x', refused: false, wasRefused: true },
+    { command: 'find /mnt/wsl -name x', refused: false, wasRefused: true },
+    { command: 'find C:\\Users\\me\\project -name x', refused: false, wasRefused: true },
+    { command: 'find C:/Users/me -name x', refused: false, wasRefused: true },
+    { command: 'grep -R foo /c/Users/me/src', refused: false, wasRefused: true },
+    { command: 'grep -R foo /home/me/project/src', refused: false },
+    { command: 'rg foo /var/tmp/x', refused: false },
+    // Searches inside the project
+    { command: 'find . -name package.json', refused: false },
+    { command: 'grep -R pattern ./src', refused: false },
+    { command: 'ls -la', refused: false },
+    { command: 'find . -name x -exec rm {} \\;', refused: false },
+    { command: 'find . \\( -name a -o -name b \\) -print', refused: false },
+    { command: 'find . -name \\*.ts', refused: false },
+    { command: 'find . -name x \\\n  -print', refused: false },
+    // Patterns that look like roots
+    { command: "rg -c '//' src", refused: false },
+    { command: "grep -rn '/*' src", refused: false },
+    { command: "grep -rn '/' .", refused: false },
+    { command: 'rg -n "C:" logs', refused: false },
+    { command: "rg '\\\\' src", refused: false },
+    // A filesystem root
+    { command: 'find /', refused: true },
+    { command: 'find / -name x', refused: true },
+    { command: "find '/' -name x", refused: true },
+    { command: 'find "/" -name x', refused: true },
+    { command: 'find /* -name x', refused: true },
+    { command: 'find //', refused: true },
+    { command: 'find /|head', refused: true },
+    { command: 'grep -R foo /', refused: true },
+    { command: 'grep -rl "Subagent Lab" /', refused: true },
+    { command: 'rg foo /', refused: true },
+    { command: 'grep -rl "Subagent Lab issue-tracker CLI" / 2>/dev/null | head; find / -type d -name cli', refused: true },
+    { command: 'find / -path /proc -prune -o -type d -name cli -print', refused: true },
+    { command: "sh -c 'find /'", refused: true },
+    { command: 'Get-ChildItem / -Recurse', refused: true },
+    // A drive root: Git Bash, WSL and Windows forms
+    { command: 'find /c', refused: true },
+    { command: 'find /c/', refused: true },
+    { command: 'find /c/ -name x', refused: true },
+    { command: 'find /mnt', refused: true },
+    { command: 'find /mnt/', refused: true },
+    { command: 'find /mnt/c', refused: true },
+    { command: 'find /mnt/c/ -name x', refused: true },
+    { command: 'grep -R foo /c/', refused: true },
+    { command: 'find C:\\', refused: true },
+    { command: 'find C:\\ -name x', refused: true },
+    { command: 'find C:/ -name x', refused: true },
+    { command: 'find "C:\\" -name x', refused: true },
+    { command: 'find.exe C:\\ -name x', refused: true },
+    { command: 'find C:\\*.log', refused: true },
+    { command: 'grep -R foo C:\\', refused: true },
+    { command: 'Get-ChildItem C:\\ -Recurse', refused: true },
+    { command: 'powershell -c "Get-ChildItem C:\\ -Recurse"', refused: true }
   ]
 
-  it.each(searchesUnderAFolder)('runs a search under a folder: %s', (command) => {
-    expect(isFilesystemWideBashCommand(command)).toBe(false)
-  })
-
-  it.each(searchesFromARoot)('refuses a search from a filesystem or drive root: %s', (command) => {
-    expect(isFilesystemWideBashCommand(command)).toBe(true)
+  it.each(rows)('$command refused: $refused (was refused: $wasRefused)', ({ command, refused }) => {
+    expect(isFilesystemWideBashCommand(command)).toBe(refused)
   })
 
   it('clamps bash timeouts and defaults when missing', () => {

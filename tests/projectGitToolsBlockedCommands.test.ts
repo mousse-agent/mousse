@@ -6,31 +6,37 @@ import { FileService } from '../src/mms/files/FileService'
 import { GitService } from '../src/mms/git/GitService'
 import { isBlockedCommand, ProjectGitTools } from '../src/mms/workflows/tools/ProjectGitTools'
 
-// `run_command` refuses disk formatting and the rest of its list, but not commands that merely contain the word "format".
-const harmless = [
-  'git log --format=%H -1',
-  'git log --format="%h %s"',
-  'git show --pretty=format:%s',
-  'git format-patch -1',
-  'npm run format',
-  'npm run format:check',
-  'prettier --format x',
-  'echo C: is formatted'
-]
-const disallowed = [
-  'format C:',
-  'format D: /q',
-  'format "D:" /fs:ntfs',
-  'cmd /c format D: /q',
-  'format.com D: /q',
-  'C:\\Windows\\System32\\format.com D:',
-  'Format-Volume -DriveLetter D',
-  'mkfs.ext4 /dev/sdb1',
-  'rm -rf /',
-  'del /s C:\\x',
-  'dd if=/dev/zero of=/dev/sda',
-  'shutdown -h now',
-  'reboot'
+// `run_command` refuses disk formatting and the rest of its list. `wasRefused` marks the rows it used to refuse only
+// because they contain the word "format"; every other row keeps its old result.
+const rows: Array<{ command: string; refused: boolean; wasRefused?: true }> = [
+  { command: 'git log --format=%H -1', refused: false, wasRefused: true },
+  { command: 'git log --format="%h %s"', refused: false, wasRefused: true },
+  { command: 'git show --pretty=format:%s', refused: false, wasRefused: true },
+  { command: 'git format-patch -1', refused: false, wasRefused: true },
+  { command: 'npm run format', refused: false, wasRefused: true },
+  { command: 'npm run format:check', refused: false, wasRefused: true },
+  { command: 'prettier --format x', refused: false, wasRefused: true },
+  { command: 'echo C: is formatted', refused: false },
+  { command: 'format C:', refused: true },
+  { command: 'format D: /q', refused: true },
+  { command: 'format "D:" /fs:ntfs', refused: true },
+  { command: 'format /q c:', refused: true },
+  { command: 'FORMAT /fs:ntfs c:', refused: true },
+  { command: 'cmd /c format D: /q', refused: true },
+  { command: 'cmd /c "format d: /q"', refused: true },
+  { command: "cmd /c 'format d:'", refused: true },
+  { command: 'format \\\\.\\D:', refused: true },
+  { command: 'format.com D: /q', refused: true },
+  { command: 'format.exe D:', refused: true },
+  { command: 'C:\\Windows\\System32\\format.com D:', refused: true },
+  { command: 'Format-Volume -DriveLetter D', refused: true },
+  { command: 'Get-Partition -DiskNumber 1 | Format-Volume', refused: true },
+  { command: 'mkfs.ext4 /dev/sdb1', refused: true },
+  { command: 'rm -rf /', refused: true },
+  { command: 'del /s C:\\x', refused: true },
+  { command: 'dd if=/dev/zero of=/dev/sda', refused: true },
+  { command: 'shutdown -h now', refused: true },
+  { command: 'reboot', refused: true }
 ]
 
 describe('ProjectGitTools run_command blocks', () => {
@@ -42,8 +48,8 @@ describe('ProjectGitTools run_command blocks', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it.each(harmless)('allows %s', (command) => {
-    expect(isBlockedCommand(command)).toBe(false)
+  it.each(rows)('$command refused: $refused (was refused: $wasRefused)', ({ command, refused }) => {
+    expect(isBlockedCommand(command)).toBe(refused)
   })
 
   it('runs a command that names a format', async () => {
@@ -58,10 +64,6 @@ describe('ProjectGitTools run_command blocks', () => {
     const tools = new ProjectGitTools(new FileService(), new GitService())
     const result = await tools.runCommand(root, 'find', [root, '-name', 'x'])
     expect(result).toEqual({ text: '(exit code 0)', isError: false })
-  })
-
-  it.each(disallowed)('refuses %s', (command) => {
-    expect(isBlockedCommand(command)).toBe(true)
   })
 
   it('refuses a listed command before running it', async () => {

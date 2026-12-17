@@ -14,9 +14,9 @@ const MAX_COMMAND_OUTPUT = 32_000
 const BLOCKED_COMMAND_PATTERNS = [
   /\brm\s+-rf\b/i,
   /\bdel\s+\/s\b/i,
-  // Formatting a disk: `format C:`, `format.com D: /q`, `Format-Volume`. Not `git log --format=…` or `npm run format`.
-  /(?:^|[\s;&|(\\/])format(?:\.com|\.exe)?\s+["']?[a-zA-Z]:/i,
-  /\bFormat-Volume\b/i,
+  // Formatting a disk: `Format-Volume`, or `format` / `format.com` / `format.exe` with a drive (`C:`, `\\.\C:`)
+  // among its arguments. Not `git log --format=…`, `git format-patch`, `--pretty=format:…` or `npm run format`.
+  /\bformat-volume\b|(?:^|[\s"'`;&|(\\/])format(?:\.com|\.exe)?\s+(?:[^;&|\n]*?[\s"'])?["']?(?:\\\\[.?]\\)?[a-zA-Z]:(?=$|[\s"'\\/;&|)])/i,
   /\bmkfs\b/i,
   /\bdd\s+if=/i,
   /\bshutdown\b/i,

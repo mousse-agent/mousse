@@ -1,4 +1,4 @@
-import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 
 /** Default Pi bash timeout when the model omits one (Pi itself has no default). */
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 120
@@ -51,98 +51,36 @@ export function isPathInsideCwd(filePath: string, cwd: string): boolean {
 export const FILESYSTEM_WIDE_SEARCH_REFUSAL =
   'Blocked filesystem-wide search: searches from a filesystem or drive root (`/`, `C:\\`) are refused because they take hours.'
 
-/** Commands that walk a directory tree, lowercased and without `.exe`. */
-const TREE_SEARCH_COMMANDS = new Set(['find', 'grep', 'egrep', 'fgrep', 'rg', 'dir', 'get-childitem', 'gci'])
-
 /**
- * Splits a command line into the words of each simple command. Quotes group words and are removed;
- * `;`, `|`, `&`, `(`, `)`, backticks and newlines outside quotes end a command. Backslashes stay as
- * they are, so Windows paths like `C:\` survive.
- */
-function commandWords(command: string): string[][] {
-  const commands: string[][] = []
-  let words: string[] = []
-  let word = ''
-  let inWord = false
-  let quote: '"' | "'" | null = null
-  const endWord = () => {
-    if (inWord) words.push(word)
-    word = ''
-    inWord = false
-  }
-  const endCommand = () => {
-    endWord()
-    if (words.length > 0) commands.push(words)
-    words = []
-  }
-  for (const ch of command) {
-    if (quote) {
-      if (ch === quote) quote = null
-      else word += ch
-    } else if (ch === '"' || ch === "'") {
-      quote = ch
-      inWord = true
-    } else if (/\s/.test(ch)) {
-      if (ch === '\n' || ch === '\r') endCommand()
-      else endWord()
-    } else if (';|&()`'.includes(ch)) {
-      endCommand()
-    } else {
-      word += ch
-      inWord = true
-    }
-  }
-  endCommand()
-  return commands
-}
-
-/**
- * A filesystem root or drive root: `/`, `/*`, `C:`, `C:\*.log`, `C:\`, `C:/`, `\`, and the Git Bash and WSL drive
- * roots `/c`, `/c/`, `/mnt/c/`. A folder under a root (`/home/me/project`, `/proc`, `C:\src`) is not.
- */
-function isRootPath(word: string): boolean {
-  // A wildcard in the last part searches its folder: `/*` and `C:\*.log` search the root.
-  const path = word.replace(/([\\/])[^\\/]*[*?][^\\/]*$/, '$1')
-  if (/^[a-zA-Z]:$/.test(path)) return true
-  if (/^[a-zA-Z]:[\\/]/.test(path)) return /^[a-zA-Z]:\\$/.test(win32.normalize(path))
-  if (/^[\\]+$/.test(path)) return true
-  if (!path.startsWith('/')) return false
-  const normalized = posix.normalize(path).replace(/\/+$/, '')
-  return normalized === '' || /^\/(?:mnt\/)?[a-zA-Z]$/.test(normalized)
-}
-
-/**
- * Detect shell commands that search or traverse from a filesystem root or drive root.
- * These commonly hang for hours, notably on Windows (`grep -rl foo /`, `find /`, `dir C:\ /s`).
- * A search under a folder, even an absolute one, is not filesystem-wide.
+ * Detect shell commands that search or traverse from a filesystem root. A folder under a root
+ * (`find /home/me/project`, `grep -R foo /c/Users/me`) is not one.
+ * These commonly hang for hours on Windows (e.g. `grep -rl foo /`, `find /`).
  */
 export function isFilesystemWideBashCommand(command: string): boolean {
-  for (const words of commandWords(command)) {
-    const at = words.findIndex((word) => TREE_SEARCH_COMMANDS.has(commandName(word)))
-    if (at < 0) continue
-    const name = commandName(words[at]!)
-    const args = words.slice(at + 1)
-    if (name === 'dir' || name === 'get-childitem' || name === 'gci') {
-      // `dir` and `Get-ChildItem` only walk the tree when asked to recurse; cmd's `dir` takes `/s`-style flags.
-      const recurses = args.some((arg) => /^\/s$/i.test(arg) || isRecurseFlag(arg))
-      const paths = name === 'dir' ? args.filter((arg) => !/^\/[a-zA-Z](?::.*)?$/.test(arg)) : args
-      if (recurses && paths.some((arg) => !arg.startsWith('-') && isRootPath(arg))) return true
-      continue
-    }
-    if (args.some((arg) => !arg.startsWith('-') && isRootPath(arg))) return true
+  const compact = command.replace(/\s+/g, ' ').trim()
+  if (!compact) return false
+
+  // find /  find //  find /*  find /c/  find /mnt/c/  find C:\  find C:/ (the root itself, not a folder under it)
+  if (/\bfind(?:\.exe)?\s+["']?\/(?:\/|[a-zA-Z]\/?|mnt(?:\/(?:[a-zA-Z]\/?)?)?)?(?=$|[\s"'*;|&)<>`])/i.test(compact)) return true
+  if (/\bfind(?:\.exe)?\s+["']?[a-zA-Z]:[\\/]+(?=$|[\s"'*;|&)<>`])/i.test(compact)) return true
+
+  // grep/rg with a root path argument: " /" , " /c/...", or " C:\"
+  if (/\b(?:grep|rg)(?:\.exe)?\b/i.test(compact)) {
+    if (/(?:^|[\s])\/(?:[\s;|&]|$)/.test(compact)) return true
+    if (/(?:^|[\s])\/[a-zA-Z]\/?(?:[\s;|&]|$)/.test(compact)) return true
+    if (/(?:^|[\s])[a-zA-Z]:\\?(?:[\s;|&]|$)/.test(compact)) return true
   }
+
+  // Get-ChildItem C:\ -Recurse / Get-ChildItem / -Recurse
+  if (
+    /\bGet-ChildItem\b/i.test(compact) &&
+    /-[rR]ecurse/i.test(compact) &&
+    /\bGet-ChildItem\s+["']?(?:[a-zA-Z]:\\?|\/)["']?(?:\s|$)/i.test(compact)
+  ) {
+    return true
+  }
+
   return false
-}
-
-function commandName(word: string): string {
-  const base = word.split(/[\\/]/).pop() ?? word
-  return base.toLowerCase().replace(/\.exe$/, '')
-}
-
-/** PowerShell accepts any prefix of `-Recurse`, down to `-r`. */
-function isRecurseFlag(arg: string): boolean {
-  const lower = arg.toLowerCase()
-  return lower.length >= 2 && '-recurse'.startsWith(lower)
 }
 
 export function clampBashTimeoutSeconds(timeout: unknown): number {
