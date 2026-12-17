@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Hash, Lock, Users, X } from '../../lib/icons'
-import { canCreate, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { canCreate, offers, type EditMethod, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
@@ -21,7 +21,11 @@ function totals(people: number, bots: number) {
 
 function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const { group, channel } = view
-  const { show, save, online, busy, invitations, chat } = useGroupsStore()
+  const state = useGroupsStore()
+  const { show, save, online, busy, invitations } = state
+  const can = (method: EditMethod) => offers(state, method, group.groupId)
+  // A chat Group client offers only what it advertised; the rest reads as text (Rule 7).
+  const manage = can('groups.rename') && canManageGroup(group)
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const members = group.members.filter((m) => whole || channel.memberIds.includes(m.memberId))
@@ -40,9 +44,10 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
     label: string,
     checked: boolean,
     change: (next: boolean) => void,
+    offered: boolean,
     allowed = admin
   ) {
-    if (chat) return <SettingsRow title={label} control={checked ? 'On' : 'Off'} />
+    if (!offered) return <SettingsRow title={label} control={checked ? 'On' : 'Off'} />
     return (
       <SettingsRow
         title={label}
@@ -91,21 +96,24 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : group.name}{' '}
           · {totals(members.length, bots.length)}
         </p>
-        {whole && !chat && (invitations?.allowed(view) || canManageGroup(group)) && (
+        {whole && (invitations?.allowed(view) || manage) && (
           <div className="group-info-actions">
             {invitations?.allowed(view) && (
               <button className="settings-btn" onClick={() => show('invite')}>
                 Invite people
               </button>
             )}
-            {canManageGroup(group) && (
+            {manage && (
               <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
                 {admin ? 'Manage Group' : 'Manage your bots'}
               </button>
             )}
           </div>
         )}
-        {!whole && !chat && channel.canManage && !channel.isGeneral && (
+        {!whole &&
+          can('groups.channels.update') &&
+          channel.canManage &&
+          !channel.isGeneral && (
           <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
             Manage access
           </button>
@@ -129,7 +137,8 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
                 kind: 'permissions',
                 membersCanAddChannels: next,
                 membersCanInvite: group.membersCanInvite
-              })
+              }),
+            can('groups.permissions')
           )}
           {setting(
             'Members can invite people',
@@ -139,7 +148,8 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
                 kind: 'permissions',
                 membersCanAddChannels: group.membersCanAddChannels,
                 membersCanInvite: next
-              })
+              }),
+            can('groups.permissions')
           )}
           <SettingsRow title="Message retention" control={group.retentionDays + ' days'} />
         </SettingsGroup>
@@ -149,12 +159,14 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             'Mute notifications',
             channel.muted,
             (next) => void save(view, { kind: 'mute', muted: next }),
+            can('groups.channels.mute'),
             true
           )}
           {setting(
             'Only admins can post',
             channel.adminsOnly,
-            (next) => void save(view, { kind: 'posting', adminsOnly: next })
+            (next) => void save(view, { kind: 'posting', adminsOnly: next }),
+            can('groups.channels.posting')
           )}
         </SettingsGroup>
       )}
