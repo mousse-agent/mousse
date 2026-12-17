@@ -48,6 +48,17 @@ describe('Groups hello negotiation', () => {
     await groups.close()
   })
 
+  it.each(['groups.create..status', 'groups.', 'groups.watch.', 'groups.9x'])(
+    'refuses the malformed operation name %s',
+    async (name) => {
+      const child = new Child()
+      const groups = new GroupService('p', 'home', vi.fn(), () => child)
+      const page = groups.call('groups.list', {})
+      child.receive({ re: 1, result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, name] } })
+      await expect(page).rejects.toMatchObject({ code: 'unavailable' })
+    }
+  )
+
   it('refuses a capability list that is not operation names', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)

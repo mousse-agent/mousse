@@ -608,7 +608,10 @@ export const ENGINE_FEATURES = [
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
   'direct-status',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
-  'account-access'
+  'account-access',
+  // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
+  'plus-spaces-resolve',
+  'plus-spaces-issuers'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 

@@ -179,6 +179,7 @@ import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingSer
 import { GroupService } from './groups/GroupService'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
+import { ManagedHosted } from './groups/hosted/ManagedHosted'
 import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
@@ -1963,6 +1964,7 @@ export class MmsProfileServices {
         })
       })
     )
+    const spacesTransport = engineSpacesTransport(this.netEngine)
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
       this.events.emit({
         channel: 'protocol:event',
@@ -1974,8 +1976,11 @@ export class MmsProfileServices {
       this.profileId,
       join(this.homeDir, 'groups', 'hosted.json'),
       new InstanceVault(join(this.homeDir, 'groups', 'hosted-keys.json')),
-      engineSpacesTransport(this.netEngine),
+      spacesTransport,
       () => this.ownerAddress.name() ?? 'Owner'
+    )
+    this.hostedGroups.useManaged(
+      new ManagedHosted(join(this.homeDir, 'groups', 'managed.json'), spacesTransport, this.groups, this.homeDir)
     )
     this.chatNetwork = new ChatNetworkBindingService({
       profileId: this.profileId,
