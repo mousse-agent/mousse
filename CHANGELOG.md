@@ -6,12 +6,27 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Hide all in a provider's model list now hides every model, even on long lists like OpenRouter. With a filter typed, it hides only the models that match.
-- With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
+- Hide all in a provider's model list now hides every model. With a filter typed, it hides only the ones that match.
+- A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
+- Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.
+- Agents can now search inside any folder by its full path, and run commands like `git log --format` or `npm run format`. Searches of a whole disk and disk formatting are still refused.
+- Agents can now work on pages with a CAPTCHA, a cookie wall, or a sign-in or access error: the page opens with a short note instead of failing.
+- Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
+- Browser actions now say when nothing checked their result, instead of always saying it worked.
+- Agents fill forms more reliably: an empty fill clears a field, typed text goes after what is there, shortcuts like Ctrl+A and Ctrl+Enter reach the page, and rich text editors get the text once.
+- A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
+- Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
+- A subagent can take over its parent's browser tab and hand it back. The tab goes back by itself when the subagent finishes, is stopped or pauses.
+- Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
+- Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
+- The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
+- With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
+- An agent can now fall back to a model with no price data, such as a local model, without turning on "Allow a more expensive fallback".
+- Groups on your own server can now add and edit channels, change who may add channels or invite, and share invite links.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
-- While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.
-- Devices names relays as your relay or the Mousse relay instead of showing their addresses, and uses a relay you already trust without asking.
+- While a connection runs through the Mousse relay, Devices shows what is left this month and when it resets.
+- Devices names relays as your relay or the Mousse relay, not by address, and uses a trusted relay without asking.
 - A Claude Code workflow now shows its phases and agents while it runs: above the message box, in Nest and in the chat.
 - A message to a bot that waits for your permission no longer counts as Not now. The ask stays open until you answer it.
 - The sidebar's Working section now shows two threads at rest and grows only while you point at it.

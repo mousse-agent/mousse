@@ -96,6 +96,8 @@ export interface AttachedTabViewerHost {
   visible(): boolean
   /** Whether a person holds the tab now: each picture then reads what is on top, for their presses. */
   held(): boolean
+  /** Reloads the tab's page itself: the debugger's reload is refused, as it would reload the window around the tab. */
+  reload?(): void
   /** Where the agent last acted, while it is recent. */
   cursor?(): BrowserViewerUpdate['cursor']
   now?(): number
@@ -195,7 +197,7 @@ export class AttachedTabViewer {
   private navigate(input: Extract<BrowserHumanInput, { kind: 'navigate' | 'back' | 'forward' | 'reload' }>, signal?: AbortSignal): Promise<BrowserNavigation> {
     return input.kind === 'navigate'
       ? navigateTab(this.cdp, this.host.key, input.url, { signal, untilCommit: true })
-      : navigateHistory(this.cdp, this.host.key, input.kind, this.host.url(), { signal, untilCommit: true })
+      : navigateHistory(this.cdp, this.host.key, input.kind, this.host.url(), { signal, untilCommit: true, ...(this.host.reload ? { reload: () => this.host.reload!() } : {}) })
   }
 
   /**

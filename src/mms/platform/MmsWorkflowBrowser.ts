@@ -81,7 +81,9 @@ export class MmsWorkflowBrowser {
     const action = isPlainObject(result.output) && isPlainObject(result.output.action)
       ? result.output.action as unknown as BrowserActionResult
       : undefined
-    if (requestedTool === 'browser_act' && (!action || action.outcome !== 'verified')) {
+    // An action that ran with nothing to check is done (`unverified` with no code); one whose expected state was not seen is not.
+    const done = action && (action.outcome === 'verified' || (action.outcome === 'unverified' && !action.code))
+    if (requestedTool === 'browser_act' && !done) {
       const outcome = action?.outcome ?? 'failed'
       throw new DomainRpcError(outcome === 'unknown-effect' || action?.dispatched ? 'unknown_effect' : 'browser_action_failed', action?.message ?? `Browser action did not verify (${outcome})`)
     }

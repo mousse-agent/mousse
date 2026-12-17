@@ -29,7 +29,8 @@ export async function hostedListMerge(
   if (params.cursor !== undefined || !(await hosted.state()).available) return chat()
   let own: GroupCalls['groups.list'][1]['groups'] = []
   try {
-    own = hosted.list()
+    // Marked so a window offers a hosted Group only the hosted provider's edits (none yet).
+    own = hosted.list().map((group) => ({ ...group, hosted: true as const }))
   } catch {
     // An unreadable journal hides nothing the chat client shows.
   }

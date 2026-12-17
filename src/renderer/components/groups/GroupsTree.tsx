@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus } from '../../lib/icons'
 import { useChatsStore } from '../../stores/chatsStore'
-import { canCreate, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
 import '../../styles/groups.css'
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
@@ -37,7 +37,7 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 }
 
 export function GroupsTree({ active }: { active: boolean }) {
-  const { groups, expanded, toggle, target, error, online, refresh, chat } = useGroupsStore()
+  const { groups, expanded, toggle, target, error, online, refresh, edits } = useGroupsStore()
   const open = useChatsStore((s) => s.openGroup)
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
@@ -106,7 +106,7 @@ export function GroupsTree({ active }: { active: boolean }) {
                     </div>
                   )
                 })}
-                {!chat && canCreate(group) && (
+                {offers({ edits, groups }, 'groups.channels.create', groupId) && canCreate(group) && (
                   <button
                     className="group-link"
                     disabled={!online}

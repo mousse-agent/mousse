@@ -113,10 +113,11 @@ describe('a file chooser an agent\'s step opens', () => {
   it('takes the staged file on an upload to the button that opens it', () => {
     const step = evidence.uploadButton
     expect(step?.error).toBeNull()
-    expect(step?.outcome).toBe('verified')
+    // The page took the file (`chosen`); Mousse read nothing back, so the step says it was not checked.
+    expect(step?.outcome).toBe('unverified')
     expect(step?.chosen).toBe('report.txt')
     expect(step?.events).toBe('cancel:hidden;change:hidden;')
-    expect(step?.message).toBeNull()
+    expect(step?.message).toMatch(/^Not checked/)
     interceptedOnlyDuring(step, false)
   })
 })

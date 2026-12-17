@@ -59,13 +59,15 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(menu.columns.map((column: any) => column.label)).toEqual(['Account', 'Profiles'])
     expect(menu.columns[0].box.left).toBe(menu.columns[1].box.left)
     expect(menu.columns[0].box.top).toBeLessThan(menu.columns[1].box.top)
-    expect(menu.identity).toMatchObject({ name: 'ada.lovelace@example.com', email: expect.stringContaining('Mousse ID · Plus'), avatar: 52, emptyAvatar: false })
+    // The email is never in the clear: scrambled and blurred until clicked, as provider account emails are.
+    expect(menu.identity).toMatchObject({ name: 'Mousse ID', email: expect.stringContaining('Plus'), avatar: 52, emptyAvatar: false, hiddenEmail: 'Show email' })
+    expect(menu.identity.shownText).not.toContain('ada.lovelace@example.com')
     expect(menu.profiles.map((row: any) => [row.name, row.checked, row.check])).toEqual([['Adithya', 'true', true], ['Studio', 'false', false], ['Design', 'false', false]])
     expect(menu.kebabs).toEqual(['Adithya profile actions', 'Studio profile actions', 'Design profile actions'])
     expect(new Set(menu.profiles.map((row: any) => row.dot)).size).toBe(3)
     expect(report.signedIn.requests).toEqual(expect.arrayContaining(['netEngine.status']))
     expect(report.signedIn.requests).not.toContain('net.plus.status')
-    expect(report.signedIn.trigger).toBe('Mousse ID: ada.lovelace@example.com, Mousse profile: Adithya')
+    expect(report.signedIn.trigger).toBe('Mousse ID, Mousse profile: Adithya')
 
     // Arrow keys run column by column and wrap, Right Arrow opens a row's actions, Esc closes one layer at a time.
     expect(report.keyboard.walk).toEqual(['Manage in dashboard', 'Account settings', 'Sign out', 'Adithya', 'Studio', 'Design', 'New profile', 'New profile', 'Manage in dashboard', 'New profile'])

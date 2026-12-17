@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { browserBackendCapabilities } from '../../../shared/browser/capabilities'
-import type { BrowserToolContext, BrowserToolOutput } from '../../../shared/browser/automation'
+import type { BrowserTabsOperation, BrowserToolContext, BrowserToolOutput } from '../../../shared/browser/automation'
 import type { BrowserAction, BrowserActionResult, BrowserHumanInput, BrowserHumanInputResult, BrowserObservation, BrowserSessionRecord, BrowserTab, BrowserViewerFrame, BrowserViewerUpdate, BrowserWaitCondition } from '../../../shared/browser/types'
 import { BrowserAutomationError, type BrowserSessionManager } from '../automation/BrowserSessionManager'
 import { hostGrantKey, type HostBrowserOwner, type HostBrowserTabs, type HostCloseAnswer, type HostTabClient } from './HostBrowserTabs'
@@ -48,7 +48,9 @@ export class HostAgentSessions {
     return { capabilities: this.capabilities(), session: this.record(context), observation }
   }
 
-  async tabs_(context: BrowserToolContext, sessionId: string, input: { operation?: 'list' | 'new' | 'switch' | 'close'; tabId?: string; url?: string }): Promise<BrowserToolOutput> {
+  async tabs_(context: BrowserToolContext, sessionId: string | undefined, input: { operation?: BrowserTabsOperation; tabId?: string; url?: string }): Promise<BrowserToolOutput> {
+    if (input.operation === 'take' || input.operation === 'hand_back') throw refusal('unsupported', 'This browser does not lend a parent\'s session to a subagent')
+    if (sessionId === undefined) throw refusal('invalid_action', 'Name the session')
     this.requireSession(sessionId)
     this.admit(context)
     const operation = input.operation ?? 'list'
@@ -125,7 +127,9 @@ export class HostAgentSessions {
   /** The dispatcher, typed as the session manager it calls (only the methods above are reached). */
   asSessions(): BrowserSessionManager {
     return { open: this.open.bind(this), tabs: this.tabs_.bind(this), observe: this.observe.bind(this), find: this.find.bind(this), act: this.act.bind(this),
-      wait: this.wait.bind(this), extract: this.extract.bind(this), assertHumanHandoffOwned: this.assertHumanHandoffOwned.bind(this) } as unknown as BrowserSessionManager
+      wait: this.wait.bind(this), extract: this.extract.bind(this), assertHumanHandoffOwned: this.assertHumanHandoffOwned.bind(this),
+      // The pilot's pages are never lent to a subagent (`tabs_` refuses take).
+      assertNotLent: () => undefined } as unknown as BrowserSessionManager
   }
 
   private async observation(context: BrowserToolContext, tabId: string, params: Record<string, unknown>): Promise<BrowserObservation> {

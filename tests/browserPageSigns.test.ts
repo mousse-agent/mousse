@@ -39,32 +39,32 @@ describe.skipIf(!chrome.ok)('what a page that opened is, on real Chromium', () =
   })
   const go = (path: string) => navigateTab(launched.cdp, sessionId, `${site.origin}${path}`, { ceilingMs: 15_000, signs: (frameId) => readOpenedPageSigns(launched.cdp, sessionId, frameId) }).catch((error: unknown) => error)
 
-  it('a page is a failure only when it is nothing but a human check or a consent wall; what else it shows is a note', async () => {
+  it('a page that opened is never a failure: a check or a consent wall, part of it or covering it, is a note', async () => {
     // A contact form with a visible check: the page is usable, the check is a note.
     expect(await go('/signs-contact-form.html')).toEqual({ url: `${site.origin}/signs-contact-form.html`, state: 'ready', notes: [{ kind: 'human-check' }] })
     // An invisible badge (and a challenge's title): nothing.
     expect(await go('/signs-invisible-badge.html')).toEqual({ url: `${site.origin}/signs-invisible-badge.html`, state: 'ready' })
     // A cookie banner along the bottom: a note.
     expect(await go('/signs-cookie-banner.html')).toEqual({ url: `${site.origin}/signs-cookie-banner.html`, state: 'ready', notes: [{ kind: 'cookie-banner' }] })
-    // A consent dialog over a layer that covers the page: a wall.
-    expect(await go('/signs-consent-wall.html')).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'consent', host: '127.0.0.1' } })
+    // A consent dialog over a layer that covers the page: a note that it covers it.
+    expect(await go('/signs-consent-wall.html')).toEqual({ url: `${site.origin}/signs-consent-wall.html`, state: 'ready', notes: [{ kind: 'consent-wall' }] })
     // A local app's sign-in page: a note, which the agent may fill.
     expect(await go('/login')).toEqual({ url: `${site.origin}/login`, state: 'ready', notes: [{ kind: 'sign-in-form' }] })
-    // A page that is nothing but a check, and a check in an overlay over a full page: failures.
-    expect(await go('/signs-human-check.html')).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'human-check' } })
-    expect(await go('/signs-check-overlay.html')).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'human-check' } })
+    // A page that is nothing but a check, and a check in an overlay over a full page: open, with a note that it covers the page.
+    expect(await go('/signs-human-check.html')).toEqual({ url: `${site.origin}/signs-human-check.html`, state: 'ready', notes: [{ kind: 'human-check', covers: true }] })
+    expect(await go('/signs-check-overlay.html')).toEqual({ url: `${site.origin}/signs-check-overlay.html`, state: 'ready', notes: [{ kind: 'human-check', covers: true }] })
     // A page that only names a challenge (title "Just a moment...", challenge classes on tiny or hidden boxes): an ordinary page.
     expect(await go('/signs-markers-only.html')).toEqual({ url: `${site.origin}/signs-markers-only.html`, state: 'ready' })
   }, 90_000)
 
   it('the site\'s error statuses, a download and a page of many frames come back as what they are', async () => {
     const refused = await go('/status?code=403')
-    expect(refused, String((refused as Error).message)).toMatchObject({ code: 'site_blocked', problem: { kind: 'blocked', code: 'HTTP 403' } })
+    expect(refused, String((refused as Error).message)).toEqual({ url: `${site.origin}/status?code=403`, state: 'ready', notes: [{ kind: 'http-status', status: 403 }] })
     const slowDown = await go('/status?code=429')
     expect(slowDown, String((slowDown as Error).message)).toEqual({ url: `${site.origin}/status?code=429`, state: 'ready', notes: [{ kind: 'http-status', status: 429, retryAfterSeconds: 30 }] })
     expect(await go('/status?code=404&body=1')).toEqual({ url: `${site.origin}/status?code=404&body=1`, state: 'ready', notes: [{ kind: 'http-status', status: 404 }] })
     expect(await go('/status?code=503')).toMatchObject({ state: 'ready', notes: [{ kind: 'http-status', status: 503 }] })
-    expect(await go('/status?code=401')).toMatchObject({ code: 'needs_person', problem: { kind: 'needs-you', reason: 'sign-in', code: 'HTTP 401' } })
+    expect(await go('/status?code=401')).toEqual({ url: `${site.origin}/status?code=401`, state: 'ready', notes: [{ kind: 'http-status', status: 401 }] })
     // An address that starts a download: the tab stays on the page it was on, and the download is named.
     expect(await go('/nav-a.html')).toMatchObject({ state: 'ready' })
     expect(await go('/report.csv')).toEqual({ url: `${site.origin}/nav-a.html`, state: 'ready', download: { name: 'report.csv' } })
@@ -72,13 +72,13 @@ describe.skipIf(!chrome.ok)('what a page that opened is, on real Chromium', () =
     expect(await go('/many-frames.html')).toEqual({ url: `${site.origin}/many-frames.html`, state: 'ready' })
   }, 90_000)
 
-  it('a challenge page is read for the check a person can pass, whatever status it came with; a plain refusal is still refused', async () => {
+  it('a challenge page opens with a note of its check and its status; a plain refusal opens with its status', async () => {
     // As a challenge arrives: an error status, its check built a moment later inside a closed shadow root.
-    expect(await go('/challenge?code=403')).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'human-check', code: 'HTTP 403', host: '127.0.0.1' } })
-    expect(await go('/challenge?code=503')).toMatchObject({ state: 'failed', problem: { kind: 'needs-you', reason: 'human-check', code: 'HTTP 503' } })
-    // A refusal with a page and nothing a person could get past. It runs no scripts that could still show a check: it is read at once.
+    expect(await go('/challenge?code=403')).toEqual({ url: `${site.origin}/challenge?code=403`, state: 'ready', notes: [{ kind: 'human-check', covers: true }, { kind: 'http-status', status: 403 }] })
+    expect(await go('/challenge?code=503')).toEqual({ url: `${site.origin}/challenge?code=503`, state: 'ready', notes: [{ kind: 'human-check', covers: true }, { kind: 'http-status', status: 503 }] })
+    // A refusal with a page and no check. It runs no scripts that could still show a check: it is read at once.
     const startedAt = Date.now()
-    expect(await go('/status?code=403&body=1')).toMatchObject({ state: 'failed', problem: { kind: 'blocked', code: 'HTTP 403' } })
+    expect(await go('/status?code=403&body=1')).toEqual({ url: `${site.origin}/status?code=403&body=1`, state: 'ready', notes: [{ kind: 'http-status', status: 403 }] })
     expect(Date.now() - startedAt).toBeLessThan(4_000)
   }, 90_000)
 })

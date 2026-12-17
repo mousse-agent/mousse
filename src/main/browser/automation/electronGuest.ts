@@ -1,5 +1,6 @@
 import { BrowserWindow, nativeImage, session as electronSession, type Debugger as ElectronDebugger, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { checkTabCommand } from './debuggerFence'
 import type { GuestDebuggerHandle, GuestWebContentsHandle } from './guestHandle'
 
 // Two owned guests may share one embedder. Keep its focus routing exclusive for
@@ -104,20 +105,16 @@ const pictureDebuggers = new WeakSet<ElectronDebugger>()
  * none.
  */
 export async function captureGuestThumbnail(contents: WebContents, maxWidth: number, timeoutMs: number): Promise<{ data: string; width: number; height: number } | null> {
-  const ref = contents.debugger
-  let borrowed = false
+  const tab = tabDebugger(contents)
+  let giveBack: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const releasePainting = holdBackgroundPainting(contents)
   try {
-    if (!ref.isAttached()) {
-      ref.attach('1.3')
-      pictureDebuggers.add(ref)
-      borrowed = true
-    }
+    giveBack = tab.borrowForPicture()
     try { contents.invalidate?.() } catch { /* already gone */ }
     const shot = await Promise.race([
       // PNG: a page that sets no background is see-through, which JPEG turns black.
-      ref.sendCommand('Page.captureScreenshot', { format: 'png' }) as Promise<{ data?: string }>,
+      tab.sendCommand('Page.captureScreenshot', { format: 'png' }) as Promise<{ data?: string }>,
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.() })
     ])
     if (!shot?.data) return null
@@ -146,16 +143,16 @@ export async function captureGuestThumbnail(contents: WebContents, maxWidth: num
   } finally {
     if (timer) clearTimeout(timer)
     releasePainting()
-    // Still ours (no session took it over meanwhile): let it go.
-    if (borrowed && pictureDebuggers.has(ref)) {
-      pictureDebuggers.delete(ref)
-      try { if (!contents.isDestroyed() && ref.isAttached()) ref.detach() } catch { /* already gone */ }
-    }
+    giveBack?.()
   }
 }
 
+/**
+ * An in-app tab's debugger as Mousse uses it, and the only way to it: every command passes the fence
+ * (`checkTabCommand`) before Chromium sees it, as Electron's own debugger of a page reaches far past the page.
+ */
 class ElectronDebuggerAdapter implements GuestDebuggerHandle {
-  constructor(private readonly debuggerRef: ElectronDebugger) {}
+  constructor(private readonly contents: WebContents, private readonly debuggerRef: ElectronDebugger) {}
 
   attach(protocolVersion?: string): void {
     // A debugger borrowed for a picture gives way to the session.
@@ -175,8 +172,25 @@ class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   }
 
   sendCommand(method: string, commandParams?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
+    try { checkTabCommand(method, commandParams, sessionId) } catch (error) { return Promise.reject(error) }
     if (sessionId) return this.debuggerRef.sendCommand(method, commandParams, sessionId)
     return this.debuggerRef.sendCommand(method, commandParams)
+  }
+
+  /**
+   * The debugger for one still picture (`captureGuestThumbnail`): attached for it alone when nothing holds it. The
+   * returned release lets it go again, unless a session took it over meanwhile.
+   */
+  borrowForPicture(): () => void {
+    const ref = this.debuggerRef
+    if (ref.isAttached()) return () => undefined
+    ref.attach('1.3')
+    pictureDebuggers.add(ref)
+    return () => {
+      if (!pictureDebuggers.has(ref)) return
+      pictureDebuggers.delete(ref)
+      try { if (!this.contents.isDestroyed() && ref.isAttached()) ref.detach() } catch { /* already gone */ }
+    }
   }
 
   on(event: 'message' | 'detach', listener: (...args: never[]) => void): void {
@@ -186,6 +200,18 @@ class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   off(event: 'message' | 'detach', listener: (...args: never[]) => void): void {
     this.debuggerRef.off(event as 'message', listener as never)
   }
+}
+
+const tabDebuggers = new WeakMap<WebContents, ElectronDebuggerAdapter>()
+
+/** The tab's one adapter: the only place Mousse reads Electron's own debugger of a page. */
+function tabDebugger(contents: WebContents): ElectronDebuggerAdapter {
+  let adapter = tabDebuggers.get(contents)
+  if (!adapter) {
+    adapter = new ElectronDebuggerAdapter(contents, contents.debugger)
+    tabDebuggers.set(contents, adapter)
+  }
+  return adapter
 }
 
 export function wrapElectronWebContents(contents: WebContents): GuestWebContentsHandle {
@@ -230,7 +256,7 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
         }
       }
     },
-    debugger: new ElectronDebuggerAdapter(contents.debugger),
+    debugger: tabDebugger(contents),
     windowVisible: () => {
       try {
         const host = contents.hostWebContents

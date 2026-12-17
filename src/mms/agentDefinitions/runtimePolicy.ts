@@ -306,17 +306,6 @@ export function collectUnsupportedRuntimeSettings(
       hostBinding: 'Root must bind a final-report renderer.'
     })
   }
-  if (
-    settings.fallbacks.enabled &&
-    resolved.model.fallbacks.length > 0 &&
-    !settings.fallbacks.allowHigherCost
-  ) {
-    unsupported.push({
-      pointer: '/settings/fallbacks/allowHigherCost',
-      reason: 'Resolved model capabilities do not include price data, so this runtime cannot prove that a fallback is no more expensive than the primary model.',
-      hostBinding: 'Root must supply cost-qualified fallback models or explicitly allow higher-cost fallbacks.'
-    })
-  }
   if (settings.workspace.mode === 'dedicated_child_worktree' && !host?.dedicatedWorktreeRoot?.trim()) {
     unsupported.push({
       pointer: '/settings/workspace/mode',

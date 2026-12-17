@@ -43,6 +43,11 @@ export interface GuestShortcutHandlerOptions {
   getForwarded: () => ReadonlyMap<string, CommandId> | undefined
   /** Delivers a forwarded command to the window's renderer. */
   send: (run: { id: CommandId; source: 'guest' }) => void
+  /**
+   * Whether an agent is sending its own keys to this guest now (`TabActivity.agentKeys`): read on every key. Those keys
+   * are the page's alone.
+   */
+  agentKeys?: () => boolean
   platform?: string
 }
 
@@ -55,12 +60,19 @@ export interface GuestShortcutHandlerOptions {
  * click while the page keeps its editing keys. Then a chord the renderer can run is taken from the
  * page and sent to the renderer. Anything else, including reserved chords such as Mod+S and Mod+F and
  * chords of commands that are not eligible, reaches the page untouched.
+ *
+ * A key an agent sends to the page (`agentKeys`) is the page's alone: it runs no Mousse command and
+ * reaches no menu, so an agent's Control+K or Control+W acts on the page, never on the app.
  */
 export function createGuestShortcutHandler(
   options: GuestShortcutHandlerOptions
 ): (event: { preventDefault(): void }, input: MenuKeyInput) => void {
   const platform = options.platform ?? process.platform
   return (event, input) => {
+    if (options.agentKeys?.()) {
+      options.guest.setIgnoreMenuShortcuts(true)
+      return
+    }
     if (input.type !== 'keyDown' || input.isComposing) return
     const binding = resolvedBindingFromInput(input, platform)
     const roleChord = binding !== null && reservedMatches(binding, platform).some((entry) => entry.hard)
@@ -73,8 +85,8 @@ export function createGuestShortcutHandler(
   }
 }
 
-/** Wires a browser-surface guest to the window that owns it. */
-export function attachGuestShortcuts(guest: WebContents, owner: WebContents, platform?: string): void {
+/** Wires a browser-surface guest to the window that owns it; `agentKeys` says when an agent sends it keys. */
+export function attachGuestShortcuts(guest: WebContents, owner: WebContents, options: { agentKeys?: () => boolean; platform?: string } = {}): void {
   const ownerId = owner.id
   guest.on(
     'before-input-event',
@@ -84,7 +96,8 @@ export function attachGuestShortcuts(guest: WebContents, owner: WebContents, pla
       send: (run) => {
         if (!owner.isDestroyed()) owner.send('commands:run', run)
       },
-      platform
+      ...(options.agentKeys ? { agentKeys: options.agentKeys } : {}),
+      platform: options.platform
     })
   )
 }
