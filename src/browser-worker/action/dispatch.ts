@@ -58,6 +58,72 @@ async function selectAll(cdp: CdpTransport, sessionId: string, signal?: AbortSig
   await pressKey(cdp, sessionId, keyPress('ControlOrMeta+a'), signal)
 }
 
+/** The element itself when it is a field or rich editor, else the deepest focused element (inside shadow roots). Run on the target. */
+const EDITABLE_OF = `const el = this && this.nodeType === 3 ? this.parentElement : this;
+  const doc = el && el.ownerDocument;
+  let active = doc ? doc.activeElement : null;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  const isField = (node) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;`
+
+/**
+ * Whether the target already has the keyboard: it, or the rich editor it is in, is its document's focused element, and
+ * each frame above it (as far as this frame can see) holds the focus too.
+ */
+const HAS_KEYBOARD = `function() {
+  ${EDITABLE_OF}
+  if (!el || !active) return false;
+  if (active !== el && !(el.isContentEditable && active.isContentEditable && active.contains(el))) return false;
+  let view = doc.defaultView;
+  try {
+    while (view && view !== view.top) {
+      const frame = view.frameElement;
+      // A frame from another site: only its own document can say whether it holds the page's focus.
+      if (!frame) return doc.hasFocus();
+      if (frame.ownerDocument.activeElement !== frame) return false;
+      view = view.parent;
+    }
+  } catch { return false; }
+  return true;
+}`
+
+async function hasKeyboard(cdp: CdpTransport, sessionId: string, target: ActionableTarget, signal?: AbortSignal): Promise<boolean> {
+  const read = await cdp.send<{ result?: { value?: unknown } }>('Runtime.callFunctionOn', { objectId: target.objectId, functionDeclaration: HAS_KEYBOARD, returnByValue: true }, { sessionId, signal })
+  return read.result?.value === true
+}
+
+/**
+ * Puts the caret after the field's text (the target, or what its click focused): a field by its selection, a rich
+ * editor after its last text. A field with no selection to set (an email or number field) is answered `key`.
+ */
+const CARET_TO_END = `function() {
+  ${EDITABLE_OF}
+  const field = isField(el) || (el && el.isContentEditable) ? el : active;
+  if (!field) return 'none';
+  if (isField(field)) {
+    try { const end = field.value.length; field.setSelectionRange(end, end); return 'set'; } catch { return 'key'; }
+  }
+  if (!field.isContentEditable) return 'none';
+  let host = field;
+  while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
+  const walker = doc.createTreeWalker(host, NodeFilter.SHOW_TEXT, { acceptNode: (node) => /\\S/.test(node.data) && node.parentElement && node.parentElement.isContentEditable ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+  let last = null;
+  while (walker.nextNode()) last = walker.currentNode;
+  if (!last) return 'set';
+  const range = doc.createRange();
+  range.setStart(last, last.data.length);
+  range.collapse(true);
+  const selection = doc.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return 'set';
+}`
+
+/** Moves the caret after a field's text before typing, where a click may have left it inside the text. */
+async function caretToEnd(cdp: CdpTransport, sessionId: string, target: ActionableTarget, signal?: AbortSignal): Promise<void> {
+  const moved = await cdp.send<{ result?: { value?: unknown } }>('Runtime.callFunctionOn', { objectId: target.objectId, functionDeclaration: CARET_TO_END, returnByValue: true }, { sessionId, signal })
+  if (moved.result?.value === 'key') await pressKey(cdp, sessionId, keyPress('End'), signal)
+}
+
 /**
  * What a saved sign-in password's field is, read in a world of Mousse's own beside the page's (`Page.createIsolatedWorld`):
  * the page's scripts can redefine what its own world reads (a document's origin, a field's type, the focus), never this
@@ -147,28 +213,37 @@ export async function dispatchAction(
     case 'type': {
       if (!target || 'from' in target) fail('invalid_action', 'Text action requires a target')
       if (target.disabled || target.readOnly) fail('not_actionable', 'Target is not editable')
-      try {
-        await focus(cdp, cdpSessionId, target.backendNodeId, signal)
-      } catch (error) {
-        // A container (a search landmark, a form row) takes no focus: name what to target instead.
-        if (!/not focusable/i.test(error instanceof Error ? error.message : String(error))) throw error
-        const tag = (target.tag || 'element').toLowerCase()
-        fail('not_actionable', `Target <${tag}> is not focusable or editable: target an input, textarea or contenteditable element inside it`)
+      // Typing into the field that has the keyboard goes where its caret or selection is (the agent's own click, key
+      // or select all put it there); into any other field it goes after the text already there.
+      const typingOn = action.type === 'type' && await hasKeyboard(cdp, cdpSessionId, target, signal)
+      if (!typingOn) {
+        try {
+          await focus(cdp, cdpSessionId, target.backendNodeId, signal)
+        } catch (error) {
+          // A container (a search landmark, a form row) takes no focus: name what to target instead.
+          if (!/not focusable/i.test(error instanceof Error ? error.message : String(error))) throw error
+          const tag = (target.tag || 'element').toLowerCase()
+          fail('not_actionable', `Target <${tag}> is not focusable or editable: target an input, textarea or contenteditable element inside it`)
+        }
+        if (action.type === 'fill' && 'secret' in action) await signInField(cdp, target, action.signInOrigin, signal)
+        await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
       }
-      if (action.type === 'fill' && 'secret' in action) await signInField(cdp, target, action.signInOrigin, signal)
-      await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
       if (action.type === 'fill') {
         await cdp.send('Runtime.callFunctionOn', {
           objectId: target.objectId,
           functionDeclaration: 'function() { if (this.select) this.select(); }'
         }, { sessionId: cdpSessionId, signal })
         await selectAll(cdp, cdpSessionId, signal)
-      }
+      } else if (!typingOn) await caretToEnd(cdp, cdpSessionId, target, signal)
       // The page had a click and a select to move the focus: a saved password goes in only while its field still has it.
       const guarded = action.type === 'fill' && 'secret' in action ? await signInField(cdp, target, action.signInOrigin, signal, { focused: true }) : undefined
       if (guarded) await guardSignInField(cdp, target, guarded, signal)
 
-      if (!action.text) return
+      if (!action.text) {
+        // An empty fill clears the field: what select all chose goes, as with a person's Delete key.
+        if (action.type === 'fill' && !('secret' in action)) await pressKey(cdp, cdpSessionId, keyPress('Delete'), signal)
+        return
+      }
       // A saved password goes in as one insert, as it always has: its field's guard watches for that.
       if ((action.type === 'fill' && 'secret' in action) || !typesAsKeys(action.text)) await cdp.send('Input.insertText', { text: action.text }, { sessionId: cdpSessionId, signal })
       else await typeKeys(cdp, cdpSessionId, action.text, signal)
