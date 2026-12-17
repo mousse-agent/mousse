@@ -172,6 +172,8 @@ import { ThreadResidency } from './ThreadResidency'
 import { isDeepStrictEqual } from 'node:util'
 import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
 import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
+import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
+import { AgentWorkflowRuns, orphanedWorkflowProgress } from '../run/agentWorkflowRuns'
 import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
@@ -764,7 +766,11 @@ export interface OrchestratorSendOptions extends TurnSender {
   modelOverride?: ModelOverride
   /** Who the turn runs for; recorded in the run's binding. Defaults to the thread's own origin. */
   origin?: TurnOrigin
-  /** When false, a thread waiting on a question counts as busy and the send queues instead of answering it. Default true. */
+  /**
+   * False for a message that is not the person's own (an agent's, a scheduled run's): while the thread waits on a
+   * person's answer it queues even beside a running turn, and it takes no approval answers with it. No send ever answers
+   * a request. Default true.
+   */
   preemptQuestions?: boolean
   /**
    * Daemon-only: another thread's agent sends this (`thread_send`). The run's `agent.action` event is
@@ -1286,7 +1292,7 @@ function backgroundNoticeOf(info: ContinuationInfo): BackgroundTaskNoticeItem[] 
  * summary and duration. Undefined unless the row is one a settled turn left "in the background".
  */
 function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd): AgentActivityItem | undefined {
-  if (activity.kind !== 'subagent' && activity.kind !== 'command') return undefined
+  if (activity.kind !== 'subagent' && activity.kind !== 'command' && activity.kind !== 'agent_workflow') return undefined
   if (activity.status !== 'done' || activity.summary !== BACKGROUND_SUMMARY) return undefined
   if (activity.nativeId && activity.nativeId !== end.taskId) return undefined
   const summary = taskEndSummary(end.summary, activity.kind)
@@ -1566,6 +1572,8 @@ export class OrchestratorService extends EventEmitter {
 
   beginShutdown(): void {
     this.lifecycle.beginShutdown()
+    // No workflow run is followed past this point, and no new watch starts.
+    this.agentWorkflows.close()
     this.residency.stop()
     clearInterval(this.preparationSweep)
     this.preparationSweep = undefined
@@ -3201,6 +3209,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly providerBackground = new Set<string>()
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
+  /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
+  private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
   private continuationCallWaitMs = CONTINUATION_CALL_WAIT_MS
   /**
@@ -3309,8 +3319,9 @@ export class OrchestratorService extends EventEmitter {
     else delete state.uncertain
     // A step is only part of the phase it was given with (`setTurnStep`).
     if (patch?.step && isTurnActivePhase(phase)) state.step = patch.step
-    // A held steer stays shown through the turn's phases (a tool ends, the model writes) until its hold changes.
-    if (base?.heldSteer && isTurnActivePhase(phase) && state.turnId === base.turnId) state.heldSteer = base.heldSteer
+    // A held steer stays shown through the turn's phases (a tool ends, the model writes, a call waits for the person's
+    // answer) until its hold changes.
+    if (base?.heldSteer && holdsSteerPhase(phase) && state.turnId === base.turnId) state.heldSteer = base.heldSteer
     // Whether this run opens a new transcript turn stays attached to the run across its active phases.
     if (isTurnActivePhase(phase) && (patch?.opensTurn || (base?.opensTurn && state.turnId === base.turnId))) {
       state.opensTurn = true
@@ -3396,12 +3407,13 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * What a held steer waits for (`TurnState.heldSteer`), or undefined once nothing is held. Only an active turn holds;
-   * the state's other fields and its `updatedAt` are kept, so a retry's countdown is not restarted by it.
+   * What a held steer waits for (`TurnState.heldSteer`), or undefined once nothing is held. Only an active turn holds,
+   * or one that waits for the person's answer (the steer then waits for it too); the state's other fields and its
+   * `updatedAt` are kept, so a retry's countdown is not restarted by it.
    */
   private setHeldSteer(threadId: string, held: HeldSteer | undefined): void {
     const existing = this.turnStates.get(threadId)
-    if (!existing || !isTurnActivePhase(existing.phase)) return
+    if (!existing || !holdsSteerPhase(existing.phase)) return
     if (!held && !existing.heldSteer) return
     if (held && existing.heldSteer && JSON.stringify(held) === JSON.stringify(existing.heldSteer)) return
     const state: TurnState = { ...existing }
@@ -4116,6 +4128,9 @@ export class OrchestratorService extends EventEmitter {
       // card and no turn, so the thread says so.
       if ((error as { code?: unknown } | undefined)?.code !== 'approvals_already_delivered')
         this.noteProviderNotice(due.threadId, `Your answer to an approval could not continue the thread (${error instanceof Error ? error.message : String(error)}). Send a message to carry on.`)
+      // A message that waited for the answer runs now: no continue turn will drain it.
+      const session = this.boundSession.threadId === due.threadId ? this.boundSession : this.sessions.get(due.threadId)
+      if (session && !session.deleted && !session.isTurnRunning()) this.scheduleQueueDrain(session)
     })
   }
 
@@ -4200,12 +4215,15 @@ export class OrchestratorService extends EventEmitter {
    */
   private noteProviderTaskEnded(threadId: string, info: ProviderTaskEnd): void {
     try {
-      const session = this.loadedSession(threadId)
+      // A workflow's last record: its run is read once more and every agent still running ends with it.
+      const workflow = this.agentWorkflows.end(threadId, info.toolUseId, info.status)
+      const session = workflow ? this.getOrCreateSession(threadId) : this.loadedSession(threadId)
       if (!session || session.deleted) return
       this.sessionAls.run(session, () => {
         const index = session.messages.findIndex((message) => message.activity?.callId === info.toolUseId)
         const message = index >= 0 ? session.messages[index] : undefined
-        const updated = message?.activity ? settledBackgroundEnd(message.activity, info) : undefined
+        const settled = message?.activity ? settledBackgroundEnd(message.activity, info) : undefined
+        const updated = workflow && message?.activity?.kind === 'agent_workflow' ? ({ ...(settled ?? message.activity), progress: workflow } as AgentActivityItem) : settled
         if (!message || !updated) return
         const next: ChatMessage = { ...message, activity: updated }
         session.messages[index] = next
@@ -4215,6 +4233,73 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       console.warn('a background task end could not be shown', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /**
+   * A workflow call's row that names its run's folder starts a watch of the run, once. A row whose run ended, or whose
+   * call failed, starts none. The first read waits for this emit to finish, so the row it updates is the one just sent.
+   */
+  private followAgentWorkflow(threadId: string, message: ChatMessage): void {
+    const activity = message.activity
+    if (activity?.kind !== 'agent_workflow' || !activity.dir || threadId === '__unbound__') return
+    if ((activity.progress && activity.progress.state !== 'running') || activity.status === 'failed' || activity.status === 'interrupted') return
+    if (this.agentWorkflows.has(threadId, activity.callId)) return
+    const { callId, dir } = activity
+    setTimeout(() => this.agentWorkflows.watch(threadId, callId, dir), 0).unref?.()
+  }
+
+  /**
+   * Workflow rows a previous daemon left running that no watch here follows: that daemon is gone, and the Claude Code
+   * process that ran the workflow went with it. Each is saved as stopped, so a later turn never shows it running again.
+   * A thread whose lease a live process holds (a CLI turn running now) is left as it is: that process follows its runs.
+   */
+  private settleOrphanWorkflows(session: ThreadSession): void {
+    const threadId = session.threadId
+    if (threadId === '__unbound__') return
+    const orphans = new Set(
+      session.messages
+        .filter((message) => {
+          const activity = message.activity
+          if (activity?.kind !== 'agent_workflow' || !activity.dir || this.agentWorkflows.has(threadId, activity.callId)) return false
+          return activity.progress ? activity.progress.state === 'running' : activity.status === 'done' && activity.summary === BACKGROUND_SUMMARY
+        })
+        .map((message) => message.id)
+    )
+    if (!orphans.size) return
+    try {
+      if (this.threadStore && isLeaseHeldByLivePeer(this.threadStore.getThreadDir(threadId)).held) return
+    } catch {
+      return
+    }
+    const now = new Date().toISOString()
+    session.messages = session.messages.map((message) =>
+      orphans.has(message.id) && message.activity?.kind === 'agent_workflow'
+        ? { ...message, activity: { ...message.activity, progress: orphanedWorkflowProgress(message.activity.progress, now) } }
+        : message
+    )
+    this.sessionAls.run(session, () => this.persist())
+  }
+
+  /**
+   * Puts a workflow run's latest record on its call's row, unless the row has it already. A thread that is not loaded
+   * keeps the watch going (the row gets the record once it loads); a deleted thread or a row that is gone ends it.
+   */
+  private showAgentWorkflow(threadId: string, callId: string, progress: AgentWorkflowProgress): boolean {
+    const session = this.loadedSession(threadId)
+    if (!session) return true
+    if (session.deleted) return false
+    return this.sessionAls.run(session, () => {
+      const index = session.messages.findIndex((message) => message.activity?.callId === callId)
+      const message = index >= 0 ? session.messages[index] : undefined
+      if (!message || message.activity?.kind !== 'agent_workflow') return false
+      const shown = message.activity.progress
+      if (shown && shown.rev >= progress.rev) return true
+      const next: ChatMessage = { ...message, activity: { ...message.activity, progress } }
+      session.messages[index] = next
+      this.emitMessageUpdated(next)
+      this.persist()
+      return true
+    })
   }
 
   /** A line in a thread from outside a turn, such as work an older version left unfinished. */
@@ -4582,12 +4667,29 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('a cleared question\'s notice could not be acknowledged', { threadId: event.threadId, error: error instanceof Error ? error.message : String(error) })
       }
+      this.drainAfterAnswer(event.threadId)
     }
     this.questions.on('pending', onPending)
     this.questions.on('cleared', onCleared)
     return () => {
       this.questions.off('pending', onPending)
       this.questions.off('cleared', onCleared)
+    }
+  }
+
+  /**
+   * The thread's last waiting request was answered or closed with no turn running (requests a restart left): the
+   * messages that queued behind it may run (SPEC §17.3). When the answer starts a continue turn, they wait for it, and
+   * that turn's end drains them.
+   */
+  private drainAfterAnswer(threadId: string): void {
+    try {
+      const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
+      if (!session || session.deleted || session.isTurnRunning() || !listPendingQueue(session.queue).length) return
+      if (this.questions.listPendingForThread(threadId).length > 0 || this.runEngine?.approvals.continuationWaits(threadId)) return
+      this.scheduleQueueDrain(session)
+    } catch (error) {
+      console.warn('the messages waiting behind an answered request could not be drained', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -12910,6 +13012,7 @@ export class OrchestratorService extends EventEmitter {
    * still current it is what is saved, so it is not read again; a repair still writes under the lock.
    */
   private closeStaleActivity(session: ThreadSession, snapshot?: SessionSnapshot): void {
+    this.settleOrphanWorkflows(session)
     // A `/compact` this daemon runs keeps its row open until it ends.
     if (session.isTurnRunning() || this.compactions.has(session.threadId)) return
     let open = session.messages.filter(isOpenActivityRow)
@@ -13261,6 +13364,7 @@ export class OrchestratorService extends EventEmitter {
   private emitMessageAdded(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.noteTranscriptChanged(threadId, this.session)
+    this.followAgentWorkflow(threadId, message)
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message', { threadId, message: shown })
@@ -13273,6 +13377,7 @@ export class OrchestratorService extends EventEmitter {
   private emitMessageUpdated(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.noteTranscriptChanged(threadId, this.session)
+    this.followAgentWorkflow(threadId, message)
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message-updated', { threadId, message: shown })
@@ -16895,12 +17000,11 @@ export class OrchestratorService extends EventEmitter {
         }
       : undefined
 
-    // The sender denies the thread's saved approval requests inside the send's own admission when it
-    // may answer them (SPEC §17.3); the message is their reason. A follow-up from a parent
-    // (`continue_subagent`) never answers a subagent's question for it, and the continue turn that
-    // delivers answered approvals denies nothing.
-    // A scheduled run (`preemptQuestions: false`) never answers for the user either: it waits.
-    const deniesApprovals = !opts?.forceQueue && !opts?.delegation && !opts?.bindDelivery && opts?.preemptQuestions !== false
+    // A send never answers, denies or dismisses a request the thread waits on (SPEC §17.3): only the person's own
+    // answer on the card does. When none waits, a message's run takes the answers of a dead run's requests that no turn
+    // was given yet. A follow-up from a parent (`continue_subagent`), an agent's or a scheduled message
+    // (`preemptQuestions: false`) and the continue turn of answered approvals take none.
+    const deliversApprovals = !opts?.forceQueue && !opts?.delegation && !opts?.bindDelivery && opts?.preemptQuestions !== false
     // The run is durable before any queue/run decision or provider I/O (SPEC §2.1).
     let run: { runId: string; sequence: number } | undefined
     let heldByPause = false
@@ -16928,9 +17032,7 @@ export class OrchestratorService extends EventEmitter {
         ...(opts?.delegation ? { delegation: opts.delegation } : {}),
         ...(opts?.continuationOfRunId ? { continuationOfRunId: opts.continuationOfRunId, acknowledgeUncertain: opts.acknowledgeUncertain === true, ...(opts.restartRecovery ? { restartRecovery: true } : {}) } : {}),
         ...(opts?.predecessorRunId ? { predecessorRunId: opts.predecessorRunId } : {}),
-        ...(deniesApprovals
-          ? { settleApprovals: { ...(opts?.continuationOfRunId || opts?.source === 'wake' || !text.trim() ? {} : { feedback: text }), answeredBy: opts?.actor ?? { kind: 'user' as const } } }
-          : {}),
+        ...(deliversApprovals ? { deliverApprovals: true as const } : {}),
         ...(opts?.bindDelivery ? { bindDelivery: opts.bindDelivery } : {}),
         ...(queueBehindPause ? { queueBehindPause: true } : {}),
         ...(opts?.refuseWhilePaused ? { refuseWhilePaused: true } : {}),
@@ -17013,24 +17115,13 @@ export class OrchestratorService extends EventEmitter {
       admit?.()
     }
 
-    // A thread waiting on the user's answer is busy for a send that must not answer it (a scheduled run).
-    const waitingOnUser = opts?.preemptQuestions === false && this.questions.listPendingForThread(threadId).length > 0
-
-    if (deniesApprovals) {
-      // The saved approvals the send denied inside its admission: their waiting callbacks get the
-      // denial now that it is committed. Then the questions that live only in memory.
-      // The sender denies the approvals only when it may answer them; otherwise they stay pending
-      // and the message queues behind the turn.
-      const denied = this.questions.reconcileThread(threadId)
-      const preempted = this.questions.autoRejectPendingForThread(threadId, opts?.actor)
-      if (denied + preempted.answered + preempted.dismissed > 0 && session.isTurnRunning()) {
-        this.abortActiveTurn(threadId)
-        await this.waitForTurnToSettle(session)
-      }
-      // If the blocked turn still has not settled, fall through to the normal
-      // queue path below: the message stays a visible queued prompt and drains
-      // as a fresh turn. Never steer it invisibly into the dying turn.
-    }
+    // The thread waits on a person's answer (an approval, a question): the message never answers it, and waits for it.
+    // With a turn running, a steer is held by the turn's hold until the answer and the call are in, and any other message
+    // queues behind the turn as always; with none (requests a restart left), the message waits in the queue until nothing
+    // waits. An agent's or a scheduled message (`preemptQuestions: false`) queues either way. The continue turn of answered
+    // approvals is what an answer starts: it never waits.
+    const waitingOnUser = !opts?.bindDelivery && (opts?.preemptQuestions === false || !session.isTurnRunning()) &&
+      this.questions.listPendingForThread(threadId).length > 0
 
     const externalLease =
       !session.isTurnRunning() &&
@@ -18712,14 +18803,13 @@ export class OrchestratorService extends EventEmitter {
       const hold = new SteerHold({
         caps: opts?.externalDrainSteer && !opts.externalPeekSteer ? { ...instance.caps, steerBoundary: 'none' } : instance.caps,
         strict: release.strict,
-        // A question Mousse itself asks (`question_ask`, an approval) is answered by the steer, as a provider's is: while one
-        // waits, Mousse's own calls that ask the person do not hold.
+        // A question Mousse itself asks (`question_ask`, an approval) holds a steer as a provider's does: while one waits,
+        // Mousse's own calls that ask the person are not foreground tools, and `asking` holds the steer instead.
         foreground: (waiting) => assembler.foregroundTools(waiting, this.mousseCallsAskingPerson(session.threadId)),
         openCalls: (waiting) => assembler.openCalls(waiting, this.mousseCallsAskingPerson(session.threadId)),
         callLabel: (callId) => assembler.callLabel(callId),
         // Such a question, asked by one of the turn's own calls, means the turn waits for a person, as a provider's own
-        // does: the steer goes in and answers it, and neither the window nor strict release keeps it back. A question a
-        // subagent's call asks does not: the steer never answers it.
+        // does: the steer waits for their answer, and never gives it. A question a subagent's call asks does not count.
         asking: () => {
           const asksPerson = this.mousseCallsAskingPerson(session.threadId)
           return asksPerson !== undefined && assembler.ownCallMayAsk(asksPerson)
@@ -19805,9 +19895,8 @@ export class OrchestratorService extends EventEmitter {
   ): { entries: SteerEntry[]; carried: NonNullable<ActiveTurnControl['carriedSteers']> } | undefined {
     const entries: SteerEntry[] = []
     let carried: NonNullable<ActiveTurnControl['carriedSteers']> = []
-    // A live provider settles the questions and approvals the user is being asked as the user when it takes a steer
-    // (it rejects them to read it). Nothing an agent caused (its own steer, a message it promoted) may do that: it waits in
-    // the turn's steer buffer until the user has answered.
+    // Nothing an agent caused (its own steer, a message it promoted) goes in while the user is asked something: it waits
+    // in the turn's steer buffer until they have answered. A person's steer waits too, by the turn's hold (`SteerHold`).
     const asking = this.questions.listPendingForThread(session.threadId).length > 0
     const held = asking ? turn.pendingSteer.filter((entry) => entry.origin || entry.byAgent) : []
     const taking = held.length ? turn.pendingSteer.filter((entry) => !held.includes(entry)) : turn.pendingSteer
@@ -19912,8 +20001,8 @@ export class OrchestratorService extends EventEmitter {
    * While the thread has a question pending, which of the turn's calls may be the one asking it: Mousse's own tools
    * that ask the person (`asksUser`: `question_ask`, a quick action's approval), the ones that ask before they edit
    * (`editsWorkspace`), and the relay's (its approvals). A Mousse tool the registry does not know counts too. Such a
-   * call does not hold a steer, which answers the question, as it answers one the provider asks. Undefined while no
-   * question waits: every call holds as usual.
+   * call is not a foreground tool: the steer waits for the person's answer instead (`SteerHold` `asking`), as for a
+   * question the provider asks. Undefined while no question waits: every call holds as usual.
    */
   private mousseCallsAskingPerson(threadId: string): ((toolName: string) => boolean) | undefined {
     if (this.questions.listPendingForThread(threadId).length === 0) return undefined
@@ -20196,12 +20285,13 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     let item = claimed as QueuedMessage
-    // A scheduled prompt never answers for the user, and never replaces the context a waiting approval was
-    // meant to continue: it stays queued while the thread waits on one, at startup too (the approval a restart
-    // left has no live turn holding the thread). The claim is given back; it drains once nothing waits.
-    // A message another thread's agent sent is held the same way, and also while a run of the thread is paused by a
-    // usage limit: only a person's message ends a pause, so it waits until the pause ends on its own.
-    const heldBack = ((item.origin?.kind === 'schedule' || item.origin?.kind === 'agent') && this.questions.listPendingForThread(session.threadId).length > 0)
+    // No message answers a request the thread waits on, and none replaces the context a waiting approval was meant to
+    // continue: it stays queued while the thread waits on one, at startup too (the approval a restart left has no live
+    // turn holding the thread). The claim is given back; it drains once nothing waits (`drainAfterAnswer`). A pause's own
+    // continue message is the one that is never held.
+    // A message another thread's agent sent is held also while a run of the thread is paused by a usage limit: only a
+    // person's message ends a pause, so it waits until the pause ends on its own.
+    const heldBack = (!isResumeSource(item.source) && this.questions.listPendingForThread(session.threadId).length > 0)
       || (item.origin?.kind === 'agent' && this.hasPausedRun(session.threadId))
     if (heldBack) {
       this.releaseSessionClaim(session, item.id, claimToken)
@@ -22163,4 +22253,9 @@ export class OrchestratorService extends EventEmitter {
       releaseExecutionLeaseHandle(lease)
     }
   }
+}
+
+/** A phase in which a steer may be held and shown as waiting: an active one, or a wait for the person's answer. */
+function holdsSteerPhase(phase: TurnPhase): boolean {
+  return isTurnActivePhase(phase) || phase === 'awaiting_input'
 }

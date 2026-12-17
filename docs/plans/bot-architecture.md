@@ -549,8 +549,8 @@ If no runtime can run the bot, the activation fails before dispatch. The bot the
 `bots.chat.send {botId, text, attachments?, clientRequestId}`:
 
 1. Insert an owner `bot_messages` row and its `owner_msg` journal row in one transaction, before any dispatch starts. This step is idempotent on `client_request_id`.
-2. If an open **wall** ask exists in the chat lane, the new message counts as **Not now** for it. The wall's dispatch continues with the owner's message as the next input.
-3. Otherwise enqueue a `chat` activation. If the chat lane is busy, the message queues behind it, and the renderer shows it as sent.
+2. A new message never answers an open **wall** ask in the chat lane: the ask stays open for Allow or Not now, and the message queues as its own chat activation behind the walled one.
+3. Enqueue a `chat` activation. If the chat lane is busy, the message queues behind it, and the renderer shows it as sent.
 4. **The chat dispatch.** It runs on the **home thread**, under the bot's grant, with its own deadline.
    - **First dispatch of each chat activation:** the engine calls `OrchestratorService.clearConversationContext(homeThreadId)` (`OrchestratorService.ts:11693`). This moves the context start and keeps the transcript, so the turn carries no thread history. The `chatPreamble` pack (bot-context.md §5.1) supplies memory, the chat summary, a verbatim window and the situation. The pack is frozen for the activation.
    - **Continuations inside the activation** (a wall answer, a reload) keep `history: 'thread'` and see only that activation's turns.

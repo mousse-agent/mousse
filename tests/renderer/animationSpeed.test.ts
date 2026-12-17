@@ -147,7 +147,9 @@ describe('Settings › Appearance › Window', () => {
       restartRequired: false,
       onRestart: () => undefined,
       onPreviewAcrylicIntensity: () => undefined,
-      onCommitAcrylicIntensity: () => undefined
+      onCommitAcrylicIntensity: () => undefined,
+      onPreviewAppGlassIntensity: () => undefined,
+      onCommitAppGlassIntensity: () => undefined
     })))
     draw()
 

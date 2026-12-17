@@ -19,6 +19,7 @@ import { setContextRingInComposer } from '../lib/contextRingSetting'
 import { setSidePanelSettings } from '../lib/sidePanelSettings'
 import { setAnimationSpeed } from '../lib/motion'
 import { applyFrostedComposer } from '../lib/frostedComposer'
+import { applyAppGlass } from '../lib/appGlass'
 import { applyThemeCss, setUserThemeActive } from '../lib/themeCss'
 import { showWallpaper } from '../lib/wallpaper'
 import { activeUserTheme, type UserTheme } from '../../shared/themes/userThemes'
@@ -253,6 +254,7 @@ function applyAppearance(appearance: AppearanceSettings): void {
   applyFontSettings(normalized)
   setAnimationSpeed(normalized.animationSpeed)
   applyFrostedComposer(normalized)
+  applyAppGlass(normalized.appGlass, normalized.appGlassIntensity)
   applyChatWidth(normalized.chatWidth)
   applyUserTheme(userTheme)
 }

@@ -468,6 +468,18 @@ describe('fewer requests: the limits the proxy already lists', () => {
     expect(proxyFake.asked).toHaveLength(4)
   })
 
+  it('a sign-in the proxy marks as failing (invalid grant) shows its error, is not asked, and its stale full limits are not shown', async () => {
+    const files = [
+      { id: 'one.json', provider: 'claude', email: 'one@example.com', auth_index: 'i1', quota: quota(RECENT) },
+      { id: 'bad.json', provider: 'claude', email: 'bad@example.com', auth_index: 'i2', status: 'error', status_message: 'invalid grant (retrying)', quota: quota(RECENT, '1', '1') }
+    ]
+    const proxyFake = fakeProxy(files, (index) => apiCall(200, index === 'i2' ? { five_hour: { utilization: 100 }, seven_day: { utilization: 100 } } : MODEL_USAGE))
+    const usage = await read(proxyFake.fetch, NOW)
+    expect(proxyFake.asked).toEqual(['i1'])
+    expect(usage?.accounts?.[1]).toEqual({ id: 'bad.json', label: 'bad@example.com', windows: [], problem: 'invalid grant (retrying)' })
+    expect(usage?.windows.some((window) => window.remainingPercent === 0)).toBe(false)
+  })
+
   it('the Usage page filling sign-ins one by one lists them once and reads each once', async () => {
     const proxyFake = fakeProxy([
       { id: 'one.json', provider: 'claude', auth_index: 'i1', quota: quota(RECENT) },

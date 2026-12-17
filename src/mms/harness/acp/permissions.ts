@@ -94,11 +94,6 @@ export interface PermissionPrompter {
     /** `signal`: the caller stopped waiting (its turn was cut or stopped); the request is withdrawn. */
     options?: { signal?: AbortSignal }
   ): Promise<string | undefined>
-  /**
-   * Answers every request pending on the thread as the person, with its rejection (`autoRejectPendingForThread`): a
-   * person's steer that cuts in answers what the turn asks them (docs/design/steer-and-interruptions.md §2.1).
-   */
-  rejectPending?(threadId: string): void
 }
 
 export { APPROVALS_REFUSED_MESSAGE, QUESTIONS_REFUSED_MESSAGE } from '../../../shared/harness/types'
@@ -110,9 +105,6 @@ export function refusingPrompter(): PermissionPrompter {
 
 export function questionsPrompter(questions: UserQuestionService): PermissionPrompter {
   return {
-    rejectPending(threadId) {
-      questions.autoRejectPendingForThread(threadId)
-    },
     async choose({ threadId, title, options, approval }, wait) {
       const answers = await questions.requestAnswers([{
         id: 'permission', prompt: title,

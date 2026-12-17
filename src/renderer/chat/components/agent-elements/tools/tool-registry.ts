@@ -12,6 +12,7 @@ import {
   ThinkingIcon,
   IconSparkles as Sparkles,
   Wrench,
+  Workflow,
 } from "../../../../lib/icons";
 import {
   isRefusedSubagentResult,
@@ -169,6 +170,13 @@ export const toolRegistry: Record<string, ToolMeta> = {
       const desc = part.input?.description || "";
       return desc.length > 50 ? desc.slice(0, 47) + "..." : desc;
     },
+    variant: "simple",
+  },
+  // A runtime workflow's launch (Claude Code's `Workflow`); the transcript draws it as its own card (WorkflowTool).
+  "tool-Workflow": {
+    icon: Workflow,
+    title: () => "Workflow",
+    subtitle: (part) => (typeof part.input?.name === "string" ? part.input.name : ""),
     variant: "simple",
   },
   "tool-Skill": {

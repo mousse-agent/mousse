@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useSectionFocus, useWorkingCrowded, useWorkingPeek, type SidebarSection } from './threadsSidebarSectionFocus'
+import { useOpenRowInPeek, useSectionFocus, useWorkingRoom, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
 import { openProjectSettings } from '../lib/settingsNavigation'
@@ -158,7 +158,11 @@ type SidebarTabId = (typeof SIDEBAR_TABS)[number]['id']
 /** Shift+F10 or the context-menu key: open a row's menu from the keyboard. */
 const isMenuKey = (event: KeyboardEvent) => event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)
 
-/** On hover, a title cut off by an ellipsis gets the full text as its native tooltip; one that fits gets none. */
+/**
+ * On hover, a title cut off by an ellipsis gets the full text as its tooltip; one that fits gets none. Only for a row
+ * without a hover card (an unsent chat, a row the service has not made yet): the card already shows the whole title,
+ * and a tooltip on top of it would cover the rows below.
+ */
 const tooltipIfTruncated = (fullTitle: string) => (event: React.MouseEvent<HTMLElement>) => {
   const element = event.currentTarget
   if (element.scrollWidth > element.clientWidth) element.title = fullTitle
@@ -166,10 +170,11 @@ const tooltipIfTruncated = (fullTitle: string) => (event: React.MouseEvent<HTMLE
 }
 
 /**
- * A row's title: it ends in an ellipsis where it does not fit and stays still on hover, the full text in its tooltip.
- * Shimmers while the first generated title or a regenerated title is pending.
+ * A row's title: it ends in an ellipsis where it does not fit and stays still on hover, the full text in its tooltip
+ * unless the row's hover card shows it (`hoverCard`). Shimmers while the first generated title or a regenerated title
+ * is pending.
  */
-function ThreadTitle({ name, fullTitle, titlePending, onDoubleClick }: { name: string; fullTitle?: string; titlePending?: boolean; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
+function ThreadTitle({ name, fullTitle, titlePending, hoverCard = false, onDoubleClick }: { name: string; fullTitle?: string; titlePending?: boolean; hoverCard?: boolean; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
   const shimmer = Boolean(titlePending) && shimmerAnimations
   const pause = useOffscreenPause<HTMLSpanElement>(shimmer)
@@ -179,7 +184,7 @@ function ThreadTitle({ name, fullTitle, titlePending, onDoubleClick }: { name: s
       : 'threads-sidebar-thread-name provisional'
     : 'threads-sidebar-thread-name'
   return (
-    <span ref={pause} className={className} onMouseEnter={tooltipIfTruncated(fullTitle ?? name)} onDoubleClick={onDoubleClick}>
+    <span ref={pause} className={className} onMouseEnter={hoverCard ? undefined : tooltipIfTruncated(fullTitle ?? name)} onDoubleClick={onDoubleClick}>
       {name}
     </span>
   )
@@ -341,6 +346,7 @@ export function ThreadCardBody({
   terseStatus = false,
   lineShows = 'branch',
   unsent = false,
+  hoverCard = false,
   folderMissing = false
 }: {
   thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs' | 'openSecretRequests'> & { titleSource?: Thread['titleSource'] }
@@ -360,7 +366,7 @@ export function ThreadCardBody({
   renamingName: string
   isGeneratingTitle: boolean
   isRegeneratingTitle?: boolean
-  /** The tooltip of a title that does not fit. */
+  /** The tooltip of a title that does not fit, when nothing else shows it whole (`hoverCard`). */
   fullTitle: string
   onRename: (name: string) => void
   onCancelRename: () => void
@@ -382,6 +388,8 @@ export function ThreadCardBody({
   lineShows?: ThreadLineShows
   /** A new chat not sent yet: titled by its draft, with the draft's mark in place of a status. */
   unsent?: boolean
+  /** The row opens a hover card that shows the whole title, so a cut-off title gets no tooltip of its own. */
+  hoverCard?: boolean
   /** Its project's folder is gone: a warning mark in place of the project's icon, as on the project's row. */
   folderMissing?: boolean
 }) {
@@ -416,7 +424,7 @@ export function ThreadCardBody({
         ) : isGeneratingTitle ? (
           <span className="threads-sidebar-skeleton" aria-label="Generating title" />
         ) : (
-          <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={unsent ? undefined : tooltipIfTruncated(fullTitle)}>
+          <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={unsent || hoverCard ? undefined : tooltipIfTruncated(fullTitle)}>
             {/* One inline run: a link's card cuts the title at three lines, and there every child of the title would
                 stack on a line of its own, so the lock and clock flow before the text inside this one. */}
             <span className="threads-sidebar-card-title-run">
@@ -531,6 +539,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   countRender(`SidebarRow:${thread.id}`)
   const isArchived = Boolean(thread.archivedAt)
   const actionless = unmade || unsentChat
+  // The row opens a hover card with its whole title (onPointerOver below), so its title needs no tooltip of its own.
+  const hoverCard = !actionless
   const isRenaming = renamingName !== null
   const pullRequests = threadPullRequestsOf(thread)
   // A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. A chat
@@ -705,6 +715,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           pullRequests={pullRequests}
           lineShows={lineShows}
           unsent={unsentChat}
+          hoverCard={hoverCard}
         />
       ) : (
         <>
@@ -735,7 +746,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           ) : unsentChat ? (
             <UnsentChatTitle threadId={thread.id} />
           ) : (
-            <ThreadTitle name={thread.name} fullTitle={fullTitle} titlePending={regeneratingTitle || thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
+            <ThreadTitle name={thread.name} fullTitle={fullTitle} titlePending={regeneratingTitle || thread.titleSource === 'provisional'} hoverCard={hoverCard} onDoubleClick={renameFromTitle} />
           )}
           {!isRenaming && <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />}
         </span>
@@ -1196,14 +1207,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     lastWorkingIds.current = new Set([...workingRows.map((thread) => thread.id), ...[...previous].filter((threadId) => waitingIds.has(threadId))])
   }, [workingRows, waitingIds])
   const workingOpen = useAppStore((s) => s.threadFeedWorkingOpen)
-  // The open Working section and the list share the height: the one in use takes most of it (threadsSidebarSectionFocus).
+  // The open Working section rests as a peek of two rows beside the list and grows only while pointed at or reached
+  // with the keyboard (threadsSidebarSectionFocus).
   const openedSection: SidebarSection | null = heldOpenId
     ? (workingRows.some((thread) => thread.id === heldOpenId) ? 'working' : feedRows.some((thread) => thread.id === heldOpenId) ? 'list' : null)
     : null
   const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
-  const { crowded: workingCrowded, full: workingFull } = useWorkingCrowded(asideRef, workingShown)
+  const { crowded: workingCrowded, rest: workingRest, full: workingFull, reach: workingReach } = useWorkingRoom(asideRef, workingShown)
   const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
-  const { peek: workingPeek, reach: workingReach } = useWorkingPeek(asideRef, workingShown && workingCrowded)
+  // At rest it hides threads: its foot fades, and the open thread, when it is one of them, scrolls into the peek.
+  const workingClipped = workingShown && workingCrowded && sectionFocus !== 'working'
+  useOpenRowInPeek(asideRef, workingClipped && openedSection === 'working' ? heldOpenId : null, workingRest)
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -2197,9 +2211,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{
+    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} data-working-clipped={workingClipped || undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{
       width: threadsSidebarWidth,
-      ...(workingPeek === null ? {} : { '--working-peek': `${workingPeek}px` }),
+      ...(workingRest === null ? {} : { '--working-rest': `${workingRest}px` }),
       ...(workingFull === null ? {} : { '--working-full': `${workingFull}px` }),
       ...(workingReach === null ? {} : { '--working-reach': `${workingReach}px` }),
     } as CSSProperties}>

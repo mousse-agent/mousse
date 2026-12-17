@@ -2078,6 +2078,11 @@ export interface HeldSteer {
    * The line says so instead of naming a tool that already finished.
    */
   untilTurnEnd?: true
+  /**
+   * A call of the turn waits for the person's answer (an approval, a question; `waitsFor` is `answer`): the steer goes
+   * in once they have answered it and the call is over. A message never answers it, so the line offers no Send now.
+   */
+  untilAnswered?: true
   /** How many foreground tools run. */
   tools: number
   /** Every foreground tool, for the tooltip. */

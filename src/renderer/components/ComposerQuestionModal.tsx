@@ -69,8 +69,8 @@ export function resolveQuestionAnswers(
   return resolved
 }
 
-/** The composer's hint while an approval request waits: a message is also an answer. */
-export const APPROVAL_COMPOSER_PLACEHOLDER = 'Type to deny and redirect'
+/** The composer's hint while an approval request waits: a message never answers it, and waits for the answer. */
+export const APPROVAL_COMPOSER_PLACEHOLDER = 'A message waits until you answer'
 
 /** The composer's hint while the agent's questions are open above it. */
 export const QUESTION_COMPOSER_PLACEHOLDER = 'Or reply in your own words'
@@ -181,7 +181,7 @@ export function approvalNotes(approval: PendingApprovalInfo): string[] {
       ? `The agent's process ended; ${tools} may already have run. Approve or deny to continue the thread.`
       : "The agent's process ended. Approve or deny to continue the thread.")
     if (approval.total && approval.total > 1) notes.push(`${approval.answered ?? 0} of ${approval.total} answered. The thread continues once all are.`)
-    notes.push('Sending a message denies the pending approvals with your message as the reason.')
+    notes.push('A message you send waits until these are answered.')
   }
   return notes
 }

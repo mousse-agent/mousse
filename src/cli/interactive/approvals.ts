@@ -65,7 +65,7 @@ export function describeApproval(entry: PendingApproval): string[] {
       ? `  The agent's process ended and ${info.uncertainTools?.length ? info.uncertainTools.join(', ') : 'a tool'} may already have run. Answering continues the thread.`
       : "  The agent's process ended. Answering continues the thread.")
     if (info.total && info.total > 1) lines.push(`  ${info.answered ?? 0} of ${info.total} answered; the thread continues when all are.`)
-    lines.push('  Sending a message denies the pending approvals with your message as the reason.')
+    lines.push('  A message you send waits until these are answered.')
   }
   return lines
 }

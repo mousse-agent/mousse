@@ -217,7 +217,7 @@ export function questionWorkKeepsWorkingText(questionId: string): string {
 /** What every call of work's turn after it asked is refused with: the turn ends, and the answer continues the work. */
 export const QUESTION_END_TURN_TEXT = 'You asked your owner a question. End your turn now; you continue with their answer.'
 
-/** `question_ask` after `permission_ask` in the same turn: a tap there would count as Not now for the permission. */
+/** `question_ask` after `permission_ask` in the same turn: a tap there would only wait behind the permission ask. */
 export const QUESTION_AFTER_ASK_TEXT = 'Ask it once the owner has answered your permission ask. Finish your message now.'
 
 /** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): the question goes in the report. */
