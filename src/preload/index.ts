@@ -54,6 +54,7 @@ import type {
 import type { MousseExtensionSessionInfo } from '../shared/extensions/sdk'
 import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
+import type { AgentWorkflowAgentLog } from '../shared/agentWorkflow'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
@@ -663,6 +664,10 @@ const api = {
       ipcRenderer.on('quickActions:updated', handler)
       return () => ipcRenderer.removeListener('quickActions:updated', handler)
     }
+  },
+  agentWorkflows: {
+    /** One agent's log of a runtime workflow run on this computer (`dir`, the run's folder); null for a folder or id that is not one. */
+    agentLog: (dir: string, agentId: string): Promise<AgentWorkflowAgentLog | null> => invoke('agentWorkflows:agentLog', dir, agentId)
   },
   subagents: {
     list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),

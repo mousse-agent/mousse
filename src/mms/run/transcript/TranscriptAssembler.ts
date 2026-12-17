@@ -238,13 +238,13 @@ function withoutOutcome(patch: ActivityPatch): ActivityPatch {
 }
 
 /**
- * An item whose call ended without a result. A settled turn's backgrounded subagent and open plan
- * (`no_result` only) are done: the first handed its work off, the second has no completion event.
+ * An item whose call ended without a result. A settled turn's backgrounded subagent or launched workflow and open
+ * plan (`no_result` only) are done: the first two handed their work off, the last has no completion event.
  * Stop and a restart always win, so they stay interrupted and a restart note can still name them.
  */
 function settleInterrupted(item: AgentActivityItem, by: ActivityInterruptedBy, summary: string, endedAt: string): AgentActivityItem {
   const { interruptedBy: _by, ...rest } = item
-  if (by === 'no_result' && item.kind === 'subagent' && item.background) {
+  if (by === 'no_result' && ((item.kind === 'subagent' && item.background) || (item.kind === 'agent_workflow' && item.dir))) {
     return { ...rest, status: 'done', summary: BACKGROUND_SUMMARY, endedAt } as AgentActivityItem
   }
   if (by === 'no_result' && item.kind === 'plan') return { ...rest, status: 'done', endedAt } as AgentActivityItem

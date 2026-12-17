@@ -1,0 +1,124 @@
+/* A runtime workflow at its call (WorkflowTool): its row, and while it runs its phases and counts under it. */
+.awf-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.awf-head,
+.awf-summary {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.awf-head > .an-tool-chrome,
+.awf-summary > .an-tool-chrome {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.awf-head:focus-visible,
+.awf-summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* The live lines, inset to the row's text (its 18px icon and 8px gap). */
+.awf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 0 26px;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.awf-phases {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.awf-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ui-faint);
+}
+
+.awf-phase[data-state='active'] {
+  color: var(--text-primary);
+}
+
+.awf-phase[data-state='done'] {
+  color: var(--text-secondary);
+}
+
+.awf-phase-mark {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.awf-phase[data-state='active'] .awf-phase-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.awf-phase[data-state='done'] .awf-phase-mark {
+  border-color: var(--success);
+  background: var(--success);
+}
+
+.awf-phase-count {
+  color: var(--ui-faint);
+}
+
+.awf-phase-arrow {
+  color: var(--ui-faint);
+}
+
+.awf-counts {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.awf-counts-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.awf-time {
+  color: var(--ui-faint);
+}
+
+.awf-failed {
+  color: var(--danger);
+}
+
+/* Done: one quiet row; its counts and time follow the name. */
+.awf-summary-note {
+  color: var(--ui-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.awf-summary-note .awf-time {
+  margin-left: 8px;
+}
