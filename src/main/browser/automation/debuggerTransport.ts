@@ -21,10 +21,10 @@ export interface DebuggerTransportOptions {
 }
 
 /**
- * CDP transport over Electron's per-WebContents debugger. Electron sets no limit on what that connection reaches (it
- * can list and attach to the Mousse window itself): what keeps it to its tab is the fence every command passes in the
- * tab's adapter (`checkTabCommand`): only the methods Mousse sends to tabs, only to the tab's own page, with arguments
- * that stay in the tab. A refused command fails with `policy_denied` here like any other.
+ * CDP transport over Electron's per-WebContents debugger. Electron sets no limit on what that connection reaches: it
+ * can list, attach to and drive the Mousse window around the tab. What keeps it to its tab is the fence in the tab's
+ * adapter (`checkTabCommand` in `debuggerFence.ts`), which every command passes: only the methods Mousse sends to tabs,
+ * only to the tab's own page, with arguments that stay in the tab. A refused command fails here with `policy_denied`.
  */
 export class ElectronDebuggerTransport implements CdpTransport {
   private readonly listeners = new Map<string, Set<CdpEventListener>>()

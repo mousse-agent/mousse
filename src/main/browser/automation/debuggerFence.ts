@@ -18,8 +18,8 @@ import { BrowserWorkerError } from '../../../browser-worker/errors'
  */
 
 /** Every method Mousse sends to an in-app tab, by what sends it. */
-export const TAB_CDP_METHODS: ReadonlySet<string> = new Set([
-  // Turning on the domains a session reads and acts through (`attachTab`, `collectStructuredObservation`).
+const TAB_CDP_METHODS: ReadonlySet<string> = new Set([
+  // Turning on the domains a session reads and acts through (`AttachedPageSession.attach`, `collectStructuredObservation`).
   'Accessibility.enable', 'DOM.enable', 'Page.enable', 'Runtime.enable', 'Page.setLifecycleEventsEnabled',
   // Reading the page: its tree, layout, frames and fields (`collectStructuredObservation`, `readViewportScroll`,
   // `prepareActionableTarget`, `selectPicker`, page signs, the person's view of what is under a press).
@@ -53,7 +53,8 @@ const ARGUMENT_CHECKS: ReadonlyMap<string, (params: Record<string, unknown>) => 
     if (url.username || url.password) return 'its url carries a name or password'
     return undefined
   }],
-  // A world with universal access reads every origin and file; Mousse's worlds read their own page only.
+  // A world with universal access (Chromium spells it `grantUniveralAccess`) reads every origin and file; Mousse's
+  // worlds read their own page only.
   ['Page.createIsolatedWorld', (params) => (params.grantUniveralAccess === true ? 'grantUniveralAccess is set' : undefined)]
 ])
 
