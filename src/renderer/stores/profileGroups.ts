@@ -9,7 +9,8 @@ import type {
   GroupsAdapter,
   GroupSummary,
   HostedGroupCalls,
-  HostedGroupMethod
+  HostedGroupMethod,
+  HostedGroupsState
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
 import { hostedCreation } from './hostedGroupCreation'
@@ -234,13 +235,38 @@ export function profileGroups(profile: string) {
       // Hosted Groups need a helper that serves Plus Spaces: with an older one nothing changes.
       const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
       if (token !== generation || !current() || state().connected) return
-      port.creation = hosted?.available ? hostedCreation(hosted, call) : undefined
+      attachCreation(hosted)
       first = page
       await state().connect(profile, port)
     } catch {
       /* No provisioned chat capability. */
     } finally {
       if (token === generation) probing = false
+    }
+  }
+  let hostedKey = ''
+  function attachCreation(hosted: HostedGroupsState | undefined) {
+    hostedKey = hosted?.available ? hosted.recoveryScope : ''
+    port.creation = hosted?.available ? hostedCreation(hosted, call) : undefined
+  }
+  // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
+  // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
+  let rereading = false
+  async function rehost() {
+    if (rereading || !current() || !ready || !requested) return
+    rereading = true
+    const token = generation
+    try {
+      const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
+      if (token !== generation || !current()) return
+      const next = hosted?.available ? hosted.recoveryScope : ''
+      if (next === hostedKey) return
+      if (state().chat === chat) {
+        attachCreation(hosted)
+        await state().connect(profile, port)
+      } else if (!state().connected && next) void discover()
+    } finally {
+      rereading = false
     }
   }
   function connection(up: boolean) {
@@ -252,9 +278,13 @@ export function profileGroups(profile: string) {
     chat.interrupt()
     if (notify) notify()
     else if (up && requested) void discover()
+    if (up && notify) void rehost()
   }
-  const { app, chats } = window.mousse
+  const { app, chats, netEngine } = window.mousse
   const off = [
+    netEngine?.onChanged?.((change) => {
+      if (!change.profileId || change.profileId === profile) void rehost()
+    }),
     app?.onServiceConnectionChanged?.((s) => connection(s === 'ready')),
     app?.onWindowReconnected?.(() => connection(true)),
     chats?.onGroupsChanged?.((change) => {

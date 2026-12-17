@@ -43,7 +43,12 @@ function Link({ id }: { id: string }) {
   return null
 }
 
-async function mount(hosted: HostedGroupsState | 'older') {
+const signals = { engine: new Set<(c: { profileId?: string }) => void>(), service: new Set<(s: string) => void>() }
+let hosted: HostedGroupsState | 'older'
+async function mount(initial: HostedGroupsState | 'older') {
+  hosted = initial
+  signals.engine.clear()
+  signals.service.clear()
   const request = vi.fn(async (method: string) => {
     if (method === 'groups.list') return { groups: [] }
     if (method === 'groups.hosted.state') {
@@ -53,7 +58,22 @@ async function mount(hosted: HostedGroupsState | 'older') {
     throw new Error('Unexpected ' + method)
   })
   const bots = fakeBots()
-  installPreload(bots, { platformRequest: { request }, chats: {}, app: {} })
+  installPreload(bots, {
+    platformRequest: { request },
+    chats: {},
+    app: {
+      onServiceConnectionChanged: (fn: (s: string) => void) => {
+        signals.service.add(fn)
+        return () => signals.service.delete(fn)
+      }
+    },
+    netEngine: {
+      onChanged: (fn: (c: { profileId?: string }) => void) => {
+        signals.engine.add(fn)
+        return () => signals.engine.delete(fn)
+      }
+    }
+  })
   setBotsClient(bots.client)
   await act(async () => {
     const id = 'profile-' + ++profile
@@ -115,4 +135,41 @@ it('refuses private servers until slice S1', async () => {
     state: 'failed',
     errorCode: 'unsupported'
   })
+})
+
+const fire = async (signal: 'engine' | 'service') =>
+  act(async () => {
+    if (signal === 'engine') for (const fn of signals.engine) fn({})
+    else for (const fn of signals.service) fn('ready')
+    await Promise.resolve()
+  })
+
+it('shows the + once the helper starts after the window attached', async () => {
+  await mount(state(false))
+  expect(plus()).toBeNull()
+  hosted = state(true)
+  await fire('engine')
+  await act(async () => undefined)
+  expect(useGroupsStore.getState().creation?.scope).toBe('scope')
+  expect(plus()).toBeTruthy()
+})
+
+it('rotates the creation adapter when the account changes and removes it on sign-out', async () => {
+  const request = await mount(state(true))
+  const first = useGroupsStore.getState().creation
+  hosted = { ...state(true), recoveryScope: 'other' }
+  await fire('engine')
+  await act(async () => undefined)
+  expect(useGroupsStore.getState().creation?.scope).toBe('other')
+  expect(useGroupsStore.getState().creation?.port).not.toBe(first?.port)
+  // Unchanged state: no reconnect.
+  const lists = request.mock.calls.filter(([m]) => m === 'groups.list').length
+  await fire('engine')
+  await act(async () => undefined)
+  expect(request.mock.calls.filter(([m]) => m === 'groups.list')).toHaveLength(lists)
+  hosted = state(false)
+  await fire('service')
+  await act(async () => undefined)
+  expect(useGroupsStore.getState().creation).toBeNull()
+  expect(plus()).toBeNull()
 })
