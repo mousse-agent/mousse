@@ -137,6 +137,30 @@ describe('bots.chat.send', () => {
     expect(f.store.dispatch(queued.id, 1)?.prompt.text).toBe('yes, go ahead')
   })
 
+  it('a message the turn read before it stopped at its ask is not sent again after the tap, Not now or Allow', async () => {
+    for (const answer of ['not_now', 'allow'] as const) {
+      const { message } = await f.bots.service.chatAccept({ botId, text: 'Start a thread for my notes', clientRequestId: `${answer}-1` })
+      await flush()
+      const activationId = message.activationId!
+      const running = await start(f, activationId)
+      const steer = running.prepared.steer!
+      steer.attached()
+      // The bot asks and keeps going; the owner writes meanwhile, and the turn reads it as it works.
+      running.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked.' })
+      await f.bots.service.chatAccept({ botId, text: 'Call it Notes', clientRequestId: `${answer}-2` })
+      const read = steer.take()!
+      expect(read.text).toContain('Call it Notes')
+      steer.accepted(read.token)
+      await finish(f, running.payload, 'completed', { text: 'I need your threads first.' })
+      expect(f.store.activation(activationId)?.status).toBe('waiting_grant')
+      await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, answer)
+      await flush()
+      expect(f.store.dispatch(activationId, 2)?.kind).toBe('continue')
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('Call it Notes')
+      await runDispatch(f, activationId, 2, { text: 'Done.' })
+    }
+  })
+
   it('while paused, a message leaves the wall open and waits; an answer to the wall goes on only at Resume', async () => {
     await send('Start a thread for my notes', 'm1')
     const activation = chatActivation()

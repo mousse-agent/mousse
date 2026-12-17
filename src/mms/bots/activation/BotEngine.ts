@@ -7503,7 +7503,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.lane !== 'chat') return undefined
     const answered = answers.filter((answer) => (answer.status === 'allowed_bot' || answer.status === 'allowed_once' || answer.status === 'denied') && answer.answeredAt)
     if (!answered.length) return undefined
-    const owned = this.store.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner' AND kind = 'text' ORDER BY seq", row.id)
+    // A message that joined the turn while it ran came as a note (`joinChatTurnInTx`): the turn reads it that way, never here.
+    const owned = this.store.all(`SELECT m.id FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner' AND m.kind = 'text'
+      AND NOT EXISTS (SELECT 1 FROM bot_work_notes n WHERE n.from_message = m.id) ORDER BY m.seq`, row.id)
       .map((entry) => this.store.message(entry.id as string)).filter((message): message is BotMessageRow => message !== undefined)
     const input = (message: BotMessageRow) => messageInput(message, (id) => this.store.message(id), (id) => this.store.question(id))
     // The message that started the activation is its request, not a reply to its wall: found by its request id, as
