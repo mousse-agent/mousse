@@ -18,6 +18,7 @@ import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
 import { imageTypeOfBase64, isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import {
+  MODEL_PREFS_MAX_IDS,
   RESERVED_AGENT_IDS,
   reservedAgentMessage,
   type AddInstanceInput,
@@ -564,7 +565,7 @@ export function asScope(v: unknown, name = 'scope'): 'global' | 'project' {
 
 const MAX_INSTANCE_ID = 128
 const MAX_MODEL_ID = 256
-const MAX_MODEL_PREF_ITEMS = 1000
+const MAX_MODEL_PREF_ITEMS = MODEL_PREFS_MAX_IDS
 const MAX_CUSTOM_MODELS = 200
 
 function assertKnownKeys(o: Record<string, unknown>, name: string, allowed: readonly string[]): void {
