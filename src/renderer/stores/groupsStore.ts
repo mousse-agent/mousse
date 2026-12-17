@@ -221,6 +221,8 @@ export type PendingJoin = Readonly<{
   expires: number
   comparison?: string
   withdrawalUnconfirmed?: boolean
+  // The client could not tell whether the request reached the server: check again or withdraw, never resend.
+  uncertain?: boolean
   retry?: boolean
   retryAt?: number
   cancelRetryAt?: number

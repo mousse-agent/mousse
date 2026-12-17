@@ -219,14 +219,14 @@ describe('joining through the dialog with a version 2 client', () => {
     return null
   }
   const button = (label: string) => {
-    const b = [...host.querySelectorAll('button')].find((x) => (x.getAttribute('aria-label') ?? x.textContent?.trim()) === label)
+    const b = [...document.body.querySelectorAll('button')].find((x) => (x.getAttribute('aria-label') ?? x.textContent?.trim()) === label)
     if (!b) throw new Error('Missing ' + label)
     return b
   }
   const click = (label: string) => act(async () => button(label).click())
   const type = (name: string, value: string) =>
     act(async () => {
-      const input = host.querySelector<HTMLInputElement>('input[aria-label="' + name + '"]')!
+      const input = document.body.querySelector<HTMLInputElement>('input[aria-label="' + name + '"]')!
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
@@ -257,18 +257,20 @@ describe('joining through the dialog with a version 2 client', () => {
     })
     await act(async () => undefined)
     await click('Join Group')
+    // The dialog sits above the workspace, not inside the sidebar's isolated stacking.
+    expect(document.querySelector('[role="dialog"]')!.closest('.chats-sidebar-content')).toBeNull()
     await type('Group invitation', 'mousse://spaces/join#msj2_ZXhhbXBsZS1vbmx5')
     await click('Review invitation')
-    expect(host.textContent).toContain('spaces.example:8443')
-    expect(host.textContent).not.toContain('https://')
+    expect(document.body.textContent).toContain('spaces.example:8443')
+    expect(document.body.textContent).not.toContain('https://')
     await click('Continue')
     await type('Display name', 'Jo')
     await click('Join')
     expect(child['groups.join']).toHaveBeenCalledOnce()
-    expect(host.textContent).toContain('may be waiting for approval')
-    expect(host.textContent).toContain('cannot be withdrawn yet')
+    expect(document.body.textContent).toContain('may be waiting for approval')
+    expect(document.body.textContent).toContain('cannot be withdrawn yet')
     // Withdraw is not offered while the client cannot find the request.
-    expect([...host.querySelectorAll('button')].some((b) => /Withdraw|Cancel request/.test(b.textContent ?? ''))).toBe(false)
+    expect([...document.body.querySelectorAll('button')].some((b) => /Withdraw|Cancel request/.test(b.textContent ?? ''))).toBe(false)
     await click('Check again')
     // Checking again reads status; it never sends the request again.
     expect(child['groups.join.status']).toHaveBeenCalledOnce()
@@ -283,8 +285,8 @@ describe('joining through the dialog with a version 2 client', () => {
     child['groups.join.cancel'].mockRejectedValueOnce(coded('uncertain'))
     await click('Cancel request')
     expect(child['groups.join.cancel']).toHaveBeenCalledOnce()
-    expect(host.textContent).toContain('cannot be withdrawn yet')
-    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Cancel request')).toBe(false)
+    expect(document.body.textContent).toContain('cannot be withdrawn yet')
+    expect([...document.body.querySelectorAll('button')].some((b) => b.textContent === 'Cancel request')).toBe(false)
   })
 
   it('shows Apply again when the server holds no request, and resends the same operation only on that press', async () => {
