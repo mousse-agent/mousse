@@ -571,7 +571,8 @@ function startGuiApp(): void {
           remoteBrowsers.loadFailed(guestPartition, guest.id, errorCode, url, isMainFrame)
         )
       attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
-      attachGuestShortcuts(guest, browserOwner.webContents)
+      // An agent's own keys in an in-app tab are the page's: they run no Mousse command.
+      attachGuestShortcuts(guest, browserOwner.webContents, { agentKeys: () => attachedBrowserHost?.agentSendsKeys(guest) ?? false })
     })
     const browserOwnerId = browserOwner.webContents.id
     browserOwner.webContents.once('destroyed', () => clearGuestShortcuts(browserOwnerId))

@@ -235,6 +235,11 @@ export class MmsProfilePlatform {
     void this.browserAssembly?.runEnded(runId, threadId, options).catch(() => undefined)
   }
 
+  /** A run of `threadId` paused: the browser sessions it took from its parent go back (`BrowserSessionManager.releaseLoans`). */
+  browserLoansEnd(threadId: string): void {
+    this.browserAssembly?.sessions.releaseLoans(threadId)
+  }
+
   private ensureBrowser(): MmsBrowserService {
     if (this.browserAssembly) return this.browserAssembly
     const { profileId, integrationContext: { profileRoot } } = this.services
@@ -249,6 +254,11 @@ export class MmsProfilePlatform {
       admitManagedLaunch: this.browserConfig?.admitManagedLaunch,
       threadExists: (threadId) => Boolean(this.services.threads.getThread(threadId)),
       isBotHomeThread: (threadId) => this.services.isBotHomeThread?.(threadId) ?? false,
+      // A Mousse subagent may take its direct parent's browser session (`browser_tabs` take).
+      helperParent: (threadId) => {
+        const thread = this.services.threads.getThread(threadId)
+        return thread?.lineage?.relationship === 'subagent' ? { parentThreadId: thread.lineage.parentThreadId, title: thread.name } : undefined
+      },
       commandRouter: this.commandRouter,
       signInSecrets: vaultSignInSecrets(() => this.services.secretVault),
       ...hostBrowserPilotFromEnv(process.env)

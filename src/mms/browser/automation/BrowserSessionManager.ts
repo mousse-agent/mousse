@@ -21,7 +21,7 @@ import type {
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { BrowserNavigation } from '../../../shared/browser/navigation'
 import { watchedBrowserPageSize, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
-import type { BrowserAutomationTool, BrowserToolContext, BrowserToolError, BrowserToolOutput, BrowserUploadFile } from '../../../shared/browser/automation'
+import type { BrowserAutomationTool, BrowserTabsOperation, BrowserToolContext, BrowserToolError, BrowserToolOutput, BrowserUploadFile } from '../../../shared/browser/automation'
 import type { BrowserBroker } from '../BrowserBroker'
 import { MAX_BROWSER_UPLOAD_BYTES } from '../uploads'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
@@ -67,6 +67,17 @@ export interface BrowserSessionManagerOptions {
    * which the window's main process enforces, so a saved password may be typed there too.
    */
   botHomeThread?: (threadId: string) => boolean
+  /**
+   * The thread's parent, when it is a subagent (`ThreadLineage.relationship` `subagent`), and the subagent's own title:
+   * `browser_tabs` `take` lends it a session of that parent. Without it no session is lent.
+   */
+  helperParent?: (threadId: string) => { parentThreadId: string; title: string } | undefined
+}
+
+/** A session a subagent took from its parent (`browser_tabs` `take`): its thread drives it until it hands it back or its run ends. */
+interface SessionLoan {
+  threadId: string
+  title: string
 }
 
 /**
@@ -118,6 +129,8 @@ export class BrowserSessionManager {
 
   private readonly observations = new Map<string, BrowserObservation>()
   private readonly handoffs = new Map<string, Promise<{ requestId: string; state: 'waiting-human' }>>()
+  /** Sessions lent to a subagent, by session id. In memory only: a restart gives every one back. */
+  private readonly loans = new Map<string, SessionLoan>()
   private readonly stateFile: string
 
   constructor(private readonly options: BrowserSessionManagerOptions) {
@@ -294,8 +307,11 @@ export class BrowserSessionManager {
     return { session: { ...entry.record } }
   }
 
-  async tabs(context: BrowserToolContext, sessionId: string, input: { operation?: 'list' | 'new' | 'switch' | 'close'; tabId?: string; url?: string }): Promise<BrowserToolOutput> {
+  async tabs(context: BrowserToolContext, sessionId: string | undefined, input: { operation?: BrowserTabsOperation; tabId?: string; url?: string }): Promise<BrowserToolOutput> {
     const operation = input.operation ?? 'list'
+    if (operation === 'take') return this.take(context, sessionId)
+    if (operation === 'hand_back') return this.handBack(context, sessionId)
+    if (sessionId === undefined) throw new BrowserAutomationError({ code: 'invalid_action', message: `browser_tabs ${operation} needs sessionId` })
     // Listing tabs only reads (`browser.read`); opening, switching and closing one acts.
     this.authorize(context, 'browser_tabs', 'browser.session', operation === 'list' ? 'read' : 'external', { sessionId, ...input })
     const entry = this.requireOwned(sessionId, context)
@@ -309,6 +325,97 @@ export class BrowserSessionManager {
       ? { tab: { id: payload.id, title: typeof payload.title === 'string' ? payload.title : '', url: typeof payload.url === 'string' ? payload.url : '' }, ...(payload.navigation ? { navigation: payload.navigation } : {}) }
       : {}
     return { tabs: payload.tabs ?? (Array.isArray(result) ? result as BrowserTab[] : []), ...opened }
+  }
+
+  /**
+   * A subagent takes a session of its direct parent thread (`browser_tabs` `take`): the one named, else the parent's
+   * newest open one. Its thread drives it until it hands it back or its run ends (`releaseLoans`); meanwhile the
+   * parent's agent calls on it are refused (`assertNotLent`). The person's take-over and input apply to it as to any
+   * agent's, since its steps go through the same session. It only lists the session's tabs: it changes no page.
+   */
+  private async take(context: BrowserToolContext, sessionId: string | undefined): Promise<BrowserToolOutput> {
+    this.authorize(context, 'browser_tabs', 'browser.session', 'external', { operation: 'take', ...(sessionId ? { sessionId } : {}) })
+    const execution = context.execution
+    if (execution.browserGrant?.lease !== true) throw new BrowserAutomationError({ code: 'policy_denied', message: 'This agent only reads pages and holds no tab, so it cannot take its parent\'s session.' })
+    const helper = this.options.helperParent?.(execution.threadId)
+    if (!helper) throw new BrowserAutomationError({ code: 'invalid_action', message: 'This thread is not a subagent: it has no parent thread whose session it could take.' })
+    const parent = helper.parentThreadId
+    if (this.options.botHomeThread?.(parent) === true) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Your parent is a bot: its browser stays with the bot.' })
+    let entry: StoredSession | undefined
+    if (sessionId !== undefined) {
+      entry = this.sessions.get(sessionId)
+      if (!entry || !this.lendable(entry, execution.profileId)) throw new BrowserAutomationError({ code: 'session_closed', message: 'Browser session is unavailable' })
+      if (entry.owner.threadId !== parent) throw new BrowserAutomationError({ code: 'policy_denied', message: `Session ${sessionId} is not your parent thread's: only a session of your parent (thread ${parent}) can be taken.` })
+    } else {
+      const newest = this.newestLendable(parent)
+      entry = newest ? this.sessions.get(newest) : undefined
+      if (!entry) throw new BrowserAutomationError({ code: 'session_closed', message: `Your parent thread (${parent}) has no open browser session.` })
+    }
+    // An in-app tab is the window's: only a run of a tree a person started there drives one.
+    if (entry.record.backend === 'electron-attached' && execution.source !== 'gui') throw new BrowserAutomationError({ code: 'policy_denied', message: 'Your parent\'s session is an in-app tab, and this run uses the managed browser.' })
+    const id = entry.record.id
+    const loan = this.loans.get(id)
+    if (loan && loan.threadId !== execution.threadId) throw new BrowserAutomationError({ code: 'browser_busy', message: `Another helper, "${loan.title}" (thread ${loan.threadId}), is using this session.` })
+    this.loans.set(id, { threadId: execution.threadId, title: helper.title })
+    const turn = entry.record.backend === 'electron-attached' ? { turn: stepTurn(execution) } : {}
+    try {
+      const listed = await this.call(execution.profileId, 'tabs.list', { sessionId: id, ...turn }, this.signal(context)) as { tabs?: BrowserTab[] } | BrowserTab[]
+      return { session: this.liveRecord(context, entry), tabs: Array.isArray(listed) ? listed : listed?.tabs ?? [] }
+    } catch (error) {
+      // A take that did not reach the session lends nothing.
+      if (!loan) this.loans.delete(id)
+      throw error
+    }
+  }
+
+  /** The subagent hands its parent's session back (`browser_tabs` `hand_back`): the named one, else every one it holds. */
+  private handBack(context: BrowserToolContext, sessionId: string | undefined): BrowserToolOutput {
+    this.authorize(context, 'browser_tabs', 'browser.session', 'external', { operation: 'hand_back', ...(sessionId ? { sessionId } : {}) })
+    const threadId = context.execution.threadId
+    const held = [...this.loans].filter(([id, loan]) => loan.threadId === threadId && (sessionId === undefined || id === sessionId)).map(([id]) => id)
+    if (!held.length) throw new BrowserAutomationError({ code: 'invalid_action', message: sessionId ? `You do not hold session ${sessionId}.` : 'You hold no session of your parent\'s.' })
+    for (const id of held) this.loans.delete(id)
+    return { handedBack: held }
+  }
+
+  private lendable(entry: StoredSession, profileId: string): boolean {
+    return entry.record.profileId === profileId && entry.record.lifecycle !== 'closed' && entry.record.lifecycle !== 'disconnected' && !legacyBotSession(entry)
+  }
+
+  /** The session `take` picks when none is named: the newest open session of `parentThreadId`. */
+  newestLendable(parentThreadId: string): string | undefined {
+    return [...this.sessions.values()].filter((entry) => this.lendable(entry, this.options.profileId) && entry.owner.threadId === parentThreadId)
+      .sort((a, b) => b.record.updatedAt.localeCompare(a.record.updatedAt))[0]?.record.id
+  }
+
+  /** The sessions lent to `threadId` now. */
+  lentSessions(threadId: string): string[] {
+    return [...this.loans].filter(([, loan]) => loan.threadId === threadId).map(([id]) => id)
+  }
+
+  /** A run of `threadId` ended: every session it took goes back to its parent at once. Returns how many went back. */
+  releaseLoans(threadId: string): number {
+    let released = 0
+    for (const [id, loan] of this.loans) if (loan.threadId === threadId) { this.loans.delete(id); released++ }
+    return released
+  }
+
+  /** The thread a session is lent to, if any (`take`). */
+  lentTo(sessionId: string): { threadId: string; title: string } | undefined {
+    const loan = this.loans.get(sessionId)
+    return loan ? { ...loan } : undefined
+  }
+
+  /**
+   * An agent's call on a session lent to its subagent is refused while the subagent holds it, naming the subagent. Only
+   * agents' tool calls meet this (`BrowserToolDispatcher`): the person's own use of the session goes on.
+   */
+  assertNotLent(execution: ExecutionContext, sessionId: string): void {
+    const loan = this.loans.get(sessionId)
+    const entry = this.sessions.get(sessionId)
+    // Anyone else meets the session's own checks (another agent's session is refused as ever).
+    if (!loan || !entry || entry.owner.threadId !== execution.threadId || entry.record.lifecycle === 'closed') return
+    throw new BrowserAutomationError({ code: 'browser_busy', message: `Your helper "${loan.title}" (thread ${loan.threadId}) is using this browser session. It comes back when the helper hands it back or its run ends.` })
   }
 
   /**
@@ -601,6 +708,11 @@ export class BrowserSessionManager {
     this.requireOwned(request.sessionId, context)
   }
 
+  /** The backend a session runs on (trusted host lookup). */
+  backendOf(sessionId: string): BrowserSessionRecord['backend'] | undefined {
+    return this.sessions.get(sessionId)?.record.backend
+  }
+
   /** The thread a session belongs to (trusted host lookup). */
   threadOf(sessionId: string): string | undefined {
     return this.sessions.get(sessionId)?.record.threadId
@@ -705,6 +817,8 @@ export class BrowserSessionManager {
     const entry = this.sessions.get(sessionId)
     if (!entry || entry.record.lifecycle === 'closed') throw new BrowserAutomationError({ code: 'session_closed', message: 'Browser session is unavailable' })
     if (legacyBotSession(entry)) throw new BrowserAutomationError({ code: 'policy_denied', message: LEGACY_BOT_REFUSAL })
+    // A subagent drives the session its parent lent it (`take`).
+    if (entry.record.profileId === execution.profileId && this.loans.get(sessionId)?.threadId === execution.threadId) return entry
     // A tab has one driver: another agent's session is refused, naming the thread that drives it.
     if (entry.record.profileId === execution.profileId && entry.owner.threadId !== undefined && entry.owner.threadId !== execution.threadId)
       throw new BrowserAutomationError({ code: 'browser_busy', message: `This browser session is driven by another agent (thread ${entry.owner.threadId}). Open your own with browser_open.` })

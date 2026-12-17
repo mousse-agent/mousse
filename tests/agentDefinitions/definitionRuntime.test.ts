@@ -68,6 +68,21 @@ describe('definitionRuntime', () => {
     expect(alone.turns).toEqual([])
   })
 
+  it('a fallback with no price data (a local model) runs with the default settings: unknown cost is not a refusal', async () => {
+    const local = { providerId: 'ollama', modelId: 'qwen3', instanceId: 'pi:ollama' }
+    const resolved = definition([local])
+    resolved.settings.fallbacks.allowHigherCost = false
+    const p = port({
+      turn: async (request) => {
+        if (request.ref.modelId === 'primary') throw new Error('provider unavailable')
+        return ok(`ran ${request.ref.modelId}`)
+      }
+    })
+    const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), resolved)
+    expect(result).toMatchObject({ status: 'completed', text: 'ran qwen3' })
+    expect(p.turns.map((turn) => turn.ref.modelId)).toEqual(['primary', 'qwen3'])
+  })
+
   it('a record whose runtime used up the turn limit on the shared counters (Pi’s agent) is not followed by another: the fallback never starts', async () => {
     const resolved = definition()
     resolved.settings.limits.maxTurns = 2

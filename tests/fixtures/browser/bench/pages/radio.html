@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Delivery options</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; max-width: 640px; color: #222; }
+  .row { margin: 16px 0; }
+  fieldset { border: 0; padding: 0; margin: 0; }
+  legend, .f { display: block; font-weight: 600; margin-bottom: 6px; padding: 0; }
+  button { font: inherit; padding: 6px 14px; }
+  .msg { margin-left: 10px; color: #2a7a2a; }
+  /* Native radios, visually hidden the common way, under a styled label */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .choice { position: relative; display: inline-flex; align-items: center; gap: 8px; margin-right: 18px; cursor: pointer; }
+  .choice .dot { width: 16px; height: 16px; border: 2px solid #555; border-radius: 50%; display: inline-block; box-sizing: border-box; }
+  .choice input:checked + .dot { border: 5px solid #36c; }
+  .choice input:focus-visible + .dot { outline: 2px solid #36c; outline-offset: 2px; }
+  /* ARIA radio group */
+  [role=radiogroup] { display: flex; gap: 10px; }
+  [role=radio] { padding: 6px 16px; border: 1px solid #888; border-radius: 16px; cursor: pointer; user-select: none; }
+  [role=radio][aria-checked=true] { background: #36c; border-color: #36c; color: #fff; }
+  [role=radio]:focus-visible { outline: 2px solid #36c; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<h1>Delivery options</h1>
+<div class="row">
+  <fieldset>
+    <legend>Delivery</legend>
+    <label class="choice"><input class="sr-only" type="radio" name="delivery" value="standard"><span class="dot"></span><span>Standard</span></label>
+    <label class="choice"><input class="sr-only" type="radio" name="delivery" value="express"><span class="dot"></span><span>Express</span></label>
+    <label class="choice"><input class="sr-only" type="radio" name="delivery" value="pickup"><span class="dot"></span><span>Pickup</span></label>
+  </fieldset>
+</div>
+<div class="row">
+  <div class="f" id="gift-label">Gift wrap</div>
+  <div role="radiogroup" id="gift" aria-labelledby="gift-label">
+    <div role="radio" aria-checked="false" tabindex="0" data-value="yes">Yes</div>
+    <div role="radio" aria-checked="false" tabindex="-1" data-value="no">No</div>
+  </div>
+</div>
+<div class="row"><button type="button" id="save">Save</button><span id="msg" class="msg" role="status"></span></div>
+<script src="/truth.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = { delivery: null, giftWrap: null, saved: false, savedDelivery: null, savedGiftWrap: null };
+  const report = () => benchTruth.report('radio', { ...state });
+
+  document.querySelectorAll('input[name=delivery]').forEach((input) => {
+    input.addEventListener('change', () => { if (input.checked) { state.delivery = input.value; report(); } });
+  });
+
+  // ARIA radio group: roving tabindex; click, Space or arrow keys select.
+  const radios = [...$('gift').querySelectorAll('[role=radio]')];
+  const select = (i, focus) => {
+    radios.forEach((r, j) => { r.setAttribute('aria-checked', String(j === i)); r.tabIndex = j === i ? 0 : -1; });
+    if (focus) radios[i].focus();
+    const value = radios[i].dataset.value;
+    if (state.giftWrap !== value) { state.giftWrap = value; report(); }
+  };
+  radios.forEach((r, i) => {
+    r.addEventListener('click', () => select(i, true));
+    r.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); select(i, false); }
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); select((i + 1) % radios.length, true); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); select((i - 1 + radios.length) % radios.length, true); }
+    });
+  });
+
+  $('save').addEventListener('click', () => {
+    state.saved = true; state.savedDelivery = state.delivery; state.savedGiftWrap = state.giftWrap;
+    $('msg').textContent = 'Saved.';
+    report();
+  });
+  report();
+})();
+</script>
+</body>
+</html>

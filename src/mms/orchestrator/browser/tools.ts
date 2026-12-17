@@ -26,7 +26,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   },
   {
     name: 'browser_tabs',
-    description: 'List or mutate tabs supported by the current browser session.',
+    description: 'List or change the tabs of a browser session. A subagent can take its parent thread\'s session (operation take: sessionId names it, default the parent\'s newest open session; the answer lists its tabs), use it with the other browser tools, and hand it back (operation hand_back). While a subagent holds it, the parent agent\'s calls on that session are refused; it goes back on hand_back or when the subagent\'s run ends or pauses.',
     capability: 'browser.session',
     vision: false,
     effect: 'external'
@@ -48,7 +48,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   {
     name: 'browser_act',
     description:
-      'Perform one browser action using the sessionId, tabId, generation, observationId and controlLeaseId from the latest observation. Copy element refs exactly. Example action: {"type":"fill","target":{"kind":"ref","ref":"el_123"},"text":"hello"}; then {"type":"key","key":"Enter"}. Target requires kind:"ref", not elementRef or a selector. Use the returned observation for the next action. Coordinate/image-point actions require a vision-capable host binding. For navigate, back, forward and reload in the managed browser, the result has action.navigation (see browser_open): "loading" is still loading, not a failure, and its note says what the page shows. action.outcome is "verified" only when something confirmed the effect (a fill read back, a check box\'s state, a page that loaded, or the expected state you passed); otherwise it is "unverified": the action ran, and nothing checked it.',
+      'Perform one browser action using the sessionId, tabId, generation, observationId and controlLeaseId from the latest observation. Copy element refs exactly. Example action: {"type":"fill","target":{"kind":"ref","ref":"el_123"},"text":"hello"}; then {"type":"key","key":"Enter"}. A key may be a combination such as "ControlOrMeta+a" (Command on a Mac, Control elsewhere), "Shift+Tab" or "ControlOrMeta+Enter". Target requires kind:"ref", not elementRef or a selector. Use the returned observation for the next action. Coordinate/image-point actions require a vision-capable host binding. For navigate, back, forward and reload in the managed browser, the result has action.navigation (see browser_open): "loading" is still loading, not a failure, and its note says what the page shows. action.outcome is "verified" only when something confirmed the effect (a fill read back, a check box\'s state, a page that loaded, or the expected state you passed); otherwise it is "unverified": the action ran, and nothing checked it.',
     capability: 'browser.action',
     vision: true,
     effect: 'external'
@@ -162,7 +162,7 @@ function actionSchema(vision: boolean, capabilities: BrowserBackendCapabilities)
     ['button', ['click', 'double-click', 'hover'], oneOf(['left', 'right', 'middle'], 'For clicks and hover; optional.')],
     ['text', ['fill', 'type'], Type.String({ description: 'For fill and type.' })],
     ['secret', ['fill'], Type.String({ description: 'For fill, not with text: a saved password\'s name.' })],
-    ['key', ['key'], Type.String({ description: 'For key, such as Enter.' })],
+    ['key', ['key'], Type.String({ description: 'For key: Enter, a, or a combo such as Control+A.' })],
     ['values', ['select'], Type.Array(Type.String(), { description: 'For select: option values or labels.' })],
     ['checked', ['check'], Type.Boolean({ description: 'For check.' })],
     ['deltaX', ['scroll'], Type.Number({ description: 'For scroll; default 0.' })],
@@ -198,8 +198,8 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
       name: 'browser_tabs',
       description: BROWSER_TOOL_DESCRIPTORS[1]!.description,
       parameters: strictObject({
-        sessionId: Type.String(),
-        operation: Type.Optional(oneOf(capabilities.tabs, 'list (default), new, switch or close; the field is operation, not action.')),
+        sessionId: Type.Optional(Type.String({ description: 'The session; optional for take and hand_back.' })),
+        operation: Type.Optional(oneOf([...capabilities.tabs, 'take', 'hand_back'], `${capabilities.tabs.join(', ')}, take or hand_back (list is the default); the field is operation, not action.`)),
         tabId: Type.Optional(Type.String()),
         url: Type.Optional(Type.String())
       })

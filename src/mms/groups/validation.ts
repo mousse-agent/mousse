@@ -118,8 +118,9 @@ const editOutputs = {
   'groups.permissions': revision,
   'groups.join.preview': exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis }),
   'groups.join': joinResult,
-  'groups.join.status': joinResult,
-  'groups.join.cancel': joinResult
+  // `retry`: the server holds no request for a join whose reply was lost (newer clients).
+  'groups.join.status': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v),
+  'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
 const inputs: Record<GroupMethod, Rule> = {

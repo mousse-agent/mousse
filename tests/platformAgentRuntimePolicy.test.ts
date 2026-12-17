@@ -416,20 +416,4 @@ describe('runtime policy helpers', () => {
     expect(denied.allowed).toBe(false)
     expect(denied.message).toMatch(/canonical workspace roots/i)
   })
-
-  it('fails closed when fallback cost ordering cannot be proven', async () => {
-    const snapshot = resolvedDefinition()
-    snapshot.settings.fallbacks.enabled = true
-    snapshot.settings.fallbacks.models = [{ providerId: 'fixture-provider', modelId: 'fixture-fallback' }]
-    snapshot.model.fallbacks = [{
-      ref: { providerId: 'fixture-provider', modelId: 'fixture-fallback' },
-      available: true, efforts: [], speeds: [], contexts: [], capabilities: [], unavailableReasons: []
-    }]
-    await expect(new AgentExecutionService({ runtime: { run: async () => ({ text: 'nope' }) } }).run({
-      profileId: 'profile-1', resolved: snapshot, threadId: 'thread-1', input: 'run'
-    })).rejects.toMatchObject({
-      code: 'SETTINGS_UNSUPPORTED',
-      details: { pointers: expect.arrayContaining(['/settings/fallbacks/allowHigherCost']) }
-    })
-  })
 })

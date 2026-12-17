@@ -13,6 +13,8 @@ export type GroupSummary = {
   membersCanAddChannels: boolean
   membersCanInvite: boolean
   channels: ChannelSummary[]
+  // Listed by MMS for a Group hosted by Mousse Plus. Its edits follow the hosted provider, not the chat client.
+  hosted?: true
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
@@ -96,6 +98,8 @@ export type ChildJoinResult =
   | { operationId: string; state: 'joined'; groupId: string; memberId: string; channelId?: string }
   | { operationId: string; state: 'failed'; errorCode: 'closed' }
   | { operationId: string; state: 'cancelled' }
+  /** Status or cancel only: the server holds no request for a join whose reply was lost. Join again. */
+  | { operationId: string; state: 'retry' }
 export type ChildJoinPreview = { kind: 'standalone'; host: string; fingerprint: string; expires: number }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
@@ -153,6 +157,11 @@ export interface GroupsAdapter {
   creation?: GroupCreationAdapter
   join?: GroupJoinAdapter
   'groups.invite'?: Method<InviteRequest, InviteResult>
+  // Reads a journaled edit's receipt by its opId, so a lost reply is never resent under a new ID.
+  'groups.commands.status'?: Method<
+    GroupEditCalls['groups.commands.status'][0],
+    GroupEditCalls['groups.commands.status'][1]
+  >
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<
