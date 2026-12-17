@@ -227,7 +227,7 @@ interface NetConfiguration {
 /** Transports that carry a session through a relay server rather than straight to the peer. */
 /** Why networking can't come back on in this run: v1 was turned off earlier in it (`resumeForEngine`). */
 export const NETWORKING_RESTART_MESSAGE =
-  "Networking was turned off since Mousse started. Restart Mousse to turn it back on."
+  "Networking was turned off since Mousse's background service started. Quit Mousse from its tray icon and open it again to turn it back on."
 const RELAY_TRANSPORTS = new Set(['relay'])
 /**
  * Where a device's last address is dialled: after the live LAN hints (-10), which are fresher, and before the signed
@@ -978,12 +978,14 @@ export class NetService {
   }
   /**
    * Turns v1 back on for the network engine, on a profile that joined another computer's network: v1 renews its
-   * delegation through that computer, so Settings' one Networking switch on means v1 on too. A v1 turned off
-   * earlier in this run comes back only after a restart (`net.disable` tears it down for the run).
+   * delegation through that computer, so Settings' one Networking switch on means v1 on too. Nothing changes on a
+   * profile that keeps its own network. A v1 turned off earlier in this run comes back only after the background
+   * service restarts (`net.disable` tears it down for the run).
    */
   async resumeForEngine(): Promise<void> {
     if (this.featureEnabled('netBridge')) return
-    if (this.stopped) throw new NetError('cancelled')
+    const rt = await this.ensureEngineRuntime()
+    if (!rt.identity.joinedAnother()) return
     if (this.disabled || this.disabling)
       throw new NetError('disabled', NETWORKING_RESTART_MESSAGE, { details: { reason: 'restart_required' } })
     await this.serial(() => this.init({}))
