@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
 - Pointing at a thread link underlines it instead of drawing a box around it.

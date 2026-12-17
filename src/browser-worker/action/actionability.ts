@@ -39,7 +39,6 @@ interface ControlState {
   disabled: boolean
   readOnly: boolean
   hidden: boolean
-  valueLength: number
   checked?: boolean
 }
 
@@ -54,7 +53,6 @@ const TRUSTED_STATE = `function() {
     disabled: !!(el.disabled),
     readOnly: !!(el.readOnly),
     hidden: cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0,
-    valueLength: typeof el.value === 'string' ? el.value.length : 0,
     checked: !!(el.checked)
   };
 }`
@@ -222,7 +220,8 @@ export async function prepareActionableTarget(
     readOnly: value.readOnly,
     tag: value.tag,
     type: value.type,
-    secret: value.type === 'password'
+    // A field read as a password field stays one when the page shows its text (`ObservedNode.secret`).
+    secret: value.type === 'password' || node.secret === true
   }
 }
 

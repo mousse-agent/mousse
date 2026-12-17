@@ -15,6 +15,7 @@ import { createFilesystemArtifactPort } from '../../../../src/mms/browser/defaul
 import { TabActivity } from '../../../../src/main/browser/automation/tabActivity'
 import { attachGuestShortcuts, setGuestShortcuts } from '../../../../src/main/menu/guestShortcutForward'
 import type { BrowserActionResult, BrowserObservation, BrowserSessionRecord, BrowserWorkerRequest, BrowserWorkerResponse } from '../../../../src/shared/browser/types'
+import { readPasswordPage } from '../../browser/passwordReads'
 
 /**
  * Fills the sign-up form (`tests/fixtures/browser/site/agent-form.html`) in a real Electron webview through the attached
@@ -222,6 +223,11 @@ async function main(): Promise<void> {
   evidence.checkOpen = checkOpen.ok ? { navigation: (checkOpen.result as { navigation?: unknown }).navigation ?? null } : { error: checkOpen.error }
   const plainOpen = await backend.call(request('session.open', { uiTabId, threadId, url: `${site.origin}/agent-form.html` }))
   evidence.plainOpen = plainOpen.ok ? { navigation: (plainOpen.result as { navigation?: unknown }).navigation ?? null } : { error: plainOpen.error }
+
+  // Every read an agent has of a sign-in page holding passwords (`tests/fixtures/browser/passwordReads.ts`), as it gets them.
+  const passwordPage = await backend.call(request('session.open', { uiTabId, threadId, url: `${site.origin}/password-reads.html` }))
+  if (!passwordPage.ok) throw new Error('password page failed: ' + passwordPage.error?.message)
+  evidence.passwordReads = await readPasswordPage((sent) => backend.call(sent), request, passwordPage.result as { session: BrowserSessionRecord; observation: BrowserObservation })
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))
