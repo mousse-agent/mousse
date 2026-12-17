@@ -38,6 +38,16 @@ const joining = [
   'join-approved'
 ].includes(mode)
 if (joining) enableJoin(api, mode)
+// Join requests waiting for this owner: a client that offers approvals.
+if (mode === 'requests') {
+  const requests = [
+    { requestId: 'r'.repeat(32), displayName: 'Sam Park', comparison: '7f3a91c2b04e', expires: Date.now() + 864e5 },
+    { requestId: 's'.repeat(32), displayName: 'Lee', comparison: 'c81d220fa9b3', expires: Date.now() + 864e5 }
+  ]
+  api['groups.pending.list'] = async ({ groupId }) => ({ groupId, requests: groupId === 'atlas' ? requests : [] })
+  api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
+  api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
+}
 Object.assign(window, {
   mousse: {
     platformRequest: {
@@ -58,6 +68,7 @@ const panels: Record<string, Panel> = {
   channel: 'channel',
   access: 'access',
   offline: 'channel',
+  requests: 'group',
   'invite-settings': 'group'
 }
 useChatsStore.getState().activate('preview')

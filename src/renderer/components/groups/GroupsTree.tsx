@@ -60,7 +60,11 @@ export function GroupsTree({ active }: { active: boolean }) {
             <div className="group-line">
               <button
                 className="group-link"
-                aria-label={'Group info for ' + name}
+                aria-label={
+                  'Group info for ' +
+                  name +
+                  (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
+                }
                 onClick={() => void open(groupId, undefined, 'group')}
               >
                 <span className="group-symbol">
