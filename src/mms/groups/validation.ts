@@ -100,6 +100,8 @@ function aboveFloor(value: unknown) {
   const floor = BigInt(p.floor)
   return floor <= BigInt(p.head) && p.messages.every((m) => BigInt(m.sequence) > floor)
 }
+// A mute is personal: it answers with the channel and its new state, never a revision.
+const muteState = exact({ ...channel, muted: flag })
 const editInputs = {
   'groups.invite': (v: unknown) =>
     exact({ ...group, ...op, action: (a) => a === 'invite.issue', purpose: (p) => p === 'member', expires: millis })(v) ||
@@ -111,6 +113,11 @@ const editInputs = {
   'groups.channels.update': exact({ ...edit, ...roster, channelId: id }),
   'groups.history': exact({ ...channel, before: sequence }),
   'groups.permissions': exact({ ...edit, membersCanAddChannels: flag, membersCanInvite: flag }),
+  'groups.retention': exact({ ...edit, retentionDays: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 36500 }),
+  'groups.channels.posting': exact({ ...edit, channelId: id, adminsOnly: flag }),
+  'groups.channels.mute': exact({ ...group, ...op, channelId: id, muted: flag }),
+  'groups.leave': exact(edit),
+  'groups.delete': exact(edit),
   'groups.join.preview': exact({ locator }),
   'groups.join': exact({ ...joinOp, locator, displayName: name }),
   'groups.join.status': exact(joinOp),
@@ -126,12 +133,17 @@ const editOutputs = {
   'groups.commands.status': exact({
     ...op,
     state: (s) => s === 'committed',
-    result: (r) => memberInvite(r) || saved(r) || registered(r) || revision(r)
+    result: (r) => memberInvite(r) || saved(r) || registered(r) || revision(r) || muteState(r)
   }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
   'groups.history': page,
   'groups.permissions': revision,
+  'groups.retention': revision,
+  'groups.channels.posting': revision,
+  'groups.channels.mute': muteState,
+  'groups.leave': revision,
+  'groups.delete': revision,
   'groups.join.preview': exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis }),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).
@@ -343,6 +355,7 @@ function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown)
     return r.opId === i.opId && (!('groupId' in result) || result.groupId === i.groupId)
   }
   if (method === 'groups.channels.update') return r.channelId === i.channelId
+  if (method === 'groups.channels.mute') return r.channelId === i.channelId && r.muted === i.muted
   if (method === 'groups.invite')
     return i.action === 'invite.issue' ? 'inviteId' in r && r.expires === i.expires : !('inviteId' in r)
   if (method === 'groups.history') {
