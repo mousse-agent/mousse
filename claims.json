@@ -30,6 +30,18 @@
       "expiresAt": "2026-12-17T01:42:25.503Z"
     },
     {
+      "task": "dev-home-guard-account-home",
+      "session": "animatrix-k-e9f416",
+      "machine": "animatrix-k",
+      "branch": "dev-home-guard-account-home",
+      "paths": [
+        "scripts/development-runtime.mjs",
+        "tests/platformDevelopmentRuntime.test.ts"
+      ],
+      "claimedAt": "2026-12-17T07:12:21.663Z",
+      "expiresAt": "2026-12-17T09:12:21.663Z"
+    },
+    {
       "task": "fix-bot-folder-command-approval",
       "session": "animatrix-k-7bc0e0",
       "machine": "animatrix-k",
