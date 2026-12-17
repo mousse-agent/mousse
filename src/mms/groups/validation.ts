@@ -5,6 +5,8 @@ import {
   type GroupEditCalls,
   type GroupMethod,
   type GroupSummary,
+  type GroupWatchEvent,
+  type GroupWatchInput,
   type HostedGroupMethod
 } from '../../shared/groups'
 
@@ -249,6 +251,45 @@ function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown)
   if (method === 'groups.pending.list')
     return !('next' in r) || !('cursor' in i) || r.next !== i.cursor
   return true
+}
+
+/** The client watches 1 to 8 channels of one Group. */
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, 8)(v) && (v as unknown[]).length > 0 }) as (
+  value: unknown
+) => value is GroupWatchInput
+// Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
+const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
+const watchAck = exact({ ...group, channels: list(exact({ channelId: id, head: count }), 'channelId', 8) }, watchTag)
+/** The client's `groups.watch` reply: the same Group and exactly the channels asked for. */
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string }[]; watchId?: string } {
+  if (!watchAck(value)) return false
+  const ack = value as { groupId: string; channels: { channelId: string }[] }
+  return (
+    ack.groupId === input.groupId &&
+    ack.channels.length === input.channelIds.length &&
+    ack.channels.every((c) => input.channelIds.includes(c.channelId))
+  )
+}
+// The client's failure codes (`Failure` in mousse-spaces-client), and `unwatched` after `groups.unwatch`.
+const endCodes = new Set(['access_denied', 'trust_failed', 'limit', 'stale_revision', 'busy', 'id_conflict', 'storage_unavailable', 'unavailable', 'invalid_request', 'unwatched'])
+const unwatchReply = exact({ ...group, unwatched: flag })
+/** The client's `groups.unwatch` reply for the same Group. */
+export const validUnwatchReply = (groupId: string, value: unknown): value is { groupId: string; unwatched: boolean } =>
+  unwatchReply(value) && (value as { groupId: string }).groupId === groupId
+const changes: Rule[] = [
+  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count }, watchTag),
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, watchTag),
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)
+]
+/**
+ * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol
+ * fault); other events (a hosted pass step) are not for any window and are ignored.
+ */
+export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent; watchId?: string } | 'ignore' | null {
+  if (value.ev !== 'groups.changed') return typeof value.ev === 'string' && !('re' in value) ? 'ignore' : null
+  if (!changes.some((rule) => rule(value))) return null
+  const { ev: _ev, watchId, ...event } = value
+  return { event: event as GroupWatchEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
 const hostedOp = { operationId: id }
