@@ -101,20 +101,20 @@ describe('thread database worker stats', () => {
     }
   }, 30_000)
 
-  it('an index worker ended for being idle drops out of the count, and the next one starts from zero', async () => {
+  it('idle readers and indexers leave the count, and restarting the indexer leaves the reader asleep', async () => {
     const client = new ThreadDbClient({ script, idleWorkerStopMs: 300 })
     const internals = client as unknown as Internals
     try {
-      await until(() => client.diagnostics(), (d) => d.workers === 2)
       const dir = join(out, 'thread-d')
       mkdirSync(dir)
       client.callSync('create', dir)
-      await client.callIndex('exists', dir)
+      await Promise.all([client.call('exists', dir), client.callIndex('exists', dir)])
       const first = internals.indexer!
       expect((await until(() => client.diagnostics(), (d) => d.workers === 3)).workers).toBe(3)
       // Sampling the stats is no request: it does not keep the worker past its idle time.
-      const idle = await until(() => client.diagnostics(), (d) => d.workers === 2, 5_000)
-      expect(idle.workers).toBe(2)
+      const idle = await until(() => client.diagnostics(), (d) => d.workers === 1, 5_000)
+      expect(idle.workers).toBe(1)
+      expect(client.workerRoles()).toEqual(['write'])
       expect(internals.indexer).toBeUndefined()
       // Forgotten at once; it reads as ended once its retire (close, then exit) has finished.
       await until(() => Atomics.load(first.stats, WORKER_STAT_ALIVE), (alive) => alive === 0, 5_000)
@@ -127,7 +127,8 @@ describe('thread database worker stats', () => {
       expect(fresh).not.toBe(first)
       expect(fresh.stats).not.toBe(first.stats)
       await next
-      expect((await until(() => client.diagnostics(), (d) => d.workers === 3)).workers).toBe(3)
+      expect(client.workerRoles()).toEqual(['write', 'index'])
+      expect((await until(() => client.diagnostics(), (d) => d.workers === 2)).workers).toBe(2)
       expect(Atomics.load(fresh.stats, WORKER_STAT_ALIVE)).toBe(1)
     } finally {
       await client.close()
