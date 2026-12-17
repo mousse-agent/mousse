@@ -15,6 +15,7 @@ import type {
   BrowserWorkerRequest
 } from '../../../shared/browser/types'
 import { browserTakeoverMessage } from '../../../shared/browser/types'
+import type { BrowserNavigation } from '../../../shared/browser/navigation'
 import { AGENT_CURSOR_GLIDE_MS, agentCursorFor, type BrowserAgentCursor } from '../../../shared/browser/agentCursor'
 import { imagePointToViewport } from '../../../shared/browser/geometry'
 import { browserNavigationUrl, validateBrowserActionRequest, validateBrowserWait } from '../../../shared/browser/validation'
@@ -22,13 +23,12 @@ import type { BrowserArtifactPort, BrowserJournalPort } from '../../../mms/brows
 import { CdpDisconnectedError } from '../../../browser-worker/cdp/connection'
 import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
-import { prepareActionableTarget, readFilledText, type ActionableTarget } from '../../../browser-worker/action/actionability'
-import { dispatchAction, isFileInputTarget, waitForLoad, type ActionDispatched } from '../../../browser-worker/action/dispatch'
-import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../../../browser-worker/action/fileChooser'
-import { actionOutcome, fillReadBack, UNCHECKED_ACTION_MESSAGE } from '../../../browser-worker/action/outcome'
+import { prepareActionableTarget, type ActionableTarget } from '../../../browser-worker/action/actionability'
+import { actionableElement, loadedPageNavigation, runActStep } from '../../../browser-worker/action/actStep'
+import { dispatchAction, waitForLoad, type ActionDispatched } from '../../../browser-worker/action/dispatch'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
 import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ObservationMatch, type ViewportScroll } from '../../../browser-worker/observation/collect'
-import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
+import { RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
 import { captureViewportScreenshot } from '../../../browser-worker/observation/screenshot'
 import { BrowserReferenceStore, type ObservedNode, type ReferenceIdentity } from '../../../browser-worker/observation/ReferenceStore'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep } from '../../../browser-worker/util'
@@ -393,19 +393,20 @@ export class AttachedPageSession {
     }
   }
 
-  async start(initialUrl?: string, options: AttachedStepOptions = {}): Promise<BrowserSessionRecord> {
+  /** The session's record, and how its first page went when it opened one. */
+  async start(initialUrl?: string, options: AttachedStepOptions = {}): Promise<{ session: BrowserSessionRecord; navigation?: BrowserNavigation }> {
     this.turn = options.turn
     await this.assertBinding(this.anchor)
     await this.attach(this.anchor)
-    if (initialUrl) await this.exclusive(this.anchor, options, (fence) => this.navigate(this.anchor, initialUrl, fence, options.signal))
+    const navigation = initialUrl ? await this.exclusive(this.anchor, options, (fence) => this.navigate(this.anchor, initialUrl, fence, options.signal)) : undefined
     this.lifecycle = 'agent-controlled'
     this.touch()
     this.emitControl()
-    return this.record()
+    return { session: this.record(), ...(navigation ? { navigation } : {}) }
   }
 
   /** Opening the session again (its own tab or one of its other tabs) must not attach a second debugger. */
-  async reopen(url?: string, uiTabId?: AttachedUiTabId, options: AttachedStepOptions = {}): Promise<BrowserSessionRecord> {
+  async reopen(url?: string, uiTabId?: AttachedUiTabId, options: AttachedStepOptions = {}): Promise<{ session: BrowserSessionRecord; navigation?: BrowserNavigation }> {
     const tab = uiTabId ? [...this.tabs.values()].find((candidate) => candidate.uiTabId === uiTabId) ?? this.current : this.current
     await this.assertBinding(tab)
     if (this.controlOwner !== 'agent') fail('human_controlled', 'You have control of this tab; resume the agent to continue')
@@ -413,8 +414,8 @@ export class AttachedPageSession {
     this.turn = options.turn ?? this.turn
     await this.attach(tab)
     this.current = tab
-    if (url) await this.exclusive(tab, options, (fence) => this.navigate(tab, url, fence, options.signal))
-    return this.record()
+    const navigation = url ? await this.exclusive(tab, options, (fence) => this.navigate(tab, url, fence, options.signal)) : undefined
+    return { session: this.record(), ...(navigation ? { navigation } : {}) }
   }
 
   /**
@@ -510,7 +511,7 @@ export class AttachedPageSession {
    * A new tab of the thread, made by its window. It opens behind the tab the person uses, if they use one; the
    * session acts in it from now on.
    */
-  async newTab(url: string | undefined, options: AttachedStepOptions = {}): Promise<BrowserTab & { tabs: BrowserTab[] }> {
+  async newTab(url: string | undefined, options: AttachedStepOptions = {}): Promise<BrowserTab & { tabs: BrowserTab[]; navigation?: BrowserNavigation }> {
     if (!this.port) fail('unsupported', 'This in-app browser cannot open tabs')
     // While the person holds a tab the agent handed them, it opens nothing new either.
     if (this.controlOwner !== 'agent') fail('human_controlled', 'The person has control of the browser; wait until they resume the agent')
@@ -525,10 +526,10 @@ export class AttachedPageSession {
     await this.assertBinding(tab)
     await this.attach(tab)
     this.current = tab
-    if (target) await this.exclusive(tab, options, (fence) => this.navigate(tab, target, fence, options.signal))
+    const navigation = target ? await this.exclusive(tab, options, (fence) => this.navigate(tab, target, fence, options.signal)) : undefined
     this.touch()
     this.emitControl(tab)
-    return { ...this.describe(tab), tabs: this.listTabs() }
+    return { ...this.describe(tab), tabs: this.listTabs(), ...(navigation ? { navigation } : {}) }
   }
 
   /**
@@ -1068,7 +1069,7 @@ export class AttachedPageSession {
    * `Page.navigate` is sent it counts as dispatched: if the person cuts in after that, it is never sent again, and the
    * agent is told they took over. Stopping the call stops the wait for the page to load.
    */
-  private async navigate(tab: SessionTab, url: string, fence: AbortSignal, signal?: AbortSignal): Promise<void> {
+  private async navigate(tab: SessionTab, url: string, fence: AbortSignal, signal?: AbortSignal): Promise<BrowserNavigation> {
     const cdp = this.requireCdp(tab)
     const target = browserNavigationUrl(url)
     if (fence.aborted && fence.reason === PREEMPTED) throw new PreemptedBeforeDispatch()
@@ -1084,11 +1085,12 @@ export class AttachedPageSession {
     this.inFlight = { requestId, tab, actionType: 'navigate', dispatched: true, abort }
     const endNavigation = tab.activity.beginOwnNavigation()
     let sameDocument = this.sameDocumentAs(tab, target)
+    let loaded = false
     try {
       const sent = await cdp.send<{ frameId?: string; loaderId?: string }>('Page.navigate', { url: target }, { sessionId: ATTACHED_CDP_SESSION, signal: abort.signal })
       sameDocument ||= sameDocumentNavigation(sent)
       // A hash change keeps its document: there is no load to wait for.
-      if (!sameDocument) await waitForLoad(cdp, ATTACHED_CDP_SESSION, 15_000, abort.signal)
+      if (!sameDocument) loaded = await waitForLoad(cdp, ATTACHED_CDP_SESSION, 15_000, abort.signal)
     } catch (error) {
       if (fence.aborted && fence.reason === PREEMPTED) fail('human_controlled', browserTakeoverMessage('unknown', 'The person'))
       if (signal?.aborted) fail('cancelled', 'Stopped while the page was loading; it may still be loading')
@@ -1100,6 +1102,7 @@ export class AttachedPageSession {
       if (this.inFlight?.requestId === requestId) this.inFlight = null
       if (!sameDocument) this.refs.invalidateTab(tab.state.publicId)
     }
+    return this.loadedNavigation(tab, loaded || (sameDocument && await this.documentReady(tab)))
   }
 
   private async actOnce(params: Record<string, unknown>, tab: SessionTab, signal: AbortSignal | undefined, fence: AbortSignal | undefined, humanLease: boolean): Promise<BrowserActionResult> {
@@ -1138,153 +1141,103 @@ export class AttachedPageSession {
       if (fence.aborted) fail('cancelled', 'Action cancelled before dispatch')
       fence.addEventListener('abort', onFence, { once: true })
     }
-    this.inFlight = { requestId: request.requestId, tab, actionType: request.action.type, dispatched: false, abort }
-    let dispatched = false
+    const inFlight = { requestId: request.requestId, tab, actionType: request.action.type, dispatched: false, abort }
+    this.inFlight = inFlight
     const navigates = NAVIGATING_ACTIONS.has(request.action.type)
     // A hash change keeps its document: nothing loads, and its refs stay.
     const sameDocument = request.action.type === 'navigate' && this.sameDocumentAs(tab, browserNavigationUrl(request.action.url))
     let endNavigation: (() => void) | undefined
-    let choosers: AgentChooserWatch | undefined
-    let actionEffect: ActionDispatched | undefined
     try {
-      await this.journal.append({
-        at: nowIso(this.clock),
-        profileId: this.profileId,
-        sessionId: this.id,
-        requestId: request.requestId,
-        generation: this.generation,
-        phase: 'intent',
-        actionType: request.action.type,
-        dispatched: false
-      })
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      // A step with no element still belongs to the document it was observed on: the generation no longer moves on navigation.
-      if (!navigates && (request.action.type === 'key' || request.action.type === 'scroll' || request.action.type === 'dialog') && !('target' in request.action && request.action.target)) {
-        const seen = this.observations.get(request.observationId)
-        if (!seen || seen.tabId !== state.publicId || seen.generation !== this.generation || seen.documentId !== state.documentId) fail('stale_observation', 'Observation belongs to a previous document')
-      }
-      const target = await this.resolveActionTarget(request, tab)
-      // Resolved while its observation is still held: the observation after the action may evict it.
-      const expectedNode = this.expectedNode(tab, request)
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      if (!humanLease) await this.glideCursor(request, tab, target, abort.signal)
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      // The page may have scrolled while the cursor glided: an image point is acted on only where it still lands.
-      await this.recheckImagePoints(request, tab)
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      this.inFlight.dispatched = true
-      dispatched = true
-      await this.journal.append({
-        at: nowIso(this.clock),
-        profileId: this.profileId,
-        sessionId: this.id,
-        requestId: request.requestId,
-        generation: this.generation,
-        phase: 'dispatched',
-        actionType: request.action.type,
-        dispatched: true
-      })
-      const actionSessionId = target && 'from' in target
-        ? target.from.cdpSessionId === target.to.cdpSessionId
-          ? target.from.cdpSessionId
-          : (fail('unsupported', 'Cross-frame drag is not certified'), ATTACHED_CDP_SESSION)
-        : target?.cdpSessionId ?? ATTACHED_CDP_SESSION
-      const cdp = this.requireCdp(tab)
-      const transport = tab.transport!
-      const keyboardInput = ['fill', 'type', 'key'].includes(request.action.type)
-      let keyboardFocus: GuestKeyboardFocusScope | undefined
-      // The page's input events of one kind are the agent's own only while it sends input of that kind: the person's
-      // keys still count while the agent clicks, and their clicks while it types.
-      const input = syntheticInput(cdp, tab.activity)
-      try {
-        if (keyboardInput) {
-          keyboardFocus = await tab.guest.guest.acquireKeyboardFocus(abort.signal)
-          await this.assertBinding(tab)
-          if (abort.signal.aborted || request.controlLeaseId !== this.controlLeaseId) fail('cancelled', 'Keyboard ownership changed while awaiting focus')
-          this.keyboardFocus = keyboardFocus
-        }
-        // DOM.focus selects an element but does not focus a hidden Linux guest's
-        // renderer widget. Chromium otherwise acknowledges insertText without
-        // inserting anything. Scope emulation to this one owned keyboard action.
-        if (keyboardInput) await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { sessionId: actionSessionId, signal: abort.signal })
-        // The agent's own back, forward, reload or URL: the window must not take it for the person's navigation.
-        if (navigates) endNavigation = tab.activity.beginOwnNavigation()
-        // A reload goes through the page itself: the debugger's reload would reload the whole window, and every tab in it.
-        const page = tab.guest.guest
-        if (request.action.type === 'reload' && page.reload) page.reload()
-        // A person's own step through their view: their chooser goes to that view, as they hold the tab.
-        else if (humanLease) actionEffect = await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
-        else {
-          // While the agent's step runs, a file chooser its input opens never shows the system's dialog (`watchAgentChoosers`).
-          choosers = await watchAgentChoosers(cdp, {
-            sessionIds: [...new Set([ATTACHED_CDP_SESSION, actionSessionId])],
-            // An upload on a button: only the targeted frame's chooser takes the files.
-          upload: request.action.type === 'upload' && target && !('from' in target) && !isFileInputTarget(target)
-            ? { sessionId: target.cdpSessionId, ...(target.frameId ? { frameId: target.frameId } : {}) }
-            : undefined,
-            // A person who holds the tab from a view answers its chooser there: their interception stays.
-            keep: () => tab.viewer?.choosersHeld() === true
-          })
-          actionEffect = await dispatchAction(input, actionSessionId, request.action, target, abort.signal, choosers)
-        }
-      } finally {
-        try {
-          // A bot's tab keeps its emulated focus for the whole turn (`holdForTurn`).
-          if (keyboardInput && cdp.connected && !(tab.turnHold && actionSessionId === ATTACHED_CDP_SESSION)) {
+      return await runActStep<number>({
+        request, signal: abort.signal, cdp: () => this.requireCdp(tab), pageSessionId: ATTACHED_CDP_SESSION, progress: inFlight, repeats: this.repeats,
+        journal: (phase, dispatched, outcome) => this.journal.append({
+          at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
+          generation: this.generation, phase, actionType: request.action.type, dispatched, ...(outcome ? { outcome } : {})
+        }),
+        // A person who holds the tab from a view answers its chooser there: their interception stays.
+        keepChoosers: () => tab.viewer?.choosersHeld() === true,
+        prepare: async () => {
+          // A step with no element still belongs to the document it was observed on: the generation no longer moves on navigation.
+          if (!navigates && (request.action.type === 'key' || request.action.type === 'scroll' || request.action.type === 'dialog') && !('target' in request.action && request.action.target)) {
+            const seen = this.observations.get(request.observationId)
+            if (!seen || seen.tabId !== state.publicId || seen.generation !== this.generation || seen.documentId !== state.documentId) fail('stale_observation', 'Observation belongs to a previous document')
+          }
+          const target = await this.resolveActionTarget(request, tab)
+          // Resolved while its observation is still held: the observation after the action may evict it.
+          const expectedNode = this.expectedNode(tab, request)
+          if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+          if (!humanLease) await this.glideCursor(request, tab, target, abort.signal)
+          if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+          // The page may have scrolled while the cursor glided: an image point is acted on only where it still lands.
+          await this.recheckImagePoints(request, tab)
+          return { target, expectedNode }
+        },
+        send: async (target, actionSessionId, choosers) => {
+          const cdp = this.requireCdp(tab)
+          const transport = tab.transport!
+          const keyboardInput = ['fill', 'type', 'key'].includes(request.action.type)
+          let keyboardFocus: GuestKeyboardFocusScope | undefined
+          let effect: ActionDispatched | undefined
+          // The page's input events of one kind are the agent's own only while it sends input of that kind: the person's
+          // keys still count while the agent clicks, and their clicks while it types.
+          const input = syntheticInput(cdp, tab.activity)
+          try {
+            if (keyboardInput) {
+              keyboardFocus = await tab.guest.guest.acquireKeyboardFocus(abort.signal)
+              await this.assertBinding(tab)
+              if (abort.signal.aborted || request.controlLeaseId !== this.controlLeaseId) fail('cancelled', 'Keyboard ownership changed while awaiting focus')
+              this.keyboardFocus = keyboardFocus
+            }
+            // DOM.focus selects an element but does not focus a hidden Linux guest's
+            // renderer widget. Chromium otherwise acknowledges insertText without
+            // inserting anything. Scope emulation to this one owned keyboard action.
+            if (keyboardInput) await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { sessionId: actionSessionId, signal: abort.signal })
+            // The agent's own back, forward, reload or URL: the window must not take it for the person's navigation.
+            if (navigates) endNavigation = tab.activity.beginOwnNavigation()
+            // A reload goes through the page itself: the debugger's reload would reload the whole window, and every tab in it.
+            const page = tab.guest.guest
+            if (request.action.type === 'reload' && page.reload) page.reload()
+            // A person's own step through their view: their chooser goes to that view, as they hold the tab.
+            else if (humanLease) effect = await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
+            // While the agent's step runs, a file chooser its input opens never shows the system's dialog (`watchAgentChoosers`).
+            else effect = await dispatchAction(input, actionSessionId, request.action, target, abort.signal, await choosers())
+          } finally {
             try {
-              // Cancellation still has to restore the human tab's real focus state.
-              await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { sessionId: actionSessionId, timeoutMs: 1_000 })
-            } catch (error) {
-              transport.releaseAttachment() // Detach clears emulation; never destroy the human tab.
-              throw error
+              // A bot's tab keeps its emulated focus for the whole turn (`holdForTurn`).
+              if (keyboardInput && cdp.connected && !(tab.turnHold && actionSessionId === ATTACHED_CDP_SESSION)) {
+                try {
+                  // Cancellation still has to restore the human tab's real focus state.
+                  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { sessionId: actionSessionId, timeoutMs: 1_000 })
+                } catch (error) {
+                  transport.releaseAttachment() // Detach clears emulation; never destroy the human tab.
+                  throw error
+                }
+              }
+            } finally {
+              this.keyboardFocus = null
+              await keyboardFocus?.release(request.controlLeaseId === this.controlLeaseId)
             }
           }
-        } finally {
-          this.keyboardFocus = null
-          await keyboardFocus?.release(request.controlLeaseId === this.controlLeaseId)
-        }
-      }
-      // Whether the page reported loading: a wait that ran out, or a step that never left the page, confirms nothing.
-      let loaded = false
-      if (navigates && !sameDocument) {
-        loaded = await waitForLoad(this.requireCdp(tab), ATTACHED_CDP_SESSION, request.timeoutMs, abort.signal)
-        this.refs.invalidateTab(state.publicId)
-      }
-      if (request.action.type === 'drag') await new Promise((resolve) => setTimeout(resolve, 100))
-      // A fill is read back once, as the field shows it: never typed again (the text may already be in). A saved
-      // password's fill is never read back: its message would quote the password to the agent, whatever the field says it is.
-      const filled = request.action.type === 'fill' && !('secret' in request.action) && target && !('from' in target) && !target.secret
-        ? fillReadBack(request.action.text, await readFilledText(this.requireCdp(tab), target.cdpSessionId, target.objectId, abort.signal))
-        : undefined
-      const observation = await this.observe({ tabId: state.publicId })
-      if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
-      if (request.expected && !(await this.matchWait(observation, request.expected, tab, expectedNode))) {
-        const result: BrowserActionResult = {
-          requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
-          code: 'timeout', message: withChooserGuidance('Expected state was not observed', request.action, choosers)
-        }
-        await this.journal.append({
-          at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-          generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: 'unverified'
-        })
-        return result
-      }
-      // A hash change loads nothing: it is confirmed when the page now shows its address.
-      if (sameDocument && request.action.type === 'navigate') loaded = observation.url === browserNavigationUrl(request.action.url)
-      // Verified only when something confirmed the effect (a navigation's page reported loading above).
-      const outcome = actionOutcome(request.action, { readBack: filled?.matched, stateRead: actionEffect?.stateRead, loaded, expected: Boolean(request.expected) })
-      const message = withChooserGuidance(undefined, request.action, choosers) ?? filled?.message ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
-      const result: BrowserActionResult = {
-        requestId: request.requestId, outcome, dispatched: true, observation,
-        artifactIds: observation.screenshot ? [observation.screenshot.artifactId] : [],
-        ...(message ? { message } : {})
-      }
-      await this.journal.append({
-        at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome
+          if (!navigates) return { effect }
+          // Whether the page reported loading: a wait that ran out, or a step that never left the page, confirms nothing.
+          let loaded = false
+          if (!sameDocument) {
+            loaded = await waitForLoad(this.requireCdp(tab), ATTACHED_CDP_SESSION, request.timeoutMs, abort.signal)
+            this.refs.invalidateTab(state.publicId)
+          }
+          const navigation = await this.loadedNavigation(tab, loaded || (sameDocument && await this.documentReady(tab)))
+          // A hash change loads nothing: it is confirmed when the page now shows its address.
+          if (sameDocument && request.action.type === 'navigate') {
+            const asked = browserNavigationUrl(request.action.url)
+            return { effect, navigation, loaded: (observation: BrowserObservation) => observation.url === asked }
+          }
+          return { effect, navigation, loaded }
+        },
+        observe: () => this.observe({ tabId: state.publicId }),
+        matches: (observation, expected, node) => this.matchWait(observation, expected, tab, node)
       })
-      return result
     } catch (caught) {
+      const dispatched = inFlight.dispatched
       const preempted = abort.signal.aborted && abort.signal.reason === PREEMPTED
       // Nothing reached the page: the step may run again once the person is done (`exclusive`), and only then.
       const error = preempted && !dispatched ? new PreemptedBeforeDispatch() : caught
@@ -1312,13 +1265,18 @@ export class AttachedPageSession {
       }
       throw error
     } finally {
-      // Success, failure, a Stop or a takeover alike: the window's own file chooser comes back.
-      await choosers?.stop()
       endNavigation?.()
       signal?.removeEventListener('abort', onAbort)
       fence?.removeEventListener('abort', onFence)
       if (this.inFlight?.requestId === request.requestId) this.inFlight = null
     }
+  }
+
+  /** How the page a navigation of the tab loaded went, and what it shows (`loadedPageNavigation`). */
+  private async loadedNavigation(tab: SessionTab, ready: boolean): Promise<BrowserNavigation> {
+    let url = tab.state.url
+    try { if (!tab.guest.guest.isDestroyed()) url = sanitizeUrl(tab.guest.guest.getURL()) || url } catch { /* gone */ }
+    return loadedPageNavigation(this.requireCdp(tab), ATTACHED_CDP_SESSION, tab.state.frameId, url, ready)
   }
 
   /** An upload reads only copies MMS staged, each checked again here (`AttachedUploadPort`) before the page gets its path. */
@@ -1622,9 +1580,7 @@ export class AttachedPageSession {
       throw error
     }
     if (stored.identity.documentId !== state.documentId) fail('stale_ref', 'Reference belongs to a previous document')
-    // A file input takes its files without a click: one hidden behind a styled button still takes them.
-    return prepareActionableTarget(cdp, stored.cdpSessionId ?? ATTACHED_CDP_SESSION, stored, this.inFlight?.abort.signal,
-      request.action.type === 'upload' ? { fileInput: true } : undefined)
+    return actionableElement(cdp, stored.cdpSessionId ?? ATTACHED_CDP_SESSION, stored, request.action, this.inFlight?.abort.signal)
   }
 
   /**

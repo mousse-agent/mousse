@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In the side panel browser, agents can fill a field by its label, and are told when a page shows a CAPTCHA, a cookie wall or a sign-in form.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
 - Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.
 - Agents can now search inside any folder by its full path, and run commands like `git log --format` or `npm run format`. Searches of a whole disk and disk formatting are still refused.
