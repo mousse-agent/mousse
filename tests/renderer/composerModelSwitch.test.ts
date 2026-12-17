@@ -41,6 +41,7 @@ let root: Root
 let host: HTMLElement
 let settingsListeners: Array<(value: MousseSettings) => void>
 let settingsReads: Array<Deferred<MousseSettings> | undefined>
+let optionsReads: Array<Deferred<unknown> | undefined>
 let setModel: ReturnType<typeof vi.fn>
 
 /** `window.mousse` for the composer: settings (each read can be held), the model catalogue, `threads.setModel`; any other call stays pending. */
@@ -60,7 +61,7 @@ function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } 
         const held = settingsReads.shift()
         return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { llmProvider: '', model: '' } } : settings())
       },
-      getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
+      getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
       onChanged: (listener: (value: MousseSettings) => void) => {
         settingsListeners.push(listener)
         return () => { settingsListeners = settingsListeners.filter((entry) => entry !== listener) }
@@ -96,6 +97,7 @@ beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   settingsListeners = []
   settingsReads = []
+  optionsReads = []
   setModel = vi.fn()
   host = document.createElement('div')
   document.body.append(host)
@@ -251,5 +253,114 @@ describe('a pick on a thread of another computer', () => {
     expect(row.modelOverride?.model).toBe('sonnet')
     expect(row.settingsRevision).toBe(4)
     expect(header()).toBe('Another computer')
+  })
+})
+
+// The picker is the window's, one for every thread: opening a thread shows that thread's model in the render that
+// opens it. Each case holds or fails the settings read the switch starts, as a busy service does (right after a
+// restart it answers only once every provider's first check is done).
+//   inputs: the read held / failed / answered; a thread with its own model, one without (the profile default),
+//   one of another computer whose models are still being read; switching back; a pick after the switch.
+describe('opening another thread shows that thread\'s model', () => {
+  const thread = (id: string, model?: string): Thread => {
+    const { modelOverride, ...row } = withModel(model ?? 'opus')
+    return { ...row, ...(model ? { modelOverride } : {}), id, name: id } as Thread
+  }
+  async function open(threadId: string): Promise<void> {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => { useAppStore.setState({ activeThreadId: threadId }) })
+    await settle()
+  }
+
+  it('shows it while the read the switch starts has not answered, both ways', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    expect(shownModel()).toBe('Model: Opus 5.5')
+
+    settingsReads.push(deferred(), deferred())
+    await open('thread-b')
+    expect(shownModel()).toBe('Model: Sonnet 5')
+    await open('thread-a')
+    expect(shownModel()).toBe('Model: Opus 5.5')
+  })
+
+  it('shows it right after a restart, while the first read still waits for the providers', async () => {
+    stubBridge()
+    settingsReads.push(deferred(), deferred())
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    // No model list yet: the button names the model by its id.
+    expect(shownModel()).toBe('Model: Opus')
+
+    await open('thread-b')
+    expect(shownModel()).toBe('Model: Sonnet')
+  })
+
+  it('shows it when the read fails', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    const failed = deferred<MousseSettings>()
+    failed.promise.catch(() => undefined)
+    failed.reject(new Error('The service is restarting'))
+    settingsReads.push(failed)
+    await open('thread-b')
+    expect(shownModel()).toBe('Model: Sonnet 5')
+  })
+
+  it('a thread without a model shows the profile default, not the model of the thread shown before', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'sonnet'), thread('thread-c')])
+    expect(shownModel()).toBe('Model: Sonnet 5')
+
+    settingsReads.push(deferred())
+    await open('thread-c')
+    expect(shownModel()).toBe('Model: Opus 5.5')
+  })
+
+  it('a thread without a model shows the profile default once settings answer, while the model list still waits', async () => {
+    stubBridge()
+    // Right after a start the model list waits for every provider's first check; settings answer at once.
+    optionsReads.push(deferred())
+    await renderComposer([thread('thread-c')])
+    expect(shownModel()).toBe('Model: Opus')
+  })
+
+  it('a pick after the switch is saved on the thread opened, and the reads that answer later keep it', async () => {
+    stubBridge()
+    await renderComposer([thread('thread-a', 'opus'), thread('thread-b', 'sonnet')])
+    const held = deferred<MousseSettings>()
+    settingsReads.push(held)
+    await open('thread-b')
+    setModel.mockResolvedValue(thread('thread-b', 'haiku'))
+    await pick('Haiku 5')
+    expect(setModel).toHaveBeenCalledWith('thread-b', expect.objectContaining({ model: 'haiku' }))
+
+    await act(async () => { held.resolve(settings()) })
+    await settle()
+    expect(shownModel()).toBe('Model: Haiku 5')
+  })
+
+  it('a thread of another computer shows its model while that computer\'s models are still being read', async () => {
+    stubBridge()
+    const options = deferred<unknown>()
+    const bridge = window.mousse as unknown as Record<string, unknown>
+    bridge.platformRequest = {
+      request: (method: string) => method === 'bridge.hub.composerOptions' ? options.promise : new Promise(() => undefined)
+    }
+    // A computer no other case has read: its models are not in hand yet.
+    const remote = { ...thread('thread-r', 'sonnet'), id: 'node-attic:thread-r', node: 'node-attic' } as Thread
+    await renderComposer([thread('thread-a', 'opus'), remote])
+    expect(shownModel()).toBe('Model: Opus 5.5')
+
+    await open('node-attic:thread-r')
+    expect(shownModel()).toBe('Model: Sonnet')
+
+    await act(async () => { options.resolve({ providers: catalog(), defaultModel: { llmProvider: 'claude-subscription', model: 'opus' } }) })
+    await settle()
+    expect(shownModel()).toBe('Model: Sonnet 5')
+
+    // Back on this computer's thread, before settings answer again.
+    settingsReads.push(deferred())
+    await open('thread-a')
+    expect(shownModel()).toBe('Model: Opus 5.5')
   })
 })
