@@ -222,6 +222,22 @@ export const GROUP_BOT_RUNNER_METHODS = [
   'groups.bots.reply.status'
 ] as const satisfies readonly (keyof GroupBotCalls)[]
 /**
+ * A Group bot this profile runs, answered by one of this computer's own Mousse bots, and the members whose mentions
+ * invoke it. Anyone else's mention is read and skipped.
+ */
+export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[] }
+/** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
+export type GroupBotBindingCalls = {
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
+  'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
+  'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
+}
+export const GROUP_BOT_BINDING_METHODS = [
+  'groups.bots.bindings.list',
+  'groups.bots.bindings.set',
+  'groups.bots.bindings.remove'
+] as const satisfies readonly (keyof GroupBotBindingCalls)[]
+/**
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.
  */
