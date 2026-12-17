@@ -1099,7 +1099,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const binding = this.host.mcp?.binding?.(tool)
       return Boolean(binding && (binding.configDigest !== held.configDigest || binding.schemaDigest !== held.schemaDigest))
     },
-    // A held action's card carries the screenshots the work took for it, so its owner sees them before approving.
+    // A held action's card carries the pictures and files the work attached for it (files_attach), so its owner sees them
+    // before approving. Nothing is attached by itself.
     post: (row, id, text) => this.chat.post({ id, botId: row.botId, author: 'bot', kind: 'notice', text, external: true, ...(id === `bm_asks_first_${row.botId}` ? { quiet: true as const } : { toolImages: true as const }), activationId: row.id, lane: row.lane, ...(row.trigger.kind === 'work' && row.trigger.replyTo ? { replyTo: row.trigger.replyTo } : {}) }),
     sentAlone: () => this.scheduledCallChecks.clear(),
     settled: (row) => { this.pruneSelfCountedHolds(row.id); const action = this.actions.forWork(row.id); if (action?.card_json !== null) this.chat.republish(action!.message_id); this.changed({ botId: row.botId }); this.pumpLater(row.botId) },
@@ -14155,8 +14156,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (kept) return kept
         const id = `q_${randomUUID()}`
         this.store.insertQuestion({ id, botId: row.botId, activationId: row.id, dispatchN: n, lane: 'run', spec: ask.spec, createdAt: this.store.now(), follow: ask.follow })
-        // Its bubble: the bot's words from its work, under the owner's message that asked for it, with the screenshots the
-        // work took for it. Its id is its place among the work's questions, so it is written once.
+        // Its bubble: the bot's words from its work, under the owner's message that asked for it, with the files the work
+        // attached for it. Its id is its place among the work's questions, so it is written once.
         const place = this.store.activationQuestions(row.id).length
         this.chat.post({
           id: `bm_${row.id}_q${place}`, botId: row.botId, author: 'bot', kind: 'notice', text: ask.spec.question, questionId: id, activationId: row.id, lane: 'run', toolImages: true,
