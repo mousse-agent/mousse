@@ -112,6 +112,7 @@ describe('GroupBotBridge', () => {
     expect(bot.mention).toHaveBeenCalledTimes(1)
     expect(bot.mention).toHaveBeenCalledWith({
       mousseBotId: 'mousse-bot-1',
+      groupBotId: botId,
       groupId,
       channelId,
       messageId: messageId(1),
