@@ -3344,6 +3344,13 @@ export class NetEngineService implements EngineDirectoryPort {
     if (connection.direction === 'inbound' && connection.grant !== row.grant)
       return started.pairing.reconcileSoon().then(() => {
         if (this.started !== started) throw new NetError('peer_offline')
+        // Its row was replaced meanwhile (the grant was a new pairing's): the replacement's reattach skipped this
+        // connection while it waited, so it is attached again now, under the new row.
+        if (!started.peers.serving(connection.peer)) {
+          connection.close('replaced')
+          if (connection.endpoint) this.helper?.reattach(connection.endpoint, true)
+          throw new NetError('forbidden')
+        }
         return started.sessions.attach(connection)
       })
     return started.sessions.attach(connection)

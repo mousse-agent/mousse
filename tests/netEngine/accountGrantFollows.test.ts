@@ -46,6 +46,24 @@ describe('a phone on the Plus account let in again under a new grant', () => {
     expect((project.project ?? project).id).toBeTruthy()
   }, 120_000)
 
+  it('a connection whose wait ends with its row replaced is attached again under the new row', async () => {
+    const owner = await computer('replaced-owner'),
+      phone = await computer('replaced-phone')
+    const { ownerOnCaller } = await fabric.pair(owner, phone)
+    const old = rowFor(owner, phone)!
+    const held = fabric.network.grantsAt(owner.endpoint).find((item) => item.caller === phone.endpoint)!
+    // A grant of this computer's own (no account's) that no row holds: the reconciliation the connection waits for
+    // replaces the pairing with a new row for it, as a re-pairing does.
+    fabric.network.grant(owner.endpoint, phone.endpoint, 9303, held.role)
+    await fabric.restartHelper(phone)
+    await eventually(() => expect(rowFor(owner, phone)).toMatchObject({ grant: '9303' }))
+    expect(rowFor(owner, phone)!.localId).not.toBe(old.localId)
+    // On the connection its restarted helper brought up, not a new dial.
+    await eventually(() => expect(phone.mms.netEngine.online(ownerOnCaller)).toBe(true), 30_000)
+    const project = await eventually(() => phone.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() }))
+    expect((project.project ?? project).id).toBeTruthy()
+  }, 120_000)
+
   it('takes the new grant when the account list arrives, before the phone connects again', async () => {
     const { owner, phone } = await letInAgain('list', 9302)
     owner.fake!.emit({ ev: 'account' })
