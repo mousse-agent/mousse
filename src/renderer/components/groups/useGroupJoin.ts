@@ -263,8 +263,17 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       )
     } catch (error) {
       recordWait(request, 'retryAt', error)
+      // The client cannot tell whether the request reached the server. It is never a reason to send it again:
+      // the person can check again or withdraw it.
+      const now = groups().pendingJoin
+      if ((error as { code?: string } | null)?.code === 'uncertain' && active() && now?.request === request) {
+        remember({ ...now, uncertain: true, retry: false })
+        return
+      }
       throw error
     }
+    if (groups().pendingJoin?.request === request && groups().pendingJoin?.uncertain)
+      remember({ ...groups().pendingJoin!, uncertain: false })
     const current = groups().pendingJoin
     if (!active() || !sameSelection() || !current || current.request !== request) return
     if (result.operationId !== operationId || result.candidateId !== candidateId) throw new Error()
@@ -293,7 +302,9 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
         })
         return
       case 'retry':
-        if (current.comparison) throw new Error()
+        // The server no longer holds the request (a lost pending ID past its proof window), even if a code was
+        // shown. After an unconfirmed withdrawal an approval may have won, so that answer is still contradictory.
+        if (current.comparison && current.withdrawalUnconfirmed) throw new Error()
         if (current.withdrawalUnconfirmed) {
           // Status proved there is nothing left to withdraw, even after expiry.
           remember(null)
@@ -302,7 +313,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
         }
         if (saved.expires <= Date.now()) {
           finishWithError(expired)
-        } else remember({ ...current, retry: true })
+        } else remember({ ...current, retry: true, comparison: undefined, uncertain: false })
         return
       case 'joined':
       case 'existing': {
@@ -370,6 +381,10 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
         await bounded(withdraw(port, pending.request))
       } catch (error) {
         recordWait(pending.request, 'cancelRetryAt', error)
+        // The client lost track of the request: nothing was withdrawn, and it may still be waiting.
+        const now = groups().pendingJoin
+        if ((error as { code?: string } | null)?.code === 'uncertain' && now?.request === pending.request)
+          remember({ ...now, uncertain: true, withdrawalUnconfirmed: false })
       }
     })
   return {
