@@ -144,6 +144,20 @@
       "expiresAt": "2026-12-17T08:16:37.953Z"
     },
     {
+      "task": "mousse/safety-cdp-allowlist-owned-sessions",
+      "session": "animatrix-k-59c768",
+      "machine": "animatrix-k",
+      "branch": "mousse/safety-cdp-allowlist-owned-sessions",
+      "paths": [
+        "src/main/browser/automation/electronGuest.ts",
+        "src/main/browser/automation/debuggerTransport.ts",
+        "src/main/browser/automation/debuggerFence.ts",
+        "src/main/browser/automation/tabViewer.ts"
+      ],
+      "claimedAt": "2026-12-17T08:21:07.487Z",
+      "expiresAt": "2026-12-17T10:21:07.487Z"
+    },
+    {
       "task": "prune-low-signal-tests",
       "session": "animatrix-k-5abe85",
       "machine": "animatrix-k",
