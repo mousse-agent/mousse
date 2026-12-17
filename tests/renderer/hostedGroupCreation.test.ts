@@ -31,6 +31,7 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(() => {
+  listReply = { groups: [] }
   act(() => root.unmount())
   host.remove()
   useGroupsStore.getState().activate(null)
@@ -45,12 +46,13 @@ function Link({ id }: { id: string }) {
 
 const signals = { engine: new Set<(c: { profileId?: string }) => void>(), service: new Set<(s: string) => void>() }
 let hosted: HostedGroupsState | 'older'
+let listReply: Record<string, unknown> = { groups: [] }
 async function mount(initial: HostedGroupsState | 'older') {
   hosted = initial
   signals.engine.clear()
   signals.service.clear()
   const request = vi.fn(async (method: string) => {
-    if (method === 'groups.list') return { groups: [] }
+    if (method === 'groups.list') return listReply
     if (method === 'groups.hosted.state') {
       if (hosted === 'older') throw Object.assign(new Error(), { code: 'unsupported' })
       return hosted
@@ -172,4 +174,14 @@ it('rotates the creation adapter when the account changes and removes it on sign
   await act(async () => undefined)
   expect(useGroupsStore.getState().creation).toBeNull()
   expect(plus()).toBeNull()
+})
+
+it('says when only hosted Groups could be listed because the chat side did not answer', async () => {
+  listReply = { groups: [], chatUnavailable: true }
+  await mount(state(true))
+  expect(useGroupsStore.getState().error).toBe('Some Groups could not be loaded. Try again.')
+  expect(plus()).toBeTruthy()
+  listReply = { groups: [] }
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(useGroupsStore.getState().error).toBeNull()
 })

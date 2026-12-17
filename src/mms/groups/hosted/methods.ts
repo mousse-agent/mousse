@@ -35,10 +35,9 @@ export async function hostedListMerge(
   let page: GroupCalls['groups.list'][1]
   try {
     page = await chat()
-  } catch (error) {
-    // With no hosted Groups the chat failure stands, as on master: the window keeps local Chats and tries again.
-    if (!own.length) throw error
-    // The hosted Groups still show, marked so the window can tell the chat side did not answer.
+  } catch {
+    // The hosted Groups (and Create a new Group) still show, marked so the window says the chat side did not
+    // answer and offers Retry. Without Spaces the chat failure stands, as on master (the first line above).
     return { groups: own, chatUnavailable: true }
   }
   const seen = new Set(page.groups.map((group) => group.groupId))

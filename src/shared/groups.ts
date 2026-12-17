@@ -109,7 +109,10 @@ export interface GroupsAdapter {
   'groups.invite'?: Method<InviteRequest, InviteResult>
   online(): boolean
   subscribe(invalidate: () => void): () => void
-  'groups.list': Method<{ cursor?: string }, { groups: GroupSummary[]; next?: string }>
+  'groups.list': Method<
+    { cursor?: string },
+    { groups: GroupSummary[]; next?: string; chatUnavailable?: true }
+  >
   'groups.info': Method<Group, GroupInfo>
   'groups.channels.info': Method<Channel, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>

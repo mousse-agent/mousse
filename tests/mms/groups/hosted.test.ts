@@ -370,8 +370,11 @@ describe('Groups list with hosted Groups', () => {
     expect(page.chatUnavailable).toBe(true)
   })
 
-  it('keeps the chat failure when the helper serves Spaces but the profile has no hosted Groups', async () => {
+  it('marks the list when the chat side fails and the profile has no hosted Groups yet', async () => {
     const { hosted } = setup()
-    await expect(hostedListMerge(hosted, {}, () => Promise.reject(new Error('no chat')))).rejects.toThrow('no chat')
+    expect(await hostedListMerge(hosted, {}, () => Promise.reject(new Error('no chat')))).toEqual({
+      groups: [],
+      chatUnavailable: true
+    })
   })
 })
