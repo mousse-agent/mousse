@@ -253,6 +253,19 @@ describe('hosted Groups', () => {
     }
   })
 
+  it('answers unsupported without saving when the helper has Plus off', async () => {
+    const { hosted, plus } = setup()
+    const post = plus.post
+    let off = true
+    ;(hosted as unknown as { transport: { post: typeof post } }).transport.post = async (route, body) => {
+      if (off) throw new SpacesTransportError('plus_off')
+      return post(route, body)
+    }
+    expect(await hosted.create(request())).toEqual({ state: 'failed', errorCode: 'unsupported' })
+    off = false
+    expect(await hosted.create(request())).toEqual(expect.objectContaining({ state: 'created' }))
+  })
+
   it('leaves the opId open when the helper says the profile is signed out', async () => {
     const { hosted, plus } = setup()
     const post = plus.post

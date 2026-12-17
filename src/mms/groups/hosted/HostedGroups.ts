@@ -62,12 +62,15 @@ const TRANSPORT_CODES: Record<string, string> = {
   too_large: 'invalid_request',
   unknown_op: 'unsupported',
   unavailable: 'unavailable',
-  unreachable: 'unavailable'
+  unreachable: 'unavailable',
+  plus_off: 'unsupported'
 }
 /** Failures that end an opId for good; every other failure leaves it open for the same request again. */
 const TERMINAL_CODES = new Set(['limit', 'not_plus', 'id_conflict', 'invalid_request', 'unsupported'])
 export const plusErrorCode = (code: unknown): string =>
   (typeof code === 'string' && PLUS_CODES[code]) || 'failed'
+/** Helper refusals that prove the request never left this computer. */
+const REFUSED_BEFORE_SEND = new Set(['not_linked', 'plus_off', 'invalid', 'too_large', 'unknown_op'])
 export const transportErrorCode = (code: string): string => TRANSPORT_CODES[code] ?? 'unavailable'
 
 type OperationState = 'sending' | 'created' | 'failed' | 'cancelled'
@@ -194,9 +197,10 @@ export class HostedGroups {
         display: operation.displayName
       })
     } catch (error) {
-      // Signed out: not terminal, so nothing is saved and the same draft can go again after sign-in.
-      if (error instanceof SpacesTransportError && error.code === 'not_linked')
-        return { state: 'failed', errorCode: 'unauthorized' }
+      // The helper refused before posting (signed out, Plus off, a bad body): nothing reached Plus. None of these is
+      // saved, so the same draft can go again once the cause is fixed.
+      if (error instanceof SpacesTransportError && REFUSED_BEFORE_SEND.has(error.code))
+        return { state: 'failed', errorCode: transportErrorCode(error.code) }
       // The request may have reached Plus: only status can tell.
       return { state: 'pending' }
     }
