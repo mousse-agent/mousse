@@ -68,7 +68,8 @@ export type GroupCalls = {
   'groups.open': [Channel & { after?: string }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
-  GroupBotCalls
+  GroupBotCalls &
+    GroupServerCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
   'groups.list',
@@ -211,6 +212,56 @@ export type GroupWatchEvent =
 /** What the profile's chat Group client advertised: only these may be offered in the UI. */
 export type GroupCapabilities = { capabilities: GroupCapability[] }
 
+/** One of this member's devices in a Group on a private server. */
+export type GroupDevice = { deviceId: string; current: boolean; revoked: boolean }
+/** A device of this member asking to be added, shown with its comparison code. */
+export type DeviceRequest = { requestId: string; comparison: string; expires: number }
+export type DeviceList = Group & {
+  group: string
+  memberId: string
+  devices: GroupDevice[]
+  requests: DeviceRequest[]
+  next?: string
+}
+export type DevicesInput =
+  | (Group & { action: 'list'; cursor?: string; revoked?: boolean })
+  | (Edit & { action: 'approve'; requestId: string })
+  | (Edit & { action: 'revoke'; deviceId: string })
+  | { action: 'add'; operationId: string; group: string; memberId: string }
+export type DevicesResult =
+  | DeviceList
+  | (Revision & { deviceId: string })
+  | Revision
+  | { operationId: string; state: 'pending'; requestId: string; comparison: string; expires: number }
+  | { operationId: string; state: 'added'; groupId: string }
+/**
+ * Creating a Group on the profile's own private server (D4): pair as creator with a setup link and code, then
+ * create there. `groups.protect` holds the link and code inside the client and returns a one-use handle, so the
+ * code is sent once and never echoed. `groups.status` only looks a create up; only `groups.create` sends it.
+ */
+export type GroupServerCalls = {
+  'groups.protect': [{ value: string }, { codeHandle: string }]
+  'groups.connect': [
+    { intent: 'create'; locator: 'server_link'; codeHandle: string },
+    { candidateId: string; host: string; fingerprint: string; trust: 'verified' | 'mismatch'; capabilities: ['create'] }
+  ]
+  'groups.confirm': [
+    { operationId: string; decision: 'connect'; candidateId: string },
+    { state: 'ready'; serverHandle: string } | { state: 'failed'; errorCode: string }
+  ]
+  'groups.create': [GroupCreateRequest & { target: { serverHandle: string } }, CreationResult]
+  'groups.status': [{ operationId: string }, CreationResult]
+  'groups.devices': [DevicesInput, DevicesResult]
+}
+export const GROUP_SERVER_METHODS = [
+  'groups.protect',
+  'groups.connect',
+  'groups.confirm',
+  'groups.create',
+  'groups.status',
+  'groups.devices'
+] as const satisfies readonly (keyof GroupServerCalls)[]
+
 export type MemberInvite = Group & {
   inviteId: string
   purpose: 'member'
@@ -341,6 +392,8 @@ export interface GroupCreationAdapter {
   // Opaque, non-secret identity. Rotate and reconnect on account or trust changes.
   recoveryScope: string
   displayName: string
+  /** The profile's chat Group client can pair with its own server and create there (D4). */
+  servers?: boolean
   // Consume private input once. Only the resulting one-use handle enters a request.
   protectInput(value: string): string
   'groups.prepare': Method<{ draftId: string; target: 'hosted' }, Prepared>

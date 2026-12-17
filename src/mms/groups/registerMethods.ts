@@ -32,7 +32,14 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   'groups.bots.mentions': { result: { text: ['mentions[].text'] } },
   'groups.bots.reply': { params: { text: ['text'] } },
-  'groups.bots.reply.status': 'none'
+  'groups.bots.reply.status': 'none',
+  // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
+  'groups.protect': 'none',
+  'groups.connect': 'none',
+  'groups.confirm': 'none',
+  'groups.create': 'none',
+  'groups.status': 'none',
+  'groups.devices': 'none'
 }
 
 // These are local chat commands. Only the profile process negotiates Groups
