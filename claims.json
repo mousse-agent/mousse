@@ -229,6 +229,18 @@
       "expiresAt": "2026-12-17T12:05:31.785Z"
     },
     {
+      "task": "mousse/pw-redact-agent-reads",
+      "session": "animatrix-k-c8120e",
+      "machine": "animatrix-k",
+      "branch": "mousse/pw-redact-agent-reads",
+      "paths": [
+        "src/browser-worker/observation/collect.ts",
+        "src/browser-worker/action/actionability.ts"
+      ],
+      "claimedAt": "2026-12-17T18:43:43.433Z",
+      "expiresAt": "2026-12-17T20:43:43.433Z"
+    },
+    {
       "task": "mousse/refactor-unify-act-loop-sidebar-chrome",
       "session": "animatrix-k-5ae4a7",
       "machine": "animatrix-k",
