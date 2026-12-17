@@ -15,6 +15,7 @@ import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
 import { useThreadRefMenu } from '../ThreadRefMenu'
+import { FloatingPortal, usePinnedPopover } from '../../lib/floatingLayer'
 
 /** How long work has run, in plain words: "just now", "4 min", "1 h 20 min". */
 export function workElapsed(startedAt: string, now = Date.now()): string {
@@ -195,6 +196,8 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const list = useRef<HTMLDivElement>(null)
   // Opened from the keyboard, focus goes to the first row.
   const focusFirst = useRef(false)
+  // In the floating layer, pinned under the line: a pane or panel around the header never crops it.
+  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', maxHeight: 720 })
   useEffect(() => { if (!listed) setOpen(false) }, [listed])
   useEffect(() => {
     if (!open) return
@@ -202,11 +205,13 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
     if (focusFirst.current) list.current?.querySelector<HTMLElement>('[data-nav]')?.focus()
     focusFirst.current = false
-    const away = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
+    // The list sits in the floating layer, outside `root`, so a press or focus there counts as inside.
+    const inside = (node: Node | null) => Boolean(node && (root.current?.contains(node) || list.current?.contains(node)))
+    const away = (event: PointerEvent) => { if (!inside(event.target as Node)) setOpen(false) }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setOpen(false)
-      if (root.current?.contains(document.activeElement)) trigger.current?.focus()
+      if (inside(document.activeElement)) trigger.current?.focus()
     }
     document.addEventListener('pointerdown', away)
     document.addEventListener('keydown', escape)
@@ -225,7 +230,7 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
       onKeyDown={(event) => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) } }}>
       <span role="status">{presence.text}</span><ChevronDown size={12} aria-hidden />
     </button>
-    {open && <div className="bot-work" ref={list} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={moveFocus}>
+    {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={moveFocus}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
       {going.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{going.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
       {ended.length > 0 && <div className="bot-work-fold" id={`bot-recent-${bot.id}`} data-open={recentShown || undefined} inert={!recentShown}><div>
@@ -242,6 +247,6 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
           See all {allThreads === 1 ? '1 thread' : `${allThreads} threads`}<ArrowRight size={13} aria-hidden />
         </button>}
       </div>}
-    </div>}
+    </div></FloatingPortal>}
   </div>
 }
