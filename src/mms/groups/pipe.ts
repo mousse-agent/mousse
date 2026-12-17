@@ -52,10 +52,18 @@ export function groupClientInstalled(): boolean {
   }
 }
 
+/**
+ * Whether this profile has a Spaces chat profile for the client to open. Hosted Groups also keep files in `groups/`,
+ * so the folder alone is not enough: without `groups/profile.json` the client has nothing to load.
+ */
+export function groupProfileProvisioned(home: string): boolean {
+  return !!home && isAbsolute(home) && installed(join(home, 'groups', 'profile.json'))
+}
+
 // Provisioning owns the directory and its contents. MMS never reads the keys.
 export function spawnGroupClient(home: string): GroupChild | undefined {
   const path = findClient()
-  if (!path || !installed(path) || !isAbsolute(home)) return
+  if (!path || !installed(path) || !groupProfileProvisioned(home)) return
   const cwd = join(home, 'groups')
   const stat = lstatSync(cwd)
   if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return
