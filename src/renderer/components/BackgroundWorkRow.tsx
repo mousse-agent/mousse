@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, ChevronDown, ChevronRight, Clock, Repeat, Stop, Terminal, Workflow, X } from '../lib/icons'
 import { isRunningSubagent, type SubagentSummary } from '../../shared/subagents'
 import {
   PROVIDER_BACKGROUND_ID,
@@ -15,6 +15,10 @@ import {
   type ThreadBackgroundWork
 } from '../../shared/backgroundWork'
 import type { SubagentCardModel } from '../chat/adapters/subagentCards'
+import { agentWorkflowNote, isAgentWorkflowOver, type AgentWorkflowRun } from '../chat/adapters/agentWorkflows'
+import type { AgentWorkflowPhaseView } from '../../shared/agentWorkflow'
+import { useAgentWorkflows } from '../hooks/useAgentWorkflows'
+import { revealAgentWorkflow } from '../stores/agentWorkflowViewStore'
 import { formatElapsed, isCardRunning } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { lineageModelLabel, lineageStatusLabel, lineageSubagentName, nativeSubagentLabel } from './sideCard/lineageLogic'
 import { subagentBadgeTone, subagentIconId, type SubagentBadgeTone } from './subagentStatus'
@@ -34,7 +38,7 @@ import './subagentComposerBanner.css'
 import './backgroundWorkRow.css'
 
 /** The kinds of work a line can be, besides a subagent: each has its own icon. */
-export type BackgroundMarkKind = 'command' | 'monitor' | 'waiting' | 'wake' | 'schedule'
+export type BackgroundMarkKind = 'command' | 'monitor' | 'waiting' | 'wake' | 'schedule' | 'workflow'
 
 /** What a line's leading mark is: a subagent's provider circle, or the kind of work it is. */
 export type BackgroundLineMark =
@@ -72,6 +76,8 @@ export interface BackgroundLine {
    * (or the thread's Stop) can end it.
    */
   stop?: () => void
+  /** A runtime workflow's phases, in order, which the open list shows under its line. */
+  phases?: readonly AgentWorkflowPhaseView[]
 }
 
 const KIND_WORDS: Record<BackgroundWorkItem['kind'], string> = {
@@ -95,7 +101,8 @@ const MARK_ICONS: Record<BackgroundMarkKind, ComponentType<{ size?: number; clas
   monitor: Activity,
   waiting: Clock,
   wake: Bell,
-  schedule: Repeat
+  schedule: Repeat,
+  workflow: Workflow
 }
 
 const clock = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -116,6 +123,8 @@ export interface BackgroundLineActions {
   openJob?: (jobId: string) => void
   openSubagent?: (childThreadId: string) => void
   openNative?: (toolCallId: string) => void
+  /** Shows a runtime workflow in Nest, where its agents are. */
+  openWorkflow?: (runId: string) => void
 }
 
 export interface BackgroundLineSources {
@@ -123,6 +132,8 @@ export interface BackgroundLineSources {
   native?: readonly SubagentCardModel[]
   /** The provider the thread runs on, for subagents that inherited it. */
   inheritedProvider?: string | null
+  /** The thread's runtime workflows that still run: one line each, standing for the provider's task it is. */
+  workflows?: readonly AgentWorkflowRun[]
 }
 
 /**
@@ -138,7 +149,9 @@ export function backgroundLines(
 ): BackgroundLine[] {
   const inherited = sources.inheritedProvider ?? null
   const native = (sources.native ?? []).filter(isCardRunning)
+  const workflows = (sources.workflows ?? []).filter((run) => !isAgentWorkflowOver(run))
   return [
+    ...workflows.map((run) => workflowLine(run, work, actions)),
     ...subagents.filter(isRunningSubagent).map((subagent): BackgroundLine => {
       const detail = lineageModelLabel(subagent)
       const since = msOf(subagent.tasks?.at(-1)?.createdAt ?? subagent.createdAt)
@@ -194,7 +207,7 @@ export function backgroundLines(
         stop: () => actions.stopItem(item.id)
       }
     }),
-    ...providerLines(work, native.map((card) => card.native?.taskId ?? null), actions),
+    ...providerLines(work, native.map((card) => card.native?.taskId ?? null), actions, new Set(workflows.flatMap((run) => (run.taskId ? [run.taskId] : [])))),
     ...(work?.jobs ?? []).map((job): BackgroundLine => {
       const note = jobNote(job)
       return {
@@ -208,6 +221,39 @@ export function backgroundLines(
       }
     })
   ]
+}
+
+/**
+ * A runtime workflow that runs: "Workflow", then its phase and how many of its agents run and finished. It opens the
+ * run in Nest. Its Stop stops the provider's task for it, when the provider can stop that task alone.
+ */
+function workflowLine(run: AgentWorkflowRun, work: ThreadBackgroundWork | undefined, actions: BackgroundLineActions): BackgroundLine {
+  const task = run.taskId && work?.providerWork ? work.providerTasks?.find((entry) => entry.id === run.taskId) : undefined
+  const stoppable = task?.stoppable && !task.ended && !task.stopping ? task : undefined
+  return {
+    key: `workflow:${run.id}`,
+    title: 'Workflow',
+    detail: run.title,
+    kind: 'Workflow',
+    tooltip: `Show ${run.title} in Nest`,
+    mark: { kind: 'workflow' },
+    note: task?.stopping ? 'Stopping' : agentWorkflowNote(run),
+    phases: run.phases,
+    ...(run.startedAt !== null ? { since: run.startedAt } : {}),
+    ...(actions.openWorkflow ? { open: () => actions.openWorkflow!(run.id) } : {}),
+    ...(stoppable ? { stop: () => actions.stopItem(providerTaskStopId(stoppable.id)) } : {})
+  }
+}
+
+/** The counts with each running workflow counted as one workflow rather than as the provider task (a command) it is. */
+export function withWorkflowCounts(counts: BackgroundCounts, work: ThreadBackgroundWork | undefined, workflows: readonly AgentWorkflowRun[]): BackgroundCounts {
+  const running = workflows.filter((run) => !isAgentWorkflowOver(run))
+  if (!running.length) return counts
+  const ids = new Set(running.flatMap((run) => (run.taskId ? [run.taskId] : [])))
+  const listed = work?.providerWork ? (work.providerTasks ?? []).filter((task) => ids.has(task.id)).length : 0
+  // A provider that names no task counts its work as one command: a workflow is what it was.
+  const unnamed = work?.providerWork && !work.providerTasks?.length ? 1 : 0
+  return { ...counts, commands: Math.max(0, counts.commands - listed - unnamed), workflows: running.length }
 }
 
 const PROVIDER_TASK_WORDS: Record<ProviderTaskKind, { kind: string; untitled: string; tooltip: string }> = {
@@ -235,10 +281,12 @@ function listedAsNative(nativeTaskIds: readonly (string | null)[]): (task: Provi
  * native subagent it runs), so a task's line has a Stop only when it is the only task and no native subagent is
  * listed; Stop all covers the rest.
  */
-function providerLines(work: ThreadBackgroundWork | undefined, nativeTaskIds: readonly (string | null)[], actions: BackgroundLineActions): BackgroundLine[] {
+function providerLines(work: ThreadBackgroundWork | undefined, nativeTaskIds: readonly (string | null)[], actions: BackgroundLineActions, workflowTaskIds: ReadonlySet<string> = new Set()): BackgroundLine[] {
   if (!work?.providerWork) return []
   const nativeListed = nativeTaskIds.length > 0
-  const named = work.providerTasks ?? []
+  // A workflow's own line stands for its task.
+  const named = (work.providerTasks ?? []).filter((task) => !workflowTaskIds.has(task.id))
+  if (!named.length && workflowTaskIds.size) return []
   if (!named.length) {
     if (nativeListed) return []
     return [{
@@ -315,7 +363,7 @@ export function stripCounts(
  * set" when only wake-ups are.
  */
 export function runningCount(counts: BackgroundCounts): string {
-  const running = counts.subagents + counts.commands + counts.monitors
+  const running = counts.subagents + counts.commands + counts.monitors + (counts.workflows ?? 0)
   const wakes = counts.wakes ? `${counts.wakes} ${counts.wakes === 1 ? 'wake-up' : 'wake-ups'}` : ''
   const jobs = counts.jobs ? `${counts.jobs} ${counts.jobs === 1 ? 'scheduled job' : 'scheduled jobs'}` : ''
   if (!running && !jobs) return wakes ? `${wakes} set` : ''
@@ -522,9 +570,10 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
   const inheritedProvider = useThreadProviderId(threadId)
   const showNative = useNativeSubagentViewStore((state) => state.show)
   const notice = useIslandNotice(threadId)
+  const workflows = useAgentWorkflows(threadId)
   const runningCards = native.filter(isCardRunning)
   const runningNative = runningCards.length
-  const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative, runningCards.map((card) => card.native?.taskId ?? null))
+  const counts = withWorkflowCounts(stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative, runningCards.map((card) => card.native?.taskId ?? null)), work, workflows)
   const headline = backgroundHeadline(counts)
   const lines = headline
     ? withNotice(withQuestions(backgroundLines(subagents, work, {
@@ -532,8 +581,9 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
         openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
         openNative: (toolCallId) => showNative({ threadId, toolCallId }),
+        openWorkflow: (runId) => revealAgentWorkflow(threadId, runId),
         ...(openJob ? { openJob } : {})
-      }, { native, inheritedProvider }), asking, (id) => void openSubagentThread(id)), notice)
+      }, { native, inheritedProvider, workflows }), asking, (id) => void openSubagentThread(id)), notice)
     : []
   const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
   // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.

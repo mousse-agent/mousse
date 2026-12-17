@@ -112,6 +112,7 @@ beforeEach(async () => {
   listeners = {}
   orchestrator = {
     answerQuestionsDetailed: vi.fn(async () => ({ ok: true })),
+    dismissQuestions: vi.fn(async () => undefined),
     sendToThread: vi.fn(async () => ({ message: '', actions: [] }))
   }
   const now = new Date().toISOString()
@@ -180,7 +181,7 @@ describe('answering the agent\'s question with a screenshot from the composer', 
     )
   })
 
-  it('"Skip questions and send" on the card sends the message and its screenshot to the thread instead', async () => {
+  it('"Skip questions and send" on the card dismisses the questions, then sends the message and its screenshot to the thread', async () => {
     await mount()
     await ask([screenQuestion])
     expect(button('Skip questions and send')).toBeUndefined()
@@ -189,7 +190,40 @@ describe('answering the agent\'s question with a screenshot from the composer', 
     await click(button('Skip questions and send')!)
 
     expect(orchestrator.answerQuestionsDetailed).not.toHaveBeenCalled()
+    // The skip is the card's own answer: a message alone never dismisses the questions.
+    expect(orchestrator.dismissQuestions).toHaveBeenCalledWith('ask-1', 'thread-a')
+    expect(orchestrator.dismissQuestions.mock.invocationCallOrder[0]).toBeLessThan(orchestrator.sendToThread.mock.invocationCallOrder[0]!)
     expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(orchestrator.sendToThread.mock.calls[0])).toContain(PNG)
+  })
+
+  it('Skip with no message: the card goes once the questions are dismissed, and stays when the dismissal fails', async () => {
+    orchestrator.dismissQuestions = vi.fn(async () => { throw new Error('Mousse is not answering.') })
+    await mount()
+    await ask([screenQuestion])
+    await click(button('Skip')!)
+    // Still pending in the service: the card stays, so a message is never left waiting behind a hidden question.
+    expect(orchestrator.dismissQuestions).toHaveBeenCalledWith('ask-1', 'thread-a')
+    // Past the card's exit animation, it is still there.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)) })
+    await settle()
+    expect(button('Skip')).toBeDefined()
+
+    orchestrator.dismissQuestions = vi.fn(async () => true)
+    await click(button('Skip')!)
+    // The card animates out.
+    await vi.waitFor(async () => { await settle(1); expect(button('Skip')).toBeUndefined() }, { timeout: 2000 })
+  })
+
+  it('a skip whose dismissal fails keeps the card and sends nothing', async () => {
+    orchestrator.dismissQuestions = vi.fn(async () => { throw new Error('Mousse is not answering.') })
+    await mount()
+    await ask([screenQuestion])
+    await attachScreenshot()
+
+    await click(button('Skip questions and send')!)
+
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(button('Skip questions and send')).toBeDefined()
   })
 })

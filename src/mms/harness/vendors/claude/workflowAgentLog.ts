@@ -1,0 +1,189 @@
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { capRecord, type AgentActivityItem } from '../../../../shared/agentActivity'
+import type { AgentWorkflowAgentLog as WorkflowAgentLog } from '../../../../shared/agentWorkflow'
+import type { ChatMessage } from '../../../../shared/types'
+import { isWorkflowRunDir } from '../../../run/agentWorkflowRuns'
+import { claudeActivityComplete, claudeActivityStart, claudeCallContext } from './claudeActivity'
+
+/**
+ * One workflow agent's log (`agent-<id>.jsonl`, in Claude Code's session format) as the rows a native subagent's page
+ * draws: a root row standing for the agent, and each call it made under it, typed as the host's own calls are. The log
+ * is the runtime's own file and is read loosely: a line that is not JSON or of a shape this reader does not know is
+ * skipped.
+ */
+
+
+/** The most of a log that is read: its end, where the latest calls are. */
+export const WORKFLOW_AGENT_LOG_BYTES = 4 * 1024 * 1024
+const REPORT_CHARS = 8000
+const TASK_CHARS = 8000
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((block) => {
+      const item = record(block)
+      return item?.type === 'text' && typeof item.text === 'string' ? item.text : ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** The task without the runtime's header line, its lines unindented as the runtime indented them. */
+export function workflowAgentTask(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  if (/^\[Workflow harness\b/.test(lines[0] ?? '')) lines.shift()
+  const body = lines.every((line) => !line || line.startsWith('  ')) ? lines.map((line) => line.slice(2)) : lines
+  const task = body.join('\n').trim()
+  return task.length > TASK_CHARS ? `${task.slice(0, TASK_CHARS - 1)}…` : task
+}
+
+/**
+ * Reads an agent's log file: at most its last `WORKFLOW_AGENT_LOG_BYTES`, read from the end without loading the rest.
+ * Null when the run's folder is not on this computer (a thread on another computer), or is a link that leads somewhere
+ * that is not a run's folder. A log not written yet, or one that is not a plain file, reads as empty.
+ */
+export async function readWorkflowAgentLogFile(path: string, rootId: string): Promise<WorkflowAgentLog | null> {
+  let dir: string
+  try {
+    dir = await realpath(dirname(path))
+  } catch {
+    return null
+  }
+  if (!isWorkflowRunDir(dir)) return null
+  const file = join(dir, basename(path))
+  const empty = (): WorkflowAgentLog => ({ ...workflowAgentLog('', rootId), updatedAt: null })
+  let handle: FileHandle | undefined
+  try {
+    const info = await lstat(file)
+    if (!info.isFile()) return empty()
+    handle = await open(file, 'r')
+    const size = (await handle.stat()).size
+    const length = Math.min(size, WORKFLOW_AGENT_LOG_BYTES)
+    const buffer = Buffer.alloc(length)
+    const { bytesRead } = await handle.read(buffer, 0, length, size - length)
+    let text = buffer.subarray(0, bytesRead).toString('utf8')
+    // Read from inside the log: its first line is cut, so it is left out.
+    if (size > length) text = text.slice(text.indexOf('\n') + 1)
+    return { ...workflowAgentLog(text, rootId), updatedAt: info.mtime.toISOString() }
+  } catch {
+    // Not written yet, or gone: an empty log.
+    return empty()
+  } finally {
+    await handle?.close().catch(() => undefined)
+  }
+}
+
+/** The rows of a log's text. `rootId` names the root row (its calls' parent). */
+export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog {
+  const rows = new Map<string, ChatMessage>()
+  const contexts = new Map<string, ReturnType<typeof claudeCallContext>>()
+  let task: string | null = null
+  let lastWords: string | null = null
+  let structured: string | null = null
+  let model: string | null = null
+  let firstAt: string | null = null
+  let lastAt: string | null = null
+  for (const raw of text.split('\n')) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    let line: Record<string, unknown> | undefined
+    try {
+      line = record(JSON.parse(trimmed))
+    } catch {
+      continue
+    }
+    if (!line) continue
+    const at = typeof line.timestamp === 'string' ? line.timestamp : new Date(0).toISOString()
+    const message = record(line.message)
+    if (!message) continue
+    firstAt ??= at
+    lastAt = at
+    const content = message.content
+    if (line.type === 'user') {
+      const blocks = Array.isArray(content) ? content.map(record).filter(Boolean) as Record<string, unknown>[] : []
+      const results = blocks.filter((block) => block.type === 'tool_result')
+      if (!results.length) {
+        if (task === null) {
+          const said = textOf(content)
+          if (said.trim()) task = workflowAgentTask(said)
+        }
+        continue
+      }
+      for (const block of results) {
+        const callId = typeof block.tool_use_id === 'string' ? block.tool_use_id : undefined
+        const row = callId ? rows.get(callId) : undefined
+        if (!callId || !row?.activity) continue
+        const resultText = typeof block.content === 'string' ? block.content : textOf(block.content)
+        const isError = block.is_error === true
+        const completion = claudeActivityComplete(contexts.get(callId)!, results.length === 1 ? line.toolUseResult : undefined, resultText, isError)
+        // The result's own outcome (an interrupted command stays interrupted), else failed or done.
+        const status = completion.activity?.status ?? (isError ? 'failed' : 'done')
+        const activity = { ...row.activity, ...(completion.activity ?? {}), status, endedAt: at } as AgentActivityItem
+        rows.set(callId, { ...row, toolCall: { ...row.toolCall!, status: 'complete' }, activity })
+      }
+      continue
+    }
+    if (line.type !== 'assistant' || !Array.isArray(content)) continue
+    if (typeof message.model === 'string' && message.model && !message.model.startsWith('<')) model = message.model
+    for (const raw of content) {
+      const block = record(raw)
+      if (!block) continue
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) lastWords = block.text.trim()
+      if (block.type !== 'tool_use' || typeof block.id !== 'string' || typeof block.name !== 'string') continue
+      const name = block.name
+      const input = record(block.input)
+      if (name === 'StructuredOutput') {
+        // The agent's answer to the script: its report, not a call to show.
+        structured = '```json\n' + JSON.stringify(input ?? {}, null, 2) + '\n```'
+        continue
+      }
+      const start = claudeActivityStart(name, input, true) ?? { kind: 'generic' as const }
+      contexts.set(block.id, claudeCallContext(name, input, true))
+      const kept = input ? capRecord(input) : undefined
+      rows.set(block.id, {
+        id: `${rootId}-${block.id}`,
+        role: 'assistant',
+        kind: 'tool_call',
+        content: '',
+        timestamp: at,
+        toolCall: { title: name, summary: '', details: [], toolName: name, status: 'processing', ...(kept ? { input: kept } : {}) },
+        activity: { ...start, id: `${rootId}-${block.id}`, callId: block.id, parentId: rootId, toolName: name, status: 'running', startedAt: at } as AgentActivityItem
+      })
+    }
+  }
+  const calls = [...rows.values()]
+  const open = calls.some((row) => row.activity?.status === 'running')
+  const report = structured ?? lastWords
+  const root: ChatMessage = {
+    id: rootId,
+    role: 'assistant',
+    kind: 'tool_call',
+    content: '',
+    timestamp: firstAt ?? new Date(0).toISOString(),
+    toolCall: { title: 'Agent', summary: '', details: [], toolName: 'Agent', status: open ? 'processing' : 'complete' },
+    activity: {
+      kind: 'subagent',
+      id: rootId,
+      callId: rootId,
+      toolName: 'Agent',
+      status: open ? 'running' : 'done',
+      startedAt: firstAt ?? new Date(0).toISOString(),
+      ...(lastAt && !open ? { endedAt: lastAt } : {}),
+      ...(task ? { prompt: task } : {})
+    } as AgentActivityItem
+  }
+  return {
+    task,
+    report: report ? (report.length > REPORT_CHARS ? `${report.slice(0, REPORT_CHARS - 1)}…` : report) : null,
+    rows: [root, ...calls],
+    open,
+    model
+  }
+}

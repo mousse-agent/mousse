@@ -278,21 +278,6 @@ describe('asks across lanes and timing (review)', () => {
     expect(f.store.escalation(runAsk.id)).toMatchObject({ mode: 'ask', status: 'open' })
     expect(chatOf(f, botId).filter((message) => message.ask?.askId === runAsk.id).every((message) => message.ask!.status === 'open')).toBe(true)
   })
-
-  it('a message sent while the chat waits at a limit starts a chat of its own', async () => {
-    limitTurns(3)
-    const turn = await chat('a long job', 'm-long')
-    exhaust(turn.prepared)
-    await finish(f, turn.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
-    expect(f.store.activation(turn.activation.id)!.status).toBe('waiting_grant')
-    await f.bots.service.chatSend({ botId, text: 'never mind, just say hi', clientRequestId: 'm-hi' })
-    await flush()
-    expect(f.store.activation(turn.activation.id)).toMatchObject({ status: 'blocked', endReason: 'budget_denied' })
-    const next = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    expect(next.trigger.input).toBe('never mind, just say hi')
-    await runDispatch(f, next.id, 1, { text: 'Hi!' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', text: 'Hi!' })
-  })
 })
 
 describe('asks: limits and grant moves (review round 2)', () => {
@@ -445,23 +430,6 @@ describe('asks nobody needs', () => {
     const { prepared } = await chat('use my bank server', 'm-mcp')
     expect(prepared.authority.escalate!({ permission: { mcp: { serverId: 'bank', tool: 'balance' } }, reason: 'Needed.' })).toBe(BOT_MCP_UNAVAILABLE_TEXT)
     expect(f.store.openAsks(botId)).toEqual([])
-  })
-})
-
-describe('a message sent while the chat waits on an ask', () => {
-  it('gets a turn of its own when the waiting turn cannot continue', async () => {
-    const { activation, prepared, payload } = await chat('sort my threads', 'm-wall')
-    prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'To read your threads.' })
-    await finish(f, payload, 'completed', { text: 'I need your threads first.' })
-    expect(f.store.activation(activation.id)).toMatchObject({ status: 'waiting_grant' })
-    // About → Remove while it waits: the waiting turn keeps the old grant, so it can't go on.
-    f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, appTools: manifest.appTools.filter((tool) => tool !== 'web_search') }))
-    await f.bots.service.chatSend({ botId, text: 'skip that, just list what you can', clientRequestId: 'm-instead' })
-    await flush()
-    expect(f.store.activation(activation.id)!.status).not.toBe('waiting_grant')
-    const next = f.store.laneActivations(botId, 'chat', ['queued', 'running'])
-    expect(next).toHaveLength(1)
-    expect(next[0]!.trigger.input).toBe('skip that, just list what you can')
   })
 })
 

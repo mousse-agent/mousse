@@ -1221,8 +1221,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly quickCalls = new Map<string, { n: number; calls: ChatQuickCalls }>()
   /** Turns whose main dispatch (`n`) a steer cut with no words after it (`TurnResult.steerUnanswered`), by activation. */
   private readonly cutReplies = new Map<string, number>()
-  /** The owner's message that answered a wall while its turn was still ending: the continuation's input. */
-  private readonly ownerTexts = new Map<string, string>()
   /**
    * Per run activation, the permissions its turns were refused (by fingerprint). When the owner allows one before the
    * turn ends, the work continues in its thread with it (`advance`). Kept in memory: after a restart the continuation
@@ -2325,23 +2323,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   async enqueueChat(botId: string, key: string, input: string, activationId?: string, owner?: BotOwnerTurn): Promise<BotActivationSummary> {
     const saved = turnOwnerToSave(owner)
     return this.enqueue(botId, key, { kind: 'manual', input, ...(saved ? { owner: saved } : {}) }, 'chat', activationId)
-  }
-
-  /**
-   * The activation the owner's chat message will belong to, known before its row is written (the
-   * row and its journal row carry it, so the chat pack leaves the message out: it is the request):
-   * the waiting chat it answers, or a new id for `enqueueChat`.
-   */
-  chatActivationFor(botId: string, options: { joinWall?: boolean } = {}): { activationId: string; continues: boolean } {
-    // A tap on a question's answer never answers a permission ask: it waits its turn behind the chat at a wall.
-    if (options.joinWall === false) return { activationId: newActivationId(), continues: false }
-    // A paused bot's wall waits for Resume: the message waits as a turn of its own (`pauseHolds`).
-    if (this.pauseHolds(botId)) return { activationId: newActivationId(), continues: false }
-    const walls = this.openChatWalls(botId)
-    const first = walls[0]
-    // A limit answered Not now ends its turn: the message starts a chat of its own.
-    if (first && !walls.some((wall) => wall.activationId === first.activationId && 'budget' in wall.permission)) return { activationId: first.activationId, continues: true }
-    return { activationId: newActivationId(), continues: false }
   }
 
   private async enqueue(botId: string, key: string, trigger: BotActivationTrigger, lane: BotLane = 'run', presetId?: string, own?: BotModelOverride): Promise<BotActivationSummary> {
@@ -6863,9 +6844,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * An ask for more room was answered, in the answer's own transaction (Allow, Not now, a message that counts as Not
-   * now, `respond`, a chat wall's answer): every piece of work that waits on that limit (`waiting`, read before the
-   * answer widened the grant) is settled, so none is left waiting on an ask that is gone. After an Allow, work that has
+   * An ask for more room was answered, in the answer's own transaction (Allow, Not now, `respond`, a chat wall's
+   * answer): every piece of work that waits on that limit (`waiting`, read before the answer widened the grant) is
+   * settled, so none is left waiting on an ask that is gone. After an Allow, work that has
    * room now goes on when the run lane is free (`room_allowed`, then `pump`); work that still has none ends with a line
    * that says so. After Not now it ends with what it posted: the card says Not now.
    */
@@ -7366,8 +7347,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   /**
    * Holds an open ask for the one answer a device's memory export gives it (`BotChatService.memoryExportForAsk`): until
-   * `releaseAsk`, no other answer settles it, neither an Allow or Not now from anywhere nor a message that continues the
-   * waiting chat. False when it is held already.
+   * `releaseAsk`, no other answer settles it: an Allow or Not now from anywhere is refused. False when it is held already.
    */
   claimAsk(askId: string): boolean {
     if (this.claimedAsks.has(askId)) return false
@@ -7514,88 +7494,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The open walls of the owner's side of the chat (`ChatSide`), oldest first: a message sent instead of answering counts
-   * as Not now for them, and their turn goes on with it. A notice turn's wall waits for its own answer: the owner's
-   * message starts a turn of its own beside it.
-   */
-  openChatWalls(botId: string): BotEscalationRow[] {
-    const waiting = new Set(this.store.laneActivations(botId, 'chat', ['waiting_grant']).filter((row) => chatSideOf(row) === 'owner').map((row) => row.id))
-    return this.store.openAsks(botId).filter((ask) => ask.mode === 'wall' && waiting.has(ask.activationId))
-  }
-
-  /**
-   * The owner wrote while the chat waited at a wall (§5.3.2): its open asks count as Not now, and
-   * the walled dispatch continues with the owner's message as its next input. False when the chat
-   * was not waiting.
-   */
-  async continueChatWith(botId: string, text: string, owner?: BotOwnerTurn): Promise<boolean> {
-    if (this.pauseHolds(botId)) return false
-    const walls = this.openChatWalls(botId)
-    if (!walls.length) return false
-    // An ask a device's memory export is answering is not the message's to settle: the message waits its turn.
-    if (walls.some((wall) => this.claimedAsks.has(wall.id))) return false
-    const activationId = walls[0]!.activationId
-    // A limit answered Not now ends the walled turn: the message starts a chat of its own.
-    const limit = walls.some((wall) => wall.activationId === activationId && 'budget' in wall.permission)
-    const waiting = limit ? this.waitingKeys(botId) : undefined
-    const settled: RoomSettled[] = []
-    const answered = this.store.db.transaction(() => {
-      let any = false
-      for (const wall of walls.filter((entry) => entry.activationId === activationId))
-        if (this.store.answerEscalation(wall.id, 'denied', undefined, undefined, this.givenKey(botId))) {
-          this.journalAnswer(wall, 'not_now')
-          // Work that waits on the same limit as this wall ends with it: the message counts as Not now for it too.
-          if ('budget' in wall.permission) settled.push(this.settleRoomInTx(botId, wall.permission.budget.key, false, waiting!))
-          any = true
-        }
-      // A message from another device continues the turn: the rest of it is held to that device's limit too ("use your
-      // threads"). `chatSend` already wrote it with the message, so one re-admitted after a restart keeps it too.
-      if (any && !limit && owner?.limit) this.store.narrowOwnerLimit(activationId, owner.limit)
-      return any
-    })
-    if (!answered) return false
-    for (const wall of walls) this.republishAsk(wall.id)
-    for (const entry of settled) this.afterRoom(botId, entry)
-    this.changed({ botId, activationId })
-    if (limit) {
-      await this.advance(activationId)
-      return false
-    }
-    const row = this.store.activation(activationId)
-    if (!row || row.status !== 'waiting_grant') return true
-    // The walled turn is still letting go, or its end is still being recorded (its message not
-    // written yet): its continuation, with this message, follows when it has.
-    if (!this.allRunsEnded(row) || this.store.lastMainDispatch(row.id)?.endedAt == null || this.settling.has(row.id)) {
-      this.ownerTexts.set(activationId, text)
-      return true
-    }
-    const answers = this.store.pendingAnswers(activationId)
-    // Only a continuation that was sent carries the message. One that paused, ended blocked (its grant changed while
-    // it waited) or met a limit did not: the caller then gives the message a turn of its own.
-    return (await this.continueWith(activationId, ['waiting_grant'], { answers, ownerText: text })) === 'sent'
-  }
-
-  /**
-   * The owner's message written while the chat waited at a wall, whose answer to the wall never ran
-   * (Mousse stopped between the two): the walls count as Not now and the turn continues with it,
-   * as `continueChatWith` would have. At startup, and when the owner sends the same message again.
-   */
-  async admitWallMessage(message: BotMessageRow): Promise<void> {
-    if (message.author !== 'owner' || message.kind !== 'text' || !message.activationId) return
-    const walled = this.openChatWalls(message.botId).some((wall) => wall.activationId === message.activationId && wall.createdAt <= message.at)
-    if (walled) await this.continueChatWith(message.botId, messageInput(message, (id) => this.store.message(id), (id) => this.store.question(id)))
-  }
-
-  /**
-   * The owner's message that answered a chat's wall by being sent (`continueChatWith`), read from
-   * its rows, for when the copy kept in memory is gone (a restart): the newest owner row of the
-   * activation, other than the one that started it, written while one of the denied `answers` was open.
+   * An owner's message an older version saved into a chat turn waiting at its wall, as that wall's answer (it counted as
+   * Not now then): the newest owner row of the activation, other than the one that started it, written while one of the
+   * answered `answers` was open. A message no longer answers a wall, so such a row waits there for the owner's tap and is
+   * carried by the continuation it sends, whichever way they answered.
    */
   private wallReplyOf(row: BotActivationRow, answers: readonly BotEscalationRow[]): string | undefined {
     if (row.lane !== 'chat') return undefined
-    const denied = answers.filter((answer) => answer.status === 'denied' && answer.answeredAt)
-    if (!denied.length) return undefined
-    const owned = this.store.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner' AND kind = 'text' ORDER BY seq", row.id)
+    const answered = answers.filter((answer) => (answer.status === 'allowed_bot' || answer.status === 'allowed_once' || answer.status === 'denied') && answer.answeredAt)
+    if (!answered.length) return undefined
+    // A message that joined the turn while it ran came as a note (`joinChatTurnInTx`): the turn reads it that way, never here.
+    const owned = this.store.all(`SELECT m.id FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner' AND m.kind = 'text'
+      AND NOT EXISTS (SELECT 1 FROM bot_work_notes n WHERE n.from_message = m.id) ORDER BY m.seq`, row.id)
       .map((entry) => this.store.message(entry.id as string)).filter((message): message is BotMessageRow => message !== undefined)
     const input = (message: BotMessageRow) => messageInput(message, (id) => this.store.message(id), (id) => this.store.question(id))
     // The message that started the activation is its request, not a reply to its wall: found by its request id, as
@@ -7604,7 +7514,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A message an earlier continuation already carried is not sent twice.
     const sent = this.store.dispatches(row.id).filter((dispatch) => dispatch.kind === 'continue').map((dispatch) => dispatch.prompt.text)
     const reply = owned.reverse().find((message) => !sent.some((prompt) => prompt.endsWith(`\n\n${input(message)}`)) &&
-      denied.some((answer) => answer.createdAt <= message.at && message.at <= answer.answeredAt!))
+      answered.some((answer) => answer.createdAt <= message.at && message.at <= answer.answeredAt!))
     return reply ? input(reply) : undefined
   }
 
@@ -8236,8 +8146,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Every card of the wall answered: the continuation carries all the answers.
       if (this.store.escalations({ activationId: row.id, status: 'open' }).some((ask) => ask.mode === 'wall')) return
       const answers = this.store.pendingAnswers(row.id)
-      const ownerText = this.ownerTexts.get(row.id) ?? this.wallReplyOf(row, answers)
-      this.ownerTexts.delete(row.id)
+      const ownerText = this.wallReplyOf(row, answers)
       if (answers.length) await this.continueWith(row.id, ['waiting_grant'], { answers, ...(ownerText !== undefined ? { ownerText } : {}) })
       return
     }
@@ -8305,7 +8214,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.replyRows.delete(key)
     const transcriptMessageId = row.lane === 'chat' && replyRow && text === replyRow.text ? replyRow.messageId : undefined
     // The questions a chat turn asked (`question_ask`) show under its reply. A turn that stopped at a wall shows none: a tap
-    // there would count as Not now, so they are withdrawn, and its continuation says to ask again.
+    // there would only wait behind the wall, so they are withdrawn, and its continuation says to ask again.
     const atWall = row.lane === 'chat' && row.status === 'waiting_grant'
     if (atWall) this.store.withdrawUnpostedQuestions(row.id)
     const asked = row.lane === 'chat' && !atWall ? this.store.activationQuestions(row.id) : []
@@ -8870,10 +8779,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const answerLine = (answer: BotEscalationRow): string => {
       const title = this.chat.card(answer).title
       if (answer.status === 'withdrawn') return answer.note ?? 'This automation or tool changed. Nothing was allowed. Ask again.'
-      if (answer.status === 'denied') return input.ownerText !== undefined
-        ? `The owner wrote instead of answering, so the answer is not now: ${title}. Carry on without it.`
-        : 'server' in answer.permission ? botServerDeclinedLine(answer.permission.server.port)
-          : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
+      if (answer.status === 'denied') return 'server' in answer.permission ? botServerDeclinedLine(answer.permission.server.port)
+        : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
       if (isSpecialAsk(answer.permission)) return `The owner allowed: ${title}. Mousse saves it now.`
       if ('server' in answer.permission) {
         const forward = this.askForwards.get(answer.id)
@@ -10918,14 +10825,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       console.warn('bot questions could not be settled at startup', { error: error instanceof Error ? error.message : String(error) })
     }
-    // An owner's message that answered a chat's wall, written just before Mousse stopped.
-    for (const row of this.store.activationsWith(['waiting_grant']).filter((activation) => activation.lane === 'chat')) {
-      const latest = this.store.get("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'owner' ORDER BY seq DESC LIMIT 1", row.id)
-      const message = latest ? this.store.message(latest.id as string) : undefined
-      if (message) await this.admitWallMessage(message).catch((error: unknown) => {
-        console.warn('an owner message could not be answered at startup', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-      })
-    }
     // Subagent results that wait in the run database reach their work (each acknowledged once recorded).
     try {
       runs.deliverBotResults()
@@ -11152,7 +11051,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // unknown-call gate (every run ended at boot).
       const answers = this.store.pendingAnswers(row.id)
       if (answers.length) {
-        // The owner's message that answered it goes on as the next input, as before the restart.
+        // A message an older version saved there as its answer goes on as the next input.
         const ownerText = this.wallReplyOf(row, answers)
         await this.continueWith(row.id, ['waiting_grant'], { answers, ...(ownerText !== undefined ? { ownerText } : {}) })
         return
@@ -13419,7 +13318,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A row that can't run is not paused: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
     await this.continueAnsweredWalls(botId)
-    await this.answerWallWithHeldMessage(botId)
     await this.pump(botId)
     // Reminders the bot set for itself that fell due while it was paused are said now, once each.
     for (const id of [...this.reminderRetryAt.keys()]) if (this.store.reminder(id)?.botId === botId) this.reminderRetryAt.delete(id)
@@ -13462,52 +13360,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return !main || main.endedAt !== null || !run || TERMINAL_RUN_STATUSES.has(run.status)
   }
 
-  /**
-   * The owner wrote while the bot was paused and its chat waited at a wall: on Resume their first message held meanwhile
-   * answers the wall, as it would have had the bot not been paused (`continueChatWith`), and joins that turn.
-   */
-  private async answerWallWithHeldMessage(botId: string): Promise<void> {
-    const walls = this.openChatWalls(botId)
-    if (!walls.length) return
-    const held = this.store.laneActivations(botId, 'chat', ['queued']).find((row) => ownerChatTurn(row) && !unattendedChatTurn(row) && row.trigger.kind === 'manual')
-    if (!held || held.trigger.kind !== 'manual') return
-    const wallTurn = walls[0]!.activationId
-    // The message joins the walled turn before the wall is answered, so a restart in between finds it there
-    // (`wallReplyOf`) and it is never answered twice; it goes back to its own turn if the wall could not take it.
-    const journal = Boolean(this.store.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'"))
-    const joined = this.store.db.transaction(() => {
-      if (!this.store.moveActivation(held.id, ['queued'], 'cancelled', { endReason: 'merged' })) return undefined
-      // Only these rows go back if the wall can't take the message: the walled turn keeps its own request.
-      const moved = {
-        messages: this.store.all("SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner'", botId, held.id).map((row) => String(row.id)),
-        journal: journal ? this.store.all("SELECT rowid AS id FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg'", botId, held.id).map((row) => Number(row.id)) : []
-      }
-      this.store.moveOwnerRows(botId, held.id, wallTurn)
-      return moved
-    })
-    if (!joined) return
-    let taken = false
-    try {
-      taken = await this.continueChatWith(botId, held.trigger.input, held.trigger.owner)
-    } finally {
-      if (!taken) this.store.db.transaction(() => {
-        if (!this.store.moveActivation(held.id, ['cancelled'], 'queued', { endReason: null })) return
-        this.store.run('UPDATE bot_activations SET ended_at = NULL WHERE id = ?', held.id)
-        for (const id of joined.messages) this.store.run('UPDATE bot_messages SET activation_id = ? WHERE id = ? AND activation_id = ?', held.id, id, wallTurn)
-        for (const id of joined.journal) this.store.run('UPDATE bot_journal SET activation_id = ? WHERE rowid = ? AND activation_id = ?', held.id, id, wallTurn)
-      })
-    }
-    this.changed({ botId, activationId: wallTurn })
-  }
-
   /** Chat turns whose wall the owner answered while the bot was paused go on now, with those answers. */
   private async continueAnsweredWalls(botId: string): Promise<void> {
     for (const row of this.store.laneActivations(botId, 'chat', ['waiting_grant'])) {
       if (this.store.escalations({ activationId: row.id, status: 'open' }).some((ask) => ask.mode === 'wall')) continue
       const answers = this.store.pendingAnswers(row.id)
       if (!answers.length) continue
-      const ownerText = this.ownerTexts.get(row.id) ?? this.wallReplyOf(row, answers)
-      this.ownerTexts.delete(row.id)
+      const ownerText = this.wallReplyOf(row, answers)
       await this.continueWith(row.id, ['waiting_grant'], { answers, ...(ownerText !== undefined ? { ownerText } : {}) }).catch((error: unknown) =>
         console.warn('a paused bot\'s answered turn could not go on after Resume', { activationId: row.id, error: error instanceof Error ? error.message : String(error) }))
     }

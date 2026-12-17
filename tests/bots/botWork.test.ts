@@ -3,7 +3,7 @@
  * it and reports as a reply, notes reach running work before it reports, reminders are said at their time, and every
  * reply says which message it answers.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
@@ -55,6 +55,25 @@ describe('the chat is the front desk', () => {
     for (const tool of kept) expect(workAllowed).toContain(tool)
     expect(work.prepared.prompt).toContain('Compare three vacuums under £250.')
     expect(work.prepared.lane).toBe('run')
+  })
+
+  it('a message sent while the chat waits at an ask is not shown as typing: the bot waits on the owner until the tap', async () => {
+    const walled = await chat('Start a thread for my notes', 'm1')
+    walled.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked.' })
+    await finish(f, walled.payload, 'completed', { text: 'I need your threads first.' })
+    await f.bots.service.chatSend({ botId, text: 'yes, go ahead', clientRequestId: 'm2' })
+    await flush()
+    const queued = f.store.activationByKey('chat:m2')!
+    expect(queued.status).toBe('queued')
+    expect(summary().chat).toBeUndefined()
+    expect(summary().state).toBe('needs_you')
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
+    await flush()
+    // The walled turn goes on first, then the message's turn: each shows as the chat's turn while it runs.
+    expect(summary().chat).toEqual({ activationId: walled.activation.id })
+    await runDispatch(f, walled.activation.id, 2, { text: 'Made it.' })
+    await vi.waitFor(() => expect(f.store.activation(queued.id)?.status).toBe('running'))
+    expect(summary().chat).toEqual({ activationId: queued.id })
   })
 
   it('stays free while work runs: a second message is answered at once, and the work reports as a reply to its message', async () => {
@@ -772,15 +791,25 @@ describe('long work', () => {
       return turn
     }
 
-    it('a chat turn at the same limit takes the work\'s card; a message sent instead of answering ends the work too', async () => {
+    it('a chat turn at the same limit takes the work\'s card; a message sent instead of answering leaves it open, and its turn runs after the tap', async () => {
       const { workId } = await outOfRoom()
       const askId = chatOf(f, botId).at(-1)!.ask!.askId
       const turn = await chatOutOfRoom('How long will it take?', 'm2')
       expect(f.store.escalation(askId)).toMatchObject({ activationId: turn.activation.id, mode: 'wall', status: 'open' })
-      await f.bots.service.chatSend({ botId, text: 'Never mind, skip it.', clientRequestId: 'm3' })
+      await f.bots.service.chatSend({ botId, text: 'No, skip it.', clientRequestId: 'm3' })
+      await flush()
+      // Not an answer: the card stays open, the work still waits on it, and the message waits its turn.
+      expect(f.store.escalation(askId)?.status).toBe('open')
+      expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'budget_exhausted' })
+      const queued = f.store.activationByKey('chat:m3')!
+      expect(queued.status).toBe('queued')
+      await f.bots.service.answer(botId, askId, 'not_now')
       await flush()
       expect(f.store.activation(workId)).toMatchObject({ status: 'failed', endReason: 'budget_denied' })
-      expect(summary().work).toBeUndefined()
+      // Not now on a limit ends the walled turn; then the message's turn runs.
+      expect(f.store.activation(turn.activation.id)).toMatchObject({ endReason: 'budget_denied' })
+      await vi.waitFor(() => expect(f.store.activation(queued.id)?.status).toBe('running'))
+      expect(f.store.dispatch(queued.id, 1)?.prompt.text).toBe('No, skip it.')
     })
 
     it('Allow on that chat wall carries the work on too', async () => {

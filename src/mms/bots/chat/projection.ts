@@ -711,8 +711,10 @@ export class BotChatProjection {
     const live = liveRows.length
     // The owner sees their own reply first. While their side is free, the chat can show a reply to another bot.
     const chatRows = liveRows.filter((row) => row.lane === 'chat')
+    // A turn of the side that waits at a wall holds its place: what queued behind it (a message, a tap) waits for the
+    // owner's answer, so it is not shown as the chat's turn, and the bot reads as waiting on them.
     const shownTurn = (rows: BotActivationRow[]) => rows.find((row) => row.status === 'running')
-      ?? (paused || error ? undefined : rows.find((row) => row.status === 'queued'))
+      ?? (paused || error || rows.some((row) => row.status === 'waiting_grant') ? undefined : rows.find((row) => row.status === 'queued'))
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn

@@ -26,6 +26,8 @@ import {
 import { NetError, newId, type NodeDelegation, type WireMessage } from '../../../../src/shared/net'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { PeerDirectory } from '../../../../src/mms/bridge/peers'
+import { testHarness } from '../../../../src/mms/run/testkit/harness'
+import { piAdapter } from '../../../run/phase6Fixture'
 
 const resources: Array<() => void | Promise<void>> = [],
   paths: string[] = []
@@ -370,6 +372,25 @@ describe('remote approval requests (SPEC §17)', () => {
   }
   const answer = (b: Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['connect']>>['b'], threadId: string, requestId: string, answers: Record<string, string>, idem = 'a-' + newId('rpc')) =>
     b.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, rpc(idem))
+
+  it('a phone\'s message while a request waits never answers it: the request stays pending and listed for the phone', async () => {
+    const p = await setup(),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Waits'),
+      { outcome, requestId } = ask(p, thread.id)
+    // The phone's message runs on the profile's default model, a pi instance over a scripted adapter: nothing leaves
+    // the process.
+    const pi = piAdapter(() => 'ok')
+    p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
+    p.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+    let settled = false
+    void outcome.then(() => { settled = true })
+    await b.rpc('orchestrator.send', { threadId: thread.id, content: 'no, skip it' }, rpc('phone-send'))
+    const { pending } = (await b.rpc('orchestrator.pendingQuestions', { threadId: thread.id }, rpc())) as { pending: Array<{ requestId: string }> }
+    expect(pending).toEqual([expect.objectContaining({ requestId })])
+    expect(p.mms.runEngine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
+    expect(settled).toBe(false)
+  }, 60_000)
 
   it('a phone with the chat capability answers a saved request; the answer is recorded as coming from the Bridge', async () => {
     const p = await setup(),

@@ -336,6 +336,7 @@
 .bgi [data-tone='monitor'] { --bgi-tone: var(--hue-1); }
 .bgi [data-tone='wake'] { --bgi-tone: var(--hue-4); }
 .bgi [data-tone='schedule'] { --bgi-tone: var(--text-secondary); }
+.bgi [data-tone='workflow'] { --bgi-tone: var(--accent); }
 
 .bgi-ring {
   position: relative;
@@ -710,4 +711,65 @@ button.bgi-line-main:active {
 /* Opened to be read: up to ten lines before it scrolls. */
 .bgi-line-full .background-work-command-text {
   max-height: calc(10 * 18px + 6px);
+}
+
+/* A runtime workflow's phases, under its line: inset to the line's text (its 30px ring and gap). */
+.bgi-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 4px 46px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bgi-phase {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.bgi-phase[data-state='waiting'] {
+  color: var(--ui-faint);
+}
+
+.bgi-phase-mark {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.bgi-phase[data-state='active'] .bgi-phase-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.bgi-phase[data-state='done'] .bgi-phase-mark {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.bgi-phase-title {
+  color: var(--text-primary);
+}
+
+.bgi-phase[data-state='waiting'] .bgi-phase-title {
+  color: var(--text-secondary);
+}
+
+.bgi-phase-note {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

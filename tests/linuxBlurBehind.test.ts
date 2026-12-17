@@ -32,7 +32,14 @@ describe('KDE blur behind', () => {
     expect(linuxUsesX11('linux', { DISPLAY: ':0' }, ['electron', '--ozone-platform=x11'])).toBe(true)
     expect(linuxUsesX11('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, [])).toBe(true)
     expect(linuxUsesX11('linux', { DISPLAY: ':0' }, ['--ozone-platform=wayland'])).toBe(false)
-    expect(linuxUsesX11('linux', { DISPLAY: ':0' }, ['--ozone-platform', 'wayland'])).toBe(false)
+    // Auto-selected native Wayland never uses the X11 hint, even with Xwayland's DISPLAY set.
+    const session = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
+    expect(linuxUsesX11('linux', session, ['electron', '.'])).toBe(false)
+    expect(linuxUsesX11('linux', session, ['electron', '--ozone-platform-hint=wayland'])).toBe(false)
+    // An explicit X11 start in a Wayland session keeps KDE blur through Xwayland.
+    expect(linuxUsesX11('linux', session, ['electron', '--ozone-platform=x11'])).toBe(true)
+    expect(linuxUsesX11('linux', session, ['electron', '--ozone-platform-hint=x11'])).toBe(true)
+    expect(linuxUsesX11('linux', session, ['electron', '--ozone-platform=headless'])).toBe(false)
     expect(linuxUsesX11('linux', { WAYLAND_DISPLAY: 'wayland-0' }, [])).toBe(false)
     expect(linuxUsesX11('darwin', { DISPLAY: ':0' }, [])).toBe(false)
   })

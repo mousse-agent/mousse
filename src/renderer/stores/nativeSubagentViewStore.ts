@@ -4,6 +4,11 @@ import { create } from 'zustand'
 export interface NativeSubagentView {
   threadId: string
   toolCallId: string
+  /**
+   * An agent of a runtime workflow (`toolCallId` is then the workflow's row): its log is read from the run's folder
+   * (`agentWorkflows.agentLog`), as it has no call in the transcript.
+   */
+  workflowAgent?: { agentId: string; dir: string; label: string; phase?: string; runTitle: string }
 }
 
 interface NativeSubagentViewState {

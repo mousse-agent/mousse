@@ -144,13 +144,12 @@ function batchThenSlow(answer: string) {
 }
 
 describe('Pi RPC engine with the real Pi child: a steer and a call waiting for approval', () => {
-  it('a steer while the first of two calls waits for approval cuts at once: it answers the approval, the call Pi never starts is closed, and a later steer cuts the continuation', async () => {
+  it('a steer while the first of two calls waits for approval waits for the person\'s answers: both calls run, and the steer goes in after them', async () => {
     const { engine, recorder, project } = await setup(cleanups)
     recorder.respond(batchThenSlow('Done.'))
     const turn = harness(project, { permissionMode: 'ask' })
-    // The thread's questions: nobody answers until 3 s after asking; a steer's answer rejects.
+    // The thread's questions: the person allows each one 3 s after it is asked. A steer never answers one.
     const asked: string[] = []
-    let rejected = 0
     const waiting = new Set<(answer: string | undefined) => void>()
     const permission: PermissionPrompter = {
       choose: (request, wait) => new Promise((resolve) => {
@@ -161,11 +160,7 @@ describe('Pi RPC engine with the real Pi child: a steer and a call waiting for a
         waiting.add(answer)
         wait?.signal?.addEventListener('abort', () => answer(undefined), { once: true })
         setTimeout(() => answer('allow'), 3000)
-      }),
-      rejectPending: () => {
-        rejected += 1
-        for (const answer of [...waiting]) answer('reject')
-      }
+      })
     }
     turn.host.bridge = { mcp: null, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy', permission }
     // The orchestrator's hold, on the tool events the engine reports; a call the person is asked about is not running.
@@ -223,27 +218,21 @@ describe('Pi RPC engine with the real Pi child: a steer and a call waiting for a
     turn.sink.steerAccepted = (text) => void accepted.push(text)
     const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
     await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 20_000, interval: 20 })
-    // Neither call runs: the first waits for the person, and Pi starts the second only after the first passes the gate.
-    const steeredAt = Date.now()
-    pending.push('use pnpm')
-    await vi.waitFor(() => expect(recorder.requests).toHaveLength(2), { timeout: 10_000, interval: 20 })
-    expect(Date.now() - steeredAt).toBeLessThan(2500)
-    expect(held).not.toContain('bash')
-    expect(rejected).toBe(1)
-    expect(sent(recorder.requests[1]).at(-1)).toBe('user: use pnpm')
-    // A second person's steer while the continuation streams cuts it: nothing still holds it.
-    await vi.waitFor(() => expect(shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })
-    pending.push('and one more thing')
+    // The first call waits for the person: the steer waits for their answer, whatever it says.
+    pending.push('no, use pnpm')
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(recorder.requests).toHaveLength(1)
+    expect(held).toContain('answer')
+    // Each call is allowed on its card and runs; the steer goes in once both have their results.
+    await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 20_000, interval: 20 })
     const result = await running
     expect(result.aborted).toBeFalsy()
-    expect(accepted).toEqual(['use pnpm', 'and one more thing'])
+    expect(accepted).toEqual(['no, use pnpm'])
     expect(returned).toEqual([])
-    expect(recorder.requests).toHaveLength(3)
-    expect(sent(recorder.requests[2]).at(-1)).toBe('user: and one more thing')
-    expect(result.text).toMatch(/\n\nDone\.$/)
-    // Every call row that opened closed; the call Pi never started says so.
+    expect(sent(recorder.requests[recorder.requests.length - 1]!).at(-1)).toBe('user: no, use pnpm')
+    expect(result.text).toMatch(/Done\.$/)
     expect(opened.every((callId) => closed.has(callId))).toBe(true)
-    expect([...closed.values()].some((summary) => /^Not run/.test(summary))).toBe(true)
+    expect([...closed.values()].some((summary) => /^Not run/.test(summary))).toBe(false)
   }, 90_000)
 })
 

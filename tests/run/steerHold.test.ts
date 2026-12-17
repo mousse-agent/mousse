@@ -188,6 +188,43 @@ describe('SteerHold', () => {
     expect(s.hold.decide(s.facts('B'))!.delivery).toBe('hold')
   })
 
+  it('while a call waits for the person\'s answer, a steer waits for it: no cut, no Send now, and the limit counts from the answer', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.hold.awaiting('b1', true)
+    const asked = s.poll(s.facts('A'))
+    expect(asked).toMatchObject({ delivery: 'hold', forced: false })
+    expect(s.hold.hold(s.facts('A'), asked.tools, 'run-1')).toMatchObject({ waitsFor: 'answer', untilAnswered: true })
+    expect(s.hold.mayCut('drain-x')).toBe(false)
+    // The limit changes nothing while the person is asked.
+    s.at(40 * 60_000)
+    expect(s.hold.decide(s.facts('A'))!.delivery).toBe('hold')
+    // Answered: the approved call runs, and the steer waits for its result; the 30 minutes start again from the answer.
+    s.hold.awaiting('b1', false)
+    s.running('Bash')
+    s.at(40 * 60_000 + STEER_HOLD_LIMIT_MS - 1)
+    expect(s.hold.decide(s.facts('A'))!.delivery).toBe('hold')
+    s.at(40 * 60_000 + STEER_HOLD_LIMIT_MS)
+    expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'cut', forcedBy: 'limit' })
+  })
+
+  it('a Send now that arrives while a call waits for the person\'s answer is stale: it never cuts the call once approved', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    expect(s.poll(s.facts('A')).delivery).toBe('hold')
+    // The click was made for the running call; the next call asks the person as it arrives.
+    s.running()
+    s.hold.awaiting('c1', true)
+    s.hold.requestForce({ holdGeneration: s.hold.holdGeneration!, requestId: 'now-1', itemIds: ['A'] })
+    expect(s.poll(s.facts('A')).delivery).toBe('hold')
+    expect(s.hold.settleForces()).toMatchObject({ applied: [], stale: [expect.objectContaining({ requestId: 'now-1' })] })
+    // Approved: the call runs, and the steer waits for its result.
+    s.hold.awaiting('c1', false)
+    s.running('Bash')
+    expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'hold', forced: false })
+  })
+
   it('on Claude Code the wait for the first output ends when the model announces a call that holds nothing (a wait, a subagent)', () => {
     const s = setup()
     expect(s.poll(s.facts('A'))).toMatchObject({ delivery: 'hold', quietOnly: true })
