@@ -184,6 +184,17 @@
       "expiresAt": "2026-12-17T11:58:43.926Z"
     },
     {
+      "task": "mousse/mousse-thread-chip-links-fix",
+      "session": "animatrix-k-981a0e",
+      "machine": "animatrix-k",
+      "branch": "mousse/mousse-thread-chip-links-fix",
+      "paths": [
+        "src/mms/run/mcp/appTools/thread.ts"
+      ],
+      "claimedAt": "2026-12-17T10:05:31.785Z",
+      "expiresAt": "2026-12-17T12:05:31.785Z"
+    },
+    {
       "task": "mousse/safety-cdp-allowlist-owned-sessions",
       "session": "animatrix-k-59c768",
       "machine": "animatrix-k",
