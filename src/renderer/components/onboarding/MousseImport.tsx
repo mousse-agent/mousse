@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  mousseImportSummary,
+  mousseImportBrought,
   type MousseImportAnswer,
   type MousseImportAnswerResponse,
   type MousseImportStatus
@@ -34,7 +34,9 @@ export function MousseImportDialog({ onDone }: { onDone: (answer: MousseImportAn
     setError('')
     try {
       const answered = await window.mousse.platformRequest.request<MousseImportAnswerResponse>('mousseImport.answer', { answer: choice })
-      if (answered?.result) showToast({ message: mousseImportSummary(answered.result), tone: 'success', key: 'mousse-import' })
+      const brought = answered?.result ? mousseImportBrought(answered.result) : ''
+      // Providers that need a sign-in or a key say so on their own; the toast says what came.
+      if (brought) showToast({ title: 'Brought from Mousse', message: `${brought[0].toUpperCase()}${brought.slice(1)}.`, tone: 'success', key: 'mousse-import' })
       onDone(answered?.status?.answer ?? choice)
     } catch (failure) {
       setBusy(null)

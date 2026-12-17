@@ -741,7 +741,7 @@ describe('Mousse localstaging asks first whether to bring the settings from Mous
     expect(answers).toEqual([{ answer: 'bring' }])
     expect(asked()).toBe(false)
     expect(page()).toBeNull()
-    expect(toasts.join('\n')).toContain('Brought settings and look, 1 provider, 1 project.')
+    expect(toasts.join('\n')).toContain('Settings and look, 1 provider, 1 project.')
   })
 
   it('Start empty records the answer and first-run setup opens as on any fresh profile', async () => {

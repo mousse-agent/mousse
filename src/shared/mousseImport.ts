@@ -36,17 +36,22 @@ export interface MousseImportAnswerResponse {
   result?: MousseImportResult
 }
 
-export const MOUSSE_IMPORT_METHODS = ['mousseImport.status', 'mousseImport.answer'] as const
-
-/** One short line of what came across, for a toast or the CLI. */
-export function mousseImportSummary(result: MousseImportResult): string {
+/** What came across, as a list: "settings and look, 2 providers, 1 project". Empty when nothing did. */
+export function mousseImportBrought(result: MousseImportResult): string {
+  const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
   const parts: string[] = []
   if (result.settings) parts.push('settings and look')
-  if (result.providers.brought.length) parts.push(`${result.providers.brought.length} provider${result.providers.brought.length === 1 ? '' : 's'}`)
-  if (result.projects.brought) parts.push(`${result.projects.brought} project${result.projects.brought === 1 ? '' : 's'}`)
-  if (result.skills.brought.length) parts.push(`${result.skills.brought.length} skill${result.skills.brought.length === 1 ? '' : 's'}`)
-  if (result.extensions.brought.length) parts.push(`${result.extensions.brought.length} extension${result.extensions.brought.length === 1 ? '' : 's'}`)
-  if (result.keys.brought) parts.push(`${result.keys.brought} API key${result.keys.brought === 1 ? '' : 's'}`)
-  const brought = parts.length ? `Brought ${parts.join(', ')}.` : 'Nothing to bring.'
-  return result.keys.state === 'brought' ? `${brought} Sign in again where a provider asks.` : `${brought} Sign in or add keys where a provider asks.`
+  if (result.providers.brought.length) parts.push(count(result.providers.brought.length, 'provider'))
+  if (result.projects.brought) parts.push(count(result.projects.brought, 'project'))
+  if (result.skills.brought.length) parts.push(count(result.skills.brought.length, 'skill'))
+  if (result.extensions.brought.length) parts.push(count(result.extensions.brought.length, 'extension'))
+  if (result.keys.brought) parts.push(count(result.keys.brought, 'API key'))
+  return parts.join(', ')
+}
+
+/** One line for the command line: what came across, and what is still to do. */
+export function mousseImportSummary(result: MousseImportResult): string {
+  const brought = mousseImportBrought(result)
+  const done = brought ? `Brought ${brought}.` : 'Nothing to bring.'
+  return result.keys.state === 'brought' ? `${done} Sign in again where a provider asks.` : `${done} Sign in or add keys where a provider asks.`
 }
