@@ -21,7 +21,11 @@ export interface AppFlavour {
   readonly id: AppFlavourId
   /** Window titles, the tray, dialogs. */
   readonly displayName: string
-  /** Electron's `app.name`, which names the keyring entry safeStorage keeps its key in on Linux. */
+  /**
+   * Electron's `app.name`. It names safeStorage's key entry with libsecret (GNOME) and, through `macKeychainName`, on a
+   * signed Mac; Windows keeps the key in each app's own data folder. KWallet is the exception: Chromium stores the key
+   * under the fixed entry "Chromium Safe Storage", so both apps read the one that exists, and neither ever replaces it.
+   */
   readonly appName: string
   /** The home under the user's home folder when MOUSSE_HOME is not set. */
   readonly homeDirName: string
