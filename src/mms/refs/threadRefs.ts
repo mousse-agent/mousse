@@ -92,6 +92,21 @@ export function knownThreadRefLink(places: ThreadRefPlaces, threadId: string): s
   }
 }
 
+/**
+ * The reference link the agent tools give a thread (`thread.ts`, `linkOf`), or undefined to keep the link they gave before.
+ * A thread on another computer is named by that computer's id once it has proven it. A thread here is named by this
+ * computer's id once one of `others` (the user's other computers, by this computer's pairing ids) is paired on the new
+ * networking: such a computer names this one by an id of its own, so only the computer id finds it there. Computers of
+ * the old networking all name this one by its node, which the old link carries.
+ */
+export function agentThreadRefLink(places: ThreadRefPlaces, threadId: string, others: () => readonly string[] | undefined): string | undefined {
+  if (!parseQualifiedId(threadId) && !parseRef(threadId)) {
+    const computers = places.computers?.()
+    if (!computers || !others()?.some((node) => computers.computerOf(node as NodeId))) return undefined
+  }
+  return knownThreadRefLink(places, threadId)
+}
+
 /** Where `ref` opens: here, through this computer's pairing with its computer, or the reason it can't. */
 export function openThreadRef(places: ThreadRefPlaces, ref: Ref): ThreadRefOpening {
   const self = places.self()

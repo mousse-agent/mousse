@@ -12,6 +12,7 @@ import { MousseMainService } from '../../src/mms/MousseMainService'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools'
 import { declaredThreadArgs, type ThreadHomes } from '../../src/mms/run/mcp/appTools/threadHomes'
+import type { ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
 import { parseThreadLink } from '../../src/shared/threadLink'
 import type { Ref } from '../../src/shared/ref'
 import { appToolRegistry, appTurn, refusalOf } from '../run/appToolsFixture'
@@ -95,8 +96,13 @@ describe('a copied reference in an agent tool', () => {
     const self = parseThreadLink(copied)!.split(':')[0]!
     expect(self).toMatch(/^cmp_/)
 
-    // This computer with another of the user's computers: its thread links carry it, by the old networking's id for
-    // itself (`homeId`), which none of its computers on the new networking knows it by (each names it its own way).
+    // This computer with another of the user's computers, paired on the new networking (a pairing whose computer
+    // proved its id): its thread links carry it, by the old networking's id for itself (`homeId`), which that computer
+    // doesn't know it by (it names this one by an id of its own).
+    const orchestrator = services.orchestrator as unknown as { remoteComputers?: unknown; threadRefPlaces: ThreadRefPlaces; setThreadRefPlaces(places: ThreadRefPlaces): void }
+    orchestrator.remoteComputers = { computers: () => [{ node: PAIRING, name: 'Laptop', status: 'online' }] }
+    const places = orchestrator.threadRefPlaces
+    orchestrator.setThreadRefPlaces({ ...places, computers: () => ({ ...places.computers?.(), computerOf: (node: string) => (node === PAIRING ? THERE : undefined) }) as never })
     const host = services.orchestrator.mcpToolHost()
     const OLD_SELF = `nod_${'s'.repeat(26)}`
     let paired = true
@@ -117,6 +123,11 @@ describe('a copied reference in an agent tool', () => {
     // An agent passes that link back, as its guidance says: it is the same thread.
     const again = await tool('thread_read', { threadId: JSON.parse(read.text).link, view: 'summary' })
     expect(JSON.parse(again.text)).toMatchObject({ threadId: target.id })
+
+    // With only computers of the old networking, which all name this one by its node, the link keeps it.
+    orchestrator.remoteComputers = { computers: () => [{ node: `nod_${'v'.repeat(26)}`, name: 'Old desk', status: 'online' }] }
+    const old = await tool('thread_read', { threadId: target.id, view: 'summary' })
+    expect(JSON.parse(old.text).link).toBe(`mousse://thread/${OLD_SELF}:${target.id}`)
 
     // A computer with no other computer keeps the plain link.
     paired = false
