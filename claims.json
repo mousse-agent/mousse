@@ -197,7 +197,7 @@
         "src/main/browser/automation/tabViewer.ts"
       ],
       "claimedAt": "2026-12-17T08:21:07.487Z",
-      "expiresAt": "2026-12-17T10:21:07.487Z"
+      "expiresAt": "2026-12-17T11:55:59.447Z"
     },
     {
       "task": "prune-low-signal-tests",
