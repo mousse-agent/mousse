@@ -42,10 +42,13 @@ import { noteWebGlContext } from '../../../lib/webglCount'
  *   again when the window has focus.
  *
  * Ready from launch, and never blank:
- * - Each window starts the renderer right after its first paint (`warmFaceRendererAfterPaint`,
- *   from `main.tsx`), so the shader compiles before any face shows: ANGLE's Direct3D 11 backend on
- *   Windows takes seconds. Once compiled it stays for the life of the window; with no face shown
- *   for `IDLE_SHRINK_MS`, only the shared drawing buffer shrinks to 1×1.
+ * - On Windows and macOS each window starts the renderer right after its first paint
+ *   (`warmFaceRendererAfterPaint`, via `scheduleFaceRendererWarmup` in `main.tsx`), so the shader
+ *   compiles before any face shows: ANGLE's Direct3D 11 backend on Windows takes seconds. On Linux,
+ *   `scheduleFaceRendererWarmup` defers that warm-up until bots exist, Chats is selected, or New
+ *   bot is requested (and a face or portrait mounting still starts it lazily). Once compiled it
+ *   stays for the life of the window; with no face shown for `IDLE_SHRINK_MS`, only the shared
+ *   drawing buffer shrinks to 1×1.
  * - Every still frame drawn is also saved between runs (`faceFrameStore.ts`), under its exact spec
  *   and the art version (`faceArtVersion`). A face that can't draw live (compiling, context lost,
  *   WebGL failed) shows the saved frame of its spec; a moving face shows the saved still pose of its
