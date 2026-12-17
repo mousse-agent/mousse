@@ -29,6 +29,7 @@ vi.mock('electron', async () => {
     // The warm start file's folder: none, so the window opens without one.
     getPath: (name: string) => `${process.env.TMP ?? '/tmp'}/mousse-startup-test-${name}-missing`,
     commandLine: {
+      hasSwitch: (name: string) => startup.switches.has(name),
       getSwitchValue: (name: string) => startup.switches.get(name) ?? '',
       appendSwitch: (name: string, value = '') => { startup.switches.set(name, value) }
     }
@@ -187,6 +188,7 @@ it('loads and shows only the real main window while MMS readiness remains withhe
   await vi.waitFor(() => expect(startup.controller.start).toHaveBeenCalledTimes(1))
   expect(window.options).toMatchObject({ width: 1400, height: 900, title: 'Mousse', show: false })
   expect(readStartupAppearanceArgument(window.options.webPreferences.additionalArguments)).toMatchObject({ theme: 'blacksphere-plus' })
+  expect(window.options.webPreferences.additionalArguments.includes('--js-flags=--memory-saver-mode')).toBe(process.platform === 'linux')
   // The local speech models' threads need it; only this window gets it, never its webviews.
   expect(window.options.webPreferences.enableBlinkFeatures).toBe('SharedArrayBuffer')
   if (process.platform === 'win32') {
@@ -256,6 +258,21 @@ it("the tray's Quit closes the window, removes the tray and quits, stopping the 
   expect(window.isDestroyed()).toBe(true)
   expect(tray.destroyed).toBe(true)
   expect(quitStops).toHaveBeenCalledTimes(1)
+})
+
+it('leaves explicit V8 flags alone when creating the main window', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.switches.set('js-flags', '--trace-gc')
+  try {
+    await startMain()
+    await vi.waitFor(() => expect(startup.windows).toHaveLength(1))
+    const args: string[] = startup.windows[0].options.webPreferences.additionalArguments
+    expect(args.some(arg => arg.startsWith('--js-flags='))).toBe(false)
+    expect(startup.switches.get('js-flags')).toBe('--trace-gc')
+  } finally {
+    startup.switches.delete('js-flags')
+  }
 })
 
 it('recreates the main window through the pill’s Open Mousse callback', async () => {

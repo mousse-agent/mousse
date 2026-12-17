@@ -429,6 +429,12 @@ function startGuiApp(): void {
     // the blur; renderer surfaces only tint the glass.
     const useAcrylic = appearanceUsesAcrylic(appearance)
 
+    const rendererArgs = [startupAppearanceArgument(appearance), homeFolderArgument(homedir())]
+    // Keep V8's memory policy local to the Linux main window. Respect explicit launcher flags.
+    if (process.platform === 'linux' && !app.commandLine.hasSwitch('js-flags')) {
+      rendererArgs.push('--js-flags=--memory-saver-mode')
+    }
+
     mainWindow = new BrowserWindow({
       show: false,
       width: 1400,
@@ -473,7 +479,7 @@ function startGuiApp(): void {
         // SharedArrayBuffer for this window and its workers only: webview guests and other
         // windows do not inherit it, unlike the app-wide `enable-features` switch.
         enableBlinkFeatures: 'SharedArrayBuffer',
-        additionalArguments: [startupAppearanceArgument(appearance), homeFolderArgument(homedir())]
+        additionalArguments: rendererArgs
       }
     })
 
