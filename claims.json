@@ -2,6 +2,21 @@
   "version": 1,
   "claims": [
     {
+      "task": "antigravity-usage-limits-retry",
+      "session": "animatrix-k-e9f416",
+      "machine": "animatrix-k",
+      "branch": "antigravity-usage-limits-retry",
+      "paths": [
+        "src/mms/harness/cliConfig.ts",
+        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts",
+        "src/mms/bridge/remote/deviceUsageLimits.ts",
+        "src/mms/protocol/usageWatch.ts",
+        "src/renderer/components/SubscriptionUsagePage.tsx"
+      ],
+      "claimedAt": "2026-12-17T06:34:53.383Z",
+      "expiresAt": "2026-12-17T08:34:53.383Z"
+    },
+    {
       "task": "bot-chat-wall-stays-open-on-message",
       "session": "animatrix-k-315c6b",
       "machine": "animatrix-k",
