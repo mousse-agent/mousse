@@ -1,7 +1,7 @@
 import type { GroupCalls, GroupMethod } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { methods, validInput, validReply } from './validation'
+import { chatMethods, methods, validInput, validReply } from './validation'
 
 const errors = new Set([
   'invalid_request',
@@ -13,30 +13,46 @@ const errors = new Set([
   'id_conflict',
   'limit',
   'trust_failed',
-  'storage_unavailable'
+  'storage_unavailable',
+  // Version 2: command status, joins and invitations.
+  'unknown_operation',
+  'uncertain',
+  'expired',
+  'not_found',
+  'existing'
 ])
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
 
-function hello(value: unknown): value is { version: 1; capabilities: GroupMethod[] } {
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    Object.keys(value).length !== 2 ||
-    !('version' in value) ||
-    value.version !== 1 ||
-    !('capabilities' in value)
-  )
-    return false
-  const caps = value.capabilities
-  return (
-    Array.isArray(caps) &&
-    caps.length <= methods.length &&
-    caps.every((cap) => methods.includes(cap)) &&
-    new Set(caps).size === caps.length
-  )
+// Version 1 lists exactly the five chat methods; version 2 also lists the Group edits.
+// A newer client may answer a version 2 hello with version 1 only if its list fits version 1.
+function hello(version: 1 | 2) {
+  return (value: unknown): value is { version: 1 | 2; capabilities: GroupMethod[] } => {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Object.keys(value).length !== 2 ||
+      !('version' in value) ||
+      (value.version !== 1 && value.version !== 2) ||
+      value.version > version ||
+      !('capabilities' in value)
+    )
+      return false
+    const allowed = value.version === 1 ? chatMethods : methods
+    const caps = value.capabilities
+    return (
+      Array.isArray(caps) &&
+      caps.length <= allowed.length &&
+      caps.every((cap) => allowed.includes(cap)) &&
+      new Set(caps).size === caps.length
+    )
+  }
 }
+
+/** A refused version 2 hello: the client predates version 2, and it closes after refusing. */
+const refusedHello = (error: unknown) =>
+  error instanceof DomainRpcError && (error as DomainRpcError & { hello?: true }).hello === true
 
 type Pending = {
   id: number
@@ -60,11 +76,13 @@ class Session {
     this.finish = resolve
   })
   private deadline?: NodeJS.Timeout
+  private readonly version: 1 | 2
 
   constructor(
     private readonly child: GroupChild,
     private readonly invalidate: () => void,
-    released: () => void
+    released: () => void,
+    version: 1 | 2 = 2
   ) {
     child.on('error', this.stop)
     child.stdin.on('error', this.stop)
@@ -85,7 +103,14 @@ class Session {
       this.finish()
       released()
     })
-    this.ready = this.exchange('hello', { version: 1 }, hello)
+    this.version = version
+    this.ready = this.exchange('hello', { version }, hello(version))
+  }
+
+  async capabilities(): Promise<GroupMethod[]> {
+    const { capabilities } = await this.ready
+    if (this.stopped) throw failure()
+    return capabilities
   }
 
   async call<M extends GroupMethod>(
@@ -98,7 +123,7 @@ class Session {
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
       !capabilities.includes(method) ||
-      (requireChat && !methods.every((m) => capabilities.includes(m)))
+      (requireChat && !chatMethods.every((m) => capabilities.includes(m)))
     )
       throw failure('unsupported')
     const result = await this.exchange(method, input, (value): value is GroupCalls[M][1] =>
@@ -155,8 +180,18 @@ class Session {
     const request = this.queue[0]
     if (!this.timer || !request || request.id !== value.re) throw failure()
     if ('result' in value) request.accept(value.result)
-    else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
-      request.reject(failure(value.error))
+    else if ('error' in value && typeof value.error === 'string' && errors.has(value.error)) {
+      const error = failure(value.error)
+      // Only an explicit refusal of version 2 means "older client"; a crash or a bad reply does not.
+      // A version 1 client refuses version 2 with `unsupported` (older builds said `invalid_request`).
+      if (
+        value.re === 1 &&
+        this.version === 2 &&
+        (value.error === 'unsupported' || value.error === 'invalid_request')
+      )
+        Object.assign(error, { hello: true })
+      request.reject(error)
+    }
     else throw failure()
     clearTimeout(this.timer)
     this.timer = undefined
@@ -205,6 +240,8 @@ export class GroupService {
   private session?: Session
   private disposed = false
   private active = 0
+  // Lowered to 1 for this service's life once a client refuses version 2.
+  private version: 1 | 2 = 2
 
   constructor(
     readonly profileId: string,
@@ -235,9 +272,15 @@ export class GroupService {
     if (!this.session) {
       const child = this.start(this.home)
       if (!child) throw failure()
-      this.session = new Session(child, this.changed, () => {
-        this.session = undefined
-      })
+      const session: Session = new Session(
+        child,
+        this.changed,
+        () => {
+          if (this.session === session) this.session = undefined
+        },
+        this.version
+      )
+      this.session = session
     }
     return this.session
   }
@@ -260,9 +303,19 @@ export class GroupService {
     }
     this.active++
     const cancel = () => session.stop()
+
     signal?.addEventListener('abort', cancel)
     try {
-      const result = await session.call(method, input, requireChat)
+      const result = await session.call(method, input, requireChat).catch(async (error: unknown) => {
+        if (!refusedHello(error) || this.version !== 2) throw error
+        // The refusal closed that client. Say version 1 to a new one; a hello is not a write.
+        this.version = 1
+        if (this.session === session) this.session = undefined
+        signal?.removeEventListener('abort', cancel)
+        session = this.connect()
+        signal?.addEventListener('abort', cancel)
+        return session.call(method, input, requireChat)
+      })
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
@@ -271,6 +324,26 @@ export class GroupService {
     } finally {
       signal?.removeEventListener('abort', cancel)
       this.active--
+    }
+  }
+
+  /** The methods this profile's client advertised. Starts the client when needed. */
+  async capabilities(signal?: AbortSignal): Promise<GroupMethod[]> {
+    if (this.disposed || signal?.aborted) throw failure()
+    for (let attempt = 0; ; attempt++) {
+      let session: Session
+      try {
+        session = this.connect()
+      } catch {
+        throw failure()
+      }
+      try {
+        return [...(await session.capabilities())]
+      } catch (error) {
+        if (attempt || !refusedHello(error) || this.version !== 2) throw error
+        this.version = 1
+        if (this.session === session) this.session = undefined
+      }
     }
   }
 
