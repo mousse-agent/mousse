@@ -1272,11 +1272,12 @@ export class AttachedPageSession {
     }
   }
 
-  /** How the page a navigation of the tab loaded went, and what it shows (`loadedPageNavigation`). */
+  /** How the page a navigation of the tab loaded went, and what it shows (`loadedPageNavigation`). Never fails the step. */
   private async loadedNavigation(tab: SessionTab, ready: boolean): Promise<BrowserNavigation> {
     let url = tab.state.url
     try { if (!tab.guest.guest.isDestroyed()) url = sanitizeUrl(tab.guest.guest.getURL()) || url } catch { /* gone */ }
-    return loadedPageNavigation(this.requireCdp(tab), ATTACHED_CDP_SESSION, tab.state.frameId, url, ready)
+    try { return await loadedPageNavigation(this.requireCdp(tab), ATTACHED_CDP_SESSION, tab.state.frameId, url, ready) }
+    catch { return { url, state: ready ? 'ready' : 'loading' } }
   }
 
   /** An upload reads only copies MMS staged, each checked again here (`AttachedUploadPort`) before the page gets its path. */
