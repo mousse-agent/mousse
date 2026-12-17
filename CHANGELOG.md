@@ -10,7 +10,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
 - A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
-
+- Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
+- With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
 - While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.
