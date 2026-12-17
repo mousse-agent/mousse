@@ -17,7 +17,7 @@ import {
   type Model,
   type MutableModels,
   type ProviderAuth,
-  type SimpleStreamOptions,
+  type Context,
   type StreamOptions
 } from '@earendil-works/pi-ai'
 
@@ -41,10 +41,6 @@ async function loadAnthropicSdk(): Promise<typeof Anthropic> {
   return (await import('@anthropic-ai/sdk')).default
 }
 
-async function loadAnthropicMessagesApi() {
-  return import('@earendil-works/pi-ai/api/anthropic-messages')
-}
-
 function assertNotClaudeSubscriptionToken(secret: string | undefined): void {
   if (isClaudeSubscriptionToken(secret)) {
     throw new Error('Claude subscription credentials cannot be used with the Anthropic Messages API. Use the official Claude Code agent.')
@@ -63,8 +59,9 @@ function resolveCredentialApiKey(credential?: Credential): string | undefined {
 }
 
 export function createClaudeSdkClient(input: { apiKey?: string } = {}): Promise<Anthropic> {
-  assertNotClaudeSubscriptionToken(input.apiKey)
-  return loadAnthropicSdk().then((AnthropicCtor) => new AnthropicCtor({ apiKey: input.apiKey, baseURL: CLAUDE_BASE_URL }))
+  const { apiKey } = input
+  assertNotClaudeSubscriptionToken(apiKey)
+  return loadAnthropicSdk().then((Client) => new Client({ apiKey, baseURL: CLAUDE_BASE_URL }))
 }
 
 export function isClaudeSubscriptionToken(secret: string | undefined): boolean {
@@ -111,16 +108,31 @@ export async function fetchClaudeSdkModels(
   return toClaudePiModels(infos, template)
 }
 
-function prepareClaudeStreamOptions<T extends StreamOptions>(options?: T): { options: T & AnthropicOptions; apiKey?: string } {
-  const next = { ...(options ?? {}) } as T & AnthropicOptions
-  if (next.client) return { options: next }
-  const headerAuth = authorizationToken(next.headers)
-  if (headerAuth) throw new Error('Bearer credentials cannot be used with the Anthropic Messages provider.')
-  if (next.apiKey) {
+function streamClaude(
+  method: 'stream' | 'streamSimple',
+  model: Model<'anthropic-messages'>,
+  context: Context,
+  options?: StreamOptions
+): AssistantMessageEventStream {
+  // Validate synchronously before returning a stream. An injected client owns its own authentication.
+  const next: AnthropicOptions = { ...options }
+  let apiKey: string | undefined
+  if (!next.client) {
+    if (authorizationToken(next.headers)) throw new Error('Bearer credentials cannot be used with the Anthropic Messages provider.')
     assertNotClaudeSubscriptionToken(next.apiKey)
-    return { options: next, apiKey: next.apiKey }
+    apiKey = next.apiKey || resolveCredentialApiKey()
   }
-  return { options: next, apiKey: resolveCredentialApiKey() }
+  if (next.signal?.aborted) return abortedClaudeStream(model)
+  return lazyStream(model, async () => {
+    const [api, Client] = await Promise.all([
+      import('@earendil-works/pi-ai/api/anthropic-messages'),
+      apiKey ? loadAnthropicSdk() : undefined
+    ])
+    // Throwing here would turn cancellation into a setup error in lazyStream.
+    if (next.signal?.aborted) return abortedClaudeStream(model)
+    if (Client) next.client = new Client({ apiKey, baseURL: CLAUDE_BASE_URL })
+    return api[method](model, context, next)
+  })
 }
 
 function abortedClaudeStream(model: Model<'anthropic-messages'>): AssistantMessageEventStream {
@@ -186,38 +198,8 @@ export function createClaudeSdkProvider(
       }
     },
     api: {
-      stream: (model, context, options) => {
-        const claudeModel = model as Model<'anthropic-messages'>
-        const prepared = prepareClaudeStreamOptions(options as StreamOptions)
-        if (prepared.options.signal?.aborted) return abortedClaudeStream(claudeModel)
-        return lazyStream(claudeModel, async () => {
-          const [api, AnthropicCtor] = await Promise.all([
-            loadAnthropicMessagesApi(),
-            !prepared.options.client && prepared.apiKey ? loadAnthropicSdk() : Promise.resolve(undefined)
-          ])
-          if (prepared.options.signal?.aborted) return abortedClaudeStream(claudeModel)
-          if (AnthropicCtor && prepared.apiKey) {
-            prepared.options.client = new AnthropicCtor({ apiKey: prepared.apiKey, baseURL: CLAUDE_BASE_URL })
-          }
-          return api.stream(claudeModel, context, prepared.options)
-        })
-      },
-      streamSimple: (model, context, options) => {
-        const claudeModel = model as Model<'anthropic-messages'>
-        const prepared = prepareClaudeStreamOptions(options as SimpleStreamOptions)
-        if (prepared.options.signal?.aborted) return abortedClaudeStream(claudeModel)
-        return lazyStream(claudeModel, async () => {
-          const [api, AnthropicCtor] = await Promise.all([
-            loadAnthropicMessagesApi(),
-            !prepared.options.client && prepared.apiKey ? loadAnthropicSdk() : Promise.resolve(undefined)
-          ])
-          if (prepared.options.signal?.aborted) return abortedClaudeStream(claudeModel)
-          if (AnthropicCtor && prepared.apiKey) {
-            prepared.options.client = new AnthropicCtor({ apiKey: prepared.apiKey, baseURL: CLAUDE_BASE_URL })
-          }
-          return api.streamSimple(claudeModel, context, prepared.options)
-        })
-      }
+      stream: (model, context, options) => streamClaude('stream', model as Model<'anthropic-messages'>, context, options),
+      streamSimple: (model, context, options) => streamClaude('streamSimple', model as Model<'anthropic-messages'>, context, options)
     }
   })
 }
