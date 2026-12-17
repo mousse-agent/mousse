@@ -150,6 +150,14 @@ describe('Groups list with Plus Spaces', () => {
     return { list: () => domains.dispatch(context(), 'groups.list', {}), start, check }
   }
 
+  it('marks each hosted Group in the merged list so a window gives it only hosted edits', async () => {
+    const summary = { groupId: 'h'.repeat(32), name: 'Plus', revision: '1', myMemberId: 'm'.repeat(32), role: 'owner', membersCanAddChannels: false, membersCanInvite: false, channels: [] }
+    const listed = { ...hosted, list: () => [summary] } as unknown as HostedGroups
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => new GroupService('one', '', vi.fn(), () => undefined, () => false), async () => listed)
+    expect(await domains.dispatch(context(), 'groups.list', {})).toEqual({ groups: [{ ...summary, hosted: true }] })
+  })
+
   it('lists hosted Groups with no alert when this app has no chat Group client', async () => {
     const { list, start } = dispatch(false)
     expect(await list()).toEqual({ groups: [] })

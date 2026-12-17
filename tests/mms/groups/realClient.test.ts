@@ -58,6 +58,26 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
     try {
       const capabilities = await groups.capabilities()
       expect([...capabilities].sort()).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS].sort())
+      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and live updates, which
+      // MMS does not forward from this client yet (they stay out of the window's list).
+      const listed = await groups.listed()
+      expect(listed).toHaveLength(28)
+      const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
+      expect(unforwarded).toEqual(
+        [
+          'groups.confirm',
+          'groups.connect',
+          'groups.create',
+          'groups.create.status',
+          'groups.devices',
+          'groups.issuers.set',
+          'groups.pass.supply',
+          'groups.protect',
+          'groups.status',
+          'groups.unwatch',
+          'groups.watch'
+        ].sort()
+      )
     } finally {
       await groups.close()
     }

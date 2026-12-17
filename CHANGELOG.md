@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - In the side panel browser, agents can fill a field by its label, and are told when a page shows a CAPTCHA, a cookie wall or a sign-in form.
+- Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
 - Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.
 - Agents can now search inside any folder by its full path, and run commands like `git log --format` or `npm run format`. Searches of a whole disk and disk formatting are still refused.
@@ -22,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
 - With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
 - An agent can now fall back to a model with no price data, such as a local model, without turning on "Allow a more expensive fallback".
+- Groups on your own server can now add and edit channels, change who may add channels or invite, and share invite links.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
 - While a connection runs through the Mousse relay, Devices shows what is left this month and when it resets.

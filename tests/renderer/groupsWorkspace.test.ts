@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { GroupSend, GroupCalls, GroupMethod } from '../../src/shared/groups'
+import { GROUP_CHAT_METHODS } from '../../src/shared/groups'
 import { atlas, creationChoices } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 
@@ -85,7 +86,17 @@ afterEach(() => {
   setBotsClient(null)
 })
 
-function profileClient() {
+const joinRequest = { requestId: 'r'.repeat(32), displayName: 'Sam', comparison: 'abcd1234ef56', expires: 4e12 }
+function profileClient(capabilities?: readonly string[], hostedIds: readonly string[] = []) {
+  const invite = vi.fn(api.enableInvitations())
+  const pending = vi.fn(async (input: { groupId: string }) => ({
+    groupId: input.groupId,
+    requests: input.groupId === 'atlas' ? [joinRequest] : []
+  }))
+  const decide = vi.fn(async (_input: unknown): Promise<unknown> => ({ revision: '1' }))
+  const status = vi.fn(async (_input: { groupId: string; opId: string }): Promise<unknown> => {
+    throw Object.assign(new Error(), { code: 'unknown_operation' })
+  })
   const listeners = new Set<(state: string) => void>()
   let changed: ((change: { profileId: string; reason: 'send' | 'disconnect' }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
@@ -114,7 +125,9 @@ function profileClient() {
   const request = vi.fn(async (...[method, input]: Call) => {
     switch (method) {
       case 'groups.list': {
-        const { groups } = await api['groups.list']({})
+        const { groups: all } = await api['groups.list']({})
+        // MMS marks the Groups hosted by Mousse Plus in a mixed profile.
+        const groups = all.map((g) => (hostedIds.includes(g.groupId) ? { ...g, hosted: true as const } : g))
         return input.cursor
           ? { groups: groups.slice(1) }
           : { groups: groups.slice(0, 1), next: 'more' }
@@ -127,8 +140,17 @@ function profileClient() {
         return open(input)
       case 'groups.send':
         return send(input)
-      default:
+      default: {
+        // A version 2 client: report and serve only what it advertised.
+        const m = method as string
+        if (capabilities && m === 'groups.capabilities') return { capabilities }
+        if (capabilities?.includes(m) && m === 'groups.invite') return invite(input as never)
+        if (capabilities?.includes(m) && m === 'groups.pending.list') return pending(input as never)
+        if (capabilities?.includes(m) && m === 'groups.pending.decide') return decide(input)
+        if (capabilities?.includes(m) && m === 'groups.commands.status') return status(input as never)
+        if (capabilities?.includes(m)) return (api as never as Record<string, (i: unknown) => unknown>)[m](input)
         throw Error('Unexpected method')
+      }
     }
   })
   installPreload(fakeBots(), {
@@ -152,6 +174,10 @@ function profileClient() {
     open,
     send,
     request,
+    invite,
+    pending,
+    decide,
+    status,
     disconnect: (profileId: string) =>
       act(async () => {
         changed?.({ profileId, reason: 'disconnect' })
@@ -2402,4 +2428,353 @@ it('bounds receipt verification and ignores a late general detail until a fresh 
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('offers a version 2 client exactly the edits it advertised, and saves them through it', async () => {
+  const { request, invite } = profileClient([
+    ...GROUP_CHAT_METHODS,
+    'groups.channels.create',
+    'groups.channels.update',
+    'groups.permissions',
+    'groups.invite'
+  ])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Add channel')
+  await type('Channel name', 'Launch')
+  await click('Jo')
+  await click('Create channel')
+  expect(request).toHaveBeenCalledWith(
+    'groups.channels.create',
+    expect.objectContaining({ groupId: 'atlas', name: 'Launch', memberIds: ['mina', 'jo'], botIds: [] })
+  )
+  await click('Group info for Atlas')
+  // Rename, retention and removals are not offered by the client.
+  expect(find('Manage Group')).toBeUndefined()
+  const before = api.group.membersCanAddChannels
+  await click('Members can add channels')
+  expect(request).toHaveBeenCalledWith(
+    'groups.permissions',
+    expect.objectContaining({ groupId: 'atlas', membersCanAddChannels: !before })
+  )
+  await click('Group info for Atlas')
+  await click('Invite people')
+  expect(invite).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'invite.issue', purpose: 'member' }))
+  expect(inviteLink()).toBeTruthy()
+  await click('Revoke link')
+  expect(invite).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'invite.revoke', groupId: 'atlas' }))
+  await act(async () => useGroupsStore.getState().show(null))
+  await click('Open #design')
+  await click('Channel info')
+  expect(find('Manage access')).toBeTruthy()
+  // Posting and mute stay read-only text.
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0)
+})
+
+it('hides every edit a version 2 client did not advertise', async () => {
+  profileClient([...GROUP_CHAT_METHODS, 'groups.permissions'])
+  await mount('profile')
+  await click('Expand Atlas')
+  expect(find('Add channel')).toBeUndefined()
+  await click('Group info for Atlas')
+  expect(find('Invite people')).toBeUndefined()
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(2)
+  await act(async () => useGroupsStore.getState().show('create'))
+  expect(useGroupsStore.getState().panel).toBe('group')
+})
+
+const lost = () => Object.assign(new Error(), { code: 'unavailable' })
+it('reads a lost channel edit back under the same opId and never re-issues it with a new one', async () => {
+  const create = vi.spyOn(api, 'groups.channels.create')
+  create.mockRejectedValueOnce(lost())
+  const { status } = profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.commands.status'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  const view = useGroupsStore.getState().view!
+  const change = { kind: 'create', name: 'Launch', memberIds: [view.group.myMemberId], botIds: [] } as const
+  await act(async () => useGroupsStore.getState().save(view, change))
+  expect(create).toHaveBeenCalledOnce()
+  const opId = create.mock.calls[0][0].opId
+  // The lost reply is read back right away under the same opId.
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId })
+  // The retry checks status first; the receipt settles it without sending the edit again.
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '9', channelId: 'design' } }))
+  await click('Open #general')
+  await act(async () => useGroupsStore.getState().save(useGroupsStore.getState().view!, change))
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId })
+  expect(create).toHaveBeenCalledOnce()
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+})
+
+it('resends an edit the journal never saw under its original opId and revision', async () => {
+  const create = vi.spyOn(api, 'groups.channels.create')
+  create.mockRejectedValueOnce(lost())
+  profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.commands.status'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  const view = useGroupsStore.getState().view!
+  const change = { kind: 'create', name: 'Launch', memberIds: [view.group.myMemberId], botIds: [] } as const
+  await act(async () => useGroupsStore.getState().save(view, change))
+  await click('Open #general')
+  await act(async () => useGroupsStore.getState().save(useGroupsStore.getState().view!, change))
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
+})
+
+it('offers a hosted Group only the hosted provider’s edits in a profile that has both', async () => {
+  profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.channels.update', 'groups.permissions', 'groups.invite'], ['second'])
+  await mount('profile')
+  await click('Expand Atlas')
+  expect(find('Add channel')).toBeTruthy()
+  const hosted = host.querySelectorAll('nav.groups-tree section')[1]!
+  await act(async () => hosted.querySelector<HTMLButtonElement>('button[aria-label^="Expand"]')!.click())
+  expect(hosted.querySelectorAll('.group-link').length).toBeGreaterThan(1)
+  expect([...hosted.querySelectorAll('button')].some((b) => b.textContent?.includes('Add channel'))).toBe(false)
+  await act(async () => hosted.querySelector<HTMLButtonElement>('button[aria-label^="Group info for"]')!.click())
+  expect(useGroupsStore.getState().target?.groupId).toBe('second')
+  expect(find('Invite people')).toBeUndefined()
+  expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0)
+  await act(async () => useGroupsStore.getState().show('create'))
+  expect(useGroupsStore.getState().panel).toBe('group')
+})
+
+it('keeps each lost edit under its own opId while other edits are saved', async () => {
+  const create = vi.spyOn(api, 'groups.channels.create')
+  create.mockRejectedValueOnce(lost())
+  const { status, request } = profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.permissions', 'groups.commands.status'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  const view = useGroupsStore.getState().view!
+  const a = { kind: 'create', name: 'Launch', memberIds: [view.group.myMemberId], botIds: [] } as const
+  await act(async () => useGroupsStore.getState().save(view, a))
+  const opA = create.mock.calls[0][0].opId
+  // Edit B is lost too, then edit B settles; A's pending opId survives both.
+  const permissions = vi.spyOn(api, 'groups.permissions').mockRejectedValueOnce(lost())
+  await click('Open #general')
+  const b = { kind: 'permissions', membersCanAddChannels: true, membersCanInvite: true } as const
+  await act(async () => useGroupsStore.getState().save(useGroupsStore.getState().view!, b))
+  await click('Open #general')
+  await act(async () => useGroupsStore.getState().save(useGroupsStore.getState().view!, b))
+  const opB = permissions.mock.calls[0][0].opId
+  expect(opB).not.toBe(opA)
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '9', channelId: 'design' } }))
+  await click('Open #general')
+  await act(async () => useGroupsStore.getState().save(useGroupsStore.getState().view!, a))
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId: opA })
+  expect(create).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledWith('groups.permissions', expect.objectContaining({ opId: opB }))
+})
+
+it('retries a lost Group-wide edit from another channel by reading its original receipt first', async () => {
+  const create = vi.spyOn(api, 'groups.channels.create')
+  create.mockRejectedValueOnce(lost())
+  const { status } = profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.commands.status'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  const view = useGroupsStore.getState().view!
+  const change = { kind: 'create', name: 'Launch', memberIds: [view.group.myMemberId], botIds: [] } as const
+  await act(async () => useGroupsStore.getState().save(view, change))
+  const opId = create.mock.calls[0][0].opId
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '9', channelId: 'design' } }))
+  await click('Open #design')
+  await act(async () => useGroupsStore.getState().save(useGroupsStore.getState().view!, change))
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId })
+  expect(create).toHaveBeenCalledOnce()
+})
+
+it('opens the channel editor on the first Add channel click after the invitation dialog closes', async () => {
+  profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.invite'])
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Group info for Atlas')
+  await click('Invite people')
+  expect(inviteLink()).toBeTruthy()
+  // Like the real server: issuing and revoking an invitation each commit a new Group revision.
+  await click('Revoke link')
+  api.group.revision = String(BigInt(api.group.revision) + 2n)
+  await click('Close')
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  await click('Add channel')
+  expect(document.body.querySelector('input[aria-label="Channel name"]')).toBeTruthy()
+})
+
+const approvals = [...GROUP_CHAT_METHODS, 'groups.pending.list', 'groups.pending.decide', 'groups.commands.status']
+it('shows an owner or admin who is waiting to join, and approves with an operation ID', async () => {
+  const { request, pending, decide } = profileClient(approvals)
+  await mount('profile')
+  expect(host.querySelector('[aria-label="1 join request"]')).toBeTruthy()
+  await click('Group info for Atlas, 1 join request')
+  expect(host.textContent).toContain('Join requests · 1')
+  expect(host.textContent).toContain('Code abcd 1234 ef56')
+  pending.mockResolvedValue({ groupId: 'atlas', requests: [] })
+  await click('Approve Sam')
+  expect(decide).toHaveBeenCalledWith(
+    expect.objectContaining({ groupId: 'atlas', requestId: joinRequest.requestId, approve: true, opId: expect.stringMatching(/^[a-f0-9]{32}$/) })
+  )
+  expect(host.textContent).not.toContain('Join requests')
+  expect(host.querySelector('[aria-label="1 join request"]')).toBeNull()
+  expect(request).not.toHaveBeenCalledWith('groups.commands.status', expect.anything())
+})
+
+it('reads a lost decision back from the journal instead of deciding again', async () => {
+  const { decide, status } = profileClient(approvals)
+  decide.mockRejectedValueOnce(Object.assign(new Error(), { code: 'unavailable' }))
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '2' } }))
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Deny Sam')
+  expect(decide).toHaveBeenCalledTimes(1)
+  expect(status).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas', opId: decide.mock.calls[0][0] && (decide.mock.calls[0][0] as { opId: string }).opId }))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('says when a decision did not land, and offers no approvals to members or without the client', async () => {
+  const first = profileClient(approvals)
+  first.decide.mockRejectedValueOnce(Object.assign(new Error(), { code: 'unavailable' }))
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Approve Sam')
+  expect(host.textContent).toContain('Could not save the decision. Try again.')
+  expect(button('Approve Sam').disabled).toBe(false)
+  act(() => root.render(null))
+
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const member = profileClient(approvals)
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(host.textContent).not.toContain('Join requests')
+  expect(member.pending).not.toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas' }))
+})
+
+it('never reads join requests of a hosted Group through the chat client', async () => {
+  const { pending } = profileClient(approvals, ['second'])
+  await mount('profile')
+  expect(pending).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas' }))
+  expect(pending).not.toHaveBeenCalledWith(expect.objectContaining({ groupId: 'second' }))
+})
+
+it('offers no approvals when the client does not advertise them', async () => {
+  const { pending } = profileClient([...GROUP_CHAT_METHODS, 'groups.pending.list'])
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(host.textContent).not.toContain('Join requests')
+  expect(pending).not.toHaveBeenCalled()
+  expect(host.querySelector('[aria-label="1 join request"]')).toBeNull()
+})
+
+it('reads the original decision back before writing anything when both its reply and its status were lost', async () => {
+  const { decide, status } = profileClient(approvals)
+  decide.mockRejectedValueOnce(lost())
+  status.mockRejectedValueOnce(lost())
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Approve Sam')
+  expect(host.textContent).toContain('Could not save the decision. Try again.')
+  const opId = (decide.mock.calls[0][0] as { opId: string }).opId
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '2' } }))
+  await click('Approve Sam')
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId })
+  expect(decide).toHaveBeenCalledOnce()
+})
+
+it('reads the Group again after every decision, and keeps the row busy through a list refresh', async () => {
+  const { decide, request, pending } = profileClient(approvals)
+  let land!: () => void
+  decide.mockImplementationOnce(() => new Promise((resolve) => (land = () => resolve({ revision: '2' }))))
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await act(async () => {
+    button('Deny Sam').click()
+  })
+  // A refresh while the decision is in flight keeps its row busy.
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  expect(button('Deny Sam').disabled).toBe(true)
+  expect(button('Approve Sam').disabled).toBe(true)
+  const before = request.mock.calls.filter(([m]) => m === 'groups.info').length
+  pending.mockResolvedValue({ groupId: 'atlas', requests: [] })
+  await act(async () => land())
+  // A denial also changes the revision: the Group is read again.
+  expect(request.mock.calls.filter(([m]) => m === 'groups.info').length).toBeGreaterThan(before)
+})
+
+it('moves focus to the next request when a row goes, and to the panel title after the last', async () => {
+  const two = [joinRequest, { ...joinRequest, requestId: 'l'.repeat(32), displayName: 'Lee' }]
+  const { pending } = profileClient(approvals)
+  pending.mockImplementation(async (input: { groupId: string }) => ({ groupId: input.groupId, requests: input.groupId === 'atlas' ? two : [] }))
+  await mount('profile')
+  expect(find('Group info for Atlas, 2 join requests')).toBeTruthy()
+  await click('Group info for Atlas, 2 join requests')
+  two.shift()
+  await click('Approve Sam')
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Deny Lee')
+  two.shift()
+  await click('Deny Lee')
+  expect(document.activeElement?.tagName).toBe('H2')
+})
+
+it('reads the latest decision’s receipt after switching from a lost approve to a lost deny', async () => {
+  const { decide, status } = profileClient(approvals)
+  decide.mockRejectedValueOnce(lost())
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Approve Sam')
+  // Status proved Approve never landed (unknown_operation). Deny is a new decision, and its reply is lost too.
+  decide.mockRejectedValueOnce(lost())
+  status
+    .mockRejectedValueOnce(Object.assign(new Error(), { code: 'unknown_operation' }))
+    .mockRejectedValueOnce(lost())
+  await click('Deny Sam')
+  const deny = decide.mock.calls[1][0] as { opId: string; approve: boolean }
+  expect(deny.approve).toBe(false)
+  expect(deny.opId).not.toBe((decide.mock.calls[0][0] as { opId: string }).opId)
+  // The lost Deny is read back under Deny's own opId, not the old Approve.
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId: deny.opId })
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '2' } }))
+  await click('Deny Sam')
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId: deny.opId })
+  expect(decide).toHaveBeenCalledTimes(2)
+})
+
+it('keeps every request busy until a pending decision settles, even when a refresh leaves its row out', async () => {
+  const two = [joinRequest, { ...joinRequest, requestId: 'l'.repeat(32), displayName: 'Lee' }]
+  const { decide, pending } = profileClient(approvals)
+  pending.mockImplementation(async (input: { groupId: string }) => ({ groupId: input.groupId, requests: input.groupId === 'atlas' ? two : [] }))
+  let land!: () => void
+  decide.mockImplementationOnce(() => new Promise((resolve) => (land = () => resolve({ revision: '2' }))))
+  await mount('profile')
+  await click('Group info for Atlas, 2 join requests')
+  await act(async () => {
+    button('Approve Sam').click()
+  })
+  two.shift()
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  expect(button('Approve Lee').disabled).toBe(true)
+  await act(async () => land())
+  expect(button('Approve Lee').disabled).toBe(false)
+})
+
+it('keeps decisions disabled through a failed and then a successful refresh until the write settles', async () => {
+  const two = [joinRequest, { ...joinRequest, requestId: 'l'.repeat(32), displayName: 'Lee' }]
+  const { decide, pending } = profileClient(approvals)
+  pending.mockImplementation(async (input: { groupId: string }) => ({ groupId: input.groupId, requests: input.groupId === 'atlas' ? two : [] }))
+  let land!: () => void
+  decide.mockImplementationOnce(() => new Promise((resolve) => (land = () => resolve({ revision: '2' }))))
+  await mount('profile')
+  await click('Group info for Atlas, 2 join requests')
+  await act(async () => {
+    button('Approve Sam').click()
+  })
+  pending.mockRejectedValueOnce(lost())
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  expect(button('Approve Lee').disabled).toBe(true)
+  expect(button('Deny Sam').disabled).toBe(true)
+  two.shift()
+  await act(async () => land())
+  expect(button('Approve Lee').disabled).toBe(false)
 })
