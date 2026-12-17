@@ -345,7 +345,12 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 
 /* The owner's are right-aligned bubbles; in a group, the bubbles under the first square their top corner. */
 .chat-participant-message.bot-you { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; padding-left: 14%; }
-.chat-participant-message.bot-you.is-pending { opacity: .7; }
+/* A message on its way stays at full strength: only a small clock beside its time says so (`.bot-bubble-sending`). */
+.bot-bubble-sending { display: inline-block; margin-left: 3px; vertical-align: -1px; color: inherit; }
+/* A send that failed on its way, after its quiet retries: one calm line under the bubble. */
+.bot-not-sent { margin: 0; padding-right: 4px; font-size: 11px; line-height: 15px; color: var(--text-secondary); }
+.bot-not-sent button { padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; }
+.bot-not-sent button:hover { text-decoration: underline; }
 .bot-you-line { display: flex; align-items: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
 .bot-you-content { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0; max-width: 100%; }
 .bot-you-bubble { position: relative; max-width: 100%; padding: 7px 13px 5px; border-radius: 16px 16px 5px 16px; background: rgba(var(--accent-rgb), .2); color: var(--text-primary); }

@@ -21,6 +21,7 @@ import { TurnActionsContext, type TurnActions } from './agent-elements/turn-acti
 import { TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
 import { HeldSteerContext, newestSteerMessageId, type HeldSteerState } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
+import { mousseToUIMessages } from '../adapters/mousseToUI'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
 import './agent-elements/agent-ui.css'
 
@@ -190,6 +191,11 @@ export function MousseAgentChatShell({
   const subagentCards = useSubagentCardModels(threadId, messages)
   const threadProvider = useThreadProviderId(threadId)
   const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} /> : null), [queue])
+  // The queued message taken for the turn now starting shows as that turn's prompt, above its Working row.
+  const opening = queue?.opening ?? null
+  const openingPrompt = useMemo(() => (opening
+    ? mousseToUIMessages([{ id: `opening:${opening.id}`, role: 'user', content: opening.content, timestamp: opening.enqueuedAt, ...(opening.images?.length ? { images: opening.images } : {}) }])[0] ?? null
+    : null), [opening])
   // Continue of the stopped turn: sent once (the notice gives way while its run starts), or refused with the reason.
   const [continued, setContinued] = useState<{ turn: string; failed?: string } | null>(null)
   const continuedHere = continued && continued.turn === stoppedTurn ? continued : null
@@ -243,6 +249,7 @@ export function MousseAgentChatShell({
           status={status}
           openingTurn={openingTurn}
           startingSince={startingSince}
+          openingPrompt={openingPrompt}
           onSend={stableOnSend}
           onStop={stableOnStop}
           error={error}

@@ -100,3 +100,17 @@ describe('a request in flight when the connection to the service drops', () => {
     expect(send.answer).not.toHaveProperty('requestAcknowledged')
   })
 })
+
+describe('a window request this app refused while its connection to the service was down or being opened again', () => {
+  // `GuiMmsController`'s own refusals: nothing was written, so a bot chat send tries again with the same request id.
+  it.each(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exiting', 'service_exited', 'service_unresponsive'])('%s: is a lost connection the window may retry, with no reference', (code) => {
+    const platform = guiPlatformRequestError(Object.assign(new Error('MMS client not connected'), { code }), 'bots.chat.send')
+    expect(platform.code).toBe('service_connection_lost')
+    expect(platform.message).not.toContain('Reference:')
+    expect(platform.errorInfo).toMatchObject({ retryable: true })
+  })
+
+  it('an update being installed, or this app stopping, is not', () => {
+    for (const code of ['installing', 'stopped']) expect(guiPlatformRequestError(Object.assign(new Error('held'), { code }), 'bots.chat.send').code).not.toBe('service_connection_lost')
+  })
+})
