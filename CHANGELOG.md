@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
 - Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.
 - Agents can now search inside any folder by its full path, and run commands like `git log --format` or `npm run format`. Searches of a whole disk and disk formatting are still refused.
