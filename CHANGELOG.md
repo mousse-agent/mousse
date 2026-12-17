@@ -7,11 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
-- Agents can now work on pages with a CAPTCHA, a cookie wall, or a sign-in or access error: the page opens with a short note instead of failing.
+- Pages with a CAPTCHA, cookie wall, sign-in or access error now open for agents with a short note.
 - Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
-- A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
-- Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
+- Bots save browser screenshots to their files and choose which ones to show you.
+- Use the same button in any browser view to take over from the agent and hand control back.
 - Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
 - Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
