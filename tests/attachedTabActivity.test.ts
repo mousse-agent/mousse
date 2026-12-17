@@ -97,7 +97,7 @@ function harness() {
     claim: (uiTabId, thread) => { registry.reassignThread(uiTabId, thread) },
     closable: (uiTabId, thread) => agentOpened.has(uiTabId) && owners.get(uiTabId) === thread,
     ownBotTab: (uiTabId, thread) => botTabs.has(uiTabId) && owners.get(uiTabId) === thread,
-    personBusyElsewhere: (uiTabId) => [...owners.keys()].some((id) => id !== uiTabId && backend.activityFor(id).userActive()),
+    personBusyElsewhere: (uiTabId) => [...owners.keys()].some((id) => id !== uiTabId && backend.activityFor(id).inputActive()),
     open: async ({ threadId: thread, activate }) => {
       window.opened.push(activate)
       const uiTabId = `uitab_new_${window.opened.length}`
@@ -202,6 +202,37 @@ describe('who is using a tab', () => {
     clock.advance(USER_ACTIVE_LEASE_MS - 1)
     expect(activity.state()).toBe('user-active')
     clock.advance(1)
+    expect(activity.state()).toBe('idle')
+  })
+
+  it('is the person\'s from a take over until they hand it back, with no lease running out, and the agent\'s at once after', () => {
+    const clock = new FakeClock()
+    const activity = new TabActivity(clock)
+    let preempted = 0
+    activity.onPreempt(() => { preempted += 1 })
+    const step = activity.beginAgent()
+    activity.takeOver()
+    // A running step stops, as on the person's input.
+    expect(preempted).toBe(1)
+    step()
+    clock.advance(10 * 60_000)
+    expect(activity.state()).toBe('user-active')
+    // Taken over with their hands off it: typing elsewhere takes nothing from them.
+    expect(activity.userActive()).toBe(true)
+    expect(activity.inputActive()).toBe(false)
+    activity.noteUserInput('window')
+    expect(activity.inputActive()).toBe(true)
+    // Handed back: no lease runs on, even right after their input.
+    activity.handBack()
+    expect(activity.state()).toBe('idle')
+    expect(activity.userActive()).toBe(false)
+    // The address bar in use still holds it; a hand back ends only the take over and the lease.
+    activity.takeOver()
+    activity.pin('address')
+    activity.handBack()
+    expect(activity.state()).toBe('user-active')
+    activity.unpin('address')
+    clock.advance(USER_ACTIVE_LEASE_MS)
     expect(activity.state()).toBe('idle')
   })
 
