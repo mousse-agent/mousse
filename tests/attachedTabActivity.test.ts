@@ -691,6 +691,27 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
+  it('says a step that loads a page is verified only when the page reported loading', async () => {
+    const h = harness()
+    h.add('uitab_a', threadId)
+    const session = await h.open()
+    const go = async (requestId: string, url: string) => {
+      const observation = await h.observe(session.id)
+      const done = await h.backend.call(req('act', {
+        requestId, sessionId: session.id, tabId: observation.tabId, generation: observation.generation,
+        observationId: observation.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 1_000,
+        action: { type: 'navigate', url }
+      }))
+      expect(done.ok, JSON.stringify(done.error)).toBe(true)
+      return (done.result as BrowserActionResult).outcome
+    }
+    expect(await go('req_loads', 'http://127.0.0.1/loads')).toBe('verified')
+    // Nothing reports loading within the wait: the step ran, and nothing confirmed it.
+    h.hooks.slowLoad = true
+    expect(await go('req_hangs', 'http://127.0.0.1/hangs')).toBe('unverified')
+    await h.backend.shutdown()
+  })
+
   it('lets go of a tab moved to another thread, so that thread\'s agent can open it', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
