@@ -71,12 +71,6 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
-          // Group management (D7) is not forwarded to the window yet.
-          'groups.channels.mute',
-          'groups.channels.posting',
-          'groups.delete',
-          'groups.leave',
-          'groups.retention',
           'groups.create.status',
           'groups.invite',
           'groups.issuers.set',

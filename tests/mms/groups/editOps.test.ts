@@ -226,6 +226,60 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
   } as HandlerContext
 }
 
+describe('Group management over version 2', () => {
+  const edit = { groupId, opId: 'op:1', expectedRevision: '4' }
+  it('accepts each exact input and refuses extra or malformed fields', () => {
+    const good: [string, unknown][] = [
+      ['groups.retention', { ...edit, retentionDays: 30 }],
+      ['groups.retention', { ...edit, retentionDays: 0 }],
+      ['groups.channels.posting', { ...edit, channelId, adminsOnly: true }],
+      ['groups.channels.mute', { groupId, opId: 'm', channelId, muted: true }],
+      ['groups.leave', edit],
+      ['groups.delete', edit]
+    ]
+    for (const [method, input] of good) {
+      expect(validInput(method as never, input), method).toBe(true)
+      expect(validInput(method as never, { ...(input as object), extra: 1 }), method).toBe(false)
+    }
+    for (const [method, input] of [
+      ['groups.retention', { ...edit, retentionDays: -1 }],
+      ['groups.retention', { ...edit, retentionDays: 1.5 }],
+      ['groups.channels.mute', { groupId, opId: 'm', channelId, muted: true, expectedRevision: '4' }],
+      ['groups.channels.posting', { ...edit, adminsOnly: true }],
+      ['groups.leave', { groupId, opId: 'l' }]
+    ] as const)
+      expect(validInput(method, input), method).toBe(false)
+  })
+  it('accepts only replies that answer the request', () => {
+    expect(validReply('groups.retention', { ...edit, retentionDays: 3 }, { revision: '5' })).toBe(true)
+    expect(validReply('groups.leave', edit, { revision: '5' })).toBe(true)
+    expect(validReply('groups.delete', edit, { revision: 5 })).toBe(false)
+    const mute = { groupId, opId: 'm', channelId, muted: true }
+    expect(validReply('groups.channels.mute', mute, { groupId, channelId, muted: true })).toBe(true)
+    expect(validReply('groups.channels.mute', mute, { groupId, channelId, muted: false })).toBe(false)
+    expect(validReply('groups.channels.mute', mute, { groupId, channelId: memberId, muted: true })).toBe(false)
+    // A mute's receipt reads back through command status.
+    expect(
+      validReply('groups.commands.status', { groupId, opId: 'm' }, { opId: 'm', state: 'committed', result: { groupId, channelId, muted: true } })
+    ).toBe(true)
+  })
+  it('forwards the new operations once the client advertises them, and passes update_required through', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const leave = groups.call('groups.leave', edit)
+    child.receive({ re: 1, result: { version: 2, capabilities: all } })
+    await tick()
+    expect(child.requests[1]).toEqual({ id: 2, op: 'groups.leave', input: edit })
+    child.receive({ re: 2, error: 'uncertain' })
+    await expect(leave).rejects.toMatchObject({ code: 'uncertain' })
+    const retention = groups.call('groups.retention', { ...edit, retentionDays: 3 })
+    await tick()
+    child.receive({ re: 3, error: 'update_required' })
+    await expect(retention).rejects.toMatchObject({ code: 'update_required' })
+    await groups.close()
+  })
+})
+
 describe('the retention floor', () => {
   const page = (floor: string | undefined, sequences: string[]) => ({
     groupId,
