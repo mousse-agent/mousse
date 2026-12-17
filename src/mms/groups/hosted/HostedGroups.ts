@@ -149,6 +149,7 @@ export class HostedGroups {
   private managed?: {
     on(): Promise<boolean>
     owns(opId: string): boolean
+    hostsGroup?(groupId: string): boolean
     create(request: GroupCreateRequest): Promise<CreationResult>
     status(opId: string): Promise<CreationResult>
   }
@@ -346,6 +347,11 @@ export class HostedGroups {
 
   owns(groupId: string): boolean {
     return this.groups().some((entry) => entry.group.groupId === groupId)
+  }
+
+  /** Whether a Group is hosted: by this client, or by the chat Group client for Plus. Throws when it can't tell. */
+  hostedGroup(groupId: string): boolean {
+    return this.owns(groupId) || !!this.managed?.hostsGroup?.(groupId)
   }
 
   list(): GroupSummary[] {
