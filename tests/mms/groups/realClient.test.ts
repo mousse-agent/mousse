@@ -64,10 +64,16 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       // The full version 2 list: what a window gets, plus hosted Groups and `groups.unwatch`, which MMS uses itself
       // (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(35)
+      expect(listed).toHaveLength(40)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
+          // Group management (D7) is not forwarded to the window yet.
+          'groups.channels.mute',
+          'groups.channels.posting',
+          'groups.delete',
+          'groups.leave',
+          'groups.retention',
           'groups.create.status',
           'groups.issuers.set',
           'groups.pass.supply',
