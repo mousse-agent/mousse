@@ -1,12 +1,12 @@
-import { homedir } from 'os'
 import { join } from 'path'
+import { assertFlavourHome, defaultMousseHome } from '../shared/appFlavour'
 
+/** The home this process uses: `--home`, else MOUSSE_HOME, else the app flavour's own (`~/.mousse` for Mousse). */
 export function resolveMousseHome(homeFlag?: string): string {
-  if (homeFlag) {
-    process.env.MOUSSE_HOME = homeFlag
-    return homeFlag
-  }
-  return process.env.MOUSSE_HOME ?? join(homedir(), '.mousse')
+  const home = homeFlag || process.env.MOUSSE_HOME || defaultMousseHome()
+  assertFlavourHome(home)
+  if (homeFlag) process.env.MOUSSE_HOME = homeFlag
+  return home
 }
 
 export function getMousseConfPath(homeDir: string): string {

@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { StartupCommandError, formatManualCommand, runCommand } from './run'
 
-export const SYSTEMD_SERVICE_NAME = 'mousse-mms'
+/** `mousse-mms`; Mousse localstaging's own unit is `mousse-localstaging-mms`. */
+export const SYSTEMD_SERVICE_NAME = currentAppFlavour().systemdService
 export const SYSTEMD_UNIT_FILENAME = `${SYSTEMD_SERVICE_NAME}.service`
 
 export function getSystemdUnitPath(homeDir: string): string {

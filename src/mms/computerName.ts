@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { currentAppFlavour } from '../shared/appFlavour'
 import { hostname as osHostname } from 'node:os'
 
 /** Device names are kept to 64 characters, the most a roster entry holds. */
@@ -35,7 +36,8 @@ export function chooseComputerName(input: {
   lookup?: string | null
 }): string {
   const fromSystem = input.platform === 'win32' ? clean(input.env.COMPUTERNAME) : clean(input.lookup)
-  return fromSystem || clean(stripLocalSuffix(input.hostname))
+  // Mousse localstaging beside Mousse on one computer: other devices see "<name> localstaging".
+  return (fromSystem || clean(stripLocalSuffix(input.hostname))) + currentAppFlavour(input.env).computerNameSuffix
 }
 
 /** Reads the computer name. Lookup failures and timeouts fall back to the hostname. */
@@ -75,4 +77,9 @@ export function getComputerName(): Promise<string> {
 export function computerNameIfKnown(): string | undefined {
   void getComputerName()
   return known
+}
+
+/** The computer name now: the looked-up one, or until it answers the hostname, with this app's suffix either way. */
+export function computerNameNow(hostname: () => string = osHostname, env: Record<string, string | undefined> = process.env): string {
+  return computerNameIfKnown() || chooseComputerName({ platform: 'linux', env, hostname: hostname(), lookup: null })
 }

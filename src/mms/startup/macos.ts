@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { StartupCommandError, formatManualCommand, runCommand } from './run'
 
-export const MACOS_LABEL = 'com.ryspa.mousse.mms'
+/** `com.ryspa.mousse.mms`; Mousse localstaging's own agent is `com.ryspa.mousse.localstaging.mms`. */
+export const MACOS_LABEL = currentAppFlavour().launchdLabel
 export const MACOS_PLIST_FILENAME = `${MACOS_LABEL}.plist`
 
 export function getLaunchAgentPath(homeDir: string): string {

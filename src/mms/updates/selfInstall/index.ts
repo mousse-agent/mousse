@@ -1,4 +1,5 @@
 import { existsSync, rmSync } from 'node:fs'
+import { currentAppFlavour } from '../../../shared/appFlavour'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { remoteUpdateLimits } from '../../../shared/remoteUpdates'
@@ -38,6 +39,8 @@ export function detectSelfInstall(input: {
   const env = input.env ?? process.env
   const execPath = input.execPath ?? process.execPath
   const version = input.version ?? mousseVersion()
+  const flavourReason = currentAppFlavour(env).updatesOffReason
+  if (flavourReason) return { ok: false, reason: flavourReason }
   if (env.MOUSSE_DISABLE_UPDATES === '1') return { ok: false, reason: 'Updates are turned off by MOUSSE_DISABLE_UPDATES.' }
   if (!(input.packaged ?? Boolean(process.versions.electron))) return { ok: false, reason: 'Updates run in installed builds only.' }
   const arch = archOf(input.arch ?? process.arch)

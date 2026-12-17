@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import { rememberPasswordStore } from './passwordStore'
 
 /**
@@ -166,8 +167,9 @@ export function savedElsewhere(codec: SecretCodec): boolean {
  * The app name a signed macOS build runs under until Electron has read it. Electron names its keychain
  * item after the app ("mousse Safe Storage"), and the item earlier unsigned builds made under that name
  * trusts only them. Keychain names are case-sensitive, so "Mousse Safe Storage" is a separate item.
+ * Mousse localstaging has its own ("Mousse localstaging Safe Storage"), so it never opens Mousse's.
  */
-export const MAC_KEYCHAIN_NAME = 'Mousse'
+export const MAC_KEYCHAIN_NAME = currentAppFlavour().macKeychainName
 
 let ownMacKeychainItem = false
 /**

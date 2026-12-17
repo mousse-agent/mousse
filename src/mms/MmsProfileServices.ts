@@ -22,7 +22,7 @@ import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
 import { join } from 'path'
 import { UsageProxyKeyStore } from './providers/usageProxyKeys'
 import { EventEmitter } from 'node:events'
-import { homedir, hostname } from 'os'
+import { homedir } from 'os'
 import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsEventBus } from './events'
 import { SettingsStore } from './settings/SettingsStore'
@@ -144,7 +144,7 @@ import { AutomationDrafts } from './automations/AutomationDrafts'
 import { AutomationRuns } from './automations/AutomationRuns'
 import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared/automationInbox'
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
-import { computerNameIfKnown } from './computerName'
+import { computerNameIfKnown, computerNameNow } from './computerName'
 import { mousseVersion } from './appVersion'
 import { ExtensionStateStore } from './extensions/ExtensionStateStore'
 import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
@@ -1205,7 +1205,7 @@ export class MmsProfileServices {
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
-      computerName: () => computerNameIfKnown() || hostname(),
+      computerName: () => computerNameNow(),
       otherComputers: () => {
         const byNode = new Map<string, { node: string; name: string; online: boolean; fullBotAccess?: boolean }>()
         for (const computer of this.remoteAutomations?.computers() ?? []) {
@@ -1929,7 +1929,7 @@ export class MmsProfileServices {
       setPhoneBotAccess: (node, enabled) => this.setPhoneBotAccess(node, enabled),
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
-        const computer = computerNameIfKnown() || hostname()
+        const computer = computerNameNow()
         const profile = shared.listProfiles?.().find((item) => item.id === this.profileId)?.displayName
         return profile ? `${computer} (${profile})` : computer
       },
@@ -3350,7 +3350,7 @@ export class MmsProfileServices {
           : Promise.resolve(this.net.request('net.update.there', params as unknown as Record<string, unknown>)),
       sshUpdate: (id, version) => this.net.sshUpdateTo(id, version),
       hub: remoteUpdatesFor(this.installationHome),
-      selfName: () => computerNameIfKnown() || hostname(),
+      selfName: () => computerNameNow(),
       version: () => mousseVersion(),
       changed: () =>
         this.events.emit({

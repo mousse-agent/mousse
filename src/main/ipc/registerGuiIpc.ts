@@ -1,4 +1,5 @@
 import type { WindowRoles } from '../windows/windowRoles'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
 import type { PillWindow } from '../pill/PillWindow'
 import { pasteText, undoPaste } from '../pill/textDelivery'
@@ -1042,7 +1043,7 @@ export function registerGuiIpc(
     const useWindowsCompletionSound = process.platform === 'win32' && !content.silent
     // The thread's name, and its project in the body: two projects can each have a "Fix tests" thread.
     const notification = new Notification({
-      title: about.threadName ?? about.parentName ?? 'Mousse',
+      title: about.threadName ?? about.parentName ?? currentAppFlavour().displayName,
       ...content,
       body: bodyWithProject(about.sideChat ? SIDE_CHAT_QUESTION_BODY : about.viaThreadId ? SUBAGENT_QUESTION_BODY : content.body, about.projectName),
       // Unpackaged Windows Electron notifications do not reliably play their toast
@@ -1182,7 +1183,7 @@ export function registerGuiIpc(
   const notifyRemoteEditor = (device: string): void => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Mousse',
+      title: currentAppFlavour().displayName,
       body: `${device} opened an editor connection to this computer. It is the same as shell access, and you can turn it off for ${device} in Devices.`
     })
     notification.on('click', () => {
@@ -1200,7 +1201,7 @@ export function registerGuiIpc(
   const notifyRemoteEditorAsk = (device: string): void => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Mousse',
+      title: currentAppFlavour().displayName,
       body: `Let ${device}’s editor connect to this computer? Gives shell access.`
     })
     notification.on('click', () => {
@@ -1218,7 +1219,7 @@ export function registerGuiIpc(
   const notifyRemoteTerminal = (device: string, threadName: string): void => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Mousse',
+      title: currentAppFlavour().displayName,
       body: threadName
         ? `${device} opened a terminal on this computer, in ${threadName}.`
         : `${device} opened a terminal on this computer.`
@@ -1238,7 +1239,7 @@ export function registerGuiIpc(
   const notifyRemoteWork = (device: string, threadName: string): void => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Mousse',
+      title: currentAppFlavour().displayName,
       body: `${device} is working on this computer's threads${threadName ? ` (${threadName})` : ''}. Open Settings, Devices to limit what it can do.`
     })
     notification.on('click', () => {
@@ -1256,7 +1257,7 @@ export function registerGuiIpc(
   const notifyRemoteProject = (device: string, projectName: string): void => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Mousse',
+      title: currentAppFlavour().displayName,
       body: `${device} opened a folder${projectName ? ` (${projectName})` : ''} as a project on this computer. Open Settings, Devices to see what it did and to limit it.`
     })
     notification.on('click', () => {

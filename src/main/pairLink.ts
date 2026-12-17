@@ -6,6 +6,7 @@
  */
 
 import { engineLimits, readEngineControl } from '../mms/netEngine/limits'
+import { currentAppFlavour } from '../shared/appFlavour'
 
 export const MOUSSE_SCHEME = 'mousse'
 
@@ -37,11 +38,13 @@ export function pairLinkFrom(
 /**
  * Whether this app registers itself for `mousse://`: packaged builds only, and not when a check started it. The
  * control `link-scheme-registered` (which an installed app ignores) registers anyway, so the check can fail.
+ * Mousse localstaging never registers: links keep opening the normal app beside it.
  */
 export function shouldRegisterMousseScheme(options: {
   packaged: boolean
   env: NodeJS.ProcessEnv
 }): boolean {
+  if (!currentAppFlavour(options.env).registersScheme) return false
   if (readEngineControl(options.env).control === 'link-scheme-registered') return true
   return options.packaged && !options.env.MOUSSE_CHECK
 }
