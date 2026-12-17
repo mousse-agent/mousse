@@ -209,8 +209,6 @@ interface Started {
   access: EngineAccess
   /** Each grant's role, following its device's level. */
   roles: EngineRoles
-  /** The host's owed rows being written from `grants.list`, while they are. */
-  reconciling?: Promise<void>
   /** The engine's own editor tunnels and SSH endpoint (Phase 1b §9.2). */
   editor: EngineEditor
   /** What reads a right for the editor refusal, live. */
@@ -3203,11 +3201,7 @@ export class NetEngineService implements EngineDirectoryPort {
       profile: () => helperProfileId(this.options.profileId),
       // An inbound connection with a live grant and no row: the host may owe it one (§5.1 recovery).
       unclaimed: (_identity, inbound) => {
-        if (!inbound || started.reconciling || this.started !== started) return
-        started.reconciling = started.pairing
-          .reconcileGrants()
-          .catch(() => undefined)
-          .finally(() => (started.reconciling = undefined))
+        if (inbound && this.started === started) void started.pairing.reconcileSoon()
       }
     })
     this.helper = helper
@@ -3345,6 +3339,13 @@ export class NetEngineService implements EngineDirectoryPort {
       connection.close('unknown_peer')
       return Promise.reject(new NetError('forbidden'))
     }
+    // Inbound on a grant its row does not hold (the helper let an account phone in again under a new one): the row
+    // takes that grant first, so the phone's hello is served, not refused. Its streams wait on the connection.
+    if (connection.direction === 'inbound' && connection.grant !== row.grant)
+      return started.pairing.reconcileSoon().then(() => {
+        if (this.started !== started) throw new NetError('peer_offline')
+        return started.sessions.attach(connection)
+      })
     return started.sessions.attach(connection)
   }
 

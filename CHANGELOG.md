@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
 - With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
