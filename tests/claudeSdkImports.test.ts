@@ -1,4 +1,5 @@
-import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage, type Model } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, type AssistantMessage, type Model } from '@earendil-works/pi-ai'
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TEST_MODEL: Model<'anthropic-messages'> = {
