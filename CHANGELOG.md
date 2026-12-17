@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents can now work on pages with a CAPTCHA, a cookie wall, or a sign-in or access error: the page opens with a short note instead of failing.
+- Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
+- Browser actions now say when nothing checked their result, instead of always saying it worked.
+- A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
+
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
 - While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.

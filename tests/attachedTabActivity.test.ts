@@ -473,7 +473,8 @@ describe('an agent\'s tabs', () => {
     const switched = await h.tabsCall(session.id, 'tabs.switch', { tabId: byTitle(tabs, 'uitab_b').id })
     expect(switched.ok, JSON.stringify(switched.error)).toBe(true)
     const clicked = await h.click(session, { tabId: byTitle(tabs, 'uitab_b').id })
-    expect(clicked.result).toMatchObject({ outcome: 'verified' })
+    // It ran (nothing checks a click's effect).
+    expect(clicked.result).toMatchObject({ outcome: 'unverified', dispatched: true })
     expect(h.sleeps).toEqual([])
     expect(h.pairs.get('uitab_b')!.page.result).toBe('saved::pwlen=0')
     expect(h.activity('uitab_a').state()).toBe('user-active')
@@ -807,7 +808,7 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     expect((await h.click(session, { turn: 'run_1/turn_1' })).error).toMatchObject({ message: USER_CONFLICT_MESSAGE })
     expect(h.sleeps).toEqual([...CONFLICT_BACKOFF_MS])
     h.sleeps.length = 0
-    expect((await h.click(session, { turn: 'run_1/turn_1', tabId: tabB })).result).toMatchObject({ outcome: 'verified' })
+    expect((await h.click(session, { turn: 'run_1/turn_1', tabId: tabB })).result).toMatchObject({ outcome: 'unverified', dispatched: true })
     const again = await h.click(session, { turn: 'run_1/turn_1', tabId: byTitle(await h.listTabs(session.id), 'uitab_a').id })
     expect(again.error).toMatchObject({ code: 'human_controlled', message: USER_CONFLICT_REPEAT_MESSAGE })
     expect(h.sleeps).toEqual([])

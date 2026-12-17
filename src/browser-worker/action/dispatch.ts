@@ -911,14 +911,11 @@ async function followNavigation(cdp: CdpTransport, cdpSessionId: string, url: st
     cdp.off('Browser.downloadWillBegin', onPageDownload)
   })
   const { frameId, loaderId, ...navigation } = outcome
-  // A page that opened is a failure only when it is nothing but a human check or a consent wall, or
-  // the site refused it; what else it shows comes as notes the agent may deal with.
+  // A page that opened is never a failure: what it shows (a check, a wall, an error status) comes as notes.
   if (frameId && options.signs) {
     const signs = await options.signs(frameId).catch(() => undefined)
     const response = loaderId ? responses.byLoader.get(loaderId) : undefined
     const opened = signs || response ? classifyOpenedPage({ ...signs, url: signs?.url ?? navigation.url }, response) : undefined
-    // The page is there (a person may get past it in this tab): the navigation failed, the tab stays.
-    if (opened?.problem) return { url: navigation.url, state: 'failed', problem: opened.problem }
     if (opened?.notes.length) return { ...navigation, notes: [...(navigation.notes ?? []), ...opened.notes] }
   }
   return navigation
@@ -969,9 +966,9 @@ export const CHECK_APPEARS_MS = 5_000
 
 /**
  * What a page that opened shows (`readPageSigns`), waiting on a page that answered an error status
- * with scripts of its own until a human check or a wall appears, or `CHECK_APPEARS_MS` pass: such a
- * page is read for what a person can do about it, never by its status alone. A page with no
- * scripts (a plain refusal) is read at once.
+ * with scripts of its own until a human check or a wall appears, or `CHECK_APPEARS_MS` pass, so its
+ * notes say what it shows, not only its status. A page with no scripts (a plain refusal) is read at
+ * once.
  */
 export async function readOpenedPageSigns(cdp: CdpTransport, cdpSessionId: string, frameId: string, waitMs = CHECK_APPEARS_MS): Promise<BrowserPageSigns | undefined> {
   const until = Date.now() + waitMs

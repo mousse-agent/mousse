@@ -25,6 +25,7 @@ import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
 import { dispatchAction, isFileInputTarget, waitForLoad } from '../../../browser-worker/action/dispatch'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../../../browser-worker/action/fileChooser'
+import { actionOutcome, UNCHECKED_ACTION_MESSAGE } from '../../../browser-worker/action/outcome'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
 import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ObservationMatch, type ViewportScroll } from '../../../browser-worker/observation/collect'
 import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
@@ -1244,9 +1245,10 @@ export class AttachedPageSession {
         this.refs.invalidateTab(state.publicId)
       }
       if (request.action.type === 'drag') await new Promise((resolve) => setTimeout(resolve, 100))
-      if (request.action.type === 'fill' && target && !('from' in target) && !target.secret) {
-        const value = await readControlValue(this.requireCdp(tab), target.cdpSessionId, target.objectId, abort.signal)
-        if (value.value !== request.action.text) fail('not_actionable', 'Fill did not stick')
+      const readBack = request.action.type === 'fill' && target && !('from' in target) && !target.secret ? target : undefined
+      if (readBack) {
+        const value = await readControlValue(this.requireCdp(tab), readBack.cdpSessionId, readBack.objectId, abort.signal)
+        if (value.value !== (request.action as { text: string }).text) fail('not_actionable', 'Fill did not stick')
       }
       const observation = await this.observe({ tabId: state.publicId })
       if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
@@ -1261,15 +1263,17 @@ export class AttachedPageSession {
         })
         return result
       }
-      const guidance = withChooserGuidance(undefined, request.action, choosers)
+      // Verified only when something confirmed the effect (a navigation's load was waited for above).
+      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), loaded: navigates, expected: Boolean(request.expected) })
+      const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
-        requestId: request.requestId, outcome: 'verified', dispatched: true, observation,
+        requestId: request.requestId, outcome, dispatched: true, observation,
         artifactIds: observation.screenshot ? [observation.screenshot.artifactId] : [],
-        ...(guidance ? { message: guidance } : {})
+        ...(message ? { message } : {})
       }
       await this.journal.append({
         at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: 'verified'
+        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome
       })
       return result
     } catch (caught) {
