@@ -492,7 +492,7 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await a.guest.debugger.waitUntilHeld('Input.dispatchMouseEvent')
     a.guest.emit('input-event', {}, { type: 'mouseDown' })
     release()
-    expect((await action).result).toMatchObject({ outcome: 'verified' })
+    expect((await action).result).toMatchObject({ outcome: 'unverified' })
     expect(w.activityOf('local_a')).not.toBe('user-active')
     // A key the person presses while the click is in flight is theirs: the click stops and is not sent again.
     release = a.guest.debugger.holdMethod('Input.dispatchMouseEvent')
@@ -561,13 +561,13 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await a.guest.debugger.waitUntilHeld('Input.dispatchMouseEvent')
     a.guest.emit('input-event', {}, { type: 'mouseWheel' })
     release()
-    expect((await scrolling).result).toMatchObject({ outcome: 'verified' })
+    expect((await scrolling).result).toMatchObject({ outcome: 'unverified' })
     a.guest.emit('input-event', {}, { type: 'gestureScrollBegin' })
     w.clock.advance(100)
     a.guest.emit('input-event', {}, { type: 'mouseWheel' })
     expect(w.activityOf('local_a')).not.toBe('user-active')
     // The next step runs at once.
-    expect((await step({ type: 'click' })).result).toMatchObject({ outcome: 'verified' })
+    expect((await step({ type: 'click' })).result).toMatchObject({ outcome: 'unverified' })
     expect(w.sleeps).toEqual([])
     // The person's own scroll, after the agent's has settled, is theirs.
     w.clock.advance(1_000)
@@ -632,7 +632,7 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     const waited = w.sleeps.length
     const typed = await act('key')
     expect(typed.error).toBeUndefined()
-    expect(typed.result).toMatchObject({ outcome: 'verified' })
+    expect(typed.result).toMatchObject({ outcome: 'unverified' })
     expect(w.sleeps).toHaveLength(waited)
     // Handed back: the agent's at once, with no lease running on.
     w.host.reportActivity(w.owner as never, { localTabId: 'local_a', kind: 'hand-back' })

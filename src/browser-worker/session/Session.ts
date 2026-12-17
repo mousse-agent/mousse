@@ -282,6 +282,11 @@ export class ManagedSession {
   private readonly viewerTitles = new Map<string, string>()
   /** Tabs whose page is still loading (its main frame started and has not stopped), by CDP session. */
   private readonly loadingTabs = new Set<string>()
+  /**
+   * Pages showing a dialog (a leave-page prompt, say) the person left open when they gave the browser back, by CDP
+   * session: it is theirs to answer, so the agent's actions there are refused until it closes.
+   */
+  private readonly dialogsLeftOpen = new Set<string>()
   /** What each tab's last navigation ran into, or what its opened page needs, by CDP session: for people watching. */
   private readonly tabProblems = new Map<string, BrowserProblem>()
   /** A tab's page to be read again for what it needs (`recheckPage`), by CDP session. */
@@ -587,6 +592,7 @@ export class ManagedSession {
     })
     cdp.on('Page.javascriptDialogClosed', (_params: unknown, sessionId?: string) => {
       if (sessionId && live() && this.human.dialog(sessionId)) this.human.pageDialog(sessionId, undefined)
+      if (sessionId) this.dialogsLeftOpen.delete(sessionId)
     })
     // The page asks for files while a person holds the browser (`interceptChooser`): their view answers
     // it, and names the site that asks (the frame's own, which may be another site's inside the page).
@@ -609,6 +615,7 @@ export class ManagedSession {
         const target = this.attached.get(sessionId)
         this.attached.delete(sessionId)
         this.loadingTabs.delete(sessionId)
+        this.dialogsLeftOpen.delete(sessionId)
         if (target && this.attachWork.get(target.targetId)?.sessionId === sessionId) this.attachWork.delete(target.targetId)
       }
       if (sessionId && this.frames.has(sessionId)) {
@@ -1278,6 +1285,8 @@ export class ManagedSession {
 
   async act(params: Record<string, unknown>, signal?: AbortSignal, humanLease = false): Promise<BrowserActionResult> {
     if (this.lifecycle === 'human-controlled' && !humanLease) fail('human_controlled', 'A human control lease is active')
+    const acting = this.tabs.get(String(params.tabId ?? this.activeTabId))
+    if (!humanLease && acting && this.dialogsLeftOpen.has(acting.cdpSessionId)) fail('human_controlled', 'The page shows a dialog a person must answer first')
     // An upload's staged copies come only from the MMS broker, which checked and staged them (`BrowserBroker.call`).
     const request = validateBrowserActionRequest({
       requestId: params.requestId ?? 'req_' + randomUUID(),
@@ -2019,8 +2028,15 @@ export class ManagedSession {
     return { ...this.page }
   }
 
-  /** After Take over: a page the agent's action was still loading stops, so it never commits for the person. */
+  /**
+   * After Take over: a page the agent's action was still loading stops, so it never commits for the person. After Give
+   * back: a dialog the person left open stays theirs to answer (`dialogsLeftOpen`).
+   */
   private async afterControlMoved(loadingForAgent?: string): Promise<void> {
+    this.dialogsLeftOpen.clear()
+    if (this.controlOwner === 'agent') {
+      for (const tab of this.tabs.values()) if (this.human.dialog(tab.cdpSessionId)) this.dialogsLeftOpen.add(tab.cdpSessionId)
+    }
     const cdp = this.chrome?.cdp
     if (!cdp || !loadingForAgent) return
     await cdp.send('Page.stopLoading', {}, { sessionId: loadingForAgent, timeoutMs: CONTROL_ANSWER_MS }).catch(() => undefined)
