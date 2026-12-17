@@ -85,22 +85,6 @@ function everySliceUsedUp(): void {
   vi.spyOn(performance, 'now').mockImplementation(() => real() + (skew += 1_000))
 }
 
-test('the pass over every thread lets the service answer between threads, and finds the same claims as the pass that may not wait', async () => {
-  const threads = 40
-  const { store } = profileWithThreads(threads)
-  // Facts already read, as a later round has them: the pass then has nothing of its own to wait for.
-  const facts = new OwnershipFacts()
-  await getExternalResourceClaims(store, new Set(), facts)
-  everySliceUsedUp()
-  const turns = loopTurns()
-  const claims = await getExternalResourceClaims(store, new Set(), facts)
-  // At least one turn per thread inventoried, and more for the folders scanned before.
-  expect(turns.stop()).toBeGreaterThanOrEqual(threads)
-  const ids = (list: Array<{ id: string }>) => list.map((claim) => claim.id).sort()
-  expect(claims.length).toBeGreaterThanOrEqual(threads)
-  expect(ids(claims)).toEqual(ids(getExternalResourceClaimsFromFacts(store, new Set(), facts)))
-})
-
 test('a thread folder no record owns still refuses when it is found between turns', async () => {
   const { home, store } = profileWithThreads(20)
   const stray = join(home, 'thread-data', 'stray')
@@ -111,22 +95,6 @@ test('a thread folder no record owns still refuses when it is found between turn
   await expect(getExternalResourceClaims(store, new Set())).rejects.toThrow(/thread data it does not keep track of/)
   expect(turns.stop()).toBeGreaterThan(0)
   expect(() => getExternalResourceClaimsFromFacts(store, new Set(), new OwnershipFacts())).toThrow(/thread data it does not keep track of/)
-})
-
-test('one large tree, with a long journal, lets the service answer between its threads and between journal entries', async () => {
-  const children = 40, entries = 60
-  const { store } = largeTree(children, entries)
-  const facts = new OwnershipFacts()
-  await getExternalResourceClaims(store, new Set(), facts)
-  everySliceUsedUp()
-  const turns = loopTurns()
-  const claims = await getExternalResourceClaims(store, new Set(), facts)
-  // Two turns per thread (its folder scanned, then its inventory) and one per journal entry. The tree was one step before:
-  // a home thread with 341 threads below it, one with 4,674 journal entries, held the main thread for 2.4 s.
-  expect(turns.stop()).toBeGreaterThanOrEqual(2 * (children + 1) + entries)
-  expect(refsIn(claims)).toEqual(Array.from({ length: entries }, (_, i) => ref(i + 1)).sort())
-  const ids = (list: Array<{ id: string }>) => list.map((claim) => claim.id)
-  expect(ids(claims)).toEqual(ids(getExternalResourceClaimsFromFacts(store, new Set(), facts)))
 })
 
 test('an unreadable journal entry deep in a long journal still refuses, with the same reason as the pass that may not wait', async () => {

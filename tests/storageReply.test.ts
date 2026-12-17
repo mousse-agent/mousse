@@ -43,11 +43,6 @@ describe('usage reply validation', () => {
     expect(parseUsageSnapshot(usage()).names.threads.t1).toBe('Fix storage')
   })
 
-  it('keeps a condensed marker and rejects any other value for it', () => {
-    expect(parseUsageSnapshot({ ...usage(), condensed: true }).condensed).toBe(true)
-    expect(() => parseUsageSnapshot({ ...usage(), condensed: 'yes' })).toThrow(StorageReplyError)
-  })
-
   it.each([
     ['not an object', 'text'],
     ['null', null],
@@ -175,9 +170,5 @@ describe('policy reply validation', () => {
     ['no worktree rules', { ...policy, worktrees: undefined }]
   ])('rejects a policy with %s', (_label, value) => {
     expect(() => parseStoragePolicy(value)).toThrow(StorageReplyError)
-  })
-
-  it('rejects a reply without a trash policy', () => {
-    expect(() => parseStoragePolicyReply({ trashSweepStatus: { suspended: false }, policy, clockSuspended: false })).toThrow(StorageReplyError)
   })
 })

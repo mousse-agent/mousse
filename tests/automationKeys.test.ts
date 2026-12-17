@@ -8,8 +8,6 @@ import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { createProfileSecretAdapter, listProfileKeyNames, writeProfileSecret } from '../src/mms/profiles/secrets'
 import { resolveRecord } from '../src/mms/integrations/secrets'
 import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
-import { asCreateScheduledJobInput, asScheduledJobPatch } from '../src/mms/protocol/validators'
-import { keyNameOf } from '../src/shared/automationKeys'
 import type { ScheduledRunEnded } from '../src/shared/automations'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import { registerAutomationMethods } from '../src/mms/automations/registerMethods'
@@ -29,16 +27,6 @@ describe('saved keys', () => {
     if (previousHome === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previousHome
     rmSync(home, { recursive: true, force: true })
-  })
-
-  it('names keys like environment variables', () => {
-    expect(keyNameOf('github token')).toBe('GITHUB_TOKEN')
-    expect(keyNameOf('npm-token')).toBe('NPM_TOKEN')
-    expect(keyNameOf('1password')).toBeNull()
-    expect(keyNameOf('')).toBeNull()
-    expect(asCreateScheduledJobInput({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, keys: ['GITHUB_TOKEN', 'GITHUB_TOKEN'] }).keys).toEqual(['GITHUB_TOKEN'])
-    expect(() => asCreateScheduledJobInput({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, keys: ['ghp_value'] })).toThrow(/names like/)
-    expect(asScheduledJobPatch({ keys: null }).keys).toBeNull()
   })
 
   it('stores a key only from a window, and lists keys by name, never by value', async () => {

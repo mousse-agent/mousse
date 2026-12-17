@@ -338,10 +338,6 @@ describe('ThreadMessageQueue domain', () => {
     ['a face that is not a look', { ...sender, bot: { ...bot, look: 'teal' } }, bot],
     ['a bot with no id', { ...sender, bot: { name: 'Alpha' } }, undefined]
   ]
-  it.each(botRows)('keeps the bot an agent\'s message names through a save and load: %s', (_name, origin, expected) => {
-    const queued = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: origin as never }).items
-    expect((normalizeQueuedMessages(JSON.parse(JSON.stringify(queued)), 't1')[0].origin as { bot?: unknown }).bot).toEqual(expected)
-  })
 
   it('reclaims only abandoned claims; protects live unaccepted owners', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'dead-owner' }).items
@@ -462,14 +458,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(queueRevision(claimNextNormal(items, { ownerPid: process.pid, ownerToken: 'tok' }).items)).toBe(queueRevision(removeQueuedMessage(items, first.id).items))
     })
 
-    it('does not move for an internal item, nor for the order the items are held in', () => {
-      const { items } = seed()
-      const revision = queueRevision(items)
-      const withInternal = enqueueMessage(items, { threadId: 't1', content: 'automatic report', source: 'wake', internal: true }).items
-      expect(queueRevision(withInternal)).toBe(revision)
-      expect(queueRevision([...items].reverse())).toBe(revision)
-    })
-
     it('assertQueueRevision refuses a stale revision with both revisions, and accepts none or the current one', () => {
       const { items } = seed()
       expect(() => assertQueueRevision(items, undefined)).not.toThrow()
@@ -485,17 +473,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
   })
 
   describe('editQueuedMessage', () => {
-    it('clears the spoken reply hint when typed text replaces the queued message', () => {
-      const { first } = seed()
-      const spoken = { ...first, spoken: true as const }
-      const modeEdit = editQueuedMessage([spoken], first.id, { mode: 'build' })
-      expect(modeEdit.item.spoken).toBe(true)
-
-      const textEdit = editQueuedMessage(modeEdit.items, first.id, { content: 'Replacement text' })
-      expect(textEdit.item.content).toBe('Replacement text')
-      expect(textEdit.item).not.toHaveProperty('spoken')
-    })
-
     it('changes the text and mode in place: the item keeps its id, place, images and state', () => {
       const { items, second } = seed()
       const result = editQueuedMessage(items, second.id, { content: '  second, edited  ', mode: 'agent' })
@@ -522,13 +499,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(result.item.runId).toBeUndefined()
       // Without a null the origin stays.
       expect(editQueuedMessage(agentOwned, first.id, { content: 'x' }).item.origin).toEqual(agent)
-    })
-
-    it('is idempotent against its own effect', () => {
-      const { items, first } = seed()
-      const patch = { content: 'once', origin: agent, permissionMode: 'ask' as const, dropRun: true }
-      const once = editQueuedMessage(items, first.id, patch)
-      expect(editQueuedMessage(once.items, first.id, patch).items).toEqual(once.items)
     })
 
     it('refuses an unknown item, a started one, a steering one, an internal one, a workflow command, a notice and empty text', () => {

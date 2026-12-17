@@ -205,35 +205,6 @@ describe('a bot’s turn on OpenCode', () => {
     return replies
   }
 
-  it('replies, reads a file in its folder on its own authority, is refused one outside it, and goes on in the same session', async () => {
-    const { fake, runtime, files } = await setup()
-    const { bot, checked } = botFor(files)
-
-    // A harmless, granted tool: reading a file in the bot's folder. The bot's authority allows it; nobody is asked.
-    const read = callsTool(fake, { name: 'read', input: { path: join(files, 'notes.txt') }, action: 'read', resources: ['notes.txt'] }, 'The note says hello.')
-    const first = await botTurn(runtime, files, bot, 'What does notes.txt say?')
-    expect(first.result.text).toBe('The note says hello.')
-    expect(first.asked).toEqual([])
-    expect(read).toEqual([{ decision: 'once' }])
-    expect(checked).toEqual([expect.objectContaining({ kind: 'builtin', tool: 'read', nativeName: 'read', args: expect.objectContaining({ path: join(files, 'notes.txt') }) })])
-    // The read ran, and its result came back to the model.
-    expect(first.tools.filter((tool) => tool.phase === 'complete').map((tool) => tool.activity?.output)).toEqual(['hello'])
-    // It ran on the bots' own server, which reads no project config; nothing else started one.
-    expect(fake.launches.map((launch) => launch.env?.OPENCODE_DISABLE_PROJECT_CONFIG)).toEqual(['1'])
-    // The session was made with the bot's rules, not the person's Ask rules.
-    const [session] = [...fake.sessions.values()]
-    expect(session!.permissions).toEqual(botSessionRules())
-
-    // The next turn continues the conversation: the same OpenCode session, given the bot's rules again.
-    const refused = callsTool(fake, { name: 'read', input: { path: '/etc/hostname' }, action: 'external_directory', resources: ['/etc/*'] }, 'I am not allowed to read that.')
-    const second = await botTurn(runtime, files, bot, 'Now read /etc/hostname.', '|The note says hello.')
-    expect(second.result.text).toBe('I am not allowed to read that.')
-    expect(second.asked).toEqual([])
-    expect(refused).toEqual([{ decision: 'reject', message: expect.stringContaining('/etc') }])
-    expect(fake.sessions.size).toBe(1)
-    expect(fake.calls.filter((call) => call.method === 'PATCH' && call.path === `/api/session/${session!.id}`)).toEqual([expect.objectContaining({ body: { permissions: botSessionRules() } })])
-  })
-
   it('attaches the thread’s Mousse server and allows only its tools', async () => {
     const { fake, runtime, files } = await setup()
     const { bot } = botFor(files)

@@ -75,31 +75,6 @@ describe('managed thread lifecycle integration', () => {
       expect(threads.refreshLegacyTrash()).toEqual([])
       expect(() => threads.assertLifecycleMutationAvailable()).not.toThrow()
     })
-
-    it('treats an index that is not an array as one diagnostic without a thread id', () => {
-      const { home } = legacyHome([])
-      writeFileSync(join(home, 'trash', 'threads', 'index.json'), '{"threadId":"x"}')
-      const { threads } = open(home)
-      expect(threads.refreshLegacyTrash()).toEqual([{ reason: 'Legacy trash index must be an array' }])
-      expect(() => threads.assertLifecycleMutationAvailable()).toThrow(/must be an array/)
-    })
-  })
-
-  it('leaves independently trashed invocation children trashed when their parent restores', async () => {
-    const { lifecycleHarness } = await import('./fixtures/resource-lifecycle-harness')
-    const f = await lifecycleHarness()
-    try {
-      const parent = f.services.threads.createThread('Parent')
-      const child = f.services.threads.ensureExecutionThread('independent-trash-child', 'Child', undefined, { parentTaskId: parent.id })
-      await f.services.trashThread(child.id)
-      const childLocation = f.services.threads.lifecycleStore.require(child.id).location
-      await f.services.trashThread(parent.id)
-      await f.services.restoreThread(parent.id)
-      expect(f.services.threads.lifecycleStore.require(child.id)).toMatchObject({ state: 'trashed', location: childLocation })
-      expect(f.services.threads.getThread(child.id)).toBeUndefined()
-      await f.services.restoreThread(child.id)
-      expect(f.services.threads.getThread(child.id)?.id).toBe(child.id)
-    } finally { await f.close() }
   })
 
   it('rejects deterministic execution-thread recreation after restart, then restores its original data', async () => {

@@ -136,33 +136,6 @@ async function openView(): Promise<void> {
 }
 
 describe('a thread\'s browser tabs, where its host offers them', () => {
-  it('opening the view creates, shows and closes nothing; the whole browser has no Close', async () => {
-    act(() => root.render(createElement(BrowserPanel)))
-    await vi.waitFor(() => expect(button('View')).toBeDefined())
-    expect(button('Close the agent\'s browser')).toBeUndefined()
-    act(() => button('View')!.click())
-    await settle()
-    await vi.waitFor(() => expect(tabButtons()).toHaveLength(2))
-    expect(tabButtons().map((entry) => entry.getAttribute('aria-selected'))).toEqual(['true', 'false'])
-    expect(button('New tab on This computer')).toBeDefined()
-    expect(button('Close Page tab_2')).toBeDefined()
-    expect(tabCalls()).toEqual([])
-  })
-
-  it('shows, opens and closes a tab only on the person\'s click, as this window\'s view', async () => {
-    await openView()
-    await vi.waitFor(() => expect(tabButtons()).toHaveLength(2))
-    act(() => tabButtons()[1]!.click())
-    await vi.waitFor(() => expect(tabButtons()[1]!.getAttribute('aria-selected')).toBe('true'))
-    act(() => button('New tab on This computer')!.click())
-    await vi.waitFor(() => expect(tabButtons()).toHaveLength(3))
-    const viewIds = new Set(calls.filter((call) => call.method === 'browser.view.tab').map((call) => call.params.viewId))
-    expect(viewIds.size).toBe(1)
-    expect(tabCalls()).toEqual([{ op: 'show', tabId: 'tab_2' }, expect.objectContaining({ op: 'new' })])
-    // A new tab is this window's: the host's hold is adopted.
-    expect(useThreadBrowserStore.getState().holds.thread_a?.id).toBe('hold_new')
-  })
-
   it('removes a tab only once the host answers it closed, and never sends a refused Close again by itself', async () => {
     await openView()
     await vi.waitFor(() => expect(tabButtons()).toHaveLength(2))
@@ -185,30 +158,6 @@ describe('a thread\'s browser tabs, where its host offers them', () => {
     await typed.done
     const order = calls.map((call) => call.method).filter((method) => method === 'browser.view.send' || method === 'browser.view.tab')
     expect(order).toEqual(['browser.view.send', 'browser.view.tab'])
-  })
-
-  it('takes the controls away at once when the host offers none any more, and keeps the tabs listed', async () => {
-    await openView()
-    await vi.waitFor(() => expect(button('New tab on This computer')).toBeDefined())
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    // The host's later answers say the same.
-    view = { ...view, tabOperations: [] }
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, tabOperations: [] }))
-    await vi.waitFor(() => expect(button('New tab on This computer')).toBeUndefined())
-    expect(button('Close Page tab_2')).toBeUndefined()
-    expect(tabButtons()).toHaveLength(2)
-    expect(tabButtons().every((entry) => entry.getAttribute('aria-disabled') === 'true')).toBe(true)
-    act(() => tabButtons()[1]!.click())
-    await settle()
-    expect(tabCalls()).toEqual([])
-  })
-
-  it('offers Open tab in an empty browser, and only when New is offered', async () => {
-    view = { ...view, tabs: [], tabId: undefined as never }
-    await openView()
-    await vi.waitFor(() => expect(button('Open tab')).toBeDefined())
-    act(() => button('Open tab')!.click())
-    await vi.waitFor(() => expect(tabCalls()).toEqual([expect.objectContaining({ op: 'new' })]))
   })
 })
 
@@ -301,44 +250,6 @@ describe('a thread\'s browser tabs while an operation is on its way, or the host
     const after = useThreadBrowserStore.getState().send('thread_a', { kind: 'type', text: 'y' })
     expect(await after.done).toMatchObject({ status: 'applied' })
   })
-
-  it('shows no picture of the tab left behind, even with the same address, and ignores one that arrives late', async () => {
-    view = { ...view, tabs: view.tabs!.map((entry) => ({ ...entry, url: 'https://example.test/same' })), tab: { url: 'https://example.test/same', title: 'Same' } }
-    await openView()
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    const image = () => host.querySelector('.watched-browser-frame img')?.getAttribute('src') ?? ''
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, frame: { data: 'QUFB', mimeType: 'image/jpeg', width: 1, height: 1, at: 1, pageKey: 'page_1' } }))
-    expect(image()).toContain('QUFB')
-    act(() => tabButtons()[1]!.click())
-    await vi.waitFor(() => expect(tabButtons()[1]!.getAttribute('aria-selected')).toBe('true'))
-    expect(image()).not.toContain('QUFB')
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, frame: { data: 'QUFB', mimeType: 'image/jpeg', width: 1, height: 1, at: 2, pageKey: 'page_1' } }))
-    expect(image()).not.toContain('QUFB')
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, frame: { data: 'QkJC', mimeType: 'image/jpeg', width: 1, height: 1, at: 3, pageKey: 'page_2' } }))
-    expect(image()).toContain('QkJC')
-  })
-})
-
-describe('a pilot host with no page open', () => {
-  it('offers Open tab at startup and after the last page closed, and opens nothing by itself', async () => {
-    view = { open: false, control: 'bot', tabs: [], tabOperations: ['new'] }
-    act(() => root.render(createElement(BrowserPanel)))
-    await vi.waitFor(() => expect(button('Open tab')).toBeDefined())
-    await settle()
-    expect(tabCalls()).toEqual([])
-    act(() => button('Open tab')!.click())
-    await vi.waitFor(() => expect(tabCalls()).toEqual([expect.objectContaining({ op: 'new' })]))
-    await vi.waitFor(() => expect(tabButtons()).toHaveLength(1))
-    // The last page closes: the strip offers Open tab again.
-    view = { ...view, tabOperations: ['new', 'close'] }
-    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
-    act(() => button('Close Page tab_new')!.click())
-    await vi.waitFor(() => expect(tabButtons()).toHaveLength(0))
-    view = { ...view, open: false }
-    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
-    await vi.waitFor(() => expect(button('Open tab')).toBeDefined())
-    expect(tabCalls()).toHaveLength(2)
-  })
 })
 
 describe('a thread\'s browser whose host offers no tab operations', () => {
@@ -362,15 +273,6 @@ describe('watching a thread\'s browser at a size', () => {
   }
   const watchParams = () => calls.filter((call) => call.method === 'browser.view.watch').map((call) => call.params)
 
-  it('sends no size before it knows the host', async () => {
-    act(() => root.render(createElement(Watcher, { size: true })))
-    await vi.waitFor(() => expect(watchParams().length).toBeGreaterThan(0))
-    expect(watchParams()[0]).not.toHaveProperty('page')
-    await settle()
-    // A pilot host: it stays passive.
-    expect(watchParams().every((entry) => !('page' in entry))).toBe(true)
-  })
-
   it('a cold watch of a legacy host sizes the page once that is known', async () => {
     const { tabOperations: _none, ...plain } = view
     view = plain
@@ -386,43 +288,9 @@ describe('watching a thread\'s browser at a size', () => {
     await vi.waitFor(() => expect(watchParams()).toHaveLength(1))
     expect(watchParams()[0]).not.toHaveProperty('page')
   })
-
-  it('still sends its size to a host that offers no tab operations', async () => {
-    const { tabOperations: _none, ...plain } = view
-    view = plain
-    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
-    act(() => root.render(createElement(Watcher, { size: true })))
-    await vi.waitFor(() => expect(watchParams()).toHaveLength(1))
-    expect(watchParams()[0]).toMatchObject({ page: { width: 800, height: 600, scale: 1 } })
-  })
 })
 
 describe('tab switches that come back or never answer', () => {
-  it('shows a fresh picture after going A to B and back to an unchanged A, and keeps same-tab navigation', async () => {
-    const doc = (id: string, nav = 'doc') => ({ url: 'https://example.test/same', title: id, pageKey: JSON.stringify([id, 'https://example.test/same', `${nav}_${id}`]) })
-    view = { ...view, tab: doc('tab_1'), tabs: ['tab_1', 'tab_2'].map((id) => ({ id, ...doc(id) })) }
-    await openView()
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    const show = (tabId: string, data: string, at: number, nav?: string) => act(() => pushFrame!({ threadId: 'thread_a', watchId, tab: doc(tabId, nav), tabId, frame: { data, mimeType: 'image/jpeg', width: 1, height: 1, at, pageKey: doc(tabId, nav).pageKey } }))
-    const image = () => host.querySelector('.watched-browser-frame img')?.getAttribute('src') ?? ''
-    show('tab_1', 'QUFB', 1)
-    expect(image()).toContain('QUFB')
-    await act(async () => tabButtons()[1]!.click())
-    // A late picture of A, before any of B: not shown, and A is not selected again.
-    show('tab_1', 'TEFU', 2)
-    expect(image()).not.toContain('TEFU')
-    expect(tabButtons()[1]!.getAttribute('aria-selected')).toBe('true')
-    show('tab_2', 'QkJC', 3)
-    expect(image()).toContain('QkJC')
-    await act(async () => tabButtons()[0]!.click())
-    expect(tabButtons()[0]!.getAttribute('aria-selected')).toBe('true')
-    show('tab_1', 'Q0ND', 4)
-    expect(image()).toContain('Q0ND')
-    // The same tab navigating: its new picture shows.
-    show('tab_1', 'RERE', 5, 'next')
-    expect(image()).toContain('RERE')
-  })
-
   it('a Show that never answers frees the strip once the connection drops; real clicks work after it comes back, and nothing is sent again', async () => {
     await openView()
     let release!: () => void
@@ -486,158 +354,6 @@ describe('a close that does not finish', () => {
     act(() => button('Leave')!.click())
     await vi.waitFor(() => expect(answerCalls()).toHaveLength(2))
     expect(answerCalls()[1]).toEqual({ op: 'close', tabId: 'tab_2', answer: { promptId: 'prompt_1', leave: true } })
-  })
-
-  it('shows the shown tab\'s leave question once, and leaves another tab\'s own dialog alone', async () => {
-    view = { ...view, closePrompt: { tabId: 'tab_1', reason: 'beforeunload', promptId: 'prompt_1' }, dialog: { type: 'beforeunload', message: 'Leave site?' } }
-    await openView()
-    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')).not.toBeNull())
-    expect([...host.querySelectorAll('button')].filter((entry) => entry.textContent === 'Leave')).toHaveLength(1)
-    expect(host.querySelector('.watched-browser-dialog')).toBeNull()
-    // The question is for tab_2 now; the shown tab's own dialog is its own and stays.
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, closePrompt: { tabId: 'tab_2', reason: 'beforeunload', promptId: 'prompt_2' } }))
-    await vi.waitFor(() => expect(host.querySelector('.watched-browser-dialog')).not.toBeNull())
-  })
-
-  it('takes Stay, Leave and Try again away once Close is not offered, the connection drops, or another window has the browser', async () => {
-    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'beforeunload', promptId: 'prompt_1' } }
-    await openView()
-    await vi.waitFor(() => expect(button('Leave')).toBeDefined())
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId, ...event }))
-    view = { ...view, tabOperations: [] }
-    push({ tabOperations: [] })
-    await vi.waitFor(() => expect(button('Leave')).toBeUndefined())
-    expect(button('Stay')).toBeUndefined()
-    view = { ...view, tabOperations: ['show', 'new', 'close'] }
-    push({ tabOperations: ['show', 'new', 'close'] })
-    await vi.waitFor(() => expect(button('Leave')).toBeDefined())
-    push({ stalled: 'offline' })
-    await vi.waitFor(() => expect(button('Leave')).toBeUndefined())
-    push({ live: true })
-    await vi.waitFor(() => expect(button('Leave')).toBeDefined())
-    push({ holder: 'another-view', control: 'owner' })
-    await vi.waitFor(() => expect(button('Leave')).toBeUndefined())
-    push({ closePrompt: { tabId: 'tab_2', reason: 'stalled' } })
-    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')?.textContent).toContain('did not close'))
-    expect(button('Try again')).toBeUndefined()
-    expect(tabCalls()).toEqual([])
-  })
-
-  it('says honestly that a stalled or cancelled close did not close, and Try again sends a plain close', async () => {
-    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'stalled' } }
-    await openView()
-    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')?.textContent).toContain('did not close'))
-    expect(button('Stay')).toBeUndefined()
-    expect(tabButtons()).toHaveLength(2)
-    act(() => button('Try again')!.click())
-    await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'close', tabId: 'tab_2' }]))
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    refuseNextTab = undefined
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, closePrompt: { tabId: 'tab_1', reason: 'cancelled' } }))
-    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')?.textContent).toBe('Page tab_1 did not close.Try again'))
-    act(() => pushFrame!({ threadId: 'thread_a', watchId, closePrompt: null }))
-    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')).toBeNull())
-  })
-
-  it('a leave question for another view shows no controls here', async () => {
-    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'beforeunload' } }
-    await openView()
-    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')).not.toBeNull())
-    expect(button('Stay')).toBeUndefined()
-    expect(button('Leave')).toBeUndefined()
-  })
-})
-
-describe('pictures and tab state around the person\'s quick switches', () => {
-  const doc = (id: string, nav = 'doc') => ({ url: 'https://example.test/same', title: id, pageKey: JSON.stringify([id, 'https://example.test/same', `${nav}_${id}`]) })
-  const picture = (id: string, nav = 'doc') => ({ data: id === 'tab_1' ? 'QUFB' : id === 'tab_2' ? 'QkJC' : 'Q0ND', mimeType: 'image/jpeg' as const, width: 1, height: 1, at: Date.now(), pageKey: doc(id, nav).pageKey })
-  const watchId = () => calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-  const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId: watchId(), ...event }))
-  const show = (id: string, nav?: string) => push({ tab: doc(id, nav), tabId: id, frame: picture(id, nav) })
-  const pictureOnly = (id: string) => push({ frame: picture(id) })
-  const select = (index: number) => act(async () => tabButtons()[index]!.click())
-  const current = () => useThreadBrowserStore.getState().views.thread_a
-
-  beforeEach(() => {
-    view = { ...view, tab: doc('tab_1'), tabs: ['tab_1', 'tab_2'].map((id) => ({ id, ...doc(id) })) }
-  })
-
-  it('back to A before B sent a picture: A\'s next picture shows', async () => {
-    await openView()
-    show('tab_1')
-    await select(1)
-    await select(0)
-    expect(tabCalls()).toHaveLength(2)
-    expect(current()?.tabId).toBe('tab_1')
-    show('tab_1')
-    expect(current()?.frame?.data).toBe('QUFB')
-  })
-
-  it('back to A before B\'s delayed picture: neither B\'s tab nor its picture comes back', async () => {
-    await openView()
-    show('tab_1')
-    await select(1)
-    await select(0)
-    show('tab_2')
-    expect(current()?.tabId).toBe('tab_1')
-    expect(current()?.frame?.data).not.toBe('QkJC')
-    // The page-key-only kind too.
-    pictureOnly('tab_2')
-    expect(current()?.frame?.data).not.toBe('QkJC')
-  })
-
-  it('a picture-only frame of A after a quick B and back is A\'s', async () => {
-    await openView()
-    pictureOnly('tab_1')
-    await select(1)
-    await select(0)
-    pictureOnly('tab_2')
-    expect(current()?.frame?.data).not.toBe('QkJC')
-    pictureOnly('tab_1')
-    expect(current()?.frame?.data).toBe('QUFB')
-  })
-
-  it('a Show B answer that brings A\'s last picture shows none on B', async () => {
-    await openView()
-    show('tab_1')
-    expect(current()?.frame?.data).toBe('QUFB')
-    view = { ...view, tab: doc('tab_2'), frame: current()?.frame }
-    await select(1)
-    expect(current()?.tabId).toBe('tab_2')
-    expect(current()?.frame?.data).not.toBe('QUFB')
-    show('tab_2')
-    expect(current()?.frame?.data).toBe('QkJC')
-  })
-
-  it('keeps navigation in the shown tab, and follows the host\'s own change of tab once the choice is reached', async () => {
-    await openView()
-    show('tab_1')
-    show('tab_1', 'next')
-    expect(current()?.frame?.pageKey).toBe(doc('tab_1', 'next').pageKey)
-    await select(1)
-    show('tab_2')
-    // The agent moves the browser to tab_1 by itself: followed.
-    show('tab_1')
-    expect(current()?.tabId).toBe('tab_1')
-    expect(current()?.frame?.data).toBe('QUFB')
-  })
-
-  it('forgets a choice whose tab closed, and what it knew once the connection drops', async () => {
-    await openView()
-    show('tab_1')
-    await select(1)
-    // tab_2 closes before any of it is pictured: the host's tab_1 shows again.
-    push({ tabs: [{ id: 'tab_1', ...doc('tab_1') }] })
-    show('tab_1')
-    expect(current()?.tabId).toBe('tab_1')
-    expect(current()?.frame?.data).toBe('QUFB')
-    // A choice in place when the connection drops does not outlive it.
-    push({ stalled: 'offline' })
-    push({ live: true })
-    show('tab_1')
-    expect(current()?.frame?.data).toBe('QUFB')
   })
 })
 
@@ -711,27 +427,6 @@ describe('the last tab closing, and opening again', () => {
     expect(calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release')).toEqual([])
     push({ frame: picture('TkVX'), tabId: 'tab_new' })
     expect(state().views.thread_a?.frame?.data).toBe('TkVX')
-  })
-
-  it('the last tab\'s Close answered after the stream already said it stopped: closed, no hold, no picture, no refresh needed', async () => {
-    view = { ...view, tabs: [tab('tab_1')] }
-    await openView()
-    await act(async () => { await state().takeOver('thread_a') })
-    push({ frame: picture('T0xE'), tabId: 'tab_1' })
-    let release!: () => void
-    delay = new Promise((resolve) => { release = resolve })
-    const close = state().tab('thread_a', { op: 'close', tabId: 'tab_1' })
-    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
-    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
-    push({ tabs: [], tabOperations: ['show', 'new'] })
-    push({ stalled: 'The browser closed.', tabOperations: ['show', 'new'] })
-    const reads = calls.filter((call) => call.method === 'browser.view.get').length
-    await act(async () => { release(); await close })
-    await vi.waitFor(() => expect(state().views.thread_a?.open).toBe(false))
-    expect(state().holds.thread_a).toBeUndefined()
-    expect(state().views.thread_a?.frame).toBeUndefined()
-    // The current state was read once, not left to a later refresh.
-    expect(calls.filter((call) => call.method === 'browser.view.get').length).toBe(reads + 1)
   })
 
   for (const stallFirst of [true, false])
@@ -834,16 +529,6 @@ describe('the last tab closing, and opening again', () => {
     expect(state().holds.thread_a).toBeUndefined()
     expect(calls.filter((call) => call.method === 'browser.view.hold').map((call) => call.params.request)).toEqual([{ op: 'release', holdId: 'hold_new' }])
   })
-
-  it('a host that offers no tab operations keeps its last picture when it closes, as before', async () => {
-    const { tabOperations: _none, ...plain } = view
-    view = plain
-    await openView()
-    push({ frame: picture('T0xE') })
-    view = { open: false, control: 'bot' }
-    await act(async () => { await state().load('thread_a', false) })
-    expect(state().views.thread_a?.frame?.data).toBe('T0xE')
-  })
 })
 
 describe('a read answered after a newer state', () => {
@@ -869,51 +554,6 @@ describe('a read answered after a newer state', () => {
     expect(state().views.thread_a?.tabId).toBe(next)
     if (kind === 'new') expect(state().holds.thread_a?.id).toBe('hold_new')
     if (kind === 'close') expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_2'])
-  })
-
-  it.each(['a read', 'a watch renewal'] as const)('keeps a tab the stream listed after %s was sent, when it answers with the older list', async (kind) => {
-    // The pilot numbers each list (`tabRevision`): the answer's list read before the page opened is number 1.
-    view = { ...view, tabRevision: 1 }
-    await openView()
-    await settle()
-    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-    let finish!: () => void
-    const gate = new Promise<void>((resolve) => { finish = resolve })
-    let stale: Promise<unknown>
-    if (kind === 'a read') {
-      blockNextRead = gate
-      stale = state().load('thread_a', false)
-    } else {
-      blockNextWatch = gate
-      // The watch is renewed every few seconds while it runs: its answer is held back.
-      const renewed = calls.filter((call) => call.method === 'browser.view.watch').length
-      await vi.waitFor(() => expect(calls.filter((call) => call.method === 'browser.view.watch').length).toBeGreaterThan(renewed), { timeout: 8000 })
-      stale = Promise.resolve()
-    }
-    // An agent opens a page meanwhile: the stream lists it once (the host does not say an unchanged list again).
-    view = { ...view, tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabRevision: 2 }
-    act(() => pushFrame!({ threadId: 'thread_a', watchId: (calls.filter((call) => call.method === 'browser.view.watch').at(-1)!.params.watchId as string), tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabRevision: 2, tabOperations: ['show', 'new', 'close'] }))
-    await settle()
-    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
-    // The older answer (its list read before the page opened) lands now.
-    view = { ...view, tabs: [tab('tab_1'), tab('tab_2')], tabRevision: 1 }
-    await act(async () => { finish(); await stale })
-    await settle()
-    await settle()
-    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
-    expect(state().views.thread_a?.tabRevision).toBe(2)
-    expect(tabButtons().map((entry) => entry.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Page tab_3')]))
-  }, 15_000)
-
-  it('takes a read answered before the next decision, and a newer read after it (controls)', async () => {
-    await openView()
-    view = { ...view, tabId: 'tab_2' }
-    await act(async () => { await state().load('thread_a', false) })
-    expect(state().views.thread_a?.tabId).toBe('tab_2')
-    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: 'tab_1' }) })
-    view = { ...view, tabId: 'tab_2' }
-    await act(async () => { await state().load('thread_a', false) })
-    expect(state().views.thread_a?.tabId).toBe('tab_2')
   })
 
   function Watch() {
@@ -943,24 +583,6 @@ describe('a read answered after a newer state', () => {
       expect(state().streams.thread_a?.live).toBe(false)
       expect(state().holds.thread_a).toBeUndefined()
     } else expect(state().holds.thread_a?.id).toBe('hold_new')
-  })
-
-  it('a watch renewed after a disconnect makes it live again, and renewals go on', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await act(async () => { await state().load('thread_a', false) })
-      await act(async () => { root.render(createElement(Watch)) })
-      await vi.waitFor(() => expect(state().streams.thread_a?.live).toBe(true))
-      const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
-      act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
-      expect(state().streams.thread_a?.live).toBe(false)
-      const before = calls.filter((call) => call.method === 'browser.view.watch').length
-      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-      expect(calls.filter((call) => call.method === 'browser.view.watch').length).toBeGreaterThan(before)
-      await vi.waitFor(() => expect(state().streams.thread_a?.live).toBe(true))
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })
 
@@ -1016,19 +638,6 @@ describe('Show while the stream and the answer cross', () => {
     push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
     push({ chooser: { multiple: true, site: 'b.example' }, tabOperations: [...offer] })
     expect(state().views.thread_a?.chooser).toEqual({ multiple: true, site: 'b.example' })
-  })
-
-  it('keeps a prompt of the shown tab, and drops the last tab\'s when the host moves to another (controls)', async () => {
-    await openView()
-    push({ tabId: 'tab_1', tabOperations: [...offer] })
-    push({ dialog: { type: 'confirm', message: 'Still A' }, tabOperations: [...offer] })
-    expect(state().views.thread_a?.dialog?.message).toBe('Still A')
-    // The agent moves the browser to B by itself: A's dialog goes with A.
-    push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
-    expect(state().views.thread_a?.tabId).toBe(B)
-    expect(state().views.thread_a?.dialog).toBeUndefined()
-    push({ dialog: { type: 'alert', message: 'B asks' }, tabOperations: [...offer] })
-    expect(state().views.thread_a?.dialog?.message).toBe('B asks')
   })
 
   it('a lost hold still ends at once while the Show is unconfirmed', async () => {

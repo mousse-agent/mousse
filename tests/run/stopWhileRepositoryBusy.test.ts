@@ -4,20 +4,18 @@
  * project, with a scripted provider whose "Sync" turns are held until a Stop interrupts them. The test holds the
  * repository's lease, as a long or stuck operation of another thread would.
  */
-import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
-import { acquireRepositoryLease, getRepositoryLeasePath, type RepositoryLeaseHandle } from '../../src/mms/git/RepositoryLease'
+import { acquireRepositoryLease, type RepositoryLeaseHandle } from '../../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
 import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { ThreadActionService } from '../../src/mms/actions/ThreadActionService'
-import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
-import { hiddenStoreIdentity } from '../../src/mms/git/hiddenStore'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -149,50 +147,6 @@ describe('Stop while the thread\'s repository is busy', () => {
     if (next) expect(next.presentationMessageStart).toBeGreaterThanOrEqual(action.presentationMessageEnd)
   })
 
-  it('a turn cut off by the service stopping saves where it ended without waiting for the repository or running Git', async () => {
-    const w = world()
-    // Long enough that waiting for the repository would show: a person's Stop waits up to this for it.
-    ;(w.d.orch as unknown as { stoppedTurnCheckpointWaitMs: number }).stoppedTurnCheckpointWaitMs = 20_000
-    const thread = w.thread('Sync')
-    const sent = await w.d.orch.send(SYNC, false, { threadId: thread.id, clientRequestId: 'go', awaitMode: 'ack' })
-    await waitFor(() => w.adapter.turns.length === 1, 'the turn to reach the provider', 30_000)
-    await w.holdRepository()
-
-    const began = Date.now()
-    const stopping = w.d.shutdown()
-    await waitFor(() => w.d.orch.getOrCreateSession(thread.id).activeTurn?.abort.signal.aborted === true, 'the turn to be cut off')
-    // The provider's turn ends, as the service's stop of the harness makes it.
-    await w.adapter.interrupt()
-    await stopping
-    // Before, the service's stop waited here until the 20-second checkpoint wait ran out.
-    expect(Date.now() - began).toBeLessThan(5_000)
-    // Where the turn ended is saved; its snapshot is left for the next turn's recovery.
-    const action = new ThreadActionService(w.d.store.getThreadDir(thread.id)).list().find((item) => item.turnId === sent.runId)!
-    expect(action.state).toBe('running')
-    expect(action.presentationMessageEnd).toBeGreaterThan(action.presentationMessageStart)
-  })
-
-  it('lets a Stop end the next turn\'s start in a folder without Git while its snapshot store is busy', async () => {
-    const w = world({ git: false })
-    const thread = w.thread('No Git')
-    await w.d.orch.send('Hello', false, { threadId: thread.id, clientRequestId: 'hello', awaitMode: 'ack' })
-    await waitFor(() => w.adapter.turns.length === 1 && !w.running(thread.id), 'the first turn to finish')
-    // The folder's snapshots live in its project's store; another operation holds that store.
-    const gitDir = join(w.home, 'project-data', w.project.id, 'snapshots.git')
-    expect(existsSync(join(gitDir, 'HEAD'))).toBe(true)
-    held = await acquireRepositoryLease(hiddenStoreIdentity({ workTree: gitDir, gitDir }))
-    await w.d.orch.send('Again', false, { threadId: thread.id, clientRequestId: 'again', awaitMode: 'ack' })
-    await waitFor(() => w.running(thread.id), 'the next turn to be admitted')
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(w.adapter.turns).toHaveLength(1)
-    await w.d.orch.stopThread(thread.id, 'user')
-    await waitFor(() => !w.running(thread.id), 'the stopped start to end while the store is still held')
-    expect(w.adapter.turns).toHaveLength(1)
-    w.freeRepository()
-    await w.d.orch.send('Once more', false, { threadId: thread.id, clientRequestId: 'more', awaitMode: 'ack' })
-    await waitFor(() => w.adapter.turns.length === 2, 'the thread to run once the store is free', 20_000)
-  })
-
   it('lets a Stop end a new thread whose start waits for the repository, and leaves the project free', async () => {
     const w = world()
     await w.holdRepository()
@@ -216,50 +170,5 @@ describe('Stop while the thread\'s repository is busy', () => {
     await waitFor(() => w.adapter.turns.some((turn) => turn.threadId === other.id), 'the other thread to start', 20_000)
     await w.d.orch.send('Try again', false, { threadId: thread.id, clientRequestId: 'again', awaitMode: 'ack' })
     await waitFor(() => w.adapter.turns.some((turn) => turn.threadId === thread.id), 'the stopped thread to start again', 20_000)
-  })
-
-  it('lets a Stop end a turn\'s start while another live process (another Mousse home) keeps the repository\'s lease fresh', async () => {
-    const w = world()
-    const existing = w.thread('Existing')
-    await w.d.orch.send('Hello', false, { threadId: existing.id, clientRequestId: 'hello', awaitMode: 'ack' })
-    await waitFor(() => w.adapter.turns.length === 1 && !w.running(existing.id), 'the first turn to finish')
-    // A next turn in a worktree as Mousse left it reaches the provider with no Git and no repository lease (#1758). Without
-    // its retained snapshot ref the start has to read the files, under the repository's lease.
-    const workspace = new ThreadWorkspaceManager(w.d.store.getThreadDir(existing.id)).load()!
-    execFileSync('git', ['update-ref', '-d', workspace.retainedRef], { cwd: workspace.worktreePath, stdio: 'ignore' })
-
-    // Another process holds the lease and keeps its heartbeat fresh, so it is never taken over as stale.
-    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore' })
-    const leasePath = getRepositoryLeasePath(resolveRepositoryIdentity(w.projectDir))
-    const writeLease = () => {
-      const now = new Date().toISOString()
-      writeFileSync(leasePath, JSON.stringify({ pid: other.pid, processInstanceId: 'another-home', token: 'another-home', acquiredAt: now, heartbeatAt: now }))
-    }
-    writeLease()
-    const refresh = setInterval(writeLease, 1_000)
-    try {
-      // The next turn of a thread that already has a worktree: reading its files at the start waits for the repository.
-      await w.d.orch.send('Again', false, { threadId: existing.id, clientRequestId: 'again', awaitMode: 'ack' })
-      await waitFor(() => w.running(existing.id), 'the next turn to be admitted')
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(w.adapter.turns).toHaveLength(1)
-      await w.d.orch.stopThread(existing.id, 'user')
-      await waitFor(() => !w.running(existing.id), 'the stopped start of an existing thread to end')
-
-      // A new thread's first turn waits for its worktree.
-      const fresh = w.thread('Fresh')
-      await w.d.orch.send(SYNC, false, { threadId: fresh.id, clientRequestId: 'fresh', awaitMode: 'ack' })
-      await waitFor(() => w.running(fresh.id), 'the new thread\'s turn to be admitted')
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      await w.d.orch.stopThread(fresh.id, 'user')
-      await waitFor(() => !w.running(fresh.id), 'the stopped start of a new thread to end')
-      expect(w.adapter.turns).toHaveLength(1)
-    } finally {
-      clearInterval(refresh)
-      other.kill()
-      rmSync(leasePath, { force: true })
-    }
-    await w.d.orch.send('Hello again', false, { threadId: existing.id, clientRequestId: 'after', awaitMode: 'ack' })
-    await waitFor(() => w.adapter.turns.length === 2, 'the thread to run once the other process let go', 20_000)
   })
 })

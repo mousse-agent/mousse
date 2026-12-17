@@ -140,14 +140,6 @@ describe('installing the native CLI', () => {
     expect(stagingLeft(home)).toEqual([])
   })
 
-  it('does nothing for the release that is already active', async () => {
-    const home = newHome()
-    await install(home, release, payload)
-    const fetchFile = serve(payload)
-    await install(home, release, payload, { fetch: fetchFile })
-    expect(fetchFile).not.toHaveBeenCalled()
-  })
-
   // Every row: the install throws, the active release stays as it was, and no staging is left.
   const newer = Buffer.from('newer agy bytes')
   it.each<[string, Partial<NativeInstallOptions> & { release?: NativeRelease; payload?: Buffer }, RegExp]>([

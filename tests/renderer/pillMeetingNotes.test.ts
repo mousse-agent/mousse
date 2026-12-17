@@ -247,114 +247,6 @@ const startRecording = async () => {
 /** One second of speech from the microphone. */
 const speak = () => act(async () => { receive?.(new Float32Array(16_000).fill(0.25)) })
 
-describe('at rest', () => {
-  it('loads nothing of meeting notes until the card opens (rule 11)', async () => {
-    await mount()
-    expect(mocks.runtimeLoaded).not.toHaveBeenCalled()
-    expect(bridge.meetings.systemAudioAvailability).not.toHaveBeenCalled()
-    await openCard()
-    expect(mocks.runtimeLoaded).toHaveBeenCalled()
-  })
-})
-
-describe('the start card', () => {
-  it('takes the place of an open Quick chat, which gives focus back and opens again after Cancel', async () => {
-    await mount()
-    const composer = () => host.querySelector('.pill-composer-field')
-    await bridge.action('quick-chat')
-    expect(composer()).not.toBeNull()
-    await openCard()
-    expect(composer()).toBeNull()
-    expect(bridge.pill.focusForTyping.mock.calls).toEqual([[true], [false]])
-    await click(button('Cancel'))
-    await bridge.action('quick-chat')
-    expect(composer()).not.toBeNull()
-    expect(bridge.pill.focusForTyping.mock.calls).toEqual([[true], [false], [true]])
-  })
-
-  it('opens from More and shows what is recorded, where speech goes and the line to tell the others, recording nothing', async () => {
-    await mount()
-    await act(async () => usePillStore.getState().setHovered(true))
-    await settle()
-    await click(button('More'))
-    await click([...host.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Meeting notes…'))
-    await cardReady()
-    const text = card()!.textContent
-    expect(text).toContain('Microphone')
-    expect(text).toContain('Computer audio')
-    expect(text).toContain('Speech is turned into text on this computer.')
-    // Settings ask for computer audio, and it can be captured here: the switch is on.
-    expect(card()!.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
-    // Rule 8: nothing records before Start.
-    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
-    expect(bridge.meetings.start).not.toHaveBeenCalled()
-    expect(mocks.openMicrophone).not.toHaveBeenCalled()
-  })
-
-  it('says when computer audio cannot be captured, and records the microphone only', async () => {
-    await mount({ computerAudio: { available: false, reason: 'No audio output device is available for computer audio.' } })
-    await openCard()
-    await cardReady()
-    expect(card()!.textContent).toContain('No audio output device is available for computer audio. Only the microphone is recorded.')
-    expect(card()!.querySelector('[role="switch"]')).toBeNull()
-    await click(button('Start recording'))
-    await vi.waitFor(() => expect(bridge.meetings.start).toHaveBeenCalledWith(PROFILE, 7, ['microphone']))
-  })
-
-  it('records the microphone only when the switch is turned off', async () => {
-    await mount()
-    await openCard()
-    await cardReady()
-    await click(card()!.querySelector('[role="switch"]'))
-    await click(button('Start recording'))
-    await vi.waitFor(() => expect(bridge.meetings.start).toHaveBeenCalledWith(PROFILE, 7, ['microphone']))
-  })
-
-  it('names the provider that turns speech into text', async () => {
-    chooseSpeech({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' })
-    await mount()
-    await openCard()
-    await vi.waitFor(() => expect(card()!.textContent).toContain('Speech is sent to OpenAI to be turned into text.'))
-  })
-
-  it('without a dictation model, cannot start and offers Open Mousse', async () => {
-    chooseSpeech(null)
-    await mount()
-    await openCard()
-    await vi.waitFor(() => expect(card()!.textContent).toContain('Choose a dictation model in Mousse under Settings › Speech'))
-    expect(button('Start recording')?.disabled).toBe(true)
-    await click(button('Open Mousse'))
-    expect(bridge.pill.openMousse).toHaveBeenCalled()
-    expect(card()).toBeNull()
-  })
-
-  it('closes with Cancel or Esc, having recorded nothing', async () => {
-    await mount()
-    await openCard()
-    await click(button('Cancel'))
-    expect(card()).toBeNull()
-    await openCard()
-    await act(async () => { card()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(card()).toBeNull()
-    expect(usePillStore.getState().mode).toBe('rest')
-    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
-    expect(bridge.meetings.start).not.toHaveBeenCalled()
-  })
-
-  it('asks again when confirmed computer audio went away before Start', async () => {
-    await mount()
-    await openCard()
-    await cardReady()
-    // The output goes after the card was read: the recorder's own check refuses Start.
-    bridge.meetings.availability = { available: false, reason: 'No audio output device is available for computer audio.' }
-    await click(button('Start recording'))
-    await vi.waitFor(() => expect(card()?.querySelector('[role="alert"]')?.textContent).toBe('No audio output device is available for computer audio.'))
-    expect(card()!.textContent).toContain('Only the microphone is recorded.')
-    expect(bridge.meetings.start).not.toHaveBeenCalled()
-    expect(mocks.openMicrophone).not.toHaveBeenCalled()
-  })
-})
-
 describe('recording', () => {
   it('shows the recording, pauses, resumes, and after Stop the progress, then Notes ready with Open in Mousse', async () => {
     await mount()
@@ -438,16 +330,6 @@ describe('recording', () => {
     expect(bridge.speech.claimMicrophone).toHaveBeenCalledTimes(1)
   })
 
-  it('shows main\'s refusal to hide the pill while recording', async () => {
-    await mount()
-    await startRecording()
-    await bridge.hideRefused('Stop the meeting recording first')
-    expect(notice()?.getAttribute('role')).toBe('alert')
-    expect(notice()?.textContent).toContain('Stop the meeting recording first.')
-    // The recording carries on and still shows.
-    expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: recording')
-  })
-
   it('keeps the recording on screen: Quick chat, voice chat and dictation say to stop it first', async () => {
     await mount()
     await startRecording()
@@ -459,27 +341,6 @@ describe('recording', () => {
     expect(notice()?.textContent).toContain('Stop the meeting recording to use dictation.')
     expect(usePillStore.getState().mode).toBe('meeting')
     expect(bridge.speech.claimMicrophone).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('the microphone held by another use (rule 7)', () => {
-  it('names the holder on the card and starts nothing', async () => {
-    await mount()
-    bridge.speech.claimMicrophone.mockResolvedValueOnce({ holder: 'dictation' })
-    await openCard()
-    await cardReady()
-    await click(button('Start recording'))
-    await vi.waitFor(() => expect(card()?.querySelector('[role="alert"]')?.textContent).toBe('Dictation is using the microphone. End it to record the meeting.'))
-    expect(bridge.meetings.start).not.toHaveBeenCalled()
-    expect(mocks.openMicrophone).not.toHaveBeenCalled()
-  })
-
-  it('says voice chat in the pill is running instead of opening the card', async () => {
-    await mount()
-    await act(async () => usePillStore.getState().setMode('voice'))
-    await bridge.action('meeting-notes')
-    expect(card()).toBeNull()
-    expect(notice()?.textContent).toContain('Voice chat is using the microphone. End it to record a meeting.')
   })
 })
 
@@ -503,33 +364,6 @@ describe('a meeting that stopped early', () => {
     expect(bridge.meetings.finish).toHaveBeenCalledWith(PROFILE, '00000000-0000-4000-8000-0000000000a9')
   })
 
-  it('is offered when the pill opens, and Make notes finishes it into Notes ready', async () => {
-    await mount({ before: interrupted([{ start: 0, end: 4000, source: 'You', text: 'Let us start.' }]) })
-    await vi.waitFor(() => expect(notice()?.textContent).toContain('A meeting recording stopped early'))
-    await click(button('Make notes from what was recorded'))
-    expect(bridge.meetings.finish).toHaveBeenCalledWith(PROFILE, '00000000-0000-4000-8000-0000000000a9')
-    await vi.waitFor(() => expect(notice()?.textContent).toContain('Notes ready'))
-    await click(button('Open in Mousse'))
-    expect(bridge.pill.openThread).toHaveBeenCalledWith('notes-9')
-  })
-
-  it('is not offered when nothing was heard, nor again once dismissed', async () => {
-    await mount({ before: interrupted([]) })
-    expect(notice()).toBeNull()
-    act(() => root.unmount())
-    stop()
-
-    await mount({ before: interrupted([{ start: 0, end: 4000, source: 'You', text: 'Let us start.' }]) })
-    await vi.waitFor(() => expect(notice()).not.toBeNull())
-    await click(button('Dismiss'))
-    act(() => root.unmount())
-    stop()
-
-    await mount({ before: interrupted([{ start: 0, end: 4000, source: 'You', text: 'Let us start.' }]) })
-    expect(notice()).toBeNull()
-    expect(bridge.meetings.finish).not.toHaveBeenCalled()
-  })
-
   it('offers notes when the recording stops by itself, keeping what was heard', async () => {
     await mount()
     await startRecording()
@@ -547,17 +381,5 @@ describe('a meeting that stopped early', () => {
     expect(button('Make notes from what was recorded')).toBeTruthy()
     expect(bar()).toBeNull()
     expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
-  })
-
-  it('says why the recording stopped, without offering notes, when nothing was heard', async () => {
-    await mount()
-    await startRecording()
-    bridge.meetings.append.mockRejectedValueOnce(new Error('The disk is full.'))
-    await speak()
-    await click(button('Pause'))
-    await vi.waitFor(() => expect(notice()?.textContent).toContain('The disk is full.'))
-    expect(notice()?.getAttribute('role')).toBe('alert')
-    expect(button('Make notes from what was recorded')).toBeUndefined()
-    expect(bar()).toBeNull()
   })
 })

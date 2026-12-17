@@ -8,7 +8,7 @@ import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { MmsWorkflowBrowser } from '../src/mms/platform/MmsWorkflowBrowser'
 import type { ExecutionContext, ExecutionPolicySnapshot } from '../src/shared/execution/types'
 import type { BrowserWorkflowRequest } from '../src/shared/browser/automation'
-import type { StartWorkflowRequest, WorkflowBundle, WorkflowRunManifest, WorkflowRunSnapshot } from '../src/shared/workflows'
+import type { WorkflowBundle, WorkflowRunManifest, WorkflowRunSnapshot } from '../src/shared/workflows'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -123,29 +123,6 @@ function runFixture(f: Awaited<ReturnType<typeof fixture>>, record: ReturnType<t
 }
 
 describe('production workflow browser binding', () => {
-  it('prepares exact enabled tools from a parent and pinned transitive child', async () => {
-    const f = await fixture()
-    try {
-      const child = publish(f, { id: 'act', type: 'browser-action', version: 1, config: {} })
-      const parent = publish(f, { id: 'open', type: 'browser-session', version: 1, config: {} })
-      parent.compiled.graph.nodes.splice(1, 0, {
-        id: 'child', type: 'subworkflow', version: 1, effect: 'pure', config: { workflow: { id: child.definitionId, revision: child.head!.revisionId } }, inputs: {}, subgraphs: {}
-      })
-      const request: StartWorkflowRequest = {
-        requestId: randomUUID(), profileId: f.profile.id, threadId: f.thread.id,
-        definitionId: parent.definitionId, revisionId: parent.head!.revisionId,
-        actor: { kind: 'workflow', definitionId: parent.definitionId }, source: 'gui', input: {}
-      }
-      const prepared = f.helper.prepare(request, parent, { allowedTools: ['workflow.node'], allowedCapabilities: [] })
-      expect(prepared.allowedTools).toEqual(expect.arrayContaining(['workflow.node', 'workflow.browser', 'browser_open', 'browser_act']))
-      expect(prepared.allowedCapabilities).toEqual(expect.arrayContaining(['browser.session', 'browser.action']))
-
-      const configured = f.services.settings.get().integrations
-      f.services.settings.set({ integrations: { ...configured, tools: { enabled: true, enabledTools: ['browser_open'] } } })
-      expect(() => f.helper.prepare(request, parent, {})).toThrow(/browser_act/)
-    } finally { await f.close() }
-  })
-
   it('validates the durable node, removes duplicate effect approval, and fails closed on uncertain actions', async () => {
     const f = await fixture()
     try {

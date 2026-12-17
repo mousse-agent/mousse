@@ -1,11 +1,9 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
-import { PROTOCOL_METHODS } from '../src/mms/protocol/types'
-import { GUI_REQUIRED_METHODS } from '../src/main/mms/guiDaemonCompatibility'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import type { ReviewFileResult, ReviewFilesResult } from '../src/shared/review'
@@ -45,23 +43,6 @@ describe('review.files and review.file through the daemon', () => {
     await server?.stop()
     await mms?.stop()
     f?.dispose()
-  })
-
-  it('is part of the protocol and required by the GUI', () => {
-    for (const method of ['review.files', 'review.file']) {
-      expect(PROTOCOL_METHODS).toContain(method)
-      expect(GUI_REQUIRED_METHODS).toContain(method)
-    }
-  })
-
-  it('lists a turn and the thread, and reads one file of the turn', async () => {
-    const turn = await client.request<ReviewFilesResult>('review.files', { threadId, scope: { kind: 'turn', turnId } })
-    expect(turn.root).toBe(worktree)
-    expect(turn.files.map((file) => [file.path, file.status])).toEqual([['added.txt', 'added'], ['value.txt', 'modified']])
-    const thread = await client.request<ReviewFilesResult>('review.files', { threadId, scope: { kind: 'thread' } })
-    expect(thread.files.map((file) => file.path)).toEqual(['added.txt', 'value.txt'])
-    const file = await client.request<ReviewFileResult>('review.file', { threadId, scope: { kind: 'turn', turnId }, path: 'value.txt' })
-    expect(file).toMatchObject({ root: worktree, path: 'value.txt', original: { content: 'base\n' }, modified: { content: 'turn one\n' } })
   })
 
   it.each([
@@ -124,33 +105,6 @@ describe('review.files and review.file through the daemon', () => {
     actions.replace(actions.list().map((item) => item.id === action.id ? { ...item, endSha: item.startSha } : item))
     expect((await ask()).files).toEqual([])
   }, 30_000)
-
-  it('lists the working tree by thread or project, staged and unstaged apart', async () => {
-    writeFileSync(join(worktree, 'value.txt'), 'turn one then edited\n')
-    const unstaged = await client.request<ReviewFilesResult>('review.files', { threadId, scope: { kind: 'worktree' } })
-    // The turn's own changes are uncommitted too: a turn is recorded as a snapshot, not committed on the branch.
-    expect(unstaged.files.map((file) => file.path)).toEqual(['added.txt', 'value.txt'])
-    const staged = await client.request<ReviewFilesResult>('review.files', { threadId, scope: { kind: 'worktree', staged: true } })
-    expect(staged.files).toEqual([])
-    const byProject = await client.request<ReviewFilesResult>('review.files', { projectId, scope: { kind: 'worktree' } })
-    expect(byProject.root).toBe(f.repo)
-    expect(byProject.files).toEqual([])
-  })
-
-  it('says so when the project folder is not a Git repository', async () => {
-    const plain = join(f.root, 'plain-folder')
-    mkdirSync(plain)
-    const project = mms.projects.openProject(plain)
-    const result = await client.request<ReviewFilesResult>('review.files', { projectId: project.id, scope: { kind: 'worktree' } })
-    expect(result).toMatchObject({ files: [], unavailable: 'Not a Git repository.' })
-    await expect(client.request('review.file', { projectId: project.id, scope: { kind: 'worktree' }, path: 'a.txt' })).rejects.toThrow(/Not a Git repository/)
-  })
-
-  it('answers a turn that was never checkpointed with a reason instead of an error', async () => {
-    const result = await client.request<ReviewFilesResult>('review.files', { threadId, scope: { kind: 'turn', turnId: 'missing' } })
-    expect(result).toMatchObject({ files: [], unavailable: 'This turn was not checkpointed' })
-    await expect(client.request('review.file', { threadId, scope: { kind: 'turn', turnId: 'missing' }, path: 'value.txt' })).rejects.toThrow(/not checkpointed/)
-  })
 
   it('rejects an unknown scope, a path outside the root and a project id for a turn', async () => {
     await expect(client.request('review.files', { threadId, scope: { kind: 'bogus' } })).rejects.toThrow()

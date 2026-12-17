@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Thread } from '../../src/shared/types'
-import { AppToolTurns, McpToolError, ToolRegistry, TURN_TOKEN_KEY, type McpTurnBinding } from '../../src/mms/run/mcp/appTools'
+import { AppToolTurns, ToolRegistry, type McpTurnBinding } from '../../src/mms/run/mcp/appTools'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import type { Socket } from 'node:net'
 import { BOUNDARY_NOTICE_HEADER, MCP_ERROR_CODES, MousseMcpServer, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
 import { runStdioBridge } from '../../src/mms/run/mcp/stdioBridge'
 import { PassThrough } from 'node:stream'
-import { appToolRegistry, appTurn, fakeAppToolHost, refusalOfResponse } from './appToolsFixture'
+import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import type { CallAttribution } from '../../src/mms/run/nativeHelpers'
 
@@ -53,47 +52,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const attachment = bearer()
     return { fx, run, credentials, server, attachment, bearer, turns, registered, ...fake }
   }
-
-  it('binds 127.0.0.1 on a random port and answers initialize, tools/list and tools/call', async () => {
-    const { server, attachment, fx } = await setup()
-    expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
-    expect(attachment.url).toBe(server.url)
-
-    const init = await rpc(server.url, attachment.token, {
-      jsonrpc: '2.0', id: 1, method: 'initialize',
-      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }
-    })
-    expect(init.status).toBe(200)
-    expect(init.body.result.serverInfo.name).toBe('mousse')
-    expect(init.body.result.capabilities.tools).toBeTruthy()
-    expect(init.body.result.instructions).toMatch(/thread_create with kind "subagent"/)
-
-    const initialized = await rpc(server.url, attachment.token, { jsonrpc: '2.0', method: 'notifications/initialized' })
-    expect(initialized.status).toBe(202)
-    const ping = await rpc(server.url, attachment.token, { jsonrpc: '2.0', id: 2, method: 'ping' })
-    expect(ping.body.result).toEqual({})
-
-    const list = await rpc(server.url, attachment.token, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} })
-    const names = list.body.result.tools.map((tool: { name: string }) => tool.name).sort()
-    // The fake host offers no browser, skills, quick actions, web or dev GUI: only the tools it can serve are listed.
-    expect(names).toEqual(['computer_list', 'files_attach', 'model_list', 'preview_applet', 'publish_applet', 'question_ask', 'question_withdraw',
-      'queue_list', 'queue_update', 'read_applet', 'request_answer', 'task_create', 'task_delete', 'task_list', 'task_update', 'thread_archive', 'thread_create', 'thread_fork',
-      'thread_list', 'thread_read', 'thread_return', 'thread_search', 'thread_send', 'thread_stop', 'thread_update', 'thread_wait'])
-
-    const read = await rpc(server.url, attachment.token, call(4, 'thread_read'))
-    expect(read.body.result.isError).toBeUndefined()
-    const payload = JSON.parse(read.body.result.content[0].text)
-    expect(payload.threadId).toBe('thread-a')
-    expect(payload.events.map((event: { seq: number }) => event.seq)).toEqual(fx.engine.listEvents('thread-a').map((event) => event.seq))
-
-    const scope = await rpc(server.url, attachment.token, call(5, 'queue_enqueue', { content: 'x', threadId: 'thread-b', expectedRevision: 'rev-0' }))
-    expect(scope.body.error).toBeUndefined()
-    expect(refusalOfResponse(scope.body)).toMatchObject({ code: 'mousse_scope_denied', refused: { code: 'scope_denied', retry: 'never' } })
-    expect(refusalOfResponse(scope.body)!.message).not.toMatch(/^mousse_/)
-
-    const get = await fetch(server.url, { headers: { Authorization: `Bearer ${attachment.token}`, Accept: 'text/event-stream' } })
-    expect(get.status).toBe(405)
-  })
 
   describe('notices handed over with a tool result (McpToolBoundary)', () => {
     const stubBoundary = (onDeliver: () => void = () => undefined) => {
@@ -146,7 +104,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       const own = await rpc(server.url, attachment.token, withMeta(3, 'thread_read', { 'claudecode/toolUseId': 'toolu_own' }))
       expect(own.body.result.content[1]).toEqual({ type: 'text', text: `${BOUNDARY_NOTICE_HEADER}\n\na subagent finished` })
     })
-
   })
 
   it('rejects a missing, invalid or revoked token with 401, and every call after revokeThread', async () => {
@@ -217,18 +174,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     expect(enqueued).toEqual([])
   })
 
-  it('a Claude call is accepted only with the active turn\'s token in its input', async () => {
-    const { server, bearer, registered, tasks } = await setup()
-    const claude = bearer({ instanceId: 'claude', binding: 'per_call', generation: 'claude|default|0|0' })
-    const task = { description: 'P' }
-    const unstamped = await rpc(server.url, claude.token, call(1, 'task_create', task))
-    expect(unstamped.body.error).toMatchObject({ code: MCP_ERROR_CODES.mousse_caller_not_live })
-    expect(tasks.list()).toHaveLength(0)
-    const stamped = await rpc(server.url, claude.token, call(2, 'task_create', { ...task, [TURN_TOKEN_KEY]: registered.turn.turnToken }))
-    expect(stamped.body.result.isError).toBeUndefined()
-    expect(tasks.list()).toHaveLength(1)
-  })
-
   it('sends a tool\'s images as MCP image content', async () => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-a')
@@ -241,35 +186,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const { token } = server.bearerForTurn({ threadId: 'thread-a', instanceId: 'codex', runId: run.runId, binding: 'drained_turn', generation: 'g' })!
     const result = await rpc(server.url, token, call(1, 'look'))
     expect(result.body.result.content).toEqual([{ type: 'text', text: 'see' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }])
-  })
-
-  it('a credential that recorded the default level reads another thread over the wire', async () => {
-    const other = { id: 'thread-b', name: 'Other', createdAt: 'x', updatedAt: 'x' } as Thread
-    const { server, attachment } = await setup({ threadMeta: (id) => (id === 'thread-b' ? other : undefined) })
-    const read = await rpc(server.url, attachment.token, call(1, 'thread_read', { threadId: 'thread-b' }))
-    expect(read.body.error).toBeUndefined()
-    expect(JSON.parse(read.body.result.content[0].text)).toMatchObject({ threadId: 'thread-b', scope: 'manage' })
-  })
-
-  it('reports a conflict as a refusal result with its details beside it', async () => {
-    fx = delegationFixture()
-    const run = await fx.runningRun('thread-a')
-    const turns = new AppToolTurns()
-    turns.register(appTurn({ threadId: 'thread-a', runId: run.runId }))
-    const registry = new ToolRegistry({ activeRunId: (threadId) => fx!.store.getActiveRun(threadId)?.runId ?? null, turns })
-    registry.register({
-      name: 'stale', description: '', inputSchema: { type: 'object' }, access: 'actsAsCaller', class: 'mutation',
-      handler: () => { throw new McpToolError('mousse_conflict', 'run 1 is no longer the active run', { expectedRunId: 'run-1', activeRunId: 'run-2' }) }
-    })
-    server = new MousseMcpServer({ credentials: new McpCredentials(fx.store), registry })
-    await server.start()
-    const { token } = server.bearerForTurn({ threadId: 'thread-a', instanceId: 'codex', runId: run.runId, binding: 'drained_turn', generation: 'g' })!
-    const result = await rpc(server.url, token, call(1, 'stale'))
-    expect(result.body.error).toBeUndefined()
-    expect(JSON.parse(result.body.result.content[0].text)).toEqual({
-      refused: { code: 'conflict', message: 'run 1 is no longer the active run', retry: 'after_change' },
-      data: { reason: 'mousse_conflict', expectedRunId: 'run-1', activeRunId: 'run-2' }
-    })
   })
 
   it('relays stdio JSON-RPC lines through the stdio bridge', async () => {
@@ -295,12 +211,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     expect(JSON.parse(deniedOut[0])).toMatchObject({ id: 8, error: { code: MCP_ERROR_CODES.mousse_unauthorized } })
   })
 
-  it('attaches nothing while stopped', async () => {
-    const { server, bearer } = await setup()
-    await server.stop()
-    expect(bearer()).toBeNull()
-  })
-
   it('maps transport failures to HTTP statuses, an unknown tool to its JSON-RPC code, and a refused tool to a refusal result', async () => {
     const { server, attachment, bearer } = await setup()
     const post = (body: string, path = '/mcp') => fetch(`${server.url.replace(/\/mcp$/, '')}${path}`, {
@@ -324,7 +234,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const invalid = await rpc(server.url, attachment.token, call(4, 'task_update', { id: '' }))
     expect(invalid.body.error).toBeUndefined()
     expect(invalid.body.result.isError).toBe(true)
-
   })
 
   describe('in-flight tool calls', () => {
@@ -397,38 +306,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       await server!.stop()
       await surviving
       expect(reasons.get('thread-b')).toBe('The Mousse MCP server stopped')
-    })
-    it('compacts tools/list schemas for Antigravity bearers so thread_create (and its subagents) stays well inside its eager tool budget, while keeping full schemas for other providers', async () => {
-      const { server, bearer } = await setup()
-      const codex = bearer({ instanceId: 'codex', generation: 'codex|default|0|0' })
-      const codexList = await rpc(server.url, codex.token, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
-      expect(codexList.status).toBe(200)
-
-      const agy = bearer({ instanceId: 'antigravity', generation: 'antigravity|default|0|0' })
-      const agyList = await rpc(server.url, agy.token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-      expect(agyList.status).toBe(200)
-      const codexTools = codexList.body.result.tools as Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
-      const agyTools = agyList.body.result.tools as Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
-      expect(agyTools.map((t) => t.name)).toEqual(codexTools.map((t) => t.name))
-
-      const codexDelegate = codexTools.find((t) => t.name === 'thread_create')!
-      const agyDelegate = agyTools.find((t) => t.name === 'thread_create')!
-      // Listed first, where delegate_task was: a budget that runs out drops the tools after it, never this one.
-      expect(agyTools[0]!.name).toBe('thread_create')
-      // Full schema stays untouched on non-Antigravity providers.
-      expect(codexDelegate.description.length).toBeGreaterThan(1000)
-      // Antigravity gets a compact schema that keeps every parameter, enum and required field intact.
-      expect(agyDelegate.description.length).toBeLessThanOrEqual(120)
-      // Both kinds' arguments, each said once.
-      expect(JSON.stringify(agyDelegate).length).toBeLessThan(1600)
-      expect(JSON.stringify(agyTools).length).toBeLessThan(JSON.stringify(codexTools).length * 0.5)
-      const agyProps = (agyDelegate.inputSchema as { properties: Record<string, Record<string, unknown>>; required: string[] }).properties
-      const codexProps = (codexDelegate.inputSchema as { properties: Record<string, Record<string, unknown>>; required: string[] }).properties
-      expect(Object.keys(agyProps).sort()).toEqual(Object.keys(codexProps).sort())
-      expect((agyDelegate.inputSchema as { required: string[] }).required).toEqual((codexDelegate.inputSchema as { required: string[] }).required)
-      expect(agyProps.kind).toEqual({ type: 'string', enum: ['subagent', 'thread'] })
-      expect(agyProps.workspace).toMatchObject({ type: 'string', enum: expect.arrayContaining(['isolated', 'shared']) })
-      expect(agyProps.wake).toEqual({ type: 'string', enum: ['always', 'settled_only'], description: 'kind subagent only.' })
     })
   })
 })

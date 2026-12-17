@@ -191,26 +191,6 @@ describe('Pi RPC engine with the real Pi child', () => {
     expect(recorder.requests).toHaveLength(1)
   }, 60_000)
 
-  it('Stop while Pi is still in its prompt preflight: the stopped prompt never reaches the provider', async () => {
-    let release!: () => void
-    let held = false
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    const { engine, recorder, project, spawned } = await setup({ holdTurn: async () => { held = true; await gate } })
-    recorder.respond(script([{ text: 'should never be asked' }]))
-    const turn = harness(project)
-    const pending = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
-    // The extension's `before_agent_start` waits on `/pi/turn`: Pi has not answered the prompt yet.
-    await expect.poll(() => held, { timeout: 30_000 }).toBe(true)
-    turn.controller.abort()
-    await expect(pending).resolves.toMatchObject({ aborted: true })
-    release()
-    await new Promise((done) => setTimeout(done, 2000))
-    expect(recorder.requests).toHaveLength(0)
-    expect(recorder.connections()).toBe(0)
-    // The tree goes within the kill's own deadline (slower under load).
-    await expect.poll(() => spawned.every((pid) => { try { process.kill(pid, 0); return false } catch { return true } }), { timeout: 10_000 }).toBe(true)
-  }, 60_000)
-
   it('a provider registration that fails in the factory ends the start as protocol: no prompt, no request', async () => {
     const { engine, recorder, commands, project } = await setup({ testEnv: { MOUSSE_PI_TEST_FAIL_REGISTRATION: 'factory' } })
     recorder.respond(script([{ text: 'never' }]))

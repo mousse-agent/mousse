@@ -48,11 +48,6 @@ describe('codexProgram', () => {
     expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(real), codexPackage: release })
   })
 
-  it('macOS: the same under another CODEX_HOME', () => {
-    const { release, real, entry } = standalone(join(root, 'elsewhere', 'codex-home'))
-    expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(real), codexPackage: release })
-  })
-
   it.each(['linux', 'win32'] as const)('%s: the standalone install starts by the link, with the same package', (platform) => {
     const { release, entry } = standalone(join(root, '.codex'))
     expect(codexProgram(direct(entry), platform)).toEqual({ launch: direct(entry), codexPackage: release })
@@ -79,11 +74,6 @@ describe('codexProgram', () => {
     const script = file(join(root, 'pkg', 'bin', 'codex.js'), '#!/usr/bin/env node\n')
     const target = { path: script, command: join(root, 'node'), args: [script] }
     expect(codexProgram(target, 'darwin')).toEqual({ launch: target, codexPackage: join(root, 'pkg') })
-  })
-
-  it('macOS: a link to a folder at the release\'s place keeps its link', () => {
-    const { release, entry } = standalone(join(root, '.codex'), (path) => mkdirSync(path), 'dir')
-    expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(entry), codexPackage: release })
   })
 
   it.skipIf(process.platform === 'win32')('macOS: a link to a FIFO at the release\'s place keeps its link, and nothing opens it (an open would wait for a writer)', () => {

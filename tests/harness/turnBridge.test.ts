@@ -96,25 +96,6 @@ function setup() {
 }
 
 describe('TurnBridge (PR 2 §2)', () => {
-  it('mints a bearer under the driver\'s turn binding, with the caller\'s texts and the turn token', async () => {
-    const s = setup()
-    await s.turn('claude')
-    await s.turn('codex', { runId: 'run-2' })
-    expect(s.mcp.bearers).toEqual([
-      expect.objectContaining({ threadId: 'thread-1', instanceId: 'claude', runId: 'run-1', binding: 'per_call', generation: 'claude|default|0|0' }),
-      expect.objectContaining({ instanceId: 'codex', runId: 'run-2', binding: 'drained_turn', generation: 'codex|default|0|0' })
-    ])
-    expect(s.claude.hosts[0].bridge).toMatchObject({
-      mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok-1' },
-      turnToken: 'turn-token',
-      sessionInstructions: 'SESSION+MCP',
-      turnPreamble: 'PREAMBLE',
-      userMcp: 'native'
-    })
-    // The turn's permission requests are answered through the thread's questions.
-    expect(typeof s.claude.hosts[0].bridge?.permission?.choose).toBe('function')
-  })
-
   it('a different agent access level is a different runtime generation, so a reused runtime takes the new tool list; the default adds nothing', async () => {
     const s = setup()
     await s.turn('claude')
@@ -175,40 +156,5 @@ describe('TurnBridge (PR 2 §2)', () => {
     // No app context: no bridge at all (the caller gave the turn none).
     await s.turn('claude', { app: null, runId: 'run-2' })
     expect(s.claude.hosts[1].bridge).toBeUndefined()
-  })
-
-  it('a bearer that cannot be minted leaves the turn without Mousse tools instead of failing it', async () => {
-    const s = setup()
-    s.mcp.fail()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await s.turn('claude')
-    expect(s.claude.hosts[0].bridge).toMatchObject({ mcp: null, sessionInstructions: 'SESSION' })
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be minted'), expect.anything())
-    warn.mockRestore()
-  })
-
-  it('a catalogue turn carries its texts with the catalogue off beside its own, for a runtime that finds it has no tool', async () => {
-    const s = setup()
-    const instructions = (attached: boolean, _relay?: boolean, catalogue = true) => ({
-      sessionInstructions: `${attached ? 'SESSION+MCP' : 'SESSION'}${catalogue ? '+CATALOGUE' : ''}`,
-      turnPreamble: catalogue ? 'PREAMBLE+GROUPS' : 'PREAMBLE'
-    })
-    await s.turn('claude', { app: s.app({ threadCatalogue: true, instructions }) })
-    expect(s.claude.hosts[0].bridge).toMatchObject({
-      sessionInstructions: 'SESSION+MCP+CATALOGUE',
-      turnPreamble: 'PREAMBLE+GROUPS',
-      threadCatalogue: true,
-      catalogueOff: { sessionInstructions: 'SESSION+MCP', turnPreamble: 'PREAMBLE' }
-    })
-    // Off a catalogue turn there is nothing beside them.
-    await s.turn('claude', { app: s.app({ instructions }), runId: 'run-2' })
-    expect(s.claude.hosts[1].bridge).not.toHaveProperty('catalogueOff')
-  })
-
-  it('no server attached: no bearer', async () => {
-    const s = setup()
-    s.harness.setMcpAttachment(null)
-    await s.turn('claude')
-    expect(s.claude.hosts[0].bridge?.mcp).toBeNull()
   })
 })

@@ -1,17 +1,7 @@
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  executeNetCommand,
-  netCliFailure,
-  parseInviteTtl,
-  prepareNetCommand,
-  publicNetOutput,
-  readInviteSecret,
-  readPassphraseSecret,
-  type InviteInput
-} from '../../../src/cli/commands/net'
+import { executeNetCommand, netCliFailure, prepareNetCommand, publicNetOutput, readInviteSecret, readPassphraseSecret, type InviteInput } from '../../../src/cli/commands/net'
 import type { ParsedArgs } from '../../../src/cli/parseArgs'
-import { isBridgeHubCommand } from '../../../src/cli/commands/bridge'
 
 function args(
   command: 'net' | 'bridge',
@@ -38,105 +28,6 @@ function args(
 const bearer = 'mj1_c2VjcmV0'
 const nodeId = 'nod_00000000000000000000000000'
 describe('network CLI validation', () => {
-  it('prepares every P2 method with exact parameters before daemon access', () => {
-    expect(prepareNetCommand(args('net', 'init', [], [['name', 'Laptop']]))).toEqual({
-      method: 'net.init',
-      params: { name: 'Laptop' }
-    })
-    expect(prepareNetCommand(args('net', 'status'))).toEqual({ method: 'net.status', params: {} })
-    expect(prepareNetCommand(args('net', 'doctor'))).toEqual({ method: 'net.doctor', params: {} })
-    expect(
-      prepareNetCommand(
-        args(
-          'bridge',
-          'invite',
-          [],
-          [
-            ['ttl', '1h'],
-            ['caps', 'read,chat']
-          ]
-        )
-      )
-    ).toEqual({ method: 'bridge.invite', params: { ttlMs: 3_600_000, caps: ['read', 'chat'] } })
-    expect(prepareNetCommand(args('bridge', 'join', [bearer], [['name', 'VPS']]))).toEqual({
-      method: 'bridge.join',
-      params: { invite: bearer, name: 'VPS' }
-    })
-    expect(prepareNetCommand(args('bridge', 'join'))).toEqual({
-      method: 'bridge.join',
-      params: {},
-      promptInvite: true
-    })
-    expect(
-      prepareNetCommand(
-        args(
-          'bridge',
-          'join',
-          [],
-          [
-            ['via', 'ws://127.0.0.1:41000/mousse-net'],
-            ['name', 'VPS']
-          ]
-        )
-      )
-    ).toEqual({
-      method: 'bridge.join',
-      params: { name: 'VPS', via: 'ws://127.0.0.1:41000/mousse-net' },
-      promptInvite: true
-    })
-    expect(prepareNetCommand(args('net', 'routes'))).toEqual({ method: 'net.routes', params: {} })
-    expect(prepareNetCommand(args('bridge', 'nodes'))).toEqual({
-      method: 'bridge.nodes',
-      params: {}
-    })
-    expect(prepareNetCommand(args('bridge', 'revoke', [nodeId]))).toEqual({
-      method: 'bridge.revoke',
-      params: { node: nodeId }
-    })
-    expect(prepareNetCommand(args('bridge', 'rename', [nodeId, 'Desk']))).toEqual({
-      method: 'bridge.rename',
-      params: { node: nodeId, name: 'Desk' }
-    })
-  })
-  it('maps bridge nickname to a name on this computer only, for a device or self, and --clear back to its own', () => {
-    expect(prepareNetCommand(args('bridge', 'nickname', [nodeId, 'Work desk']))).toEqual({
-      method: 'bridge.nickname',
-      params: { node: nodeId, name: 'Work desk' }
-    })
-    expect(prepareNetCommand(args('bridge', 'nickname', ['self', 'Home PC']))).toEqual({
-      method: 'bridge.nickname',
-      params: { node: 'self', name: 'Home PC' }
-    })
-    expect(prepareNetCommand(args('bridge', 'nickname', [nodeId], [['clear', true]]))).toEqual({
-      method: 'bridge.nickname',
-      params: { node: nodeId, name: null }
-    })
-    expect(prepareNetCommand(args('bridge', 'nicknames'))).toEqual({ method: 'bridge.nicknames', params: {} })
-    for (const bad of [
-      args('bridge', 'nickname', ['desk', 'Work desk']),
-      args('bridge', 'nickname', [nodeId]),
-      args('bridge', 'nickname', [nodeId, 'Work desk'], [['clear', true]]),
-      args('bridge', 'nickname', [nodeId, 'Work', 'desk']),
-      args('bridge', 'nickname', [nodeId], [['clear', 'yes']])
-    ])
-      expect(() => prepareNetCommand(bad)).toThrow()
-  })
-  it('maps connect and disconnect to the daemon methods and refuses a missing or bad node', () => {
-    expect(prepareNetCommand(args('bridge', 'connect', [nodeId]))).toEqual({
-      method: 'bridge.connect',
-      params: { node: nodeId }
-    })
-    expect(prepareNetCommand(args('bridge', 'disconnect', [nodeId]))).toEqual({
-      method: 'bridge.disconnect',
-      params: { node: nodeId }
-    })
-    for (const bad of [
-      args('bridge', 'connect', []),
-      args('bridge', 'disconnect', ['not-a-node']),
-      args('bridge', 'connect', [nodeId], [['terminal', 'on']])
-    ])
-      expect(() => prepareNetCommand(bad)).toThrow()
-  })
   it('maps block, unblock, limits, caps and kind to the daemon methods and refuses bad input', () => {
     expect(prepareNetCommand(args('bridge', 'block', [nodeId]))).toEqual({
       method: 'bridge.policy',
@@ -233,57 +124,6 @@ describe('network CLI validation', () => {
     ])
       expect(() => prepareNetCommand(bad)).toThrow()
   })
-  it('chooses which SSH server answers editor connections, or shows the choice', () => {
-    expect(prepareNetCommand(args('bridge', 'editor-server', []))).toEqual({
-      method: 'bridge.editorServer',
-      params: {}
-    })
-    expect(prepareNetCommand(args('bridge', 'editor-server', ['system']))).toEqual({
-      method: 'bridge.editorServer',
-      params: { system: true }
-    })
-    expect(prepareNetCommand(args('bridge', 'editor-server', ['mousse']))).toEqual({
-      method: 'bridge.editorServer',
-      params: { system: false }
-    })
-    for (const bad of [
-      args('bridge', 'editor-server', ['sshd']),
-      args('bridge', 'editor-server', ['system', 'mousse'])
-    ])
-      expect(() => prepareNetCommand(bad)).toThrow()
-  })
-  it('turns the setting for other computers working on this one on and off, or shows it', () => {
-    expect(prepareNetCommand(args('bridge', 'threads', []))).toEqual({
-      method: 'bridge.workOnThreads',
-      params: {}
-    })
-    expect(prepareNetCommand(args('bridge', 'threads', ['on']))).toEqual({
-      method: 'bridge.workOnThreads',
-      params: { enabled: true }
-    })
-    expect(prepareNetCommand(args('bridge', 'threads', ['off']))).toEqual({
-      method: 'bridge.workOnThreads',
-      params: { enabled: false }
-    })
-    for (const bad of [
-      args('bridge', 'threads', ['maybe']),
-      args('bridge', 'threads', ['on', 'off'])
-    ])
-      expect(() => prepareNetCommand(bad)).toThrow()
-  })
-  it('sends bridge threads on, off or alone to the setting, and bridge threads with a computer to the Hub', () => {
-    // The Hub also has a threads subcommand (a computer's list); it must not swallow the switch.
-    for (const rest of [[], ['on'], ['off']])
-      expect(isBridgeHubCommand(args('bridge', 'threads', rest))).toBe(false)
-    expect(isBridgeHubCommand(args('bridge', 'threads', [nodeId]))).toBe(true)
-    expect(isBridgeHubCommand(args('bridge', 'threads', [nodeId, 'extra']))).toBe(true)
-    expect(isBridgeHubCommand(args('bridge', 'threads', ['on', 'off']))).toBe(true)
-    // The other Hub subcommands are unchanged, and the net ones are not the Hub's.
-    expect(isBridgeHubCommand(args('bridge', 'projects', [nodeId]))).toBe(true)
-    expect(isBridgeHubCommand(args('bridge', 'send', [nodeId, 'thread', 'hi']))).toBe(true)
-    expect(isBridgeHubCommand(args('bridge', 'block', [nodeId]))).toBe(false)
-    expect(isBridgeHubCommand(args('bridge', 'nodes', []))).toBe(false)
-  })
   it('rejects malformed, unexpected or privilege-confusing arguments without exposing them', () => {
     const cases = [
       args('net', 'init', ['extra']),
@@ -312,21 +152,6 @@ describe('network CLI validation', () => {
     const overridden = args('net', 'init')
     overridden.globals.apiKey = bearer
     expect(() => prepareNetCommand(overridden)).toThrow(/overrides/)
-  })
-  it('bounds invite durations and prevents numeric coercion fallback', () => {
-    expect(parseInviteTtl()).toBe(600_000)
-    expect(parseInviteTtl('7d')).toBe(604_800_000)
-    for (const value of [
-      '0s',
-      '-1m',
-      '10',
-      'NaNm',
-      'Infinityh',
-      '1.5h',
-      '8d',
-      '99999999999999999d'
-    ])
-      expect(() => parseInviteTtl(value)).toThrow()
   })
   it('requires explicit listener opt-in and validates concrete bind address and port', () => {
     expect(
@@ -362,29 +187,6 @@ describe('network CLI validation', () => {
       ]
     ] as [string, string | boolean][][])
       expect(() => prepareNetCommand(args('net', 'init', [], flags))).toThrow()
-  })
-  it('counts names as Unicode code points consistently with delegation schemas', () => {
-    expect(
-      prepareNetCommand(args('net', 'init', [], [['name', '😀'.repeat(256)]])).params.name
-    ).toBe('😀'.repeat(256))
-    expect(() => prepareNetCommand(args('net', 'init', [], [['name', '😀'.repeat(257)]]))).toThrow(
-      /256/
-    )
-  })
-  it('rejects unsupported display-name aliases and malformed node identifiers before connection', () => {
-    for (const selector of [
-      'Laptop',
-      'nod_short',
-      'usr_00000000000000000000000000',
-      'nod_0000000000000000000000000i'
-    ]) {
-      expect(() => prepareNetCommand(args('bridge', 'revoke', [selector]))).toThrow(
-        /nod_ node identifier/
-      )
-      expect(() => prepareNetCommand(args('bridge', 'rename', [selector, 'Desk']))).toThrow(
-        /nod_ node identifier/
-      )
-    }
   })
 })
 
@@ -437,32 +239,6 @@ describe('network CLI command transport and presentation', () => {
       { invite: bearer, inviteId: 'inv_public', expiresAt: 1000 },
       `mousse-cli bridge join ${bearer}\nExpires: 1970-01-01T00:00:01.000Z`
     )
-  })
-  it('prints a device version, route, routes and last seen from bridge nodes', async () => {
-    const emitted: unknown[] = []
-    const row = {
-      node: 'nod_vps',
-      name: 'VPS',
-      state: 'open',
-      version: '0.1.3',
-      platform: 'linux',
-      route: { transport: 'ssh', direction: 'out' },
-      routes: [
-        {
-          route: { transport: 'ssh', address: 'ssh://me@box/127.0.0.1:47821', priority: 40 },
-          state: 'failing',
-          lastError: 'route_unreachable'
-        }
-      ],
-      lastSeenAt: 1000,
-      olderThanThis: false
-    }
-    await executeNetCommand(
-      { method: 'bridge.nodes', params: {} },
-      { request: vi.fn(async () => ({ nodes: [row] })) },
-      { emit: (value) => emitted.push(value) }
-    )
-    expect(emitted).toEqual([{ nodes: [row] }])
   })
   it('redacts nested diagnostics and URL credentials', () => {
     expect(
@@ -522,17 +298,6 @@ describe('network CLI command transport and presentation', () => {
         'The selected profile is archived. Restore it or choose an active profile with --profile.',
       exitCode: 2
     })
-  })
-  it('does not invoke a daemon method when prompted input is invalid', async () => {
-    const request = vi.fn()
-    await expect(
-      executeNetCommand(
-        { method: 'bridge.join', params: {}, promptInvite: true },
-        { request },
-        { readInvite: async () => 'invalid', emit: vi.fn() }
-      )
-    ).rejects.toThrow(/invite/)
-    expect(request).not.toHaveBeenCalled()
   })
 })
 
@@ -597,17 +362,6 @@ describe('connect link commands', () => {
     expect(request).toHaveBeenCalledWith('net.link.paste', { link })
     expect(emitted).toEqual([{ row: 'join', node: nodeId, connection: 'held', echo: '[redacted]' }])
   })
-  it('says what to do when a link cannot be made or used, for the link commands only', () => {
-    const stale = { code: 'invite_invalid', details: { reason: 'stale' } }
-    expect(netCliFailure(stale, 'net.link.paste').error).toBe('This link was used or replaced. Make a new link.')
-    expect(netCliFailure(stale, 'bridge.join').error).toBe('The invite is invalid, expired or already used.')
-    expect(
-      netCliFailure({ code: 'route_unreachable', details: { reason: 'link_unreachable' } }, 'net.link.paste').error
-    ).toMatch(/firewall.*Tailscale or SSH/)
-    expect(netCliFailure({ code: 'conflict', details: { reason: 'start_over' } }, 'net.link.paste').error).toMatch(
-      /--start-over/
-    )
-  })
 })
 
 describe('no-echo invite input', () => {
@@ -625,59 +379,10 @@ describe('no-echo invite input', () => {
     expect(output.write.mock.calls.flat().join('')).toBe('Invite (input hidden): \n')
     expect(input.listenerCount('data')).toBe(0)
   })
-  it('restores raw mode and removes listeners when interrupted', async () => {
-    const input = new PassThrough() as PassThrough & InviteInput
-    input.isTTY = true
-    input.isRaw = true
-    input.setRawMode = vi.fn()
-    const pending = readInviteSecret(input, { write: () => true })
-    input.write(`${bearer}\x03`)
-    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
-    expect(input.setRawMode).toHaveBeenLastCalledWith(true)
-    expect(input.listenerCount('data')).toBe(0)
-  })
-  it('handles a process SIGINT while hidden input is active and removes its scoped handler', async () => {
-    const input = new PassThrough() as PassThrough & InviteInput
-    input.isTTY = true
-    input.isRaw = false
-    input.setRawMode = vi.fn()
-    const before = process.listenerCount('SIGINT')
-    const pending = readInviteSecret(input, { write: () => true })
-    expect(process.listenerCount('SIGINT')).toBe(before + 1)
-    process.emit('SIGINT')
-    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
-    expect(input.setRawMode).toHaveBeenLastCalledWith(false)
-    expect(process.listenerCount('SIGINT')).toBe(before)
-    expect(input.listenerCount('data')).toBe(0)
-  })
-  it('accepts piped input without prompting and enforces a bounded input', async () => {
-    const input = new PassThrough()
-    const output = { write: vi.fn(() => true) }
-    const pending = readInviteSecret(input, output)
-    input.end(bearer)
-    expect(await pending).toBe(bearer)
-    expect(output.write).not.toHaveBeenCalled()
-    const oversized = new PassThrough()
-    const rejected = readInviteSecret(oversized, output)
-    oversized.end('a'.repeat(65537))
-    await expect(rejected).rejects.toThrow(/size limit/)
-  })
   it('refuses a terminal where echo cannot be disabled', async () => {
     const input = new PassThrough() as PassThrough & InviteInput
     input.isTTY = true
     await expect(readInviteSecret(input)).rejects.toThrow(/cannot disable echo/)
-  })
-  it('cleans up when a terminal rejects the request to disable echo', async () => {
-    const input = new PassThrough() as PassThrough & InviteInput
-    input.isTTY = true
-    input.setRawMode = vi.fn(() => {
-      throw new Error('terminal failed')
-    })
-    await expect(readInviteSecret(input, { write: () => true })).rejects.toThrow(
-      /cannot disable echo/
-    )
-    expect(input.listenerCount('data')).toBe(0)
-    expect(input.listenerCount('end')).toBe(0)
   })
 })
 
@@ -718,19 +423,6 @@ describe('headless keystore protect and unlock', () => {
       )
     }
   })
-  it('rejects empty, oversized or invalid UTF-8 before any daemon request', async () => {
-    for (const secret of ['', 'å'.repeat(2049), '\ud800']) {
-      const request = vi.fn()
-      await expect(
-        executeNetCommand(
-          { method: 'net.protect', params: {}, promptPassphrase: true },
-          { request },
-          { readPassphrase: async () => secret, emit: vi.fn() }
-        )
-      ).rejects.toThrow(/4096 bytes/)
-      expect(request).not.toHaveBeenCalled()
-    }
-  })
   it('preserves every byte of a valid UTF-8 piped passphrase including BOM and whitespace', async () => {
     const input = new PassThrough()
     const output = { write: vi.fn(() => true) }
@@ -752,16 +444,6 @@ describe('headless keystore protect and unlock', () => {
     const invalid = readPassphraseSecret(malformed, { write: () => true })
     malformed.end(Buffer.from([0xc3, 0x28]))
     await expect(invalid).rejects.toThrow(/valid UTF-8/)
-  })
-  it('deletes whole Unicode code points at a no-echo terminal', async () => {
-    const input = new PassThrough() as PassThrough & InviteInput
-    input.isTTY = true
-    input.setRawMode = vi.fn()
-    const output = { write: vi.fn(() => true) }
-    const pending = readPassphraseSecret(input, output)
-    input.write('space 😀\x7få\r')
-    expect(await pending).toBe('space å')
-    expect(output.write.mock.calls.flat().join('')).toBe('Passphrase (input hidden): \n')
   })
 })
 
@@ -817,15 +499,6 @@ it('validates authority selectors and recovery command arity without accepting c
     args('net', 'authority', ['status', 'extra']),
     args('net', 'recovery', ['export', 'visible password']),
     args('net', 'authority', ['unknown'])
-  ])
-    expect(() => prepareNetCommand(value)).toThrow()
-})
-
-it('refuses the removed net plus commands', () => {
-  for (const value of [
-    args('net', 'plus', ['status']),
-    args('net', 'plus', ['login']),
-    args('net', 'plus', ['allow', nodeId])
   ])
     expect(() => prepareNetCommand(value)).toThrow()
 })

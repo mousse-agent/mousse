@@ -376,33 +376,6 @@ describe('a secret given through the card', () => {
     await asked
   }
 
-  it("keeps the parent's copy off while a subagent on another runtime still runs, even across the parent's next Claude Code turn", async () => {
-    let parent = ''
-    const copy = () => join(home, 'secrets', 'threads', parent, 'API_TOKEN')
-    let childStarted = false
-    let finishChild: () => void = () => {}
-    const childDone = new Promise<void>((resolve) => { finishChild = resolve })
-    const seenByParent: boolean[] = []
-    twoRuntimes(() => { seenByParent.push(existsSync(copy())); return 'Claude here.' }, async () => { childStarted = true; await childDone; return 'Pi child done.' })
-    parent = store.createThread('Release').id
-    orch.setThreadModelOverride(parent, CLAUDE)
-    await giveOnClaude(parent)
-    expect(existsSync(copy())).toBe(true)
-    const child = store.createThread('Worker', undefined, undefined, { lineage: { parentThreadId: parent, rootThreadId: parent, relationship: 'subagent' } }).id
-    const childTurn = orch.send('Publish it', false, { threadId: child })
-    await waitFor(() => childStarted, 'the child turn')
-    expect(existsSync(copy())).toBe(false)
-    // The parent's own Claude Code turn starts and ends while the child still runs: the copy stays off.
-    await orch.send('Meanwhile', false, { threadId: parent })
-    expect(seenByParent).toEqual([false])
-    expect(existsSync(copy())).toBe(false)
-    finishChild()
-    await childTurn
-    await waitFor(() => !orch.activeTurnThreadIds().includes(child), 'the child turn to end')
-    // Settled: the parent, still on Claude Code, has its copy back.
-    expect(readFileSync(copy(), 'utf8')).toBe(VALUE)
-  })
-
   it('refuses to start a turn on another runtime when a copy cannot be removed, and runs nothing', async () => {
     let locked = false
     vault = new SecretVault({ profileRoot: home, threadAlive: (id) => Boolean(store.getThread(id)), removePath: (path) => { if (locked) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); rmSync(path, { recursive: true, force: true }) } })

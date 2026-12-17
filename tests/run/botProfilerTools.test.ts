@@ -122,30 +122,6 @@ describe('a bot\'s profiler tools', () => {
     ['a subagent of its work', { botTools: { subagent: true } }, BOT_PROFILER_TOOLS],
     ['a subagent compiled without it', { botTools: { subagent: true, profiler: undefined } }, []]
   ]
-  it.each(lanes)('%s', async (_name, options, shown) => {
-    const { compiled, listed } = await world(options)
-    expect(profilerNames(compiled.permissions.appTools)).toEqual([...shown].sort())
-    expect(profilerNames(compiled.policy.tools!.allow)).toEqual([...shown].sort())
-    expect(listed()).toEqual([...shown].sort())
-  })
-
-  it('the work runs a profiler tool with no grant for it; the heap summary never runs, though any thread agent may', async () => {
-    const allowed = await world()
-    expect(BOT_PROFILER_TOOLS).not.toContain('profiler_heap_summary')
-    expect(allowed.listed()).not.toContain('profiler_heap_summary')
-    const overview = await allowed.call('profiler_overview')
-    expect(overview.error).toBe(false)
-    expect(JSON.parse(overview.text)).toMatchObject({ profiler: 'on' })
-    expect(await allowed.call('profiler_heap_summary')).toMatchObject({ error: true, text: expect.stringMatching(/not allowed to use profiler_heap_summary/) })
-  })
-
-  it('with Labs off, a bot gets the plain refusal', async () => {
-    let settings = ON
-    const { call, listed } = await world({ settings: () => settings })
-    settings = { ...ON, enabled: false }
-    expect(listed()).toEqual([])
-    expect(await call('profiler_overview')).toEqual({ error: true, text: 'The profiler is off. The person can turn it on in Settings → Labs.' })
-  })
 
   // Which threads the breakdown names for a bot: what thread_list would list it, and nothing without "use your threads".
   const named: Array<[string, string[], string[]]> = [

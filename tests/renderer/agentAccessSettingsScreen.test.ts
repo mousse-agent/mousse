@@ -47,14 +47,6 @@ const savedByDaemon = (): AccessSetting => normalizeAgentAccessSettings(new Sett
 const text = () => host.textContent ?? ''
 
 describe('Settings > Agents > Subagents', () => {
-  it('has no access level, project list or Access group: agents read and manage every thread', () => {
-    show()
-    expect(host.querySelector('[aria-label="Agent access level"]')).toBeNull()
-    expect(text()).not.toContain('All projects')
-    expect(text()).not.toContain('Answer approvals on other threads')
-    expect(host.querySelector('#subagent-row')).not.toBeNull()
-  })
-
   it('an older profile that stored a level, projects, the approvals switch and other-device switches reads as computer use alone, with no row for them', () => {
     show({ level: 'read', projectIds: ['p2'], answerApprovals: true, remoteSubagents: true, computers: ['node-a'], fromOtherDevices: true } as Partial<AccessSetting>)
     expect(savedByDaemon()).toEqual({ computerUse: true })

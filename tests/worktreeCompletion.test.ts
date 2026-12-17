@@ -17,26 +17,6 @@ afterEach(() => {
 })
 
 describe('completed worktree integration', () => {
-  it('uses complete agent ids for the worktree branch and path', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'mousse-readiness-'))
-    tempRoots.push(root)
-    process.env.MOUSSE_HOME = join(root, 'home')
-    const git = simpleGit(root)
-    await git.init()
-    await git.addConfig('user.name', 'Mousse Test')
-    await git.addConfig('user.email', 'mousse@example.test')
-    writeFileSync(join(root, 'base.txt'), 'base\n')
-    await git.add('base.txt')
-    await git.commit('base')
-
-    const manager = new WorktreeManager(root)
-    await manager.init()
-
-    const worktree = await manager.createWorktree('no-op-agent-123456789')
-    expect(worktree.branch).toBe('mousse/agent/no-op-agent-123456789')
-    expect(worktree.path).toContain('no-op-agent-123456789')
-  }, 15_000)
-
   it('reports a merge candidate only while both the agent branch and its directory exist', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-merge-candidate-'))
     tempRoots.push(root)

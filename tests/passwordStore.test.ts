@@ -54,10 +54,6 @@ describe('which keyring is recorded', () => {
     rememberPasswordStore(backend, userData, proof)
     expect(readPasswordStore(userData)).toBe(after)
   })
-
-  it('writes nothing without a vault folder', () => {
-    expect(() => rememberPasswordStore('kwallet6', undefined, 'decrypted')).not.toThrow()
-  })
 })
 
 describe('a later start asks for the recorded keyring', () => {

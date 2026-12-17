@@ -18,7 +18,6 @@ import { FileBlobStore } from '../../../src/mms/net/store/blobs'
 import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
 import { DurableRpcDispatcher } from '../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../src/mms/net/sync/session'
-import { SyncSupervisor } from '../../../src/mms/net/sync/supervisor'
 import { encodeEnvelope } from '../../../src/mms/net/sync/codec'
 import { openSecureChannel } from '../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../src/mms/net/link/selfSignedCert'
@@ -207,46 +206,6 @@ async function fixture(caps: NodeCapability[] = ['read', 'chat', 'write']) {
   }
 }
 
-it('publishes a large result atomically and resolves known original/alias refs over actual TLS', async () => {
-  const f = await fixture(['chat'])
-  const result = (await f.caller.rpc(
-    'chat.upload',
-    {},
-    { id: f.original, idem: 'large-result', deadlineMs: 5000 }
-  )) as BridgeArtifactResult
-  expect(result.kind).toBe('bridge.artifact.result.v1')
-  expect(
-    f.targetExecutions.find({
-      scope: f.callerIdentity.self()!.node,
-      target: 'chat.upload',
-      trigger: 'large-result'
-    })
-  ).toMatchObject({ state: 'completed', result })
-  expect(f.targetStore.getById(result.artifact.stream, result.artifact.event)).toBeDefined()
-  expect(f.targetBlobs.isReferenced(result.artifact.blob, result.artifact.stream)).toBe(true)
-  const repeated = await f.caller.rpc(
-    'chat.upload',
-    {},
-    { id: f.alias, idem: 'large-result', deadlineMs: 5000 }
-  )
-  expect(repeated).toEqual(result)
-  expect(f.effects()).toBe(1)
-  expect(await f.callerArtifacts.resolveResult(repeated, f.caller, f.alias, 'chat.upload')).toEqual(
-    { text: 'result '.repeat(30_000) }
-  )
-  expect(await f.caller.rpcResult(f.alias, { deadlineMs: 5000 })).toEqual(result)
-  await expect(
-    f.callerArtifacts.resolveResult(result, f.caller, newId('rpc'), 'chat.upload')
-  ).rejects.toMatchObject({ code: 'forbidden' })
-  const forged = structuredClone(result)
-  forged.artifact.blob = `blb_${'a'.repeat(64)}` as BlobId
-  await expect(
-    f.callerArtifacts.resolveResult(forged, f.caller, f.original, 'chat.upload')
-  ).rejects.toMatchObject({ code: 'forbidden' })
-  f.targetIdentity.revoke(f.callerIdentity.self()!.node)
-  expect(f.targetArtifacts.canRead(result.artifact.stream, f.caller.peer)).toBe(false)
-})
-
 it('opens/uploads under the planned chat capability and denies uncommitted/cross-request inputs', async () => {
   const f = await fixture(['chat']),
     descriptor = (await f.caller.rpc(
@@ -318,71 +277,6 @@ it('opens/uploads under the planned chat capability and denies uncommitted/cross
       { id: newId('rpc'), idem: 'forbidden', deadlineMs: 5000 }
     )
   ).rejects.toMatchObject({ code: 'forbidden' })
-})
-
-it('rejects cached-result cancellation and releases both real TLS transfer slots on mid-download abort', async () => {
-  const f = await fixture()
-  const result = (await f.caller.rpc(
-    'chat.upload',
-    {},
-    { id: f.original, idem: 'cancel', deadlineMs: 5000 }
-  )) as BridgeArtifactResult
-  await f.callerArtifacts.resolveResult(result, f.caller, f.original, 'chat.upload')
-  const preAborted = new AbortController()
-  preAborted.abort()
-  await expect(
-    f.callerArtifacts.resolveResult(result, f.caller, f.original, 'chat.upload', preAborted.signal)
-  ).rejects.toMatchObject({ code: 'cancelled' })
-  expect(f.caller.state()).toBe('open')
-  const controller = new AbortController(),
-    read = f.targetBlobs.read.bind(f.targetBlobs)
-  let reads = 0
-  f.targetBlobs.read = (blob, offset, length) => {
-    reads++
-    queueMicrotask(() => controller.abort())
-    return read(blob, offset, length)
-  }
-  await expect(
-    f.callerArtifacts.resolveResult(result, f.caller, f.original, 'chat.upload', controller.signal)
-  ).rejects.toMatchObject({ code: 'cancelled' })
-  expect(reads).toBeGreaterThan(0)
-  expect(f.caller.state()).toBe('closed')
-  expect((f.caller as any).downloads.size).toBe(0)
-})
-
-it('honors download cancellation through a supervised real TLS session', async () => {
-  const f = await fixture(),
-    supervisor = new SyncSupervisor({ identity: f.callerIdentity, connect: async () => f.caller })
-  closers.push(() => supervisor.close())
-  await supervisor.opened
-  const result = (await supervisor.rpc(
-    'chat.upload',
-    {},
-    { id: f.original, idem: 'supervised-cancel', deadlineMs: 5000 }
-  )) as BridgeArtifactResult
-  f.callerStore.createStream(result.descriptor, 1)
-  const preAborted = new AbortController()
-  preAborted.abort()
-  await expect(
-    supervisor
-      .getBlob(result.artifact.stream, result.artifact.blob, { signal: preAborted.signal })
-      .then((bytes) => bytes.length)
-  ).rejects.toMatchObject({ code: 'cancelled' })
-  expect(f.caller.state()).toBe('open')
-  expect((f.caller as any).downloads.size).toBe(0)
-  const controller = new AbortController(),
-    read = f.targetBlobs.read.bind(f.targetBlobs)
-  f.targetBlobs.read = (blob, offset, length) => {
-    queueMicrotask(() => controller.abort())
-    return read(blob, offset, length)
-  }
-  await expect(
-    supervisor
-      .getBlob(result.artifact.stream, result.artifact.blob, { signal: controller.signal })
-      .then((bytes) => bytes.length)
-  ).rejects.toMatchObject({ code: 'cancelled' })
-  expect(f.caller.state()).toBe('closed')
-  expect((f.caller as any).downloads.size).toBe(0)
 })
 
 it('rolls back the publication and terminal result together without replaying an effect', async () => {

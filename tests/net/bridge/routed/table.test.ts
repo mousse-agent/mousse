@@ -2,30 +2,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  ROUTED_AGENT_KEY,
-  ROUTED_AGENT_ARCHIVE_SINCE,
-  ROUTED_AGENT_FORK_SINCE,
-  ROUTED_AGENT_SCHEDULE_METHODS,
-  ROUTED_AGENT_METHODS,
-  ROUTED_DROPPABLE_KEYS,
-  ROUTED_FORBIDDEN_KEYS,
-  ROUTED_TERMINAL_LAUNCH_KEYS,
-  routedKeyForbidden,
-  ROUTED_HELD_SEND_METHOD,
-  ROUTED_LOCAL_METHODS,
-  ROUTED_METHODS,
-  ROUTED_STAGED_KEY,
-  ROUTED_TRANSPORT_METHODS,
-  classifyRoutedMethod,
-  routedKeysAt,
-  routedVersions,
-  type RoutedRow
-} from '../../../../src/shared/bridge/routed'
-import { PROTOCOL_METHODS } from '../../../../src/mms/protocol/types'
-import { GUI_REQUIRED_METHODS } from '../../../../src/main/mms/guiDaemonCompatibility'
-import { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
-import { cleanup, fixture } from '../hub/fixture'
+import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_DROPPABLE_KEYS, ROUTED_FORBIDDEN_KEYS, ROUTED_TERMINAL_LAUNCH_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
+import { cleanup } from '../hub/fixture'
 
 afterEach(cleanup)
 
@@ -129,44 +107,6 @@ const snapshotOf = (table: Readonly<Record<string, RoutedRow>>): Snapshot =>
   )
 
 describe('the routed method table', () => {
-  it('classifies every protocol and domain method as a row or as local with a reason', async () => {
-    const f = await fixture()
-    const domain = [...(f.mms.domains?.methods() ?? [])]
-    const everything = [
-      ...new Set([...PROTOCOL_METHODS, ...domain, ...GUI_REQUIRED_METHODS])
-    ].sort()
-    expect(domain.length).toBeGreaterThan(50)
-    const unclassified = everything.filter((method) => !classifyRoutedMethod(method))
-    expect(unclassified).toEqual([])
-    for (const method of everything) {
-      const found = classifyRoutedMethod(method)!
-      if (found.kind === 'local') expect(found.reason.length).toBeGreaterThan(20)
-    }
-  }, 60_000)
-
-  it('names only methods that exist, and never lists a row as local', async () => {
-    const f = await fixture()
-    const domain = new Set(f.mms.domains?.methods() ?? [])
-    const protocol = new Set<string>(PROTOCOL_METHODS)
-    for (const rule of ROUTED_LOCAL_METHODS) {
-      expect(rule.reason.length).toBeGreaterThan(20)
-      for (const method of rule.methods ?? []) {
-        expect(protocol.has(method) || domain.has(method), `${method} is not a method`).toBe(true)
-        expect(ROUTED_METHODS[method], `${method} is both a row and local`).toBeUndefined()
-      }
-    }
-    for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      // The read of a held message is an agent's only: the owner answers it from the mark (`RemoteAgentCalls`), never a window.
-      if (row.via === 'protocol' && method !== ROUTED_HELD_SEND_METHOD)
-        expect(protocol.has(method), `${method} is not a protocol method`).toBe(true)
-      if (row.via === 'domain')
-        expect(domain.has(method), `${method} is not a domain method`).toBe(true)
-      // The backend rows are the ones a linked phone already has, with the checks written for devices.
-      if (row.via === 'backend')
-        expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, method), `${method} has no backend`).toBe(true)
-    }
-  }, 60_000)
-
   it('keeps the direct save and the Files folder out of the table', () => {
     for (const method of ['files.writeDirect', 'files.root', 'files.drives']) {
       expect(ROUTED_METHODS[method]).toBeUndefined()

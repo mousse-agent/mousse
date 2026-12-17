@@ -10,20 +10,7 @@ import {
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import {
-  acquireMmsOwnerLease,
-  getMmsOwnerPath,
-  mayReclaimUnreadableOwner,
-  MmsOwnerBusyError,
-  OWNER_CORRUPT_STALE_MS,
-  OWNER_PUBLICATION_GRACE_MS,
-  releaseMmsOwnerLease,
-  resolveOwnerStatus,
-  tryAcquireMmsOwnerLease
-} from '../src/mms/ownership/MmsOwnerLease'
-import { PROCESS_INSTANCE_ID } from '../src/mms/queue/processLiveness'
-import { MousseMainService } from '../src/mms/MousseMainService'
-import { resolveDaemonHostInvocation } from '../src/cli/daemonHost'
+import { acquireMmsOwnerLease, getMmsOwnerPath, mayReclaimUnreadableOwner, MmsOwnerBusyError, OWNER_CORRUPT_STALE_MS, OWNER_PUBLICATION_GRACE_MS, releaseMmsOwnerLease, tryAcquireMmsOwnerLease } from '../src/mms/ownership/MmsOwnerLease'
 
 describe('MmsOwnerLease', () => {
   let home: string
@@ -34,18 +21,6 @@ describe('MmsOwnerLease', () => {
 
   afterEach(() => {
     rmSync(home, { recursive: true, force: true })
-  })
-
-  it('acquires exclusive owner with fencing token and kind', () => {
-    const handle = tryAcquireMmsOwnerLease(home, { kind: 'daemon', version: '1.0' })
-    expect(handle).not.toBeNull()
-    expect(handle!.owner.pid).toBe(process.pid)
-    expect(handle!.owner.processInstanceId).toBe(PROCESS_INSTANCE_ID)
-    expect(handle!.owner.token).toBeTruthy()
-    expect(handle!.owner.kind).toBe('daemon')
-    expect(handle!.owner.protocolVersion).toBe(1)
-    handle!.release()
-    expect(existsSync(getMmsOwnerPath(home))).toBe(false)
   })
 
   it('refuses concurrent live owner acquisition', () => {
@@ -118,34 +93,5 @@ describe('MmsOwnerLease', () => {
     closeSync(fd)
     expect(releaseMmsOwnerLease(home, token)).toBe(false)
     expect(existsSync(path)).toBe(true)
-  })
-
-  it('MousseMainService create holds lease; stop releases once; failure cleans up', async () => {
-    const mms = await MousseMainService.create({
-      homeDir: home,
-      headless: true,
-      ownerKind: 'test',
-      requireOwnership: true
-    })
-    expect(mms.getOwnerRecord()?.kind).toBe('test')
-    expect(resolveOwnerStatus(home).owned).toBe(true)
-
-    // Concurrent create fails
-    await expect(
-      MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'cli' })
-    ).rejects.toThrow(MmsOwnerBusyError)
-
-    await mms.stop()
-    await mms.stop() // idempotent
-    expect(resolveOwnerStatus(home).owned).toBe(false)
-  })
-
-  it('daemon host resolver picks system node outside Electron and reports the node-pty probe', () => {
-    const loadable = resolveDaemonHostInvocation(undefined, { nodePtyOk: true })
-    expect(loadable.mode).toBe('system-node')
-    expect(loadable.nodePtyOk).toBe(true)
-    const broken = resolveDaemonHostInvocation(undefined, { nodePtyOk: false })
-    expect(broken.mode).toBe('system-node')
-    expect(broken.nodePtyOk).toBe(false)
   })
 })

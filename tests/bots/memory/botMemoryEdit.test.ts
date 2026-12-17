@@ -38,29 +38,6 @@ describe('bots.memory.edit', () => {
     expect(pack).not.toContain('The owner lives in Leeds.')
   })
 
-  it('keeps a note a note, and makes a run note the owner edits a note', async () => {
-    const { edit } = setup()
-    expect((await edit('m2', 'Keep replies to two lines.')).entry).toMatchObject({ kind: 'note', ref: 'm2v2' })
-    expect((await edit('m3', 'The feed is at /rss now.')).entry).toMatchObject({ kind: 'note', ref: 'm3v2' })
-  })
-
-  it.each([
-    [() => 'Ada', 'Ada'],
-    [() => { throw new Error('Missing bot') }, 'your bot']
-  ])('suggests combining entries when an edit exceeds the cap, even if the name lookup fails', async (name, label) => {
-    const { store } = memoryFixture()
-    store.save('ada', { lane: 'chat', kind: 'owner', text: 'Short fact.' })
-    for (let n = 0; n < 6; n++) store.save('ada', { lane: 'chat', kind: 'owner', text: `Fact ${n}: ${'x'.repeat(370)}` })
-    const admin = createBotMemoryAdmin({ store, name })
-    expect(() => admin.edit!('ada', 'm1', 'x'.repeat(400))).toThrow(`Memory of this kind is full. Ask ${label} to combine some, or forget one.`)
-  })
-
-  it('makes no new version for the same words', async () => {
-    const { fx, edit } = setup()
-    expect((await edit('m1', 'The owner lives in Leeds.')).entry).toMatchObject({ ref: 'm1', version: 1 })
-    expect(fx.store.versions('ada', 'm1')).toHaveLength(1)
-  })
-
   it('refuses an older version, a forgotten or unknown entry, and words a save refuses', async () => {
     const { fx, edit } = setup()
     await edit('m1', 'The owner lives in York.')

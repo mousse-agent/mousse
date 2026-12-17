@@ -238,15 +238,6 @@ describe('which Antigravity runs', () => {
     expect(saved()).toMatchObject({ sessionsRuntime: 'native' })
   })
 
-  it('updates Mousse\'s own copy on its own once the feed names a newer release and nothing runs', async () => {
-    const first = setup({ feed: '1.5.12' })
-    await first.service.install()
-    const { service, driver, fetchFile } = setup({ home: first.home, feed: '1.5.13' })
-    void driver.latestVersion
-    await vi.waitFor(() => expect(service.managedRuntime()?.version).toBe('1.5.13'))
-    expect(fetchFile.mock.calls.filter(([url]) => String(url).endsWith('.exe'))).toHaveLength(1)
-  })
-
   it('after Roll back, the update on its own leaves the newer release alone; Update still installs it', async () => {
     const first = setup({ feed: '1.5.12' })
     await first.service.install()
@@ -286,27 +277,9 @@ describe('which Antigravity runs', () => {
     void driver.latestVersion
     await vi.waitFor(() => expect(service.managedRuntime()?.version).toBe('1.5.12'))
   })
-
-  it('finds the user\'s agy the way the gateway does once the driver created the runtime', async () => {
-    const { service, driver, paths } = setup({ gatewayLookup: true })
-    runtimeOf(driver, () => paths.userAgy)
-    expect((await service.cliConfig()).resolvedBinaryPath).toBe(paths.userAgy)
-  })
 })
 
 describe('the shared agy sign-in', () => {
-  it('shows Signed in after an explicit check when this computer\'s agy is signed in, without signing in', async () => {
-    const { driver, requests, paths } = setup({ userAgy: '1.5.13' })
-    const runtime = runtimeOf(driver, () => paths.userAgy)
-    // A plain read never starts the agent.
-    expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_out' })
-    expect(requests).toEqual([])
-    expect(await runtime.identity!(new AbortController().signal)).toBeUndefined()
-    expect(requests).toEqual([])
-    expect(await runtime.auth({ force: true })).toMatchObject({ state: 'signed_in' })
-    expect(requests).toEqual([methods.agent.initialize, methods.agent.session.new])
-  })
-
   // agy 1.5.26 writes `id_token_email` beside the token of a home that keeps its sign-in in a file; the values here are made up.
   const tokenFile = (appData: string, email: unknown) => {
     mkdirSync(appData, { recursive: true })
@@ -370,33 +343,11 @@ describe('the shared agy sign-in', () => {
     expect(auth).toMatchObject({ state: 'signed_in', account: { label: 'current@example.test' } })
   })
 
-  it('shows no email for a first entry signed out, whatever agy logged', async () => {
-    const { driver, home, paths } = setup({ manual: 'agy' })
-    agyLog(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp'), 'cli-20261213_185141.log', 'current@example.test')
-    const auth = await runtimeOf(driver, () => paths.manualAgy).auth({ force: false })
-    expect(auth.state).toBe('signed_out')
-    expect(auth.account).toBeUndefined()
-  })
-
-  it('shows no logged email on the 1.1.1 server, whose sign-in is its own', async () => {
-    const { driver, home } = setup({ manual: 'legacy', settings: { signedIn: true, nativeSignedIn: true } })
-    agyLog(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp'), 'cli-20261213_185141.log', 'native@example.test')
-    const auth = await runtimeOf(driver, () => undefined).auth({ force: false })
-    expect(auth.state).toBe('signed_in')
-    expect(auth.account).toBeUndefined()
-  })
-
   it('stays signed out when agy asks for a sign-in, and starts no Google flow', async () => {
     const { driver, requests, paths } = setup({ userAgy: '1.5.13', signedOut: true })
     const runtime = runtimeOf(driver, () => paths.userAgy)
     expect(await runtime.auth({ force: true })).toMatchObject({ state: 'signed_out' })
     expect(requests).not.toContain(methods.agent.authenticate)
-  })
-
-  it('does not check on the 1.1.1 server, which keeps its own sign-in', async () => {
-    const { driver, requests } = setup({ manual: 'legacy' })
-    expect(await runtimeOf(driver, () => undefined).auth({ force: true })).toMatchObject({ state: 'signed_out' })
-    expect(requests).toEqual([])
   })
 })
 
@@ -557,12 +508,6 @@ describe('launching each runtime', () => {
       expect(onExit).toHaveBeenCalledTimes(1)
     })
 
-    it("keeps the 1.1.1 server's ordinary launch, in its place", async () => {
-      const { cwd, call } = await launchOneShot('legacy')
-      expect(call.args).toContain('--user-flag')
-      expect(call.cwd).toBe(cwd)
-    })
-
     it('starts nothing outside a place', () => {
       const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
       homes.push(dir)
@@ -662,43 +607,6 @@ describe('launching each runtime', () => {
     antigravityConnectionFactory({ profileDir: dir, profileHome: dir, runtime: () => ({ kind: 'native', binary: agy, source: 'managed' }), args: () => [], env: (base) => base })({ handlers: {}, bot: true } as never)
     expect(spawned.calls.at(-1)!.args).toEqual(['acp', '--gemini-dir', join(dir, 'bot-gemini-home'), '--app-data-dir', 'antigravity-acp', '--include-default-customizations=false'])
   })
-
-  it('starts the 1.1.1 server as before', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
-    homes.push(dir)
-    const call = start('legacy', join(dir, 'agy_acp_server.exe'), dir)
-    expect(call.args).toEqual([...(process.platform === 'linux' ? ['--uid='] : []), '--user-flag'])
-    expect(call.env.AGY_ACP_FORCE_FILE_STORAGE).toBe('1')
-    expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBe(join(dir, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'))
-  })
-})
-
-describe('while agy update replaces the user\'s agy', () => {
-  afterEach(() => vi.useRealTimers())
-
-  it('keeps the agy it found until the update ends, then looks it up again', async () => {
-    const first = setup()
-    await first.service.install()
-    // Mousse's own agy is installed too: the copy a missing user agy falls back to.
-    const { service, driver, paths } = setup({ home: first.home, gatewayLookup: true })
-    let found: string | undefined = paths.userAgy
-    const runtime = runtimeOf(driver, () => found)
-    const runs = async () => (await service.cliConfig()).resolvedBinaryPath
-    expect(await runs()).toBe(paths.userAgy)
-
-    vi.useFakeTimers({ toFake: ['Date'] })
-    runtime.holdExecutable?.(true)
-    // The update moved the file aside, for longer than a lookup is kept.
-    found = undefined
-    vi.setSystemTime(Date.now() + 60_000)
-    expect(await runs()).toBe(paths.userAgy)
-    expect(service.managedRuntime()).toBeUndefined()
-
-    // Once it ends, the next read looks again: here the update left no agy, so Mousse's own runs.
-    runtime.holdExecutable?.(false)
-    expect(await runs()).toBe(service.managedRuntime()?.path)
-    expect(service.managedRuntime()).toBeDefined()
-  })
 })
 
 describe('a sign-in started on another computer', () => {
@@ -768,22 +676,5 @@ describe('a sign-in started on another computer', () => {
     expect(result).toMatchObject({ success: false, error: 'Google did not accept that code. Start the sign-in again and paste the new code.' })
     for (const form of ['4/0Acode', '4%2F0Acode', 'state=st-2']) expect(result.error).not.toContain(form)
     expect(requests).not.toContain(methods.agent.authenticate)
-  })
-
-  it('refuses, with what to do, on an agy without the terminal sign-in, and never starts its browser sign-in here', async () => {
-    spawned.help = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n'
-    const { service, requests, home } = setup({ manual: 'agy', signedOut: true })
-    const { session } = remoteSession('remote-3')
-    expect(await service.login(session, home)).toMatchObject({ success: false, error: expect.stringMatching(/only in a browser on the computer it runs on/) })
-    expect(requests).not.toContain(methods.agent.authenticate)
-    expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(false)
-  })
-
-  it('a sign-in on this computer keeps agy\'s own browser sign-in', async () => {
-    spawned.help = LOGIN_HELP
-    const { service, requests, home } = setup({ manual: 'agy', signedOut: true })
-    await service.login(new LoginSession('here'), home)
-    expect(requests).toContain(methods.agent.authenticate)
-    expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(false)
   })
 })

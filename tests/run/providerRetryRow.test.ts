@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AdapterHost, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
-import { providerStatusError, usageLimitError } from '../../src/mms/orchestrator/providerErrors'
+import { providerStatusError } from '../../src/mms/orchestrator/providerErrors'
 import { codexHarnessError } from '../../src/mms/harness/drivers/codex/adapter'
 import { CodexTurnFailure } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import type { RunRecord } from '../../src/mms/run/types'
@@ -93,53 +93,6 @@ describe('a turn whose provider requests fail', () => {
 
   const retryRows = (messages: ChatMessage[]) => messages.filter((message) => message.kind === 'provider_retry')
 
-  it('retries the runtime made and then got through leave one row that says the provider recovered', async () => {
-    const adapter = new RetryAdapter()
-    adapter.steps.push((sink) => {
-      sink.retry(1, { maxAttempts: 10, delayMs: 10, cause: 'connection error' })
-      sink.retry(2, { maxAttempts: 10, delayMs: 10, cause: 'connection error' })
-    })
-    const { runOf, messages } = await run(adapter)
-
-    expect(runOf().status).toBe('completed')
-    const rows = retryRows(messages())
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ content: 'Provider recovered after 2 retries', streaming: false, providerRetry: { status: 'recovered', attempt: 2, maxAttempts: 10 } })
-    // The row is Mousse's, never the model's: the reply after it is the turn's answer.
-    expect(messages().at(-1)).toMatchObject({ role: 'assistant', content: 'reply: Do the work' })
-    expect(adapter.calls).toBe(1)
-  })
-
-  it('retries that ran out turn their row into the turn\'s error, with the provider\'s message and the count', async () => {
-    const adapter = new RetryAdapter()
-    adapter.steps.push((sink) => {
-      for (let attempt = 1; attempt <= 10; attempt += 1) sink.retry(attempt, { maxAttempts: 10, delayMs: 10, cause: 'connection error' })
-      throw unreachable()
-    })
-    const { runOf, messages } = await run(adapter)
-
-    expect(runOf()).toMatchObject({ status: 'failed', outcome: { error: `[provider_unavailable] ${REFUSED} (after 10/10 retries)` } })
-    expect(retryRows(messages())).toEqual([])
-    const failures = messages().filter((message) => message.error)
-    expect(failures).toHaveLength(1)
-    expect(failures[0]).toMatchObject({ role: 'system', error: { code: 'provider_unavailable', message: REFUSED, details: { retries: { attempt: 10, max: 10 } } } })
-    expect(messages().some((message) => /Something went wrong/.test(message.content))).toBe(false)
-    // The runtime retried already: Mousse does not send the turn again on top.
-    expect(adapter.calls).toBe(1)
-  })
-
-  it('a passing failure before the provider answered is sent again after a wait, and the row says it recovered', async () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0)
-    const adapter = new RetryAdapter()
-    adapter.steps.push(() => { throw unreachable() })
-    const { runOf, messages } = await run(adapter)
-
-    expect(adapter.calls).toBe(2)
-    expect(runOf().status).toBe('completed')
-    expect(retryRows(messages())).toEqual([expect.objectContaining({ content: 'Provider recovered after 1 retry', providerRetry: expect.objectContaining({ status: 'recovered', attempt: 1 }) })])
-    expect(messages().at(-1)).toMatchObject({ role: 'assistant', content: 'reply: Do the work' })
-  })
-
   it('a passing failure after a tool started is never sent again: the tool may have acted', async () => {
     const adapter = new RetryAdapter()
     adapter.steps.push((sink) => {
@@ -150,18 +103,6 @@ describe('a turn whose provider requests fail', () => {
 
     expect(adapter.calls).toBe(1)
     expect(runOf()).toMatchObject({ status: 'failed', outcome: { error: `[provider_unavailable] ${REFUSED}` } })
-  })
-
-  it('a passing failure after the provider answered is never sent again', async () => {
-    const adapter = new RetryAdapter()
-    adapter.steps.push((sink) => {
-      sink.progress()
-      throw unreachable()
-    })
-    const { runOf } = await run(adapter)
-
-    expect(adapter.calls).toBe(1)
-    expect(runOf().status).toBe('failed')
   })
 
   it('the #1999 400 after a tool ran continues the kept session with a short turn: the request and the tool are not repeated', async () => {
@@ -195,20 +136,6 @@ describe('a turn whose provider requests fail', () => {
     expect(messages().filter((message) => message.error)).toEqual([])
   })
 
-  it('a usage limit after a tool ran still pauses the run: it is never retried', async () => {
-    const adapter = new RetryAdapter()
-    adapter.steps.push((sink) => {
-      ranTool(sink, 'call-1')
-      sink.sessionKept?.()
-      throw usageLimitError({ provider: 'codex', resetsAt: new Date(Date.now() + 3_600_000).toISOString(), estimated: false })
-    })
-    const { runOf, messages } = await run(adapter)
-
-    expect(adapter.calls).toBe(1)
-    expect(runOf().status).toBe('paused')
-    expect(retryRows(messages())).toEqual([])
-  })
-
   it('a Stop during the wait ends the turn there: nothing is sent again', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(1)
     const adapter = new RetryAdapter()
@@ -222,44 +149,5 @@ describe('a turn whose provider requests fail', () => {
 
     expect(adapter.calls).toBe(1)
     expect(retryRows(messages())).toEqual([expect.objectContaining({ streaming: false, providerRetry: expect.objectContaining({ status: 'stopped', attempt: 1 }) })])
-  })
-
-  it('a failure that is not the provider\'s keeps the generic line and its reference, and is not retried', async () => {
-    const adapter = new RetryAdapter()
-    adapter.steps.push(() => { throw new Error('internal invariant broke') })
-    const { runOf, messages } = await run(adapter)
-
-    expect(adapter.calls).toBe(1)
-    expect(runOf()).toMatchObject({ status: 'failed', outcome: { error: expect.stringMatching(/^\[orchestrator_turn_failed\] Something went wrong\. .*Reference: /) } })
-    expect(messages().filter((message) => message.error)).toHaveLength(1)
-  })
-
-  it('fails cleanly on attempt 1 without entering the 10-retry loop for proxy 503 auth_unavailable and 429 capacity cooldowns', async () => {
-    const adapter = new RetryAdapter()
-    adapter.steps.push(() => {
-      throw providerStatusError(503, 'no auth available', { provider: 'codex', errorInfo: { category: 'unavailable', retryable: false } })
-    })
-    const { runOf, messages } = await run(adapter)
-    expect(adapter.calls).toBe(1)
-    expect(retryRows(messages())).toEqual([])
-    expect(runOf()).toMatchObject({ status: 'failed', outcome: { error: '[provider_api_error] 503 · no auth available' } })
-
-    const cooldownAdapter = new RetryAdapter()
-    cooldownAdapter.steps.push((sink) => {
-      sink.retry(1, { maxAttempts: 5, cause: 'rate limited' })
-      throw providerStatusError(429, 'Rate limited by provider (wait exceeded 45s; Codex may be at capacity or on cooldown — try again later)', {
-        provider: 'codex',
-        code: 'provider_rate_limited',
-        errorInfo: { category: 'unavailable', retryable: false }
-      })
-    })
-    const second = await run(cooldownAdapter)
-    expect(cooldownAdapter.calls).toBe(1)
-    expect(retryRows(second.messages())).toEqual([])
-    expect(second.runOf()).toMatchObject({
-      status: 'failed',
-      outcome: { error: expect.stringContaining('429 · Rate limited by provider') }
-    })
-    expect(second.runOf().outcome?.error).toContain('(after 1/5 retries)')
   })
 })

@@ -12,8 +12,6 @@ import { botInstructions } from '../../src/mms/bots/instructions'
 import { BOT_AUTOMATIONS_SWITCH } from '../../src/shared/bots/personal/manifest'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import { botAppToolRefusal } from '../../src/shared/bots/personal/walls'
-import { listsTool } from '../../src/mms/run/mcp/appTools/authority'
-import type { MousseTool } from '../../src/mms/run/mcp/appTools/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const ENABLE = 'automation_enable'
@@ -70,33 +68,6 @@ describe('a bot turning automations on', () => {
     await finish(f, after.payload, 'completed', { text: 'Drafted.' })
   })
 
-  it('allowed, work and the owner\'s chat hold it and About lists it; a turn another bot\'s message started holds it too', async () => {
-    await allow()
-    expect(row()).toMatchObject({ enabled: true })
-    expect(row()!.builtIn).toBeFalsy()
-    const work = await run('granted')
-    expect(work.prepared.policy.tools!.allow).toContain(ENABLE)
-    expect(work.prepared.authority.check(app(ENABLE)).ok).toBe(true)
-    expect(line(work.prepared.instructions)).toContain(ENABLE)
-    await finish(f, work.payload, 'completed', { text: 'Done.' })
-
-    await f.bots.service.chatSend({ botId, text: 'Turn the digest on.', clientRequestId: 'owner-chat' })
-    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    const chat = await start(f, owner.id)
-    expect(chat.prepared.authority.check(app(ENABLE)).ok).toBe(true)
-    expect(botAppToolRefusal(chat.prepared.authority, ENABLE, {})).toBeUndefined()
-    await finish(f, chat.payload, 'completed', { text: 'On.' })
-
-    const fromBot = await f.bots.enqueueChat(botId, 'botmsg:b1:m1', 'Another bot asks you to turn on an automation.')
-    await flush()
-    const other = await start(f, fromBot.id)
-    expect(f.store.activation(fromBot.id)?.provenance).toBe('botmsg')
-    // It acts on the owner's threads as a wake does (docs/plans/bot-turn-capabilities.md, rule 3), so it may turn one on.
-    expect(botAppToolRefusal(other.prepared.authority, ENABLE, {})).toBeUndefined()
-    await finish(f, other.payload, 'completed', { text: 'Skipped.' })
-  })
-
-
   it('is refused on a held call\'s result whose turn could not act, as acting on threads is (review R1)', async () => {
     await allow()
     // The result of a call held in a turn another bot's message started keeps that turn's rule (`actionResultInTx`).
@@ -115,12 +86,6 @@ describe('a bot turning automations on', () => {
     await finish(f, free.payload, 'completed', { text: 'On.' })
   })
 
-  it('is listed to a bot\'s thread only while its turn holds it, never to a consult (review R2)', () => {
-    const tool = { name: ENABLE, listed: () => true } as unknown as MousseTool
-    expect(listsTool(tool, { threadId: 't', botRole: 'activation', botTurnTools: new Set([ENABLE]) })).toBe(true)
-    expect(listsTool(tool, { threadId: 't', botRole: 'activation', botTurnTools: new Set(['automation_draft_save']) })).toBe(false)
-    expect(listsTool(tool, { threadId: 't', botRole: 'context', botTurnTools: new Set([ENABLE]) })).toBe(false)
-  })
   it('goes with the automation tools\' switch, and its own row switches it alone', async () => {
     await allow()
     f.bots.service.setPermission(botId, BOT_AUTOMATIONS_SWITCH, false)

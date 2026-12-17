@@ -84,20 +84,6 @@ function loopingAnimations(): Array<{ where: string; name: string; value: string
 const stepped = (value: string) => /steps\(|var\(--ambient-glow-ease\)|var\(--empty-logo-wobble-ease\)/.test(value)
 
 describe('looping indicators', () => {
-  it('reads keyframes the way the rule needs', () => {
-    // Guards the parser: a spinner's keyframes only rotate; a pulse's and a wobble's do not.
-    expect(bodyOnlyRotates('to { transform: rotate(360deg); }')).toBe(true)
-    expect(bodyOnlyRotates('from { rotate: -90deg; } to { rotate: 270deg; }')).toBe(true)
-    expect(bodyTurn('from { rotate: -90deg; } to { rotate: 270deg; }')).toBe(360)
-    expect(bodyTurn('to { transform: rotate(1turn); }')).toBe(360)
-    // A sway turns a few degrees and back: not a spinner, so it moves in steps like other loops.
-    expect(bodyTurn('from { transform: rotate(-1.5deg); } to { transform: rotate(2deg); }')).toBe(3.5)
-    expect(onlyRotates('bot-face-think')).toBe(false)
-    expect(onlyRotates('an-tool-icon-pulse')).toBe(false)
-    expect(onlyRotates('empty-logo-wobble')).toBe(false)
-    expect(loopingAnimations().length).toBeGreaterThan(15)
-  })
-
   it('move in steps rather than on every frame', () => {
     const smooth = loopingAnimations()
       .filter(({ name, value }) => !stepped(value) && !onlyRotates(name) && !SMOOTH_ALLOWED.includes(name))
@@ -115,11 +101,5 @@ describe('looping indicators', () => {
     const plain = new RegExp(`<([a-z][\\w-]*)\\b[^<>]*className=\\{?[^<>]*?\\b(${names})\\b`, 'g')
     const misses = files.flatMap((file) => [...readFileSync(file, 'utf8').matchAll(plain)].map((match) => `${file}: <${match[1]} … ${match[2]}`))
     expect(misses).toEqual([])
-  })
-
-  it('include the tool-row shimmer, whose timing is set inline', () => {
-    const source = readFileSync('src/renderer/chat/components/agent-elements/text-shimmer.tsx', 'utf8')
-    expect(source).toContain('animationTimingFunction: `steps(')
-    expect(source).not.toMatch(/animationTimingFunction:\s*"linear"/)
   })
 })

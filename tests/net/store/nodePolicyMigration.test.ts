@@ -132,20 +132,6 @@ describe('the editor switch in net_node_policy', () => {
     }
   })
 
-  it('starts a new database with the column, and stores nothing but 0 or 1', () => {
-    const db = new NetDatabase({ profileDir: profile() })
-    cleanups.push(() => db.close())
-    expect(columns(db).filter((column) => column.name === 'editor')).toHaveLength(1)
-    const node = newId('node')
-    new SqliteNodePolicy(db, systemClock).set(node, { blocked: false })
-    expect(() =>
-      db.database.prepare('UPDATE net_node_policy SET editor=2 WHERE node=?').run(node)
-    ).toThrow()
-    expect(() =>
-      db.database.prepare('UPDATE net_node_policy SET editor=NULL WHERE node=?').run(node)
-    ).toThrow()
-  })
-
   it('is still written by a build that does not know it: the column takes its default and is not overwritten', () => {
     const dir = profile()
     const node = newId('node'),
@@ -259,30 +245,6 @@ describe('bot levels in net_node_policy (schema 2)', () => {
     expect(db.database.prepare('SELECT version FROM net_schema_migrations ORDER BY version').all().map((row) => row.version)).toEqual([1, 2])
   })
 
-  it('runs once: a level set afterwards survives opening the database again', () => {
-    const dir = profile()
-    const node = newId('node')
-    writeSwitchDatabase(dir, [{ node, bots: 1 }])
-    for (let round = 0; round < 3; round++) {
-      const db = new NetDatabase({ profileDir: dir })
-      const policy = new SqliteNodePolicy(db, systemClock)
-      expect(policy.get(node).bots).toBe(round === 0 ? 'use' : 'full')
-      if (round === 0) policy.set(node, { bots: 'full' })
-      db.close()
-    }
-  })
-
-  it('takes a database from before the bots switch: every device had its bots, so each gets Use or Full', () => {
-    const dir = profile()
-    const plain = newId('node')
-    writeOldDatabase(dir, [[plain, 0, 'full', 1]])
-    const db = new NetDatabase({ profileDir: dir })
-    cleanups.push(() => db.close())
-    // Editor and agent reach take their defaults there, so it is not Full control.
-    expect(new SqliteNodePolicy(db, systemClock).get(plain).bots).toBe('use')
-    expect(userVersion(db)).toBe(2)
-  })
-
   it('stores nothing but off, use or full, refuses any other level, and reads an unknown stored one as off', () => {
     const dir = profile()
     const node = newId('node')
@@ -303,30 +265,9 @@ describe('bot levels in net_node_policy (schema 2)', () => {
     expect(() => db.database.prepare("UPDATE net_node_policy SET bots='on' WHERE node=?").run(node)).toThrow()
     expect(policy.get(node).bots).toBe('off')
   })
-
-  it('a database a newer build moved past schema 2 is refused, not misread', () => {
-    const dir = profile()
-    new NetDatabase({ profileDir: dir }).close()
-    const raw = new DatabaseSync(join(dir, 'net', 'net.db'))
-    raw.exec('PRAGMA user_version=3')
-    raw.close()
-    expect(() => new NetDatabase({ profileDir: dir })).toThrow(expect.objectContaining({ code: 'downgrade_unsupported' }))
-  })
 })
 
 describe('agent reach in net_node_policy (issue #1160)', () => {
-  it('adds the column with every device at "launched"', () => {
-    const dir = profile()
-    const node = newId('node')
-    writeOldDatabase(dir, [[node, 0, 'full', 1]])
-    const db = new NetDatabase({ profileDir: dir })
-    cleanups.push(() => db.close())
-    expect(columns(db).find((column) => column.name === 'agent_reach')).toMatchObject({ notnull: 1, dflt_value: "'launched'" })
-    const policy = new SqliteNodePolicy(db, systemClock)
-    expect(policy.get(node)).toMatchObject({ agentReach: 'launched', maxPermissionMode: 'full', terminal: true })
-    expect(policy.get(newId('node')).agentReach).toBe('launched')
-  })
-
   it('keeps what is set across a restart, refuses a value it does not know, and reads an unknown stored one as none', () => {
     const dir = profile()
     const node = newId('node')

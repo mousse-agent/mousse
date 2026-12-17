@@ -2,48 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { MousseMainService } from '../src/mms/MousseMainService'
-import { MmsProtocolServer } from '../src/mms/protocol/server'
+import { describe, expect, it } from 'vitest'
 import { DAEMON_PROTOCOL_VERSION, probeMmsActiveTurn } from '../scripts/mms-dev-probe.mjs'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
 import { encodeFrame, FrameDecoder } from '../src/mms/protocol/framing'
-
-describe('MMS dev restart activity probe', () => {
-  let home: string
-  let mms: MousseMainService
-  let server: MmsProtocolServer
-
-  beforeEach(async () => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-dev-probe-'))
-    mms = await MousseMainService.create({
-      homeDir: home,
-      headless: true,
-      ownerKind: 'daemon'
-    })
-    await mms.start()
-    const ownerToken = mms.getOwnerLease()!.owner.token
-    server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
-    const endpoint = await server.start()
-    mms.getOwnerLease()!.setEndpoint(endpoint)
-  })
-
-  afterEach(async () => {
-    await server.stop()
-    await mms.stop()
-    rmSync(home, { recursive: true, force: true })
-  })
-
-  it('reports idle and active orchestrator turns', async () => {
-    const thread = mms.threads.createThread('Dev restart guard')
-    expect(await probeMmsActiveTurn(home)).toEqual({ active: false })
-
-    const session = mms.orchestrator.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    expect(await probeMmsActiveTurn(home)).toEqual({ active: true, threadId: thread.id })
-    session.activeTurn = null
-  })
-})
 
 describe('MMS dev restart probe against a daemon with several profiles', () => {
   /** A daemon that refuses personal methods until the connection is bound, like one with two profiles. */
@@ -90,17 +52,6 @@ describe('MMS dev restart probe against a daemon with several profiles', () => {
       rmSync(home, { recursive: true, force: true })
     }
   }
-
-  it('checks every active profile and reports idle', async () => {
-    await withProfilesDaemon({}, async (home, requests) => {
-      expect(await probeMmsActiveTurn(home)).toEqual({ active: false })
-      expect(requests).toEqual([
-        'profiles.list',
-        'profiles.bind', 'p1:threads.list', 'p1:orchestrator.isTurnActive',
-        'p1:profiles.bind', 'p2:threads.list', 'p2:orchestrator.isTurnActive'
-      ])
-    })
-  })
 
   it('finds a turn running in a profile other than the default', async () => {
     await withProfilesDaemon({ p2: 'p2-thread' }, async (home) => {

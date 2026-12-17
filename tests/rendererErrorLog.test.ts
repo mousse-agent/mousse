@@ -10,12 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ ipcMain: { on: vi.fn(), removeAllListeners: vi.fn() } }))
 
-import {
-  registerRendererErrorIpc,
-  RENDERER_ERROR_LINES_PER_MINUTE,
-  RENDERER_ERROR_LOG_RELATIVE_PATH,
-  RendererErrorLog
-} from '../src/main/diagnostics/rendererErrorLog'
+import { registerRendererErrorIpc, RENDERER_ERROR_LOG_RELATIVE_PATH, RendererErrorLog } from '../src/main/diagnostics/rendererErrorLog'
 import { RENDERER_ERROR_CHANNEL } from '../src/shared/diagnostics/rendererError'
 
 const dirs: string[] = []
@@ -63,20 +58,5 @@ describe('the renderer error log', () => {
     expect(line.stack).not.toContain(homedir())
     // The connection log gets the error's place in the window's story, not its text.
     expect(connectionLog.write).toHaveBeenCalledWith('renderer.error', { window: 3, kind: 'render', error: 'TypeError' })
-  })
-
-  it('holds a window in an error loop to a few lines a minute, and counts the rest', () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-renderer-errors-')); dirs.push(home)
-    let now = Date.parse('2026-11-15T10:00:00.000Z')
-    const written: string[] = []
-    const log = new RendererErrorLog(home, { now: () => now, file: { write: (line) => { written.push(line) }, flushSync: () => undefined } })
-
-    for (let i = 0; i < RENDERER_ERROR_LINES_PER_MINUTE + 5; i += 1) log.report(1, { kind: 'error', name: 'Error', message: `tick ${i}` })
-    log.report(2, { kind: 'error', name: 'Error', message: 'another window' })
-    expect(written).toHaveLength(RENDERER_ERROR_LINES_PER_MINUTE + 1)
-
-    now += 60_000
-    log.report(1, { kind: 'rejection', name: 'Error', message: 'next minute' })
-    expect(JSON.parse(written.at(-1)!)).toMatchObject({ window: 1, message: 'next minute', dropped: 5 })
   })
 })

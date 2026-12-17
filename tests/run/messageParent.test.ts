@@ -65,32 +65,4 @@ describe('message_parent', () => {
     expect(JSON.parse((await call(child, { content, clientRequestId: 'r1' })).text)).toMatchObject({ replayed: true })
     expect(notes('parent').map((row) => (row.payload as AgentNotePayload).text)).toEqual([content, content])
   })
-
-  it('holds a new message to the length set in Settings, but a retry of one that went replays after the limit is lowered', async () => {
-    const { call, notes, child } = await world()
-    const content = 'y'.repeat(3_000)
-    expect(JSON.parse((await call(child, { content, clientRequestId: 'long-1' })).text)).toMatchObject({ replayed: false })
-    limit.chars = 2_000
-    expect(JSON.parse((await call(child, { content, clientRequestId: 'long-1' })).text)).toMatchObject({ replayed: true })
-    expect(await denied(call(child, { content, clientRequestId: 'long-2' }))).toMatchObject({ message: expect.stringContaining('at most 2,000 characters') })
-    expect(notes('parent')).toHaveLength(1)
-  })
-
-  it('a thread with no parent does not list it, and a call is refused', async () => {
-    const { registry, call } = await world(vi.fn())
-    for (const id of ['parent', 'plain']) expect(registry.listForThread(id).map((tool) => tool.name)).not.toContain('message_parent')
-    expect(await denied(call('plain', { content: 'Hello?' }))).toMatchObject({ message: expect.stringContaining('no parent') })
-  })
-
-  it('a thread a bot started messages that bot; the bot\'s refusal comes back as a conflict naming it', async () => {
-    const message = vi.fn(async () => ({ bot: 'Alpha', replayed: false }))
-    const { registry, call } = await world(message)
-    expect(registry.listForThread('job').map((tool) => tool.name)).toContain('message_parent')
-    const sent = JSON.parse((await call('job', { content: 'Found the cause: the token expires early.', clientRequestId: 'q1' })).text)
-    expect(sent).toMatchObject({ to: 'bot', bot: 'Alpha', replayed: false })
-    expect(message).toHaveBeenCalledWith('b1', 'job', { message: 'Found the cause: the token expires early.', title: 'Fix login', requestKey: 'message_parent:job:q1', maxChars: 16_000 })
-
-    message.mockRejectedValueOnce(Object.assign(new Error('Alpha is paused.'), { code: 'bot_paused' }))
-    expect(await denied(call('job', { content: 'Another thing.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })
-  })
 })

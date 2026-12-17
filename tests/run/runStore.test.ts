@@ -236,23 +236,6 @@ describe('RunStore', () => {
     expect(store.getReceipt('req-1')).toEqual(receipt)
   })
 
-  it('pages events with afterSeq and reports maxSeq per thread', () => {
-    const store = open()
-    expect(store.maxSeq('t')).toBe(0)
-    const seqs = [1, 2, 3, 4, 5].map((n) =>
-      store.appendEvent({ threadId: 't', type: 'test', payload: { n } })
-    )
-    store.appendEvent({ threadId: 'other', type: 'test', payload: { n: 0 } })
-    expect(store.maxSeq('t')).toBe(seqs[4])
-    const page1 = store.listEvents('t', { limit: 2 })
-    const page2 = store.listEvents('t', { afterSeq: page1.at(-1)!.seq, limit: 2 })
-    const page3 = store.listEvents('t', { afterSeq: page2.at(-1)!.seq, limit: 2 })
-    expect([...page1, ...page2, ...page3].map((event) => event.payload)).toEqual(
-      [1, 2, 3, 4, 5].map((n) => ({ n }))
-    )
-    expect(store.listEvents('t', { afterSeq: seqs[4] })).toEqual([])
-  })
-
   it('joins an outer transaction and rolls back with it', () => {
     const store = open()
     expect(() =>

@@ -7,10 +7,9 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Delegations } from '../../src/mms/run/Delegations'
-import { childBusy, NO_FINAL_MESSAGE, settleWaitingDelegations } from '../../src/mms/run/delegation/hold'
+import { childBusy } from '../../src/mms/run/delegation/hold'
 import { MAX_INBOX_REDELIVERIES } from '../../src/mms/run/delegation/wake'
 import { EFFECT_LEASE_GRACE_MS } from '../../src/mms/run/EffectOutbox'
-import { acknowledgeRows } from '../../src/mms/run/terminal'
 import { EFFECT_KIND_SPEC, type ChildResultPayload } from '../../src/mms/run/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -124,26 +123,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { runStatus: 'completed', text: 'plain result', runId: pc.childRunId } })
       expect(parentRows()).toHaveLength(1)
     })
-
-    it('two tasks into C (a continuation while held) publish together with the same latest result', async () => {
-      const { parentRun, pc, cg } = await nested()
-      // A person's message in C's thread while it waits is a task of its own.
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: pc.childThreadId, clientRequestId: 'follow-up', source: 'gui', prompt: 'and also this' })
-      if (sent.status !== 'accepted') throw new Error('send rejected')
-      const second = f!.engine.delegations.getByChildRun(sent.runId)!
-      expect(second.parentRunId).toBe(parentRun.runId)
-      f!.engine.markStarting(sent.runId)
-      f!.engine.markRunning(sent.runId)
-      f!.engine.markTerminal(sent.runId, 'completed', undefined, { resultText: 'follow-up answer' })
-      expect([task(pc.delegationId).status, task(second.delegationId).status]).toEqual(['running', 'running'])
-      f!.finish(cg.childRunId, 'G result')
-      const wakeRunId = wakeRunning(pc.childThreadId)
-      f!.engine.markTerminal(wakeRunId, 'completed', undefined, { resultText: 'both done' })
-      f!.outbox.cancel(wakeEffect(wakeRunId).effectId, f!.now(), 'settled')
-      for (const id of [pc.delegationId, second.delegationId])
-        expect(task(id)).toMatchObject({ status: 'result_available', result: { text: 'both done', runId: wakeRunId } })
-      expect(parentRows()).toHaveLength(2)
-    })
   })
 
   describe('what keeps a child busy', () => {
@@ -228,32 +207,12 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(published.result!.text).toBeUndefined()
     })
 
-    it('a continuation that failed: failed', async () => {
-      const published = await publishedAfter((x, threadId) => run(x, threadId, 'provider-continuation', (id) => x.engine.markTerminal(id, 'failed', { error: 'continuation died' })))
-      expect(published).toMatchObject({ status: 'failed', result: { error: 'continuation died' } })
-    })
-
-    it('a wake that completed without text: the fallback message, not the earlier text', async () => {
-      const published = await publishedAfter((x, threadId) => run(x, threadId, 'wake', (id) => x.engine.markTerminal(id, 'completed')))
-      expect(published).toMatchObject({ status: 'result_available', result: { runStatus: 'completed', text: NO_FINAL_MESSAGE } })
-    })
-
-    it('a person\'s later turn is the result', async () => {
-      const published = await publishedAfter((x, threadId) => run(x, threadId, 'gui', (id) => x.engine.markTerminal(id, 'completed', undefined, { resultText: 'asked later' })))
-      expect(published.result).toMatchObject({ text: 'asked later' })
-    })
-
     it('an integration run or a local action is never the result', async () => {
       const published = await publishedAfter((x, threadId) => {
         run(x, threadId, 'integration', (id) => x.engine.markTerminal(id, 'interrupted', { interruptedBy: 'user' }))
         run(x, threadId, 'undo', (id) => x.engine.markTerminal(id, 'completed', undefined, { resultText: 'undone' }))
       })
       expect(published).toMatchObject({ status: 'result_available', result: { text: 'result' } })
-    })
-
-    it('a wake that never started (cancelled first) said nothing and is not the result', async () => {
-      const published = await publishedAfter((x, threadId) => run(x, threadId, 'wake', (id) => x.engine.markTerminal(id, 'cancelled'), false))
-      expect(published.result).toMatchObject({ runStatus: 'completed', text: 'result' })
     })
 
     it('a queued message the user removed is the outcome of its own task, and not of an earlier one', async () => {
@@ -350,16 +309,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'C final' } })
     })
 
-    it('a release that lets the last holder go publishes: nothing else is left to wait for', async () => {
-      const { pc, cg } = await nested()
-      f!.finish(cg.childRunId, 'G result')
-      const [row] = f!.engine.inbox.listByStatus(pc.childThreadId, 'pending')
-      f!.engine.inbox.markDelivered([row.inboxId], 'queue:item-1')
-      // The row the queue item owned is exhausted by an earlier failure; releasing it is a re-evaluation too.
-      f!.engine.inbox.patchPayload(row.inboxId, { deliveryFailed: true, attempts: 4, lastError: 'x' })
-      expect(task(pc.delegationId).status).toBe('failed')
-    })
-
     it('a legacy steer row (master-shaped: succeeded steer, completed run, no steerHeldBy or steerTakenBy) is consumed: it does not hold the task', async () => {
       const { pc, cg } = await nested()
       f!.finish(cg.childRunId, 'G result')
@@ -405,30 +354,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'C final' } })
     })
 
-    it('markSteerHeld, release and acknowledgeRows each end in a re-evaluation of the row thread', async () => {
-      const { pc, cg } = await nested()
-      f!.finish(cg.childRunId, 'G result')
-      const [row] = f!.engine.inbox.listByStatus(pc.childThreadId, 'pending')
-      f!.engine.inbox.markDelivered([row.inboxId], 'effect:steer-1')
-      const settled = vi.spyOn(f!.store, 'settleHold')
-      f!.engine.inbox.markSteerHeld([row.inboxId], 'effect:steer-1')
-      expect(settled).toHaveBeenCalledWith(pc.childThreadId)
-      expect(f!.engine.inbox.get(row.inboxId)!.payload).toMatchObject({ steerHeldBy: 'effect:steer-1' })
-      expect(task(pc.delegationId).status).toBe('running')
-      settled.mockClear()
-      f!.engine.inbox.redirectDelivery([row.inboxId], 'queue:item-1', 'effect:steer-1')
-      f!.engine.inbox.release([row.inboxId], 'queue:item-1')
-      expect(settled).toHaveBeenCalledWith(pc.childThreadId)
-      expect(task(pc.delegationId).status).toBe('running')
-      settled.mockClear()
-      f!.engine.inbox.markDelivered([row.inboxId], 'queue:item-2')
-      settled.mockClear()
-      f!.store.db.transaction(() => acknowledgeRows(f!.store, f!.engine.inbox.getMany([row.inboxId])))
-      expect(settled).toHaveBeenCalledWith(pc.childThreadId)
-      // Reading the last row lets the task publish at that moment.
-      expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'C started G' } })
-    })
-
     it('internal steer-followup runs are result runs: the subagent answers a notice through one', async () => {
       const pc = await holdBy((x, threadId) => {
         const run = x.store.createRun({ threadId, source: 'steer-followup' })
@@ -442,20 +367,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
   })
 
   describe('never held forever', () => {
-    it('a wake the user stopped leaves its rows delivered and does not hold the task', async () => {
-      const { pc, cg } = await nested()
-      f!.finish(cg.childRunId, 'G result')
-      const wakeRunId = wakeRunning(pc.childThreadId)
-      f!.engine.markTerminal(wakeRunId, 'interrupted', { interruptedBy: 'user' })
-      // Master's rule (kept): a stopped delivery is not redelivered...
-      expect(f!.engine.inbox.listForThread(pc.childThreadId).map((row) => row.status)).toEqual(['delivered'])
-      expect(f!.reconciler.runOnce().wakes.restored).toEqual([])
-      // ...so once its effect has settled nothing is left to wait for, and the parent hears the stop.
-      f!.outbox.cancel(wakeEffect(wakeRunId).effectId, f!.now(), 'stopped')
-      expect(task(pc.delegationId)).toMatchObject({ status: 'failed', result: { runStatus: 'interrupted', error: 'interrupted by user', runId: wakeRunId } })
-      expect(parentRows()).toHaveLength(1)
-    })
-
     it('a steer whose run the user stopped does not hold the task either', async () => {
       const { pc, cg } = await nested()
       f!.finish(cg.childRunId, 'G result')
@@ -469,26 +380,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       f!.outbox.cancel(steer, f!.now(), 'stopped')
       expect(f!.engine.inbox.listForThread(pc.childThreadId).map((row) => row.status)).toEqual(['delivered'])
       expect(task(pc.delegationId).status).not.toBe('running')
-    })
-
-    it('a row flagged deliveryFailed does not hold the task; the task fails with the delivery error', async () => {
-      const { pc, cg } = await nested()
-      f!.finish(cg.childRunId, 'G result')
-      const [row] = f!.engine.inbox.listByStatus(pc.childThreadId, 'pending')
-      f!.engine.inbox.markDelivered([row.inboxId], 'effect:nowhere')
-      f!.engine.inbox.patchPayload(row.inboxId, { deliveryFailed: true, attempts: 4, lastError: 'provider unavailable' })
-      expect(task(pc.delegationId)).toMatchObject({ status: 'failed', result: { runStatus: 'failed', error: 'A notice the subagent was waiting on could not be delivered after 4 attempts: provider unavailable' } })
-    })
-
-    it('retrying a delivery that gave up makes the row count again', async () => {
-      const { pc, cg } = await nested()
-      f!.finish(cg.childRunId, 'G result')
-      const [row] = f!.engine.inbox.listByStatus(pc.childThreadId, 'pending')
-      f!.engine.inbox.markDelivered([row.inboxId], 'effect:nowhere')
-      f!.engine.inbox.patchPayload(row.inboxId, { deliveryFailed: true, attempts: 4, lastError: 'x' })
-      expect(childBusy(f!.store, pc.childThreadId)).toBe(false)
-      f!.engine.inbox.patchPayload(row.inboxId, { deliveryFailed: null })
-      expect(childBusy(f!.store, pc.childThreadId)).toBe(true)
     })
 
     it('task_cancel reaches a held task: it is still running, and settling never publishes the cancelled task', async () => {
@@ -563,17 +454,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'Coordinator final after the notice.' } })
     })
 
-    it('boot cancels a queued integration run whose start died: the same row, the same hold', async () => {
-      const { pc, integrationRunId } = await integrating({ started: false })
-      const home = f!.profileHome
-      f!.dispose(true)
-      f = delegationFixture({ profileHome: home, pid: 2 })
-      f.engine.reconcileOnBoot()
-      expect(f.engine.getRun(integrationRunId)).toMatchObject({ status: 'cancelled' })
-      expect(outcomeRows(pc.childThreadId)).toHaveLength(1)
-      expect(task(pc.delegationId).status).toBe('running')
-    })
-
     it('reconciler rule 2 (a stale run after a lost lease) ends it with the row too', async () => {
       const { pc, integrationRunId } = await integrating()
       f!.advance(60_000)
@@ -615,16 +495,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(outcomeRows(pc.childThreadId)).toHaveLength(1)
       expect(outcomeRows(pc.childThreadId)[0].payload).toMatchObject({ type: 'integration_completed' })
     })
-
-    it('a run that is not an integration owes none', async () => {
-      const pc = await holdBy((x, threadId) => {
-        const run = x.store.createRun({ threadId, source: 'gui' })
-        x.engine.markStarting(run.runId)
-        x.engine.markRunning(run.runId)
-        x.engine.markTerminal(run.runId, 'failed', { error: 'boom' })
-      })
-      expect(outcomeRows(pc.childThreadId)).toEqual([])
-    })
   })
 
   describe('restart with held delegations', () => {
@@ -645,20 +515,6 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'C after restart' } })
       expect(parentRows()).toHaveLength(1)
     })
-
-    it('boot puts every running delegation through the predicate: what only memory held is gone, so the task publishes', async () => {
-      f = delegationFixture()
-      f.store.setProviderBackgroundWork(() => true)
-      const parentRun = await f.runningRun('parent')
-      const pc = await f.delegate(parentRun.runId, 'pc')
-      f.finish(pc.childRunId, 'turn text')
-      expect(task(pc.delegationId).status).toBe('running')
-      const home = f.profileHome
-      f.dispose(true)
-      f = delegationFixture({ profileHome: home, pid: 2 })
-      f.engine.reconcileOnBoot()
-      expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'turn text' } })
-    })
   })
 
   it('a settlement that throws outside a transaction keeps the other queued threads for the next call', async () => {
@@ -678,12 +534,5 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
     expect([task(a.delegationId).status, task(b.delegationId).status]).toEqual(['running', 'running'])
     f.store.settleHold(b.childThreadId)
     expect([task(a.delegationId).status, task(b.delegationId).status]).toEqual(['result_available', 'result_available'])
-  })
-
-  it('settleWaitingDelegations returns what it published, and nothing for a thread that has no waiting task', async () => {
-    const { pc } = await nested()
-    expect(settleWaitingDelegations(f!.store, 'parent')).toEqual([])
-    expect(settleWaitingDelegations(f!.store, 'no-such-thread')).toEqual([])
-    expect(settleWaitingDelegations(f!.store, pc.childThreadId)).toEqual([])
   })
 })

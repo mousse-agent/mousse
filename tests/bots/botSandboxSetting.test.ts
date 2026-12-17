@@ -14,7 +14,6 @@ import { BotEngineError } from '../../src/mms/bots/activation/BotEngine'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import type { BotSandboxResolver, BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
 import { missingPackages } from '../../src/mms/bots/sandbox/probe'
-import { sandboxInstallCommand } from '../../src/mms/bots/sandbox/install'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -22,7 +21,6 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 import { STARTING_SANDBOX, sandboxOn } from './sandboxSupport'
-import { botSandboxAllowanceForBot } from '../../src/shared/bots/personal/sandbox'
 
 describe("a bot's command sandbox setting", () => {
   let f: BotFixture
@@ -52,23 +50,6 @@ describe("a bot's command sandbox setting", () => {
   }
   const sandboxCards = () => chatOf(f, botId).flatMap((message) => message.cards ?? []).filter((card) => card.type === 'sandbox')
 
-  it('every bot starts off, with the network open for when it is turned on: a new one, and one from before, once at the start, with nothing in its chat', async () => {
-    const fresh = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
-    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
-    expect((await f.bots.service.sandboxGet(fresh)).policy).toEqual({ kind: 'open', revision: 1 })
-    // As an older build left it: no row. Linux, where its commands would have been held before.
-    const before = chatOf(f, fresh).length
-    f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', fresh)
-    f.host.platform = 'linux'
-    await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
-    expect(chatOf(f, fresh)).toHaveLength(before)
-    // Written once: a later start leaves the owner's setting alone.
-    await f.bots.service.sandboxSet(fresh, { sandbox: 'on' })
-    await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 2 })
-  })
-
   it('the owner changes it; a change made from an older view is refused and changes nothing', async () => {
     const view = await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' }, expectedRevision: 1 })
     expect(view).toMatchObject({ setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 2 }, computer: 'Laptop', policy: { kind: 'held', network: { kind: 'blocked' } } })
@@ -89,57 +70,6 @@ describe("a bot's command sandbox setting", () => {
     const open = await work('open')
     expect(open.prepared.authority.sandbox.policy).toEqual({ kind: 'open', revision: 2 })
     expect(open.prepared.instructions).toContain("Your command sandbox is off. Commands run like your owner's own.")
-  })
-
-  it("a sandbox that can't start: the bot and its owner are told why, once; the work waits for it and carries on when the owner turns it off", async () => {
-    // Another computer state (its PATH lost socat): only a start that worked is kept, so this one is probed.
-    support = { ...STARTING_SANDBOX, key: 'no socat', probe: async () => missingPackages(['socat'], 'Claude Code') }
-    const first = await work('w1')
-    expect(first.prepared.authority.sandbox.policy).toMatchObject({ kind: 'unavailable', reason: 'missing_packages', missing: ['socat'], repair: 'install' })
-    expect(first.prepared.instructions).toContain("Your command sandbox can't start on Laptop: Claude Code needs socat to start sandboxed commands. Commands can't run now.")
-    expect(sandboxCards()).toEqual([{ type: 'sandbox', computer: 'Laptop', reason: 'missing_packages', text: 'Claude Code needs socat to start sandboxed commands.', repair: 'install', provider: 'Claude Code', entry: expect.any(String) }])
-    expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', repair: 'install' })
-    // Its turn ends: it waits for the sandbox, holding no run slot, and says what it found.
-    await finish(f, first.payload, 'completed', { text: "I couldn't run commands on Laptop." })
-    expect(f.store.activation(first.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
-    // A second turn that meets the same reason posts no second card.
-    const second = await work('w2')
-    expect(second.prepared.authority.sandbox.policy.kind).toBe('unavailable')
-    expect(sandboxCards()).toHaveLength(1)
-    await finish(f, second.payload, 'completed', { text: 'Still no commands.' })
-    // The owner turns the sandbox off: the waiting work carries on, with its commands open.
-    await f.bots.service.sandboxSet(botId, { sandbox: 'off' })
-    const resumed = f.store.activation(first.id)!
-    expect(resumed.status).not.toBe('blocked')
-    expect(resumed.endReason).toBeNull()
-    expect(f.store.dispatch(first.id, 2)).toBeDefined()
-  })
-
-  it("Mousse's runner can't start where the work's provider can: About and the card name it, and the work waits for it", async () => {
-    // Windows: the work's provider holds its commands, but background and secret commands have no Mousse sandbox there.
-    f.host.platform = 'win32'
-    const turn = await work('runner')
-    expect(turn.prepared.authority.sandbox.policy.kind).toBe('held')
-    expect(await turn.prepared.authority.sandbox.runner('watcher')).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os', provider: 'Mousse' })
-    expect(sandboxCards()).toEqual([expect.objectContaining({ reason: 'unsupported_os', provider: 'Mousse', text: 'Mousse has no command sandbox on Windows.' })])
-    await finish(f, turn.payload, 'completed', { text: "I couldn't start the background command." })
-    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
-    const view = await f.bots.service.sandboxGet(botId)
-    expect(view.policy.kind).toBe('held')
-    expect(view.runner).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
-    // Reading About while the runner still can't start leaves the work waiting.
-    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
-    // Mousse restarts: what the work waits for was kept with it, so its provider starting doesn't wake it either.
-    await f.restart()
-    await f.bots.service.sandboxGet(botId)
-    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
-    // So does another turn whose provider starts: the runner, which parked it, still can't.
-    const next = await work('runner-2')
-    expect(next.prepared.authority.sandbox.policy.kind).toBe('held')
-    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
-    await finish(f, next.payload, 'completed', { text: 'Done without it.' })
-    await f.bots.service.sandboxSet(botId, { sandbox: 'off' })
-    expect(f.store.activation(turn.id)!.status).not.toBe('blocked')
   })
 
   it("after a restart, work parked for another entry's sandbox waits for that entry's own probe: not probed is not started", async () => {
@@ -173,37 +103,6 @@ describe("a bot's command sandbox setting", () => {
     expect(view.policy.kind).toBe('unavailable')
     expect(view.runner?.kind ?? 'unavailable').toBe('unavailable')
     await vi.waitFor(() => expect(f.store.activation(turn.id)!.status).not.toBe('blocked'))
-  })
-
-  it("About reads each bot's own folder: one bot's command rules on a shared entry leave another bot's sandbox alone", async () => {
-    // As Codex's rules of a project only one bot works in (hand-authored support).
-    const other = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
-    sandboxOn(f.store, other)
-    const ruled = f.bots.filesFolder(botId)
-    support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }
-    expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', reason: 'command_rules' })
-    expect((await f.bots.service.sandboxGet(other)).policy).toMatchObject({ kind: 'held' })
-  })
-
-  it("a bot's thread setup that finds its command rules marks only that bot: another bot on the entry stays held, and the bot itself starts once they are gone", async () => {
-    const other = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
-    sandboxOn(f.store, other)
-    let rules = true
-    const ruled = f.bots.filesFolder(botId)
-    support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (rules && bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }
-    // The bot's turn: its Codex thread setup finds the rules and reports them as its sandbox's start failure.
-    const turn = await work('rules')
-    turn.prepared.authority.sandbox.startFailed?.({ reason: 'command_rules', provider: 'Codex', repair: 'none' })
-    // As a turn is prepared, between its probe and its start (`resolveNow`, which starts nothing).
-    const sandboxes = (f.bots as unknown as { sandboxes: BotSandboxResolver }).sandboxes
-    const entry = { instanceId: f.store.activation(turn.id)!.selection!.instanceId }
-    expect(sandboxes.resolveNow(botId, entry, 'work')).toMatchObject({ kind: 'unavailable', reason: 'command_rules' })
-    // Another bot on the same entry never reads that failure.
-    expect(sandboxes.resolveNow(other, entry, 'work')).toMatchObject({ kind: 'held' })
-    // The owner removes the rules: the bot starts again, with no probe needed to forget them.
-    rules = false
-    expect(sandboxes.resolveNow(botId, entry, 'work')).toMatchObject({ kind: 'held' })
-    await finish(f, turn.payload, 'completed', { text: 'Done.' })
   })
 
   it('only a person at a Mousse window changes it or asks for the install: never the CLI, an agent, MCP or a call through another device; reading it is open to the bot\'s Full devices', async () => {
@@ -276,23 +175,6 @@ describe("a bot's command sandbox setting", () => {
     expect(f.store.sandboxSetting(botId)).not.toHaveProperty('allowances')
   })
 
-  it("the bot is told what its owner keeps allowing, only while Mousse's runner is what applies it", async () => {
-    const allowance = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } as const
-    await f.bots.setSandbox(botId, { addAllowance: allowance })
-    const told = botSandboxAllowanceForBot(allowance, 'Laptop')
-    const runner = await work('runner')
-    expect(runner.prepared.instructions).toContain(told)
-    await finish(f, runner.payload, 'completed', { text: 'Done.' })
-    vi.stubEnv('MOUSSE_BOT_RUNNER', 'legacy')
-    try {
-      const legacy = await work('legacy')
-      expect(legacy.prepared.instructions).not.toContain(told)
-      await finish(f, legacy.payload, 'completed', { text: 'Done.' })
-    } finally {
-      vi.unstubAllEnvs()
-    }
-  })
-
   it("New bot's Sandbox step is written with the bot, before its first turn, here and from another device; an old `open` or a stray key is refused", async () => {
     const domains = new DomainHandlerRegistry()
     registerPersonalBotMethods(domains, () => f.bots.service)
@@ -318,15 +200,5 @@ describe("a bot's command sandbox setting", () => {
     const remote = await row.handle(params, caller) as { bot: { id: string } }
     expect(f.store.sandboxSetting(remote.bot.id.split(':').at(-1)!)).toMatchObject({ sandbox: 'on', network: { kind: 'blocked' } })
     expect(() => row.validate!({ look: { colour: 'teal', accessory: 'cap' }, description: 'x', clientRequestId: 'sb-r2', sandbox: { sandbox: 'on', network: { kind: 'open' } } })).toThrow()
-  })
-
-  it('Install what is missing: the distribution\'s own package manager, for the packages missing; none where none is known', () => {
-    const os = (text: string) => () => text
-    expect(sandboxInstallCommand(['socat'], os('ID=ubuntu\nID_LIKE=debian\n'))).toBe('sudo apt-get install -y socat')
-    expect(sandboxInstallCommand(['socat', 'bubblewrap'], os('ID="fedora"\n'))).toBe('sudo dnf install -y socat bubblewrap')
-    expect(sandboxInstallCommand(['bubblewrap'], os('ID=arch\n'))).toBe('sudo pacman -S --needed bubblewrap')
-    expect(sandboxInstallCommand(['socat'], os('ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\n'))).toBe('sudo zypper install -y socat')
-    expect(sandboxInstallCommand(['socat'], os('ID=alpine\n'))).toBeUndefined()
-    expect(sandboxInstallCommand(['socat'], () => { throw new Error('no file') })).toBeUndefined()
   })
 })

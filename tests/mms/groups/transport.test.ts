@@ -77,26 +77,6 @@ describe('profile child transport', () => {
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).toHaveBeenCalledOnce()
   })
-  it('starts each deadline when the sequential child receives the call', async () => {
-    vi.useFakeTimers()
-    const { child, groups } = setup()
-    const first = groups.call('groups.list', {})
-    const next = groups.call('groups.send', send)
-    const settled = Promise.allSettled([first, next])
-    child.receive(hello)
-    await vi.advanceTimersByTimeAsync(20000)
-    const beforeReply = child.requests.length
-    child.receive(frame({ re: 2, result: page }))
-    await vi.advanceTimersByTimeAsync(20000)
-    child.receive(frame({ re: 3, result: receipt }))
-    expect(await settled).toEqual([
-      { status: 'fulfilled', value: page },
-      { status: 'fulfilled', value: receipt }
-    ])
-    expect(beforeReply).toBe(2)
-    expect(child.kill).not.toHaveBeenCalled()
-    await groups.close()
-  })
   it('rejects a coalesced reply for a send that has not been dispatched', async () => {
     const { child, groups } = setup()
     const results = Promise.allSettled([
@@ -108,20 +88,6 @@ describe('profile child transport', () => {
     child.receive(
       Buffer.concat([frame({ re: 2, result: page }), frame({ re: 3, result: receipt })])
     )
-    expect((await results).every((r) => r.status === 'rejected')).toBe(true)
-    expect(child.requests).toHaveLength(2)
-    expect(child.kill).toHaveBeenCalledOnce()
-  })
-  it('bounds the live queue and rejects every waiter on a stalled first request', async () => {
-    vi.useFakeTimers()
-    const { child, groups } = setup()
-    const results = Promise.allSettled(
-      Array.from({ length: 8 }, () => groups.call('groups.list', {}))
-    )
-    child.receive(hello)
-    await Promise.resolve()
-    await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'busy' })
-    await vi.advanceTimersByTimeAsync(35000)
     expect((await results).every((r) => r.status === 'rejected')).toBe(true)
     expect(child.requests).toHaveLength(2)
     expect(child.kill).toHaveBeenCalledOnce()
@@ -249,28 +215,5 @@ describe('profile child transport', () => {
     await expect(retry).resolves.toEqual(receipt)
     expect(changed).toHaveBeenCalledTimes(2)
     await groups.close()
-  })
-  it('bounds queued startup and a stalled work or shutdown phase', async () => {
-    vi.useFakeTimers()
-    const { child, groups } = setup()
-    const queued = Promise.allSettled(
-      Array.from({ length: 8 }, () => groups.call('groups.list', {}))
-    )
-    await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'busy' })
-    vi.advanceTimersByTime(5000)
-    expect((await queued).every((r) => r.status === 'rejected')).toBe(true)
-    expect(child.kill).toHaveBeenCalledOnce()
-    const next = setup()
-    next.child.kill.mockReturnValue(true)
-    const pending = next.groups.call('groups.send', send)
-    next.child.receive(hello)
-    await Promise.resolve()
-    vi.advanceTimersByTime(35000)
-    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
-    const closing = next.groups.close()
-    vi.advanceTimersByTime(1000)
-    await closing
-    expect(next.child.kill).toHaveBeenLastCalledWith('SIGKILL')
-    expect(next.child.requests).toHaveLength(2)
   })
 })

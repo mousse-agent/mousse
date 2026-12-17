@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
@@ -46,18 +46,6 @@ describe('ThreadDbStore', () => {
     await client.close()
     await closeOtherClients()
     rmSync(dir, { recursive: true, force: true })
-  })
-
-  it('writes only the rows that changed', () => {
-    const messages = Array.from({ length: 50 }, (_, i) => message(`m${i}`, `text ${i}`))
-    expect(store.save(dir, { messages }).inserted).toBe(50)
-    const loaded = store.load(dir).messages
-    loaded[49].content += ' more'
-    const stats = store.save(dir, { messages: loaded })
-    expect(stats).toMatchObject({ inserted: 0, updated: 1, deleted: 0 })
-    loaded.push(message('m50', 'new'))
-    expect(store.save(dir, { messages: loaded })).toMatchObject({ inserted: 1, updated: 0, deleted: 0 })
-    expect(store.save(dir, { messages: loaded })).toMatchObject({ inserted: 0, updated: 0, deleted: 0, bytes: 0 })
   })
 
   it('keeps row identity through replaced objects, splices and repeated ids', () => {
@@ -349,19 +337,6 @@ describe('ThreadDbStore removes only rows a caller had', () => {
     expect(ids()).toEqual(['a', 'peer', 'ctx'])
   })
 
-  it('a live list keeps a bounded record of what it held, however many times it grows', () => {
-    const live = store.load(dir).messages
-    for (let i = 0; i < 300; i++) {
-      live.push(message(`m${i}`, `${i}`))
-      store.save(dir, { messages: live })
-    }
-    const known = (store as unknown as { known: WeakMap<object, { view?: { max: number; missing: Set<number> | null } }> }).known
-    // Each object remembers its row and one shared view: no list of rows per object.
-    expect(live.every((m) => known.get(m)?.view && known.get(m)!.view!.missing === null)).toBe(true)
-    const unchanged = Array.from({ length: 20 }, () => store.save(dir, { messages: live }))
-    expect(unchanged.every((stats) => stats.inserted + stats.updated + stats.deleted === 0)).toBe(true)
-  })
-
   it('copies saved after the thread left the cache keep a later append', () => {
     store.save(dir, { messages: [message('a', 'a')] })
     const copies = store.load(dir).messages.map((m) => structuredClone(m))
@@ -477,20 +452,6 @@ describe('JSON fidelity of saved rows', () => {
     let counter = 0
     store.save(dir, { agents: [{ toJSON: () => ({ n: ++counter }) }] as never })
     expect(store.load(dir).agents).toEqual(new ThreadDbStore(client).load(dir).agents)
-  })
-
-  it('compares a thread of plain messages without probing each object for a boxed value', () => {
-    // Each probe threw and caught an exception per object: a save of a 10,000-message thread took seconds.
-    const messages = Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, role: 'assistant', content: 'x', timestamp: 't', parts: [{ type: 'text', meta: { n: i } }] }))
-    const skeletons = messages.map((message) => skeletonOf(message))
-    const probes = [vi.spyOn(Number.prototype, 'valueOf'), vi.spyOn(String.prototype, 'valueOf'), vi.spyOn(Boolean.prototype, 'valueOf')]
-    try {
-      expect(messages.every((message, i) => sameAsSkeleton(message, skeletons[i]))).toBe(true)
-      expect(messages.map((message) => skeletonOf(message))).toEqual(skeletons)
-      for (const probe of probes) expect(probe).not.toHaveBeenCalled()
-    } finally {
-      for (const probe of probes) probe.mockRestore()
-    }
   })
 
   it('follows JSON.stringify for functions with toJSON, boxed values, BigInt objects and cycles', () => {

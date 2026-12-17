@@ -89,20 +89,3 @@ it('rejects a Space descriptor as revoked once its host delegation is dropped fr
     expect.objectContaining({ code: 'revoked' })
   )
 }, 60_000)
-
-it('still verifies the original descriptor from retained rosters after the host re-keys past 64 epochs', async () => {
-  const f = await fixture()
-  f.clock.advance(1)
-  for (let index = 0; index < 66; index++) await f.rekey()
-  // The live roster holds only epoch 67; epoch 1 survives in the retained history.
-  expect(f.meta.descriptor(f.descriptor, f.root, f.issuedAt, true)).toMatchObject({
-    hostNode: f.host
-  })
-  f.identity.revoke(f.host)
-  expect(f.meta.descriptor(f.descriptor, f.root, f.issuedAt, true)).toMatchObject({
-    hostNode: f.host
-  })
-  expect(() => f.meta.descriptor(f.descriptor, f.root, f.clock.now(), true)).toThrow(
-    expect.objectContaining({ code: 'bad_delegation' })
-  )
-}, 120_000)

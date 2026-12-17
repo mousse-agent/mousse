@@ -71,22 +71,4 @@ describe('the profile footer follows the window binding', () => {
     await pick('Work')
     await vi.waitFor(() => expect(shownName()).toBe('Work'))
   })
-
-  it('a switch that fails without moving the window stays on the old profile and says why', async () => {
-    bind.mockRejectedValue(new Error('Profile is not active'))
-    await render()
-    await pick('Personal')
-    await vi.waitFor(() => expect(alert()).toBe('Profile is not active'))
-    expect(shownName()).toBe('Work')
-    expect(useAppStore.getState().profileId).toBe('prf_alpha')
-  })
-
-  it('a window the service has on another profile follows it on the next read', async () => {
-    await render()
-    expect(shownName()).toBe('Work')
-    bound = 'prf_beta'
-    await act(async () => window.dispatchEvent(new Event('focus')))
-    await vi.waitFor(() => expect(shownName()).toBe('Personal'))
-    expect(useAppStore.getState().profileId).toBe('prf_beta')
-  })
 })

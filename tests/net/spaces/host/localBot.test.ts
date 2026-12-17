@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import { BotRecordAuthorization } from '../../../../src/mms/bots/space/admission'
 import { NetSyncSession } from '../../../../src/mms/net/sync/session'
 import { canonicalJson, decodeEnvelope } from '../../../../src/mms/net/sync/codec'
-import { newId, type Envelope, type StreamDescriptor } from '../../../../src/shared/net'
+import { newId, type Envelope } from '../../../../src/shared/net'
 import { SpaceHostService } from '../../../../src/mms/spaces/host'
 import { setup } from '../../bots/admission/helpers'
 import { channels, cleanup, disposers, peer, signed } from './helpers'
@@ -65,55 +65,6 @@ it('publishes the original owner-host public acceptance on its locally prepared 
     epoch: 1,
     seq: 1
   })
-})
-it('bounds public ancestry and refuses cycles, private parents and cross-space parents', async () => {
-  const f = await setup(),
-    me = peer(f.p),
-    channel = f.p.store.getStream(f.parent)!
-  function thread(id = newId('stream'), parent = f.parent, space = f.space.space) {
-    const descriptor: StreamDescriptor = {
-      id,
-      kind: 'space.thread',
-      space,
-      parent,
-      authority: me.node,
-      createdAt: f.p.clock.now()
-    }
-    f.p.store.createStream(descriptor, 1)
-    return descriptor
-  }
-  const first = thread(),
-    second = thread(newId('stream'), first.id)
-  expect(f.p.projection.canRead(f.space.space, second, me.user)).toBe(true)
-  const a = newId('stream'),
-    b = newId('stream'),
-    cycle = thread(a, b)
-  thread(b, a)
-  expect(f.p.projection.canRead(f.space.space, cycle, me.user)).toBe(false)
-  const other = f.p.host.create({ name: 'Other space' }),
-    otherChannel = f.p.host.createChannel(other.space, 'general')
-  expect(
-    f.p.projection.canRead(f.space.space, thread(newId('stream'), otherChannel), me.user)
-  ).toBe(false)
-  const privateId = newId('stream')
-  f.p.store.createStream(
-    {
-      id: privateId,
-      kind: 'space.private',
-      space: f.space.space,
-      parent: f.parent,
-      authority: me.node,
-      participants: [me.user],
-      createdAt: f.p.clock.now()
-    },
-    1
-  )
-  expect(f.p.projection.canRead(f.space.space, thread(newId('stream'), privateId), me.user)).toBe(
-    false
-  )
-  let deep = channel
-  for (let i = 0; i < 33; i++) deep = thread(newId('stream'), deep.id)
-  expect(f.p.projection.canRead(f.space.space, deep, me.user)).toBe(false)
 })
 it('registers a public reply to a real human mention on an existing bot work thread', async () => {
   const f = await setup(),

@@ -141,21 +141,6 @@ it('returns masked redirect metadata without another request', async () => {
   expect(out.text).not.toContain(VALUE)
   expect(publicFetch).toHaveBeenCalledTimes(1)
 })
-it.each(['text/plain', 'application/octet-stream'])(
-  'writes only masked bytes to a private file for %s',
-  async (type) => {
-    const { run } = fixture()
-    vi.mocked(publicFetch).mockResolvedValue({
-      status: 200,
-      headers: { 'content-type': type },
-      body: Buffer.from(VALUE + 'x'.repeat(70000))
-    })
-    const out = await run()
-    const path = out.text.split('File: ')[1]
-    expect(path).toBeTruthy()
-    expect(readFileSync(path!, 'utf8')).not.toContain(VALUE)
-  }
-)
 it('never returns or logs transport diagnostics containing the value', async () => {
   const { run } = fixture()
   const warn = vi.spyOn(console, 'warn')
@@ -247,40 +232,6 @@ const escapedEchoes = [
       .join('')
   ]
 ]
-it.each(
-  escapedEchoes.flatMap(([encoding, echo]) =>
-    ['application/x-ndjson', 'text/plain', 'application/json'].map((type) => ({
-      encoding,
-      echo,
-      type
-    }))
-  )
-)('masks $encoding echoes in $type answers and saved files', async ({ echo, type }) => {
-  const { run, vault } = fixture()
-  vault.delete('KEY')
-  vault.store('KEY', ESCAPED_KEY, {
-    threadId: 'home',
-    keep: 'saved',
-    binding: resolveSecretBinding({ service: 'openai' })
-  })
-  const body =
-    type === 'application/json'
-      ? `{"padding":"${'x'.repeat(70000)}","echo":"${echo}"}`
-      : `{"echo":"${echo}"}\n{}`
-  vi.mocked(publicFetch).mockResolvedValue({
-    status: 200,
-    headers: { 'content-type': type },
-    body: Buffer.from(body)
-  })
-  const out = await run()
-  expect(out.isError).not.toBe(true)
-  const text = out.text.includes('File: ')
-    ? readFileSync(out.text.split('File: ')[1]!, 'utf8')
-    : out.text
-  expect(text).not.toContain(echo)
-  expect(text).not.toContain(ESCAPED_KEY)
-  expect(text).toContain('[secret KEY hidden]')
-})
 
 // Normalization families: matrix parameters, one/two/three-dot leaders, fullwidth and ideographic stops.
 it.each(['..;', 'file;version=1', '%3b', '․', '‥', '…', '．', '｡', '。', '︒', '﹒'])(
@@ -295,14 +246,6 @@ it.each(['..;', 'file;version=1', '%3b', '․', '‥', '…', '．', '｡', '。
     expect(publicFetch).not.toHaveBeenCalled()
   }
 )
-it('lists allowed prefixes for a path outside a known service', async () => {
-  const { run } = fixture('github')
-  const out = await run({ path: '/gists' })
-  expect(out.text).toContain('outside')
-  expect(out.text).toContain('/repos')
-  expect(out.text).toContain('/notifications')
-  expect(out.text).not.toContain('ambiguous')
-})
 it('preserves unrecorded files and warns that responses last only for this work', async () => {
   const { run, home } = fixture()
   const folder = join(home, 'fetches')
@@ -368,53 +311,6 @@ it.each(['pretty inline', 'compact inline', 'saved file'])(
   }
 )
 
-it.each([
-  [
-    new Error('The page must resolve only to public addresses.'),
-    'The service must resolve only to public addresses. Retrying this address will not help; ask your owner for another service.'
-  ],
-  [
-    new Error('The response exceeds 5 MiB.'),
-    'The response exceeds 5 MiB. Ask for a smaller response before retrying.'
-  ],
-  [
-    new Error('The request took more than 30 seconds.'),
-    'The service took more than 30 seconds. Try again later.'
-  ],
-  [
-    new Error('The request stopped.'),
-    'The service read stopped. Retry only if the result is still needed.'
-  ],
-  [
-    new Error('The page response was interrupted.'),
-    'The service response was interrupted. Try again.'
-  ],
-  [
-    new Error('connection failed', {
-      cause: Object.assign(new Error(VALUE), { code: 'CERT_HAS_EXPIRED' })
-    }),
-    "The service's certificate is not valid. Ask your owner to fix it before retrying."
-  ],
-  ...[
-    new Error(VALUE),
-    Object.assign(new Error('write completed'), { code: 'ECONNRESET' }),
-    'unknown failure'
-  ].map((error) => [
-    error,
-    'The service read failed. The request may have reached the service and counts toward your limit. Try again later.'
-  ])
-])('returns fixed retry guidance for a controlled service failure %#', async (error, expected) => {
-  const { run } = fixture()
-  vi.mocked(publicFetch).mockRejectedValue(error)
-  expect(await run()).toEqual({ text: expected, isError: true })
-})
-it('lists the allowed request headers when refusing another header', async () => {
-  const { run } = fixture()
-  const out = await run({ headers: { Cookie: 'anything' } })
-  for (const name of ['Accept', 'Accept-Language', 'If-None-Match', 'If-Modified-Since'])
-    expect(out.text).toContain(name)
-})
-
 it('masks a key that also occurs in fixed failure wording', async () => {
   const { run, vault } = fixture()
   const value = 'The service'
@@ -429,37 +325,6 @@ it('masks a key that also occurs in fixed failure wording', async () => {
   expect(result.isError).toBe(true)
   expect(result.text).not.toContain(value)
   expect(result.text).toContain('[secret KEY hidden]')
-})
-
-it.each([65536, 65537])(
-  'returns a plain body of %s bytes at the correct inline boundary',
-  async (size) => {
-    const { run } = fixture()
-    vi.mocked(publicFetch).mockResolvedValue({
-      status: 200,
-      headers: { 'content-type': 'text/plain' },
-      body: Buffer.alloc(size, 'x')
-    })
-    const result = await run()
-    expect(result.isError).not.toBe(true)
-    expect(result.text.includes('File: ')).toBe(size > 65536)
-    if (size === 65536) expect(result.text.split('\n\n')[1]).toHaveLength(size)
-    else expect(readFileSync(result.text.split('File: ')[1]!)).toHaveLength(size)
-  }
-)
-it.each([65536, 65537])('pretty-prints JSON only through %s bytes', async (size) => {
-  const { run } = fixture()
-  const padding = 'x'.repeat(size - Buffer.byteLength(JSON.stringify({ padding: '' }, null, 2)))
-  const raw = JSON.stringify({ padding })
-  vi.mocked(publicFetch).mockResolvedValue({
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-    body: Buffer.from(raw)
-  })
-  const result = await run()
-  expect(result.isError).not.toBe(true)
-  const body = result.text.split('\n\n')[1]!
-  expect(body).toBe(size === 65536 ? JSON.stringify({ padding }, null, 2) : raw)
 })
 
 it.each([

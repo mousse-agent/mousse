@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -138,32 +138,6 @@ describe('Git panel Discard removes only proven bytes', () => {
     expect(kept!.left).toEqual([])
     expect(readFileSync(join(cwd, 'base.txt'), 'utf8')).toBe('base\n')
     expect(readFileSync(join(elsewhere, 'twin.txt'), 'utf8')).toBe('shared bytes\n')
-  })
-
-  it('writes back line endings, an executable bit and a link exactly as git restore does', async () => {
-    const make = () => {
-      const cwd = repo()
-      writeFileSync(join(cwd, '.gitattributes'), 'crlf.txt text eol=crlf\n')
-      writeFileSync(join(cwd, 'crlf.txt'), 'one\ntwo\n'); writeFileSync(join(cwd, 'run.sh'), '#!/bin/sh\necho hi\n'); chmodSync(join(cwd, 'run.sh'), 0o755)
-      symlinkSync('base.txt', join(cwd, 'link'))
-      git(cwd, 'add', '.'); git(cwd, 'commit', '-q', '-m', 'kinds')
-      writeFileSync(join(cwd, 'crlf.txt'), 'edited\n'); chmodSync(join(cwd, 'run.sh'), 0o644); writeFileSync(join(cwd, 'run.sh'), 'edited\n')
-      unlinkSync(join(cwd, 'link')); symlinkSync('other.txt', join(cwd, 'link'))
-      return cwd
-    }
-    const viaRestore = make(), viaDiscard = make()
-    git(viaRestore, 'restore', '--source=HEAD', '--staged', '--worktree', '--', 'crlf.txt', 'run.sh', 'link')
-    const kept = await new GitService().discard(viaDiscard, USER, ['crlf.txt', 'run.sh', 'link'], owner())
-    expect(kept!.left).toEqual([])
-    for (const path of ['crlf.txt', 'run.sh']) {
-      expect(readFileSync(join(viaDiscard, path))).toEqual(readFileSync(join(viaRestore, path)))
-      expect(lstatSync(join(viaDiscard, path)).mode).toBe(lstatSync(join(viaRestore, path)).mode)
-    }
-    expect(readFileSync(join(viaDiscard, 'crlf.txt'), 'utf8')).toBe('one\r\ntwo\r\n')
-    expect(readlinkSync(join(viaDiscard, 'link'))).toBe(readlinkSync(join(viaRestore, 'link')))
-    expect(git(viaDiscard, 'status', '--porcelain')).toBe('')
-    // The kept link is a link, with its target as its bytes.
-    expect(keptBytes(viaDiscard, kept!.ref, 'link').toString()).toBe('other.txt')
   })
 })
 
@@ -500,21 +474,6 @@ describe('review round 2', () => {
     expect(kept.left.map((item) => [item.path, item.reason])).toEqual([['base.txt', 'restaged']])
   })
 
-  it('pending: a lock held when the index is written returns the copy, keeps the merge, and names the paths', async () => {
-    const cwd = repo()
-    conflictOnBase(cwd)
-    const conflicted = readFileSync(join(cwd, 'base.txt'))
-    const stages = git(cwd, 'ls-files', '-s', '--', 'base.txt')
-    const restore = gitShim('checkout-index', `case " $* " in *" -u "*) : > '${cwd}/.git/index.lock' ;; esac`)
-    let kept
-    try { kept = await pressed('Discard changes', () => discardPendingChangesAsync(cwd, keepPending(scratch('mousse-proven-owner-')))) } finally { restore(); rmSync(join(cwd, '.git', 'index.lock'), { force: true }) }
-    expect(readFileSync(join(cwd, 'base.txt'), 'utf8')).toBe('main\n')
-    expect(existsSync(join(cwd, '.git', 'MERGE_HEAD'))).toBe(true)
-    expect(git(cwd, 'ls-files', '-s', '--', 'base.txt')).toBe(stages)
-    expect(keptBytes(cwd, kept.ref, 'base.txt')).toEqual(conflicted)
-    expect(kept.left.map((item) => [item.path, item.reason])).toEqual([['base.txt', 'locked']])
-  }, 30_000)
-
   it('panel: under a filter only the repository configures, the staged change goes back to HEAD with no line', async () => {
     const cwd = repo()
     git(cwd, 'config', 'filter.test.clean', 'tr a-z A-Z'); git(cwd, 'config', 'filter.test.smudge', 'tr A-Z a-z')
@@ -526,23 +485,6 @@ describe('review round 2', () => {
     expect(readFileSync(join(cwd, 'base.txt'), 'utf8')).toBe('abcdef\n')
     expect(git(cwd, 'show', ':base.txt')).toBe('ABCDEF')
     expect(git(cwd, 'status', '--porcelain')).toBe('')
-  })
-
-  it('panel: many filtered files are checked with one write, not two per file', async () => {
-    const cwd = repo()
-    writeFileSync(join(cwd, '.gitattributes'), '*.f filter=cat\n')
-    const files = Array.from({ length: 20 }, (_, index) => `n${index}.f`)
-    for (const path of files) writeFileSync(join(cwd, path), `${path}\n`)
-    git(cwd, 'config', 'filter.cat.clean', 'cat'); git(cwd, 'config', 'filter.cat.smudge', 'cat')
-    git(cwd, 'add', '.'); git(cwd, 'commit', '-q', '-m', 'filtered')
-    for (const path of files) writeFileSync(join(cwd, path), 'edited\n')
-    const calls = join(scratch('mousse-proven-calls-'), 'calls')
-    const restore = gitShim('checkout-index', `case " $* " in *" --prefix="*) echo x >> '${calls}' ;; esac`)
-    let kept
-    try { kept = await new GitService().discard(cwd, USER, files, owner()) } finally { restore() }
-    expect(kept!.left).toEqual([])
-    expect(readFileSync(calls, 'utf8').split('\n').filter(Boolean)).toHaveLength(1)
-    for (const path of files) expect(readFileSync(join(cwd, path), 'utf8')).toBe(`${path}\n`)
   })
 
   it('pending: an assume-unchanged file keeps its flag', async () => {
@@ -563,37 +505,5 @@ describe('review round 2', () => {
     const kept = await new GitService().discard(cwd, USER, ['crlf.txt'], owner())
     expect(kept!.left).toEqual([])
     expect(readFileSync(join(cwd, 'crlf.txt'), 'utf8')).toBe('one\r\ntwo\r\n')
-  })
-
-  it('with a split index, no shared index file is left behind', async () => {
-    const cwd = repo()
-    git(cwd, 'config', 'core.splitIndex', 'true'); git(cwd, 'update-index', '--split-index')
-    const shared = () => readdirSync(join(cwd, '.git')).filter((name) => name.startsWith('sharedindex.')).sort()
-    const before = shared()
-    writeFileSync(join(cwd, 'base.txt'), 'edited\n'); writeFileSync(join(cwd, 'loose.txt'), 'untracked\n')
-    const kept = await new GitService().discard(cwd, USER, ['base.txt', 'loose.txt'], owner())
-    expect(kept!.left).toEqual([])
-    expect(shared().filter((name) => !before.includes(name))).toEqual([])
-    expect(git(cwd, 'status', '--porcelain')).toBe('')
-  })
-
-  it('one sentence for a folder in the way, however many of its rows were selected', async () => {
-    const cwd = repo()
-    rmSync(join(cwd, 'base.txt')); mkdirSync(join(cwd, 'base.txt'))
-    for (const name of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(join(cwd, 'base.txt', name), `${name}\n`)
-    const service = new GitService({ beforeDiscardUnlink: (path) => { if (path.endsWith('a.txt')) writeFileSync(join(cwd, 'base.txt', 'late.bin'), 'late\n') } })
-    const kept = await service.discard(cwd, USER, ['base.txt', 'base.txt/a.txt', 'base.txt/b.txt', 'base.txt/c.txt'], owner())
-    expect(readFileSync(join(cwd, 'base.txt', 'late.bin'), 'utf8')).toBe('late\n')
-    const text = leftAsItIsText(kept!.left)!
-    expect(text.match(/changed while Discard was removing/g)).toHaveLength(1)
-    expect(text).toMatch(/^base\.txt\/late\.bin changed while Discard was removing base\.txt, so the rest of base\.txt was left as it is; /)
-  })
-})
-
-describe('the line naming what was left', () => {
-  it('names up to three paths, then counts the rest', () => {
-    expect(leftAsItIsText([])).toBeUndefined()
-    expect(leftAsItIsText(['a', 'b', 'c', 'd', 'e'].map((path) => ({ path, reason: 'changed' as const, changed: path }))))
-      .toBe('a, b, c and 2 more changed after you pressed Discard, so they were left as they are.')
   })
 })

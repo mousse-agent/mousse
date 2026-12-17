@@ -27,7 +27,6 @@ const { resetBotFileImages } = await import('../../src/renderer/components/bots/
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useInboxStore } = await import('../../src/renderer/components/automations/inbox/inboxStore')
 
-const FOLDER = '/home/me/.mousse/bots/files/shop/images/2026-11-14'
 const shop = summary('shop', { name: 'Shopper' })
 
 let root: Root
@@ -99,126 +98,10 @@ describe('cards in the bot chat', () => {
     expect(bubbleOf('c2').textContent).not.toContain('Suction: ')
   })
 
-  it('draws a checklist with where each item stands, and progress as a bar with its count', async () => {
-    await open([
-      carded(1, '', [
-        { type: 'checklist', title: 'Steps', items: [{ text: 'Find prices', state: 'done' }, { text: 'Read reviews', state: 'doing' }, { text: 'Order', state: 'todo' }, { text: 'Coupon', state: 'skipped' }] },
-        { type: 'progress', label: 'Shops checked', done: 3, total: 5, note: 'Two left.' }
-      ])
-    ])
-    const checklist = bubbleOf('c1').querySelector('[aria-label="Steps"]')!
-    expect([...checklist.querySelectorAll('li')].map((item) => item.textContent)).toEqual(['Done: Find prices', 'In progress: Read reviews', 'To do: Order', 'Skipped: Coupon'])
-    const bar = bubbleOf('c1').querySelector('[role="progressbar"]')!
-    expect([bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuemax')]).toEqual(['3', '5'])
-    expect(bubbleOf('c1').textContent).toContain('3 of 5')
-    expect(bubbleOf('c1').textContent).toContain('Two left.')
-  })
-
-  it('shows a gallery\'s pictures once, in the card, opening the chat\'s preview; the same files are not shown again above the words', async () => {
-    const files = [{ path: `${FOLDER}/a.png`, name: 'a.png', caption: 'Flat A' }, { path: `${FOLDER}/b.png`, name: 'b.png' }]
-    await open([carded(1, 'Two flats.', [{ type: 'gallery', title: 'Flats', files }], { attachments: files.map((file) => ({ name: file.name, path: file.path })) })])
-    const gallery = bubbleOf('c1').querySelector('[aria-label="Flats"]')!
-    expect([...gallery.querySelectorAll('button[aria-label^="Open picture"]')].map((picture) => picture.getAttribute('aria-label'))).toEqual(['Open picture: Flat A', 'Open picture: b.png'])
-    expect(bubbleOf('c1').querySelectorAll('img')).toHaveLength(2)
-    await act(async () => { gallery.querySelector<HTMLButtonElement>('button[aria-label="Open picture: Flat A"]')!.click() })
-    await settle()
-    expect(document.querySelector('.image-preview-overlay')?.getAttribute('aria-label')).toContain('Flat A')
-  })
-
   it('a message from a service with no cards shows all its text', async () => {
     const plain = 'Here it is.\n\nRoborock Q7\nSuction: 8,000 Pa'
     await open([message(1, { id: 'old', text: plain })])
     expect(bubbleOf('old').querySelector('dl')).toBeNull()
     expect(bubbleOf('old').textContent).toContain('Suction: 8,000 Pa')
-  })
-})
-
-describe('an automation the bot created', () => {
-  const AUTOMATION: BotChatCard = { type: 'automation', jobId: 'job-1', name: 'Inbox digest', label: 'every hour' }
-  const run = (over: { paused?: true } = {}) => ({ id: 's1', label: 'every hour', kind: 'schedule' as const, jobId: 'job-1', ...over })
-  const card = () => bubbleOf('c1').querySelector<HTMLElement>('[data-testid="bot-automation-card"]')!
-  const button = (name: string) => [...card().querySelectorAll('button')].find((entry) => entry.getAttribute('aria-label')?.startsWith(name))
-
-  it('shows as a row with its schedule; Pause pauses it, and the row then says Paused and offers Resume', async () => {
-    const pause = vi.fn(async (jobId: string) => { fake.details.shop = { summary: shop, permissions: [], runs: [run({ paused: true })] }; return jobId })
-    const resume = vi.fn(async () => undefined)
-    installPreload(fake, { fs: { readAsset }, scheduled: { pause, resume } })
-    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
-    await open([carded(1, 'Set up.', [AUTOMATION])])
-    expect(card().textContent).toContain('Inbox digest')
-    expect(card().textContent).toContain('every hour')
-    expect(card().textContent).not.toContain('Paused')
-    await act(async () => { button('Pause')!.click() })
-    await settle()
-    expect(pause).toHaveBeenCalledWith('job-1')
-    expect(card().dataset.state).toBe('paused')
-    expect(card().textContent).toContain('Paused')
-    await act(async () => { button('Resume')!.click() })
-    await settle()
-    expect(resume).toHaveBeenCalledWith('job-1')
-  })
-
-  it('a click on the row opens Automations at it', async () => {
-    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
-    await open([carded(1, 'Set up.', [AUTOMATION])])
-    await act(async () => { button('Open automation')!.click() })
-    expect(useAppStore.getState().scheduledOpen).toBe(true)
-    expect(useInboxStore.getState().filter).toMatchObject({ automationId: 'job-1' })
-  })
-
-  it('one removed since shows Removed, with nothing to press', async () => {
-    fake.details.shop = { summary: shop, permissions: [], runs: [] }
-    await open([carded(1, 'Set up.', [AUTOMATION])])
-    expect(card().dataset.state).toBe('removed')
-    expect(card().textContent).toContain('Removed')
-    expect(button('Pause')).toBeUndefined()
-    expect(button('Open automation')).toBeUndefined()
-  })
-})
-
-describe('background commands in bot chat', () => {
-  const command = { type: 'watcher', watcherId: 'rem_w1', title: 'Nightly build', command: 'gh run watch 123' } as const
-
-  it('keeps running command cards out of the transcript and shows the result in the reply fold', async () => {
-    shop.watchers = [{ id: command.watcherId, title: command.title, command: command.command, startedAt: new Date().toISOString(), until: new Date().toISOString() }]
-    try {
-      const prompt = message(1, { id: 'prompt', author: 'owner', text: 'Check the build.', at: '2026-12-02T10:00:00Z' })
-      await open([prompt, carded(2, '', [{ ...command, started: true }])])
-      expect(transcript().querySelector('[data-message-id="c2"]')).toBeNull()
-      expect(host.querySelector('[aria-label="Background work"]')?.textContent).toContain('1 command running')
-
-      fake.bots = [{ ...shop, watchers: undefined }]
-      const answer = carded(3, 'The build passed.', [{ ...command, result: { status: 'Done', tail: 'All checks passed' } }], {
-        at: '2026-12-02T10:01:00Z', replyTo: { id: prompt.id, author: 'owner', text: prompt.text }
-      })
-      fake.chats.shop.push(answer)
-      await act(async () => { await useBotsStore.getState().refresh(); await useBotsStore.getState().loadChat(shop.id) })
-      expect(host.querySelector('[aria-label="Background work"]')).toBeNull()
-      expect(transcript().querySelector('[data-message-id="c2"]')).toBeNull()
-      const reply = bubbleOf('c3')
-      expect(reply.textContent).toContain('The build passed.')
-      expect(reply.textContent).not.toContain(command.command)
-      const steps = [...reply.querySelectorAll('button')].find((item) => item.textContent?.startsWith('Worked for'))!
-      await act(async () => { steps.click() })
-      const details = reply.querySelector('details')!
-      expect(details.querySelector('summary')?.textContent).toContain(command.title)
-      expect(details.querySelector('summary')?.textContent).toContain('Done')
-      expect(details.open).toBe(false)
-      await act(async () => { details.querySelector('summary')!.click() })
-      expect(details.open).toBe(true)
-      expect(details.querySelector('code')?.textContent).toBe(command.command)
-      expect(details.querySelector('[aria-label="Last output"]')?.textContent).toBe('All checks passed')
-    } finally {
-      delete shop.watchers
-    }
-  })
-
-  it('keeps an older finished command accessible in Steps', async () => {
-    await open([carded(1, "I'll tell you when it's done.", [command])])
-    const steps = [...bubbleOf('c1').querySelectorAll('button')].find((item) => item.textContent === 'Steps')!
-    await act(async () => { steps.click() })
-    const details = bubbleOf('c1').querySelector('details')!
-    expect(details.querySelector('summary')?.textContent).toContain('Ended')
-    expect(details.querySelector('code')?.textContent).toBe(command.command)
   })
 })

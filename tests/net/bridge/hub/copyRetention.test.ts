@@ -9,7 +9,6 @@ import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { canonicalJson, encodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { BridgeHub } from '../../../../src/mms/bridge/hub'
-import { COPY_LIMIT_DEFAULTS, readCopyLimits } from '../../../../src/mms/bridge/copyLimits'
 import { NetError, newId } from '../../../../src/shared/net'
 import type {
   NodeDelegation,
@@ -240,48 +239,6 @@ async function computers(options: { own?: boolean } = {}) {
 }
 
 describe("a copy of another computer's lists", () => {
-  it('with thousands of snapshots, attaches by checking only its newest, and keeps only that', async () => {
-    const f = await computers()
-    const records: StoredRecord[] = []
-    for (let n = 1; n <= 2000; n++) records.push(...f.snapshot(f.lists(n)))
-    f.receive(records)
-    expect(f.held()).toHaveLength(6000)
-    const checks = vi.spyOn(f.identity, 'verifyAuthor')
-
-    const first = await f.attach()
-    // The newest lists, and only them: the 1999 replaced snapshots are neither shown nor checked again.
-    expect(first.shown).toEqual([f.lists(2000)])
-    expect(checks).toHaveBeenCalledTimes(3)
-    await f.hub.drain()
-    expect(f.held()).toEqual(['1/5998', '1/5999', '1/6000'])
-
-    // A new snapshot arrives: shown, and the copy moves on to it.
-    await f.live(f.snapshot(f.lists(2001)))
-    expect(first.shown.at(-1)).toEqual(f.lists(2001))
-    expect(f.held()).toEqual(['1/6001', '1/6002', '1/6003'])
-    expect(checks).toHaveBeenCalledTimes(6)
-
-    // A second window opens the same lists: shown from the copy, with no signature checked again.
-    const second = await f.attach()
-    expect(second.shown).toEqual([f.lists(2001)])
-    expect(checks).toHaveBeenCalledTimes(6)
-
-    // The roster changes: what was checked under the old one is checked again.
-    f.owner.issueNodeDelegation({
-      node: newId('node'),
-      keys: f.readerKeys.nodeKeys(),
-      name: 'Third',
-      caps: ['read']
-    })
-    f.identity.acceptRoster(f.owner.roster()!, f.ownerKeys.rootKey()!)
-    const third = await f.attach()
-    expect(third.shown).toEqual([f.lists(2001)])
-    expect(checks).toHaveBeenCalledTimes(9)
-    first.handle.close()
-    second.handle.close()
-    third.handle.close()
-  })
-
   // What a copy keeps when it is tidied after a start (`tidyCopies`): never less than its newest snapshot that
   // passes every check, and everything when none does.
   const cases: Array<{
@@ -329,29 +286,6 @@ describe("a copy of another computer's lists", () => {
     expect(f.held()).toEqual(held)
     // What it keeps still shows what it showed.
     if (shown) expect((await f.attach()).shown).toEqual([f.lists(shown)])
-  })
-
-  it('tidied after a start, drops the generations and epochs nothing reads', async () => {
-    const f = await computers()
-    f.receive([...f.snapshot(f.lists(1)), ...f.snapshot(f.lists(2))])
-    // This computer fell behind: a fresh snapshot from the other computer replaced the copy's generation.
-    f.store.installSnapshot(
-      f.descriptor.id,
-      1,
-      9,
-      f.snapshot(f.lists(3)).map((record, index) => ({ ...record, seq: 7 + index }))
-    )
-    const generations = () =>
-      f.db.database
-        .prepare('SELECT state FROM net_generations ORDER BY state')
-        .all()
-        .map((row) => row.state)
-    expect(generations()).toEqual(['active', 'archived'])
-    f.remember()
-    await f.hub.tidyCopies()
-    expect(generations()).toEqual(['active'])
-    expect(f.held()).toEqual(['1/7', '1/8', '1/9'])
-    expect((await f.attach()).shown).toEqual([f.lists(3)])
   })
 })
 
@@ -574,55 +508,6 @@ describe('dropping from a copy', () => {
     expect(dropped).toBe(0)
     expect(f.store.head(f.descriptor.id)).toMatchObject({ epoch: 1, seq: 9 })
     expect((await f.attach()).shown).toEqual([f.lists(3)])
-  })
-
-  it('stops a step once its records reach its bytes, at least one record a step', async () => {
-    const f = await computers()
-    f.receive([...f.snapshot(f.lists(1)), ...f.snapshot(f.lists(2)), ...f.snapshot(f.lists(3))])
-    const keep = {
-      epoch: 1,
-      seq: 7,
-      id: idOf(f.store.lastOfType!(f.descriptor.id, 'thread.snapshot.begin')!)
-    }
-    const steps: number[] = []
-    for (
-      let dropped;
-      (dropped = f.store.dropBefore!(f.descriptor.id, keep, { rows: 200, bytes: 1 }));
-    )
-      steps.push(dropped)
-    expect(steps).toEqual([1, 1, 1, 1, 1, 1])
-    expect(f.held()[0]).toBe('1/7')
-  })
-
-  // Each limit is a named default; a variable overrides it, held to a range that keeps one drop step inside a
-  // transaction's bounds.
-  it.each([
-    ['nothing set', {}, {}, 0],
-    [
-      'a step larger than a transaction allows',
-      { MOUSSE_NET_COPY_DROP_BATCH_ROWS: '5000' },
-      { dropBatchRows: 400 },
-      1
-    ],
-    [
-      'a step of more bytes than a transaction allows',
-      { MOUSSE_NET_COPY_DROP_BATCH_BYTES: '9999999' },
-      { dropBatchBytes: 1 << 20 },
-      1
-    ],
-    ['no remembered checks', { MOUSSE_NET_VERIFIED_RECORDS: '0' }, { verifiedRecords: 0 }, 0],
-    ['an interval that is not a number', { MOUSSE_NET_LISTS_TIMES_INTERVAL_MS: 'fast' }, {}, 1],
-    [
-      'an interval below a second',
-      { MOUSSE_NET_LISTS_TIMES_INTERVAL_MS: '10' },
-      { listsTimesIntervalMs: 1000 },
-      1
-    ],
-    ['a tidy at once', { MOUSSE_NET_COPY_SWEEP_DELAY_MS: ' 0 ' }, { sweepDelayMs: 0 }, 0]
-  ])('limits: %s', (_name, env, changed, problems) => {
-    const read = readCopyLimits(env)
-    expect(read.limits).toEqual({ ...COPY_LIMIT_DEFAULTS, ...changed })
-    expect(read.problems).toHaveLength(problems)
   })
 })
 

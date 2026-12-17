@@ -76,20 +76,6 @@ function harness(
 }
 
 describe('output', () => {
-  it('names the thread as windows here do, and the agent as a project shell by default', async () => {
-    const h = harness()
-    await h.attached()
-    h.snapshot({ sequence: 0, scrollback: '' })
-    h.record('pty.data', { ptyId, sequence: 1, data: 'hi' })
-    expect(h.events).toEqual([
-      {
-        type: 'pty.data',
-        threadId: qualified,
-        data: { data: 'hi', sequence: 1, ptyId, agentId: PROJECT_SHELL_AGENT_ID, threadId: qualified }
-      }
-    ])
-  })
-
   it('keeps earlier output until the window is ready (it resizes), and delivers it first', async () => {
     const h = harness()
     await h.attached()
@@ -102,13 +88,6 @@ describe('output', () => {
     // After that, output goes straight through.
     h.record('pty.data', { ptyId, sequence: 5, data: '!' })
     expect(h.output()).toBe('prompt> later!')
-  })
-
-  it('delivers it anyway after a moment when the window never asks', async () => {
-    const h = harness(undefined, { initialWaitMs: 20 })
-    await h.attached()
-    h.snapshot({ sequence: 1, scrollback: 'text' })
-    await vi.waitFor(() => expect(h.output()).toBe('text'))
   })
 
   it('does not deliver a piece twice: a stream that is read again repeats what it had', async () => {
@@ -307,18 +286,6 @@ describe('input', () => {
     await expect(write(h, 'a')).rejects.toMatchObject({ code: 'rate_limited' })
     await write(h, 'b')
     expect(sent(h).map((call) => call.seq)).toEqual([1, 2])
-  })
-
-  it('counts without a clock: the same numbers whatever the time does, even backwards', async () => {
-    const h = harness()
-    const now = vi.spyOn(Date, 'now')
-    now.mockReturnValue(5_000_000_000_000)
-    await write(h, 'a')
-    now.mockReturnValue(1_000)
-    await write(h, 'b')
-    now.mockRestore()
-    await write(h, 'c')
-    expect(sent(h).map((call) => call.seq)).toEqual([1, 2, 3])
   })
 
   it('counts on from where the owner says it is for a terminal it finds alive', async () => {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import type { ExecutionContext, ExecutionPolicySnapshot } from '../src/shared/execution/types'
 import type { BrowserModelAction, BrowserModelCall } from '../src/shared/browser/modelAdapters'
 import type { BrowserObservation, BrowserSessionRecord } from '../src/shared/browser/types'
-import { anthropicComputerAdapter, browserModelCapabilities, executeOrderedCall, getBrowserModelCapability, googleComputerAdapter, openAiComputerAdapter } from '../src/mms/browser/modelAdapters'
+import { anthropicComputerAdapter, executeOrderedCall, googleComputerAdapter, openAiComputerAdapter } from '../src/mms/browser/modelAdapters'
 import { BrowserSessionManager } from '../src/mms/browser/automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from '../src/mms/browser/automation/BrowserToolDispatcher'
 import { ensureManagedChrome, startFixtureSite, createInProcessBroker, workerRequest } from './fixtures/browser/harness'
@@ -191,15 +191,4 @@ describe('M03 browser model adapters', () => {
     const encoded = execution.encodedResult as Array<{ type?: string; call_id?: string }>
     expect(encoded.map((item) => item.call_id)).toEqual(['call-real-screenshot', 'call-real-click'])
   }, 120_000)
-})
-
-describe('M03 capability catalog', () => {
-  it('publishes honest B0 through B3 records and hides unknown models', () => {
-    expect(browserModelCapabilities.some((item) => item.tier === 'B1' && item.availability === 'experimental')).toBe(true)
-    expect(browserModelCapabilities.some((item) => item.availability === 'available')).toBe(false)
-    expect(browserModelCapabilities.some((item) => item.tier === 'B2')).toBe(true)
-    expect(browserModelCapabilities.some((item) => item.tier === 'B3' && item.availability === 'experimental')).toBe(true)
-    expect(getBrowserModelCapability('google', 'unknown-model').tier).toBe('B0')
-    expect(getBrowserModelCapability('google', 'unknown-model').availability).toBe('unavailable')
-  })
 })

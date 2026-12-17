@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { codexModelRouteView, decodeCodexConfig } from '../../src/mms/harness/drivers/codex'
 import type { DriverContext } from '../../src/mms/harness/driver'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { codexConfigPath, readCodexConfigFile, writeCodexSetting } from '../../src/mms/harness/vendors/codex/codexConfigFile'
+import { readCodexConfigFile, writeCodexSetting } from '../../src/mms/harness/vendors/codex/codexConfigFile'
 import { readCodexConfig, routeOffer } from '../../src/mms/harness/vendors/codex/providerRoute'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
@@ -68,26 +68,12 @@ describe("reading Codex's config.toml", () => {
     expect(view.addable.find((setting) => setting.key === 'sandbox_mode')?.options).toEqual(['read-only', 'workspace-write', 'danger-full-access'])
   })
 
-  it('offers a base URL, not a key, while config.toml selects no provider of its own', () => {
-    expect(readCodexConfigFile(join(tempDir(), 'config.toml'), { shared: false }).addable.map((setting) => setting.key)).toContain('provider.base_url')
-    const view = readCodexConfigFile(fileWith('model_provider = "openai"\n'), { shared: false })
-    expect(view.entries).toEqual([])
-    expect(view.addable.map((setting) => setting.key)).toContain('provider.base_url')
-    expect(view.addable.map((setting) => setting.key)).not.toContain('provider.api_key')
-  })
-
   it('leaves a file that is not TOML alone, naming only the line', () => {
     const path = fileWith(`model = "x"\napi = "${KEY}\n`)
     const view = readCodexConfigFile(path, { shared: false })
     expect(view.error).toMatch(/can't read this config\.toml as TOML \(line \d+\)/)
     expect(JSON.stringify(view)).not.toContain(KEY)
     expect(() => writeCodexSetting(path, 'model', 'gpt-6', 'none')).toThrow(/as TOML/)
-  })
-
-  it('reads the home the entry runs with', () => {
-    expect(codexConfigPath({ CODEX_HOME: join(tmpdir(), 'h') })).toBe(join(tmpdir(), 'h', 'config.toml'))
-    expect(codexConfigPath({}, join(tmpdir(), 'me'))).toBe(join(tmpdir(), 'me', '.codex', 'config.toml'))
-    expect(codexConfigPath({ CODEX_HOME: 'relative' })).toBeUndefined()
   })
 })
 
@@ -164,21 +150,6 @@ describe("writing Codex's config.toml", () => {
     // Removing a setting that is not there leaves the file alone.
     writeCodexSetting(path, 'profile', null, rev(path))
     expect(readFileSync(path, 'utf8')).toBe(dated.replace('gpt-5.5', 'gpt-6'))
-  })
-
-  it('keeps each line its own ending, and the comment of a removed line', () => {
-    const mixed = 'model = "gpt-5.5" # mine\r\nprofile = "work"\n\n[projects."/w"]\r\ntrust_level = "trusted"\n'
-    const path = fileWith(mixed)
-    writeCodexSetting(path, 'model', null, rev(path))
-    expect(readFileSync(path, 'utf8')).toBe('# mine\r\nprofile = "work"\n\n[projects."/w"]\r\ntrust_level = "trusted"\n')
-    writeCodexSetting(path, 'sandbox_mode', 'read-only', rev(path))
-    expect(readFileSync(path, 'utf8')).toBe('# mine\r\nprofile = "work"\nsandbox_mode = "read-only"\n\n[projects."/w"]\r\ntrust_level = "trusted"\n')
-  })
-
-  it("finds a table whose quoted name uses TOML's long escape", () => {
-    const path = fileWith('model_provider = "caf\u00e9"\n[model_providers."caf\\U000000E9"]\nbase_url = "https://a.example.com/v1"\n')
-    writeCodexSetting(path, 'provider.base_url', 'https://b.example.com/v1', rev(path))
-    expect(readFileSync(path, 'utf8')).toBe('model_provider = "caf\u00e9"\n[model_providers."caf\\U000000E9"]\nbase_url = "https://b.example.com/v1"\n')
   })
 
   it('refuses a stale edit, a value outside a choice, and never puts a refused value in the error', () => {

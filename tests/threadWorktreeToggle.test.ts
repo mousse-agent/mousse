@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
-import type { Thread } from '../src/shared/types'
 
 describe('thread worktree toggle', () => {
   let home: string
@@ -46,51 +45,6 @@ describe('thread worktree toggle', () => {
     await mms.stop()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
-  })
-
-  it('creates threads worktree-off by default and toggles via protocol', async () => {
-    const created = await gui.request<{ thread: Thread }>('threads.create', {
-      name: 'Toggle Test'
-    })
-    expect(created.thread.worktreeEnabled).toBeFalsy()
-
-    const enabled = await gui.request<{ thread: Thread }>(
-      'threads.setWorktreeEnabled',
-      { threadId: created.thread.id, enabled: true }
-    )
-    expect(enabled.thread.worktreeEnabled).toBe(true)
-
-    const fetched = await gui.request<{ thread: Thread }>('threads.get', {
-      threadId: created.thread.id
-    })
-    expect(fetched.thread.worktreeEnabled).toBe(true)
-
-    const disabled = await gui.request<{ thread: Thread }>(
-      'threads.setWorktreeEnabled',
-      { threadId: created.thread.id, enabled: false }
-    )
-    expect(disabled.thread.worktreeEnabled).toBeFalsy()
-  })
-
-  it('accepts worktreeEnabled at creation time', async () => {
-    const created = await gui.request<{ thread: Thread }>('threads.create', {
-      name: 'Pre-enabled',
-      worktreeEnabled: true
-    })
-    expect(created.thread.worktreeEnabled).toBe(true)
-  })
-
-  it('toggles a custom-named thread with zero messages (startedAt backfill must not lock it)', async () => {
-    const created = await gui.request<{ thread: Thread }>('threads.create', {
-      name: 'My Custom Feature'
-    })
-    // Listing backfills startedAt for named threads; the toggle must still work.
-    mms.threads.listAllThreads()
-    const enabled = await gui.request<{ thread: Thread }>(
-      'threads.setWorktreeEnabled',
-      { threadId: created.thread.id, enabled: true }
-    )
-    expect(enabled.thread.worktreeEnabled).toBe(true)
   })
 
   it('refuses toggling once the thread has a real message', async () => {

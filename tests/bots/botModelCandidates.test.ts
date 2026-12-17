@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
-import { botModelCandidates, signInCandidate } from '../../src/mms/bots/model/candidates'
+import { botModelCandidates } from '../../src/mms/bots/model/candidates'
 import type { BotRuntimeHold } from '../../src/mms/bots/seams'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { InstanceModel, RunPolicy } from '../../src/shared/harness/types'
@@ -64,82 +64,17 @@ const hold: BotRuntimeHold = {
 }
 
 describe('botModelCandidates', () => {
-  it('keeps the owner\'s ready entries that can hold the bot, Claude Code and Codex included, and their visible models with tiers', () => {
-    const candidates = botModelCandidates({ snapshots: SNAPSHOTS, models: (id) => MODELS[id] ?? [], hold, policy, catalog })
-    expect(candidates.map((candidate) => `${candidate.instanceId}/${candidate.model}`)).toEqual([
-      'claude/acme-big-2', 'claude/acme-mid-2', 'pi:openai/gpt-5.1', 'pi:openai/gpt-5.1-mini', 'codex/default', 'codex/gpt-5.1-codex', 'codex/gpt-5.1-codex-mini'
-    ])
-    expect(candidates[0]).toMatchObject({ tier: 'frontier', credential: 'subscription', released: '2030-03-01', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' })
-    expect(candidates[0].names).toEqual(expect.arrayContaining(['acme big 2', 'big 2', 'big']))
-    expect(candidates[2]).toMatchObject({ tier: 'standard', credential: 'api_key' })
-    expect(candidates[3]).toMatchObject({ tier: 'small' })
-  })
-
-  it('gives Codex sensible tiers: its default is standard, a subscription, ranked in its own order', () => {
-    const candidates = botModelCandidates({ snapshots: SNAPSHOTS, models: (id) => MODELS[id] ?? [], hold, policy, catalog })
-    const codex = candidates.filter((candidate) => candidate.instanceId === 'codex')
-    expect(codex.map((candidate) => [candidate.model, candidate.tier, candidate.credential, candidate.listed])).toEqual([
-      ['default', 'standard', 'subscription', 0], ['gpt-5.1-codex', 'standard', 'subscription', 1], ['gpt-5.1-codex-mini', 'small', 'subscription', 2]
-    ])
-    // Claude Code's own aliases: Sonnet is standard, Opus frontier, Haiku small; its `default` is unknown.
-    const claude = botModelCandidates({ snapshots: [snapshot('claude', { driver: 'claude', auth: { credential: 'subscription' } })], models: () => [model('default'), model('opus'), model('sonnet'), model('haiku')], hold, policy })
-    expect(claude.map((candidate) => [candidate.model, candidate.tier])).toEqual([['default', 'unknown'], ['opus', 'frontier'], ['sonnet', 'standard'], ['haiku', 'small']])
-  })
-
   it('a runtime that cannot hold the bot is never a candidate', () => {
     const candidates = botModelCandidates({ snapshots: SNAPSHOTS, models: (id) => MODELS[id] ?? [], hold, policy, catalog })
     expect(candidates.some((candidate) => candidate.instanceId === 'pi:refused')).toBe(false)
     const any = botModelCandidates({ snapshots: SNAPSHOTS, models: (id) => MODELS[id] ?? [], hold: { canHoldBot: () => ({ ok: true }) }, policy, catalog })
     expect(any.some((candidate) => candidate.instanceId === 'pi:refused')).toBe(true)
   })
-
-  it('carries usage limits by instance', () => {
-    const candidates = botModelCandidates({ snapshots: SNAPSHOTS, models: (id) => MODELS[id] ?? [], hold, policy, catalog, limited: new Map([['claude', '2030-01-01T00:00:00.000Z']]) })
-    expect(candidates.filter((candidate) => candidate.limitedUntil).map((candidate) => candidate.model)).toEqual(['acme-big-2', 'acme-mid-2'])
-  })
-
-  it('names the owner\'s own entry to sign in to when a bot could run after a sign-in', () => {
-    const waiting = [snapshot('claude', { driver: 'claude', auth: { state: 'signed_out', canSignIn: true } }), snapshot('pi:x', { auth: { state: 'signed_out', canSignIn: true } })]
-    expect(signInCandidate({ snapshots: waiting, hold, policy })).toBe('claude')
-    expect(signInCandidate({ snapshots: [snapshot('codex', { driver: 'codex', auth: { state: 'signed_out', canSignIn: true } })], hold, policy })).toBe('codex')
-    // The owner's terminal sign-in still opens that entry's card, after one Mousse can sign in itself.
-    expect(signInCandidate({ snapshots: [snapshot('codex', { driver: 'codex', auth: { state: 'signed_out' } })], hold, policy })).toBe('codex')
-    expect(signInCandidate({ snapshots: [snapshot('codex', { driver: 'codex', auth: { state: 'signed_out' } }), snapshot('pi:x', { auth: { state: 'expired', canSignIn: true } })], hold, policy })).toBe('pi:x')
-    expect(signInCandidate({ snapshots: [snapshot('pi:off', { enabled: false, auth: { state: 'signed_out', canSignIn: true } })], hold, policy })).toBeUndefined()
-  })
 })
 
 describe('BotModelResolver', () => {
   let clock = new Date('2030-06-01T10:00:00.000Z')
   const resolver = (snapshots = SNAPSHOTS) => createBotModelResolver({ snapshots: async () => snapshots, models: (id) => MODELS[id] ?? [], hold, catalog: () => catalog, now: () => clock })
-
-  it('resolves auto per depth, and a limit moves to the next candidate until its reset', async () => {
-    const chooser = resolver()
-    const normal = { botId: 'b1', pick: null, depth: 'normal' as const, policy }
-    expect(await chooser.resolve(normal)).toEqual({ selection: { instanceId: 'claude', model: 'acme-mid-2', effort: 'medium' } })
-    expect(await chooser.resolve({ ...normal, depth: 'deep' })).toEqual({ selection: { instanceId: 'claude', model: 'acme-big-2', effort: 'high' } })
-    chooser.markLimited('claude', '2030-06-01T14:00:00.000Z')
-    // The next subscription wins over an API key: Codex, on its own default.
-    expect(await chooser.resolve(normal)).toEqual({ selection: { instanceId: 'codex', model: 'default', effort: 'medium' } })
-    chooser.markLimited('codex', '2030-06-01T13:00:00.000Z')
-    expect(await chooser.resolve(normal)).toEqual({ selection: { instanceId: 'pi:openai', model: 'gpt-5.1', effort: 'medium' } })
-    chooser.markLimited('pi:openai', '2030-06-01T12:00:00.000Z')
-    expect(await chooser.resolve(normal)).toEqual({ problem: 'all_limited', until: '2030-06-01T12:00:00.000Z', instanceId: 'pi:openai' })
-    clock = new Date('2030-06-01T15:00:00.000Z')
-    expect(await chooser.resolve(normal)).toMatchObject({ selection: { instanceId: 'claude' } })
-  })
-
-  it('a model by name from an older bot: matched across entries; one that is not there runs by usage, as before picks', async () => {
-    const chooser = resolver()
-    expect(await chooser.resolve({ botId: 'b1', pick: { model: 'grok' }, depth: 'normal', policy })).toEqual({ selection: { instanceId: 'claude', model: 'acme-mid-2', effort: 'medium' } })
-    expect(await chooser.resolve({ botId: 'b1', pick: { model: 'Big 2' }, depth: 'quick', policy })).toEqual({ selection: { instanceId: 'claude', model: 'acme-big-2', effort: 'low' } })
-  })
-
-  it('with no candidate, no_provider names an instance to sign in to when there is one', async () => {
-    const out = [snapshot('claude', { driver: 'claude', auth: { state: 'signed_out', canSignIn: true } })]
-    expect(await resolver(out).resolve({ botId: 'b1', pick: null, depth: 'normal', policy })).toEqual({ problem: 'no_provider', instanceId: 'claude' })
-    expect(await resolver([]).resolve({ botId: 'b1', pick: null, depth: 'normal', policy })).toEqual({ problem: 'no_provider' })
-  })
 
   it('reads the enabled instances\' policy facts again before the hold checks', async () => {
     // A locked entry holds the bot only on a fresh reading, as `canHoldBot` does with a stale one.

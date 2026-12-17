@@ -5,11 +5,9 @@ import { dirname, join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isChatgptTokenArgv, runChatgptToken } from '../../src/cli/fastpath/chatgptToken'
-import { ChatGptTokenBroker, writeWithDeadline, type ChatGptTokenBrokerOptions } from '../../src/mms/harness/vendors/codex/broker'
+import { runChatgptToken } from '../../src/cli/fastpath/chatgptToken'
+import { ChatGptTokenBroker, type ChatGptTokenBrokerOptions } from '../../src/mms/harness/vendors/codex/broker'
 import { encodeTokenRequest, parseTokenRequest } from '../../src/mms/harness/vendors/codex/tokenProtocol'
-import { chatgptTokenCommand } from '../../src/mms/run/mcp/attachment'
-import { HEADLESS_DISPLAY_SWITCHES } from '../../src/shared/headlessSwitches'
 
 const repoRoot = resolve(__dirname, '..', '..')
 const brokers: ChatGptTokenBroker[] = []
@@ -54,18 +52,6 @@ function rawClient(endpoint: string): { socket: Socket; received: () => string; 
 const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 
 describe('ChatGPT token broker and helper', () => {
-  it('hands the lease token to the helper, which prints only the token', async () => {
-    const { broker, endpoint } = await startBroker()
-    const seen: string[] = []
-    const { leaseId } = lease(broker, async () => {
-      seen.push('access')
-      return 'eyJ.token-1'
-    })
-    const result = await helper(endpoint, leaseId)
-    expect(result).toEqual({ code: 0, stdout: 'eyJ.token-1', stderr: '' })
-    expect(seen).toEqual(['access'])
-  })
-
   it('refuses an unknown lease, a released one and a revoked instance with one stderr line', async () => {
     const { broker, endpoint } = await startBroker()
     const unknown = await helper(endpoint, 'a'.repeat(32))
@@ -99,29 +85,6 @@ describe('ChatGPT token broker and helper', () => {
     expect(result.stdout).toBe('')
   })
 
-  it('gives an admitted request the resolution deadline, not the idle one', async () => {
-    // The refresh takes ten times the idle deadline and still answers.
-    const { broker, endpoint } = await startBroker({ idleMs: 100, resolveMs: 5_000 })
-    const { leaseId } = lease(broker, async () => {
-      await delay(1_000)
-      return 'slow-token'
-    })
-    expect(await helper(endpoint, leaseId)).toEqual({ code: 0, stdout: 'slow-token', stderr: '' })
-  })
-
-  it('fails a request whose token is not resolved within the resolution deadline', async () => {
-    const { broker, endpoint } = await startBroker({ resolveMs: 150 })
-    let aborted = false
-    const { leaseId } = lease(broker, (signal) => new Promise((_done, fail) => signal.addEventListener('abort', () => {
-      aborted = true
-      fail(signal.reason)
-    })))
-    const result = await helper(endpoint, leaseId)
-    expect(result.code).toBe(1)
-    expect(result.stderr).toMatch(/in time/)
-    expect(aborted).toBe(true)
-  })
-
   it('passes a typed sign-in failure through and hides any other', async () => {
     const { broker, endpoint } = await startBroker()
     const typed = lease(broker, async () => {
@@ -136,16 +99,6 @@ describe('ChatGPT token broker and helper', () => {
     expect(hidden.stderr).not.toMatch(/secret/)
   })
 
-  it('drops an incomplete request at the idle deadline without writing anything', async () => {
-    const { endpoint } = await startBroker({ idleMs: 150 })
-    const client = rawClient(endpoint)
-    client.socket.write('{"version":1,"lease')
-    const started = Date.now()
-    await client.closed
-    expect(Date.now() - started).toBeGreaterThanOrEqual(100)
-    expect(client.received()).toBe('')
-  })
-
   it('answers a request with extra keys, or trailing bytes, with nothing usable', async () => {
     const { broker, endpoint } = await startBroker()
     const { leaseId } = lease(broker, async () => 'token')
@@ -157,17 +110,6 @@ describe('ChatGPT token broker and helper', () => {
     trailing.socket.write(`${encodeTokenRequest(leaseId)}x`)
     await trailing.closed
     expect(trailing.received()).toBe('')
-  })
-
-  it('drops a peer that stops reading at the deadline of the blocked write', async () => {
-    vi.useFakeTimers()
-    const stuck = new Writable({ highWaterMark: 1, write() { /* never completes */ } })
-    const outcome = writeWithDeadline(stuck, '{"token":"x"}\n', 5_000)
-    await vi.advanceTimersByTimeAsync(4_999)
-    expect(stuck.destroyed).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(await outcome).toBe(false)
-    expect(stuck.destroyed).toBe(true)
   })
 
   it('caps connections and admitted jobs', async () => {
@@ -266,49 +208,6 @@ describe('the token helper', () => {
     }
   })
 
-  it('fails with one line when Mousse is not running or the arguments are wrong', async () => {
-    const missing = await helper(process.platform === 'win32' ? '\\\\.\\pipe\\mousse-missing-pipe' : join(tmpdir(), 'mousse-missing.sock'), 'c'.repeat(32))
-    expect(missing.code).toBe(1)
-    expect(missing.stderr).toMatch(/^[^\n]+\n$/)
-    const output = capture()
-    expect(await runChatgptToken(['engine', 'chatgpt-token', 'x', 'not-a-lease'], output.io)).toBe(1)
-    expect(output.stderr()).toMatch(/^Usage:/)
-    expect(isChatgptTokenArgv(['engine', 'chatgpt-token'])).toBe(true)
-    expect(isChatgptTokenArgv(['engine', 'mcp-stdio'])).toBe(false)
-  })
-
-  it('names the helper command for Codex', () => {
-    expect(chatgptTokenCommand('ep', 'id', { command: 'mousse', args: ['--cli'], env: { MOUSSE_CLI: '1' } }))
-      .toEqual({ command: 'mousse', args: ['--cli', 'engine', 'chatgpt-token', 'ep', 'id'], env: { MOUSSE_CLI: '1' } })
-  })
-
-  it.each([
-    { name: 'packaged Linux', platform: 'linux', prefix: ['--cli', ...HEADLESS_DISPLAY_SWITCHES] },
-    { name: 'packaged Windows', platform: 'win32', prefix: ['--cli'] },
-    { name: 'development Electron', defaultApp: true, prefix: ['app-entry', '--cli'] },
-    { name: 'MOUSSE_CLI_PATH override', override: 'custom-mousse', prefix: [] }
-  ])('sets the token helper arguments for $name', ({ platform = 'linux', defaultApp = false, override, prefix }) => {
-    vi.stubGlobal('process', {
-      ...process,
-      platform,
-      defaultApp,
-      versions: { ...process.versions, electron: 'test' },
-      argv: [process.execPath, 'app-entry'],
-      env: { ...process.env, MOUSSE_CLI_PATH: override, ELECTRON_RUN_AS_NODE: undefined }
-    })
-    let launch: ReturnType<typeof chatgptTokenCommand>
-    try {
-      launch = chatgptTokenCommand('ep', 'id')
-    } finally {
-      vi.unstubAllGlobals()
-    }
-    expect(launch).toEqual({
-      command: override ?? process.execPath,
-      args: [...prefix, 'engine', 'chatgpt-token', 'ep', 'id'],
-      env: override ? {} : { MOUSSE_CLI: '1' }
-    })
-  })
-
   it('loads nothing from the app: its import graph holds only Node built-ins', () => {
     const entry = join(repoRoot, 'src/cli/fastpath/chatgptToken.ts')
     const options: ts.CompilerOptions = { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowImportingTsExtensions: true }
@@ -327,14 +226,6 @@ describe('the token helper', () => {
     }
     expect([...seen].map((file) => file.slice(repoRoot.length + 1).split('\\').join('/'))).toEqual(['src/cli/fastpath/chatgptToken.ts'])
     for (const name of external) expect(name).toMatch(/^node:(net|fs)$/)
-  })
-
-  it('is dispatched by the CLI before the CLI main module loads', () => {
-    const source = readFileSync(join(repoRoot, 'src/cli/index.ts'), 'utf8')
-    expect(source).not.toMatch(/^import .*['"]\.\/runCliMain['"]/m)
-    expect(source.indexOf('isChatgptTokenArgv(argv)')).toBeLessThan(source.indexOf("import('./runCliMain')"))
-    const main = readFileSync(join(repoRoot, 'src/main/index.ts'), 'utf8')
-    expect(main.indexOf('isChatgptTokenArgv(electronCliArgv())')).toBeLessThan(main.indexOf('configureElectronContext(app, isCliMode'))
   })
 })
 

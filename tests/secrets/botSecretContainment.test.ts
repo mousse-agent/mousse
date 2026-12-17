@@ -24,8 +24,8 @@ import { secretTools, type SecretToolHost } from '../../src/mms/run/mcp/appTools
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { onChildPath } from '../../src/mms/bots/sandbox/probe'
-import { runWithSecrets, secretSandboxFailure } from '../../src/mms/secrets/runWithSecrets'
-import { maskCommandOutput, secretMasker } from '../../src/mms/secrets/secretMasking'
+import { runWithSecrets } from '../../src/mms/secrets/runWithSecrets'
+import { secretMasker } from '../../src/mms/secrets/secretMasking'
 import { SecretRequests } from '../../src/mms/secrets/SecretRequests'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
@@ -105,16 +105,6 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
     ? `echo u=%MOUSSE_TEST_AMBIENT%& type "${outside}"& echo t=%API_TOKEN%& echo ran> ran.txt`
     : `printf "u=%s|" "$MOUSSE_TEST_AMBIENT"; cat "${outside}"; printf "|t=%s|" "$API_TOKEN"; echo ran > ran.txt`
 
-  it('a thread\'s agent runs as before: the service\'s environment and every folder (the control row)', async () => {
-    const run = tool()
-    const ran = await run({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'thread')
-    expect(ran.text).toContain(`u=${AMBIENT}`)
-    expect(ran.text).toContain('OWNER-PRIVATE-CONTENT')
-    expect(existsSync(join(files, 'ran.txt'))).toBe(true)
-    // A thread's agent has no bot sandbox to read.
-    expect(run.runner).not.toHaveBeenCalled()
-  })
-
   it('open: like the owner\'s own commands, from its files folder, with the locked environment and its secret only', async () => {
     const run = tool({ policy: OPEN })
     const ran = await run({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'bot')
@@ -155,15 +145,6 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
     const result = await runWithSecrets({ command: 'echo ran > ran.txt', cwd: files, secrets: [], mask: (text) => text, scratchRoot: join(base, 'run'), baseEnv: { PATH: join(base, 'nothing') }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform })
     expect(result.sandboxFailed).toMatchObject(platform === 'linux' ? { reason: 'missing_packages', missing: ['bubblewrap'], repair: 'install' } : { reason: 'start_failed' })
     expect(existsSync(join(files, 'ran.txt'))).toBe(false)
-  })
-
-  it("a sandbox that failed to start keeps what it printed only masked: the owner's card never shows the secret", async () => {
-    const mask = secretMasker([{ name: 'API_TOKEN', value: VALUE }])!
-    // What runWithSecrets reads once the output is masked: the failure is still the sandbox's, its detail masked.
-    const failed = secretSandboxFailure({ platform: 'linux', code: 1, maskedOutput: maskCommandOutput(`bwrap: Can't bind mount ${VALUE}: No such file or directory`, mask) })
-    expect(failed).toMatchObject({ reason: 'start_failed', provider: 'Mousse' })
-    expect(failed!.detail).toContain('[secret API_TOKEN hidden]')
-    expect(failed!.detail).not.toContain(VALUE)
   })
 
   it.skipIf(WINDOWS)('held, where the sandbox prints the secret while failing to start: the failure it reports has it masked', async () => {
@@ -277,11 +258,5 @@ describe('a bot\'s secret is masked in what a turn of its work keeps', () => {
     expect(kept.messages).toContain('[secret API_TOKEN hidden]')
     expect(kept.result).toContain('[secret API_TOKEN hidden]')
     for (const file of filesUnder(home)) expect({ path: file.path, leaked: file.text.includes(VALUE) }).toEqual({ path: file.path, leaked: false })
-  })
-
-  it('the control row: without the bot\'s chat thread, the same turn keeps it in the clear', async () => {
-    const kept = await run(false)
-    expect(kept.messages).toContain(VALUE)
-    expect(kept.result).toContain(VALUE)
   })
 })

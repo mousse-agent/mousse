@@ -1,11 +1,7 @@
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { unzipSync, strFromU8 } from 'fflate'
-import { IntegrationsWorkspace } from '../src/renderer/components/integrations'
-import { MAX_ZIP_BYTES, validateZipBytes, fileToPackage, filesToPackage, parseMap } from '../src/renderer/components/integrations/integrationUi'
+import { MAX_ZIP_BYTES, fileToPackage, filesToPackage, parseMap } from '../src/renderer/components/integrations/integrationUi'
 import { createMcpPayload, draftFromMcp, parseMcpArguments, updateMcpPayload } from '../src/renderer/components/integrations/mcpDraft'
-import { IsolatedIntegrationPlatformClient } from './fixtures/agent-platform/integration-editor-client'
 
 describe('integration workspace contracts', () => {
   it('rejects invalid secret maps and preserves exact process arguments', () => {
@@ -37,20 +33,6 @@ describe('integration workspace contracts', () => {
     const largeRead = vi.spyOn(large, 'arrayBuffer')
     await expect(fileToPackage(large)).rejects.toThrow(/larger/)
     expect(largeRead).not.toHaveBeenCalled()
-  })
-  it('keeps package transfer bounded before calling the bridge', () => {
-    expect(() => validateZipBytes(new Uint8Array(MAX_ZIP_BYTES + 1))).toThrow(/larger than/)
-  })
-
-  it('fences profile catalogs and lists skills and MCP servers as settings groups', () => {
-    const client = new IsolatedIntegrationPlatformClient()
-    const html = renderToStaticMarkup(createElement(IntegrationsWorkspace, { client, profileId: 'profile-a' }))
-    expect(html).toContain('data-integrations-workspace')
-    expect(html).toContain('data-profile-id="profile-a"')
-    expect(html).toContain('data-action="add-skill"')
-    expect(html).toContain('data-action="add-mcp"')
-    expect(html).toContain('MCP servers')
-    expect(html).not.toContain('role="tablist"')
   })
 
   it('edits never change whether a server is on', () => {

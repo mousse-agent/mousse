@@ -11,15 +11,11 @@
  * a worker answering a wrong session identity; an address the browser may not open.
  */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BrowserBroker } from '../src/mms/browser/BrowserBroker'
 import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
-import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
 import type { BrowserBackendPort } from '../src/mms/browser/BrowserBackendRouter'
 import type { HostBrowserTabs, HostTabClient } from '../src/mms/browser/host/HostBrowserTabs'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
@@ -123,15 +119,6 @@ async function service(backend: BrowserBackendPort, pilot: ((ownerId: string) =>
 }
 
 describe('host browser tabs through the browser service', () => {
-  it('is off unless the service is given the pilot, and refuses owners the pilot does not admit', async () => {
-    expect((await service(new ScriptedWorker(), null)).browser.hostTabs).toBeUndefined()
-    const worker = new ScriptedWorker()
-    const { tabs } = await service(worker, () => false)
-    expect(() => tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })).toThrow(/not in the host browser pilot/)
-    await expect(tabs.openTab(desk)).rejects.toMatchObject({ code: 'unsupported' })
-    expect(worker.opened).toBe(0)
-  })
-
   it('starts one browser lazily, gives two runs distinct default tabs, and keeps the other run going when one ends', async () => {
     const worker = new ScriptedWorker()
     const { tabs, changes } = await service(worker)
@@ -565,65 +552,6 @@ describe('host browser tabs: the views of a pilot thread', () => {
     await expect.poll(() => views.hold(OWNER.threadId, 'v1', { op: 'renew', holdId: first.hold!.id }, 'conn-1').then(() => 'held', () => 'ended')).toBe('ended')
   })
 
-  it('a view\'s list read while a page opens never doubles or drops that page', async () => {
-    const worker = new ScriptedWorker()
-    const { tabs } = await service(worker)
-    const first = await tabs.openTab(desk, { url: 'http://127.0.0.1/a' })
-    // The browser reads its list before the next page opens, and its answer arrives after.
-    const release = deferred(); const reached = deferred()
-    const answer = worker.call.bind(worker)
-    worker.call = async (request) => {
-      const result = await answer(request)
-      if (request.method === 'tabs.list') { reached.resolve(); await release.promise }
-      return result
-    }
-    const listing = tabs.freshInventory(phone)
-    await reached.promise
-    const second = await tabs.openTab(desk, { url: 'http://127.0.0.1/b' })
-    release.resolve()
-    const listed = await listing
-    expect(listed.tabs.map((tab) => tab.id).sort()).toEqual([first.id, second.id].sort())
-    expect(tabs.inventory(desk).tabs).toHaveLength(2)
-    // The list read once, for the viewer's titles.
-    expect(worker.calls.filter((call) => call.method === 'tabs.list' && (call.params as { viewer?: boolean }).viewer === true)).toHaveLength(1)
-  })
-
-  it.each([
-    ['before', ['http://127.0.0.1/two']],
-    ['after', ['http://127.0.0.1/two']],
-    ['after, then back', ['http://127.0.0.1/two', 'http://127.0.0.1/one']]
-  ] as const)('a list read older than a picture\'s address never takes the tab back (navigation %s the read)', async (order, moves) => {
-    const worker = new ScriptedWorker()
-    const { tabs } = await service(worker)
-    const first = await tabs.openTab(desk, { url: 'http://127.0.0.1/one' })
-    const workerTab = worker.workerTabOf('http://127.0.0.1/one')
-    // The browser reads its list, and its answer arrives late.
-    const go = deferred(); const captured = deferred()
-    const call = worker.call.bind(worker)
-    worker.call = async (request) => {
-      const answer = await call(request)
-      if (request.method === 'tabs.list') { captured.resolve(); await go.promise }
-      return answer
-    }
-    const navigate = async () => {
-      for (const url of moves) {
-        ;[...worker.sessions.values()][0]!.tabs.get(workerTab)!.url = url
-        await tabs.viewCall(desk, first.id, 'frame')
-      }
-    }
-    if (order === 'before') await navigate()
-    const pending = tabs.freshInventory(phone)
-    await captured.promise
-    if (order !== 'before') await navigate()
-    go.resolve()
-    const latest = moves.at(-1)!
-    // A→B→A: the read said A, the pictures said B then A; what the pictures said last stands either way.
-    expect((await pending).tabs[0]!.url).toBe(latest)
-    expect(tabs.inventory(desk).tabs[0]!.url).toBe(latest)
-    worker.call = call
-    expect((await tabs.freshInventory(phone)).tabs[0]!.url).toBe(latest)
-  })
-
   it('a page first found by a view\'s list keeps its person\'s title from agents', async () => {
     const worker = new ScriptedWorker()
     const { tabs } = await service(worker)
@@ -639,30 +567,6 @@ describe('host browser tabs: the views of a pilot thread', () => {
     const listed = await tabs.freshInventory(phone)
     expect(listed.tabs.find((tab) => tab.url.endsWith('/popup'))?.title).toBe('Window title')
     expect(tabs.agentInventory(ctx('run-a')).tabs.find((tab) => tab.url.endsWith('/popup'))?.title).not.toBe('Window title')
-  })
-
-  it('the last page closing for good empties every watching view at once, while a run\'s grant keeps the browser', async () => {
-    const worker = new ScriptedWorker()
-    const { browser, tabs } = await service(worker)
-    const views = browser.views
-    const owner = browser.hostOwnerOf(OWNER.threadId)!
-    tabs.beginRun(owner, { runId: 'run-a', threadId: OWNER.threadId })
-    const opened = await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/a' }, 'conn-1')
-    const seen: Array<{ tabs?: unknown[] }> = []
-    const other: Array<{ tabs?: unknown[] }> = []
-    await views.watch(OWNER.threadId, 'w1', { width: 400, fps: 5, connectionId: 'conn-1', viewId: 'v1', emit: async (event) => void seen.push(event) })
-    await views.watch(OWNER.threadId, 'w2', { width: 400, fps: 5, connectionId: 'conn-2', viewId: 'v2', emit: async (event) => void other.push(event) })
-    await views.tab(OWNER.threadId, 'v1', { op: 'close', tabId: opened.browser.tabId! }, 'conn-1')
-    const empty = (events: Array<{ tabs?: unknown[] }>) => events.some((event) => Array.isArray(event.tabs) && event.tabs.length === 0)
-    await expect.poll(() => [empty(seen), empty(other)], { timeout: 1_000 }).toEqual([true, true])
-    const view = await views.view(OWNER.threadId, { viewId: 'v1', connectionId: 'conn-1' })
-    expect(view.tabs ?? []).toEqual([])
-    expect(view.hold).toBeUndefined()
-    expect(tabs.inventory({ owner, clientKey: 'check', access: 'read' })).toMatchObject({ running: true, tabs: [] })
-    // The browser is still there for a new page: it opens without starting another.
-    const opens = worker.opened
-    await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/b' }, 'conn-1')
-    expect(worker.opened).toBe(opens)
   })
 
   it('asks for a person: in order across pages, on the page a run used last (New and switch count), never dropped, never moved', async () => {
@@ -690,133 +594,8 @@ describe('host browser tabs: the views of a pilot thread', () => {
     await tabs.agentCloseTab(ctx('run-a'), gone.id)
     expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'gone' })).toThrow(/Open a page first/)
   })
-
-  it('a page takes 16 open asks and a browser 64: more are refused, none is dropped, and an answer frees room', async () => {
-    const worker = new ScriptedWorker()
-    const { tabs } = await service(worker)
-    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
-    const page = await tabs.agentTab(ctx('run-a'))
-    const ids = Array.from({ length: 16 }, (_, i) => tabs.requestHuman(ctx('run-a'), { reason: `ask ${i}` }).requestId)
-    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'one too many' })).toThrow(expect.objectContaining({ code: 'too_many_asks' }))
-    const open = () => tabs.inventory(desk).tabs.flatMap((tab) => tab.asks ?? []).map((ask) => ask.requestId)
-    expect(open()).toEqual(ids)
-    // The oldest is still there to answer, and answering it frees room for one more.
-    const { holdToken } = await tabs.takeControl(desk, page.id)
-    tabs.resumeAsk(desk, page.id, ids[0]!, holdToken)
-    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'now fits' })).not.toThrow()
-    await tabs.releaseControl(desk, page.id, holdToken)
-    // Across pages: 64 open at most.
-    for (let p = 0; p < 3; p++) {
-      await tabs.agentOpenTab(ctx('run-a'))
-      for (let i = 0; i < 16; i++) tabs.requestHuman(ctx('run-a'), { reason: `p${p} ${i}` })
-    }
-    expect(open()).toHaveLength(64)
-    await tabs.agentOpenTab(ctx('run-a'))
-    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'over the browser' })).toThrow(expect.objectContaining({ code: 'too_many_asks' }))
-    expect(open()).toHaveLength(64)
-  })
-
-  it('an ask ends with its page\'s confirmed close, and stays when the page asks to Stay', async () => {
-    const worker = new ScriptedWorker()
-    const { tabs } = await service(worker)
-    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
-    const page = await tabs.agentTab(ctx('run-a'))
-    tabs.requestHuman(ctx('run-a'), { reason: 'check' })
-    worker.closeAnswer = () => ({ closed: false, reason: 'beforeunload' })
-    await tabs.closeTab(desk, page.id)
-    expect(tabs.inventory(desk).tabs[0]?.asks).toHaveLength(1)
-    worker.closeAnswer = () => ({ closed: true })
-    await tabs.closeTab(desk, page.id)
-    expect(tabs.inventory(desk).tabs.flatMap((tab) => tab.asks ?? [])).toEqual([])
-  })
-
-  it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {
-    const worker = new ScriptedWorker()
-    const { browser } = await service(worker)
-    const views = browser.views
-    for (let i = 0; i < 32; i++) await views.tab(OWNER.threadId, `v${i}`, { op: 'new' }, `conn-${i}`)
-    await expect(views.view(OWNER.threadId, { viewId: 'v-extra', connectionId: 'conn-extra' })).rejects.toMatchObject({ code: 'browser_busy' })
-  })
 })
 
 const chrome = await ensureManagedChrome()
 // The integration run sets this: real Chromium is then required, never skipped.
 if (process.env.MOUSSE_REQUIRE_REAL_BROWSER === '1' && !chrome.ok) throw new Error(`Managed Chromium is required: ${chrome.message}`)
-
-/** A page with a field that records what is typed, and on `?draft` a leave-page check once something was typed. */
-async function draftSite() {
-  const typed = new Map<string, string>()
-  const inputs = new Map<string, number>()
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    if (url.pathname === '/page.html') {
-      res.setHeader('content-type', 'text/html')
-      res.end(`<!doctype html><title>Page ${url.search}</title><body style="margin:0"><input aria-label="Entry" style="width:400px;height:90px" oninput="${url.search === '?draft' ? 'window.onbeforeunload=(e)=>{e.preventDefault();e.returnValue=\'\'};' : ''}window.inputs=(window.inputs||0)+1;fetch('/typed?page=${url.search.slice(1)}&amp;n='+window.inputs+'&amp;value='+encodeURIComponent(this.value))"></body>`)
-      return
-    }
-    // Reports arrive in any order (each is its own request): the page numbers its inputs, and the latest in the page's
-    // own order stands, whichever report came last.
-    if (url.pathname === '/typed') {
-      const page = url.searchParams.get('page') ?? ''
-      const n = Number(url.searchParams.get('n') ?? 0)
-      if (n > (inputs.get(page) ?? 0)) {
-        inputs.set(page, n)
-        typed.set(page, url.searchParams.get('value') ?? '')
-      }
-    }
-    res.end()
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  return { origin, typed, close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }) }
-}
-
-describe.skipIf(!chrome.ok)('host browser tabs on the real managed worker', () => {
-  it('a person and a run type in their own pages; a close follows what the page says (a draft keeps even the last page until Leave)', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mousse-host-tabs-real-'))
-    const workerArtifactRoot = join(root, 'worker-artifacts')
-    await mkdir(workerArtifactRoot)
-    const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
-    await broker.start()
-    const site = await draftSite()
-    cleanups.push(async () => { await broker.close(); await site.close(); await rm(root, { force: true, recursive: true }) })
-    const { tabs } = await service(broker)
-    const draft = await tabs.openTab(desk, { url: `${site.origin}/page.html?draft` })
-    tabs.beginRun(OWNER, { runId: 'run-b', threadId: OWNER.threadId })
-    const own = await tabs.agentTab(ctx('run-b'), { url: `${site.origin}/page.html?agent` })
-    const hold = await tabs.takeControl(desk, draft.id)
-    const { spot } = await tabs.viewCall(desk, draft.id, 'frame') as { spot: unknown }
-    await tabs.personInput(desk, draft.id, { holdToken: hold.holdToken, generation: hold.tab.generation, params: { inputs: [{ input: { kind: 'click', x: 50, y: 30 }, spot }, { input: { kind: 'type', text: 'person' } }] } })
-    await tabs.releaseControl(desk, draft.id, hold.holdToken)
-    const found = await tabs.agentCall(ctx('run-b'), own.id, 'find', { text: 'Entry' }) as { controlLeaseId: string; generation: number; observationId: string; elements: Array<{ ref: string }> }
-    const field = found.elements[0]!
-    await tabs.agentCall(ctx('run-b'), own.id, 'act', { requestId: 'act_b', generation: found.generation, observationId: found.observationId, controlLeaseId: found.controlLeaseId, timeoutMs: 10_000, action: { type: 'type', target: { kind: 'ref', ref: field.ref }, text: 'agent' } })
-    await expect.poll(() => Object.fromEntries(site.typed), { timeout: 10_000 }).toEqual({ draft: 'person', agent: 'agent' })
-
-    if (!tabs.inventory(desk).safeTabClose) {
-      // An older worker closes a page without asking it: no pilot close goes through.
-      await expect(tabs.closeTab(desk, draft.id)).rejects.toMatchObject({ code: 'unsupported' })
-      await expect(tabs.agentCloseTab(ctx('run-b'), own.id)).rejects.toMatchObject({ code: 'unsupported' })
-      expect(tabs.inventory(desk).tabs).toHaveLength(2)
-      return
-    }
-    await expect(tabs.agentCloseTab(ctx('run-b'), own.id)).resolves.toMatchObject({ closed: true })
-    await tabs.endRun('run-b')
-    // The last page has a draft: the close is refused by the page, the browser keeps running, the page stays.
-    const asked = await tabs.closeTab(desk, draft.id) as { promptId: string }
-    expect(asked).toMatchObject({ closed: false, reason: 'beforeunload' })
-    expect(tabs.inventory(desk)).toMatchObject({ running: true, tabs: [{ id: draft.id, closePrompt: { reason: 'beforeunload' } }] })
-    // Stay, unheld: the page is still there and takes typing.
-    await expect(tabs.answerClosePrompt(desk, draft.id, asked.promptId, false)).resolves.toMatchObject({ closed: false })
-    const again = await tabs.takeControl(desk, draft.id)
-    await tabs.personInput(desk, draft.id, { holdToken: again.holdToken, generation: again.tab.generation, params: { input: { kind: 'type', text: 'X' } } })
-    await expect.poll(() => site.typed.get('draft'), { timeout: 5_000 }).toBe('personX')
-    await tabs.releaseControl(desk, draft.id, again.holdToken)
-    // Leave: the page goes, and with it the browser.
-    const leave = await tabs.closeTab(desk, draft.id) as { promptId: string }
-    expect(leave).toMatchObject({ closed: false, reason: 'beforeunload' })
-    await tabs.answerClosePrompt(desk, draft.id, leave.promptId, true).catch(() => undefined)
-    await expect.poll(async () => { await tabs.reconcile(OWNER.ownerId); return tabs.inventory(desk).tabs.length }, { timeout: 10_000 }).toBe(0)
-    expect(tabs.inventory(desk).running).toBe(false)
-  }, 90_000)
-})

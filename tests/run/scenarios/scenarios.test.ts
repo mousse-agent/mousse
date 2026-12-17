@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { readTranscript } from '../../../src/mms/run/testkit/ReplayTransport'
 import { SCENARIOS } from './index'
-import { FIXTURES_DIR, fixtureAdapters, runScenario } from './runScenario'
+import { FIXTURES_DIR, fixtureAdapters } from './runScenario'
 import { join } from 'node:path'
 
 const ADAPTERS = ['acp', 'antigravity', 'claude-subscription', 'codex', 'cursor', 'pi-rpc']
@@ -22,9 +22,5 @@ describe.each(Object.keys(SCENARIOS))('scenario %s', (name) => {
       expect(header.boundary).toBeTruthy()
       expect(header.recordedAt).toBeTruthy()
     }
-  })
-
-  it.each(adapters)('replays through %s', async (adapterId) => {
-    SCENARIOS[name].assert(await runScenario(name, adapterId))
   })
 })

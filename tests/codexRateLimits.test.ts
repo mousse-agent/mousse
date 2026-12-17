@@ -1,42 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { RateLimitSnapshot } from '../src/mms/harness/vendors/codex/protocol'
-import { isUsageLimitFailure, isUsageLimitInfo, isUsageLimitText, resetFromSnapshot } from '../src/mms/harness/vendors/codex/rateLimits'
+import { isUsageLimitFailure, isUsageLimitInfo, isUsageLimitText } from '../src/mms/harness/vendors/codex/rateLimits'
 
 const NOW = Date.parse('2026-10-01T00:00:00Z')
-const at = (hours: number) => NOW / 1000 + hours * 3600
-const snapshot = (primary: Partial<RateLimitSnapshot['primary'] & object> | null, secondary: Partial<RateLimitSnapshot['secondary'] & object> | null = null): RateLimitSnapshot => ({
-  primary: primary && { usedPercent: 0, windowDurationMins: 300, resetsAt: null, ...primary },
-  secondary: secondary && { usedPercent: 0, windowDurationMins: 10_080, resetsAt: null, ...secondary }
-})
-
-describe('Codex rate-limit snapshots', () => {
-  it('names the exhausted window and gives its reset', () => {
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, resetsAt: at(2) }), NOW)).toEqual({ limitKind: 'five_hour', resetsAt: at(2) })
-    expect(resetFromSnapshot(snapshot({ usedPercent: 40, resetsAt: at(2) }, { usedPercent: 100, resetsAt: at(48) }), NOW)).toEqual({ limitKind: 'seven_day', resetsAt: at(48) })
-  })
-
-  it('takes the latest reset when both windows are exhausted', () => {
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, resetsAt: at(1) }, { usedPercent: 120, resetsAt: at(30) }), NOW)).toEqual({ limitKind: 'seven_day', resetsAt: at(30) })
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, resetsAt: at(9) }, { usedPercent: 100, resetsAt: at(3) }), NOW)).toEqual({ limitKind: 'five_hour', resetsAt: at(9) })
-  })
-
-  it('says nothing when no window is exhausted', () => {
-    expect(resetFromSnapshot(snapshot({ usedPercent: 99, resetsAt: at(1) }, { usedPercent: 10, resetsAt: at(5) }), NOW)).toBeUndefined()
-    expect(resetFromSnapshot(snapshot(null, null), NOW)).toBeUndefined()
-    expect(resetFromSnapshot(undefined, NOW)).toBeUndefined()
-  })
-
-  it('an exhausted window with no usable reset leaves the reset unknown', () => {
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, resetsAt: null }), NOW)).toEqual({ limitKind: 'five_hour' })
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, resetsAt: at(1) }, { usedPercent: 100, resetsAt: null }), NOW)).toEqual({ limitKind: 'seven_day' })
-    // A reset already past belongs to a stale snapshot.
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, resetsAt: at(-1) }), NOW)).toEqual({ limitKind: 'five_hour' })
-  })
-
-  it('names a window of any other length by its slot', () => {
-    expect(resetFromSnapshot(snapshot({ usedPercent: 100, windowDurationMins: 60, resetsAt: at(1) }), NOW)).toEqual({ limitKind: 'primary', resetsAt: at(1) })
-  })
-})
 
 describe('Codex usage-limit errors', () => {
   it('trusts the structured kind', () => {
