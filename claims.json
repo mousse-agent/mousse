@@ -184,6 +184,19 @@
       "expiresAt": "2026-12-17T11:58:43.926Z"
     },
     {
+      "task": "mousse/fix-plus-device-connection-issues",
+      "session": "animatrix-k-e86d69",
+      "machine": "animatrix-k",
+      "branch": "mousse/fix-plus-device-connection-issues",
+      "paths": [
+        "src/mms/netEngine/pairing.ts",
+        "src/mms/netEngine/helper/connections.ts",
+        "src/mms/netEngine/NetEngineService.ts"
+      ],
+      "claimedAt": "2026-12-17T10:40:09.515Z",
+      "expiresAt": "2026-12-17T12:40:09.515Z"
+    },
+    {
       "task": "mousse/mousse-thread-chip-links-fix",
       "session": "animatrix-k-981a0e",
       "machine": "animatrix-k",
