@@ -1,16 +1,64 @@
-import { randomBytes } from 'node:crypto'
+import { createPublicKey, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import type { CreationResult, GroupCreateRequest } from '../../../shared/groups'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
-import { groupProfileHasIssuers } from '../pipe'
+import { groupProfileHasIssuers, provisionHostedProfile } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import { SpacesTransportError, type SpacesReply, type SpacesTransport } from './HostedGroups'
 
 /** Helper features both needed before hosted Groups go through the chat Group client (issue #3287 D3). */
 export const MANAGED_FEATURES = ['plus-spaces-resolve', 'plus-spaces-issuers'] as const
+
+/** Plus's current pass issuer keys: `{1: generation, 2: [{1: keyId, 2: SEC1 key}], 3: expiresMs?}` (mousse-plus P6). */
+export type PlusIssuers = { generation: number; issuers: string[]; expires?: number }
+
+/** `plus.spaces` route `issuers` through the helper (mousse-net N3). Public keys only. */
+const safeCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
+const onlyKeys = (value: CborMap, keys: number[]) => [...value.keys()].every((key) => keys.includes(key))
+
+/** A 65-byte SEC1 uncompressed key that is a real P-256 point. */
+function p256(key: Uint8Array): boolean {
+  if (key.length !== 65 || key[0] !== 4) return false
+  try {
+    createPublicKey({
+      key: {
+        kty: 'EC',
+        crv: 'P-256',
+        x: Buffer.from(key.subarray(1, 33)).toString('base64url'),
+        y: Buffer.from(key.subarray(33)).toString('base64url')
+      },
+      format: 'jwk'
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** `plus.spaces` route `issuers` through the helper (mousse-net N3). Public keys only, checked strictly. */
+export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Promise<PlusIssuers> {
+  const bad = () => new SpacesTransportError('unavailable')
+  const reply = await transport.post('issuers', encodeCbor(new Map()))
+  const body = map(reply)
+  if (reply.status !== 200 || !body || !onlyKeys(body, [1, 2, 3])) throw bad()
+  const generation = body.get(1)
+  const list = body.get(2)
+  const expires = body.get(3)
+  if (!safeCount(generation) || !Array.isArray(list) || !list.length || list.length > 8) throw bad()
+  if (expires !== undefined && !safeCount(expires)) throw bad()
+  const issuers = list.map((entry) => {
+    if (!(entry instanceof Map) || entry.size !== 2 || !onlyKeys(entry, [1, 2])) throw bad()
+    const keyId = entry.get(1)
+    const key = entry.get(2)
+    if (!(keyId instanceof Uint8Array) || keyId.length !== 8 || !(key instanceof Uint8Array) || !p256(key)) throw bad()
+    return Buffer.from(key).toString('hex')
+  })
+  if (new Set(issuers).size !== issuers.length) throw bad()
+  return { generation, issuers, ...(expires !== undefined ? { expires } : {}) }
+}
 
 /** What the broker needs from the chat Group client. */
 export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker'>
@@ -28,7 +76,8 @@ type Creation = {
   groupId?: string
   channelId?: string
 }
-type Journal = { v: 1; creations: Record<string, Creation> }
+/** `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported. */
+type Journal = { v: 1; creations: Record<string, Creation>; issuerGeneration?: number; reportedGeneration?: number }
 
 const HEX = /^[0-9a-f]+$/u
 const bytes = (hex: string) => Buffer.from(hex, 'hex')
@@ -91,8 +140,10 @@ export class ManagedHosted {
     private readonly path: string,
     private readonly transport: SpacesTransport,
     private readonly child: ManagedChild,
-    /** The profile home, to read whether its chat profile pins Plus's issuer keys. */
-    private readonly home?: string
+    /** The profile home, for a hosted-only `groups/profile.json`. */
+    private readonly home?: string,
+    /** Plus's current issuer public keys (SEC1 hex), through the helper. */
+    private readonly issuers?: () => Promise<PlusIssuers>
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
   }
@@ -102,16 +153,119 @@ export class ManagedHosted {
     const features = this.transport.features?.() ?? []
     if (!MANAGED_FEATURES.every((feature) => features.includes(feature))) return false
     if (!(await this.transport.available().catch(() => false))) return false
+    let current: PlusIssuers | undefined
+    if (this.issuers) {
+      try {
+        current = await this.issuers()
+        this.noteReported(current)
+        // A profile with no chat profile yet gets a hosted-only one; an existing one is never changed.
+        if (this.home) provisionHostedProfile(this.home, current.issuers)
+      } catch {
+        /* stays as it is until a later try */
+      }
+    }
     const capabilities = await this.child.listed()
     if (!MANAGED_OPS.every((op) => capabilities.includes(op))) return false
+    if (current && capabilities.includes('groups.issuers.set')) await this.pushIssuers(current)
     // The client lists the managed operations even without issuer pins, then refuses them: stay on HTTPS until
     // it has pins, before any opId is claimed here.
     return this.issuersReady()
   }
 
-  /** Whether the client can check Plus's passes: its profile pins issuer keys. */
+  /**
+   * Whether the client can check Plus's passes: its profile pins issuer keys, or it acknowledged a generation from
+   * `groups.issuers.set` (kept in its database across restarts). A failed fetch or push leaves it not ready.
+   */
   private issuersReady(): boolean {
-    return !!this.home && groupProfileHasIssuers(this.home)
+    const { issuerGeneration: acked, reportedGeneration: reported } = this.load()
+    // Once Plus has reported a generation, only the child's acknowledgement of that one (or a newer one) counts:
+    // during a rotation Plus may already sign with a key the child does not pin yet. Both are saved, so this holds
+    // across a restart even when Plus cannot be reached.
+    if (reported !== undefined) return acked !== undefined && acked >= reported
+    return (!!this.home && groupProfileHasIssuers(this.home)) || acked !== undefined
+  }
+
+  /** Saves the newest issuer generation Plus has reported, before any push of it. */
+  private noteReported(current: PlusIssuers) {
+    const journal = this.load()
+    if ((journal.reportedGeneration ?? 0) >= current.generation) return
+    const next: Journal = { ...journal, reportedGeneration: current.generation }
+    mkdirSync(dirname(this.path), { recursive: true })
+    atomicWriteFileSync(this.path, JSON.stringify(next))
+    this.journal = next
+  }
+
+  private timer?: NodeJS.Timeout
+  private disposed = false
+  /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
+  private backoff = 0
+  dispose() {
+    this.disposed = true
+    clearTimeout(this.timer)
+    this.timer = undefined
+  }
+
+  /**
+   * `groups.issuers.set` under Plus's generation, once per generation. `stale_generation` means the child already
+   * has newer keys. Then a refresh is scheduled a minute before Plus's expiry.
+   */
+  private async pushIssuers(current: PlusIssuers): Promise<boolean> {
+    let pushed = false
+    if (current.generation > (this.load().issuerGeneration ?? 0)) {
+      try {
+        const ack = await this.call('groups.issuers.set', { issuers: current.issuers, generation: current.generation })
+        // Only the exact acknowledgement of this generation records it.
+        if (Object.keys(ack).length !== 1 || ack.generation !== current.generation) return this.retryLater()
+        pushed = true
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code
+        if (code === 'id_conflict')
+          console.warn(`hosted Groups: the chat Group client refused issuer keys for generation ${current.generation}`)
+        if (code !== 'stale_generation') return this.retryLater()
+      }
+      const next: Journal = { ...this.load(), issuerGeneration: current.generation }
+      mkdirSync(dirname(this.path), { recursive: true })
+      atomicWriteFileSync(this.path, JSON.stringify(next))
+      this.journal = next
+    }
+    this.schedule(current.expires)
+    return pushed
+  }
+
+  private schedule(expires: number | undefined) {
+    if (expires === undefined) return this.arm(undefined)
+    this.backoff = 0
+    this.arm(Math.max(expires - Date.now() - 60_000, 30_000))
+  }
+
+  private arm(wait: number | undefined) {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    if (wait === undefined || this.disposed || !this.issuers) return
+    this.timer = setTimeout(() => void this.scheduledRefresh(), Math.min(wait, 2 ** 31 - 1))
+    this.timer.unref?.()
+  }
+
+  private retryLater(): false {
+    this.backoff = Math.min(this.backoff ? this.backoff * 2 : 30_000, 600_000)
+    this.arm(this.backoff)
+    return false
+  }
+
+  /** A failed fetch tries again with backoff; nothing re-arms after dispose, even when it ends mid-fetch. */
+  private async scheduledRefresh() {
+    this.timer = undefined
+    let current: PlusIssuers
+    try {
+      current = await this.issuers!()
+    } catch {
+      if (this.disposed) return
+      this.retryLater()
+      return
+    }
+    if (this.disposed) return
+    this.noteReported(current)
+    await this.pushIssuers(current).catch(() => false)
   }
 
   owns(opId: string): boolean {
@@ -175,7 +329,7 @@ export class ManagedHosted {
       purpose = 'initialize'
       pass = await this.resolve(spaceId, devicePublicKey, purpose, opId)
     }
-    await this.call('groups.pass.supply', {
+    const supply = () => this.call('groups.pass.supply', {
       spaceId,
       purpose,
       origin: pass.origin,
@@ -184,6 +338,25 @@ export class ManagedHosted {
       expires: pass.expires,
       ...(purpose === 'initialize' ? { creationOpId: opId } : {})
     })
+    try {
+      await supply()
+    } catch (error) {
+      // The child may pin older issuer keys: refresh them once, then supply again.
+      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+      await supply()
+    }
+  }
+
+  /** Fetches Plus's keys and pushes them when their generation is new. True when the child got new keys. */
+  private async refreshIssuers(): Promise<boolean> {
+    if (!this.issuers) return false
+    try {
+      const current = await this.issuers()
+      this.noteReported(current)
+      return await this.pushIssuers(current)
+    } catch {
+      return false
+    }
   }
 
   /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device. */
