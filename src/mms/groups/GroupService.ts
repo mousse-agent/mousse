@@ -1,6 +1,6 @@
 import type { GroupCalls, GroupMethod } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { command, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { command, groupClientInstalled, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import { methods, validInput, validReply } from './validation'
 
 const errors = new Set([
@@ -210,8 +210,14 @@ export class GroupService {
     readonly profileId: string,
     private readonly home: string,
     private readonly invalidate: (reason: 'send' | 'open' | 'disconnect') => void,
-    private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient
+    private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
+    private readonly installed: () => boolean = groupClientInstalled
   ) {}
+
+  /** Whether the chat Group client ships with this app. Most installs have none, which is not an error. */
+  clientInstalled(): boolean {
+    return this.installed()
+  }
 
   private readonly changed = (reason: 'send' | 'open' | 'disconnect' = 'disconnect') => {
     try {

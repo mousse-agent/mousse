@@ -15,6 +15,7 @@ import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
 import { useThreadRefMenu } from '../ThreadRefMenu'
+import { FloatingPortal, usePinnedPopover } from '../../lib/floatingLayer'
 
 /** How long work has run, in plain words: "just now", "4 min", "1 h 20 min". */
 export function workElapsed(startedAt: string, now = Date.now()): string {
@@ -141,6 +142,32 @@ function moveFocus(event: ReactKeyboardEvent<HTMLElement>): void {
   items[next]!.focus()
 }
 
+/** What Tab can reach: enabled controls, links and tabindexed elements, not hidden and not inside something inert. */
+const TABBABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+function tabbables(scope: ParentNode): HTMLElement[] {
+  return [...scope.querySelectorAll<HTMLElement>(TABBABLE)].filter((item) => !item.closest('[inert], [hidden]') && (typeof item.checkVisibility !== 'function' || item.checkVisibility()))
+}
+
+/**
+ * The list sits in the floating layer at the end of the page, so Tab is kept in the order it would have beside its
+ * button: Tab from the button enters the list, Shift+Tab from the list's first control goes back to the button, and Tab
+ * from its last control closes it and goes on to whatever follows the button.
+ */
+function tabAround(event: ReactKeyboardEvent<HTMLElement>, trigger: HTMLElement | null, root: HTMLElement | null, close: () => void): void {
+  if (event.key !== 'Tab' || !trigger) return
+  // A thread's right-click menu sits in its own floating layer, yet its keys reach here through React: Tab there is the menu's.
+  if (!event.currentTarget.contains(event.target as Node)) return
+  const items = tabbables(event.currentTarget)
+  const at = items.indexOf(document.activeElement as HTMLElement)
+  if (event.shiftKey ? at > 0 : at < items.length - 1) return
+  event.preventDefault()
+  if (event.shiftKey) { trigger.focus(); return }
+  const after = tabbables(document).find((item) => !root?.contains(item) && !event.currentTarget.contains(item)
+    && Boolean(trigger.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING))
+  close()
+  ;(after ?? trigger).focus()
+}
+
 const STICKER_ICONS: Record<BotStickerKind, { icon: typeof Pencil; label: string }> = {
   typing: { icon: Pencil, label: 'Typing' },
   browser: { icon: AppWindow, label: 'Using the browser' },
@@ -195,18 +222,29 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const list = useRef<HTMLDivElement>(null)
   // Opened from the keyboard, focus goes to the first row.
   const focusFirst = useRef(false)
-  useEffect(() => { if (!listed) setOpen(false) }, [listed])
+  // In the floating layer, pinned under the line: a pane or panel around the header never crops it. The header
+  // changes size when the sidebar or a panel opens beside it, which moves the line.
+  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', maxHeight: 720, watch: '.chat-conversation-header' })
+  // Settings covers the app and makes it inert; the list sits outside it, so it closes rather than stay over Settings.
+  const covered = useAppStore((s) => s.settingsOpen)
+  useEffect(() => { if (!listed || covered) setOpen(false) }, [listed, covered])
+  // Placed before it is shown: a hidden list cannot take focus, so the first row is focused once it is visible.
+  useEffect(() => {
+    if (!open || !focusFirst.current || placed.visibility === 'hidden') return
+    focusFirst.current = false
+    list.current?.querySelector<HTMLElement>('[data-nav]')?.focus()
+  }, [open, placed])
   useEffect(() => {
     if (!open) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    if (focusFirst.current) list.current?.querySelector<HTMLElement>('[data-nav]')?.focus()
-    focusFirst.current = false
-    const away = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
+    // The list sits in the floating layer, outside `root`, so a press or focus there counts as inside.
+    const inside = (node: Node | null) => Boolean(node && (root.current?.contains(node) || list.current?.contains(node)))
+    const away = (event: PointerEvent) => { if (!inside(event.target as Node)) setOpen(false) }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setOpen(false)
-      if (root.current?.contains(document.activeElement)) trigger.current?.focus()
+      if (inside(document.activeElement)) trigger.current?.focus()
     }
     document.addEventListener('pointerdown', away)
     document.addEventListener('keydown', escape)
@@ -222,10 +260,16 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   return <div className="bot-presence-root" ref={root}>
     <button type="button" ref={trigger} className="bot-presence is-button" data-kind={presence.kind} aria-expanded={open} aria-haspopup="dialog"
       onClick={(event) => { focusFirst.current = event.detail === 0; setMore(false); setOpen((was) => !was) }}
-      onKeyDown={(event) => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) } }}>
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) }
+        if (event.key === 'Tab' && !event.shiftKey && open) {
+          const first = list.current && tabbables(list.current)[0]
+          if (first) { event.preventDefault(); first.focus() }
+        }
+      }}>
       <span role="status">{presence.text}</span><ChevronDown size={12} aria-hidden />
     </button>
-    {open && <div className="bot-work" ref={list} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={moveFocus}>
+    {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
       {going.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{going.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
       {ended.length > 0 && <div className="bot-work-fold" id={`bot-recent-${bot.id}`} data-open={recentShown || undefined} inert={!recentShown}><div>
@@ -242,6 +286,6 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
           See all {allThreads === 1 ? '1 thread' : `${allThreads} threads`}<ArrowRight size={13} aria-hidden />
         </button>}
       </div>}
-    </div>}
+    </div></FloatingPortal>}
   </div>
 }
