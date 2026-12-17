@@ -11,11 +11,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
 - A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
 - Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
-- With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
+- Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
+- The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
+- With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
-- While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.
-- Devices names relays as your relay or the Mousse relay instead of showing their addresses, and uses a relay you already trust without asking.
+- While a connection runs through the Mousse relay, Devices shows what is left this month and when it resets.
+- Devices names relays as your relay or the Mousse relay, not by address, and uses a trusted relay without asking.
 - A Claude Code workflow now shows its phases and agents while it runs: above the message box, in Nest and in the chat.
 - A message to a bot that waits for your permission no longer counts as Not now. The ask stays open until you answer it.
 - The sidebar's Working section now shows two threads at rest and grows only while you point at it.

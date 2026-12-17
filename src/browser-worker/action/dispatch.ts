@@ -635,6 +635,11 @@ export interface NavigationOptions {
   retryTransient?: boolean
   /** The time (epoch ms) the navigation answers "still loading" by, however long its setup took; overrides `ceilingMs`. */
   deadline?: number
+  /**
+   * `navigateHistory` only: reloads the page itself instead of through the debugger. An in-app tab's debugger refuses
+   * `Page.reload` (`debuggerFence.ts`): on a tab embedded in the Mousse window, it reloads the window and every tab in it.
+   */
+  reload?: () => void
 }
 
 /** Chromium's codes for a connection dropped before any answer: on a cold start, often gone a moment later. */
@@ -716,7 +721,8 @@ function sameAddress(a: string, b: string): boolean {
 export async function navigateHistory(cdp: CdpTransport, cdpSessionId: string, kind: 'back' | 'forward' | 'reload', url: string, options: NavigationOptions = {}): Promise<BrowserNavigation> {
   // No answer names the loader: the next commit of the tab's main frame is this one.
   return followNavigation(cdp, cdpSessionId, url, options, true, async () => {
-    await dispatchAction(cdp, cdpSessionId, { type: kind }, undefined, options.signal)
+    if (kind === 'reload' && options.reload) options.reload()
+    else await dispatchAction(cdp, cdpSessionId, { type: kind }, undefined, options.signal)
     return undefined
   })
 }

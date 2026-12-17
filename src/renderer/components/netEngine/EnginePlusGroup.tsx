@@ -15,6 +15,7 @@ import {
   signInTurningNetworkingOn,
   useOfflineSignIn
 } from './usePlusAccount'
+import { HiddenEmail } from '../ui/HiddenEmail'
 import { linkResultText, mousseRelayLine, planLine, plusNotices } from './plusRows'
 import './plus-sign-in.css'
 
@@ -281,7 +282,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           title="Mousse ID"
           description={
             <>
-              {plus.linkedAccount && <span data-plus-account="">Linked to {plus.linkedAccount} · </span>}
+              {plus.linkedAccount && <span data-plus-account="">Linked to <HiddenEmail key={plus.linkedAccount} email={plus.linkedAccount} /> · </span>}
               {planLine(plus)} ·{' '}
               <span className="settings-status-ok">Connected</span>
             </>
