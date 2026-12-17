@@ -13,6 +13,8 @@ export type GroupSummary = {
   membersCanAddChannels: boolean
   membersCanInvite: boolean
   channels: ChannelSummary[]
+  // Listed by MMS for a Group hosted by Mousse Plus. Its edits follow the hosted provider, not the chat client.
+  hosted?: true
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
@@ -155,6 +157,11 @@ export interface GroupsAdapter {
   creation?: GroupCreationAdapter
   join?: GroupJoinAdapter
   'groups.invite'?: Method<InviteRequest, InviteResult>
+  // Reads a journaled edit's receipt by its opId, so a lost reply is never resent under a new ID.
+  'groups.commands.status'?: Method<
+    GroupEditCalls['groups.commands.status'][0],
+    GroupEditCalls['groups.commands.status'][1]
+  >
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<

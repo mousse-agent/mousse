@@ -177,7 +177,7 @@ export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
 > &
-  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join'>> & {
+  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | 'groups.commands.status'>> & {
     chat: ProfileChat
     creation?: GroupCreationAdapter
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
@@ -243,6 +243,9 @@ export function profileGroups(profile: string) {
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(method, input)) as never
       else delete port[method]
+    if (has('groups.commands.status'))
+      port['groups.commands.status'] = (input) => call('groups.commands.status', input)
+    else delete port['groups.commands.status']
     if (has('groups.invite')) port['groups.invite'] = (input) => call('groups.invite', input)
     else delete port['groups.invite']
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
