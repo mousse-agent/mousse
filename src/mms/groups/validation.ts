@@ -91,7 +91,15 @@ const joinResult: Rule = (v) =>
   exact({ ...joinOp, state: (s) => s === 'joined', ...group, memberId: id }, { channelId: id })(v) ||
   exact({ ...joinOp, state: (s) => s === 'failed', errorCode: (c) => c === 'closed' })(v) ||
   exact({ ...joinOp, state: (s) => s === 'cancelled' })(v)
-const page = exact({ ...channel, head: count, messages: list(message, 'messageId', 12) })
+// `floor`: retention removed messages up to that sequence (newer clients send it only when there are any).
+const page = exact({ ...channel, head: count, messages: list(message, 'messageId', 12) }, { floor: count })
+// A floor never passes the head, and every message returned is after it.
+function aboveFloor(value: unknown) {
+  const p = value as { head: string; floor?: string; messages: { sequence: string }[] }
+  if (p.floor === undefined) return true
+  const floor = BigInt(p.floor)
+  return floor <= BigInt(p.head) && p.messages.every((m) => BigInt(m.sequence) > floor)
+}
 const editInputs = {
   'groups.invite': (v: unknown) =>
     exact({ ...group, ...op, action: (a) => a === 'invite.issue', purpose: (p) => p === 'member', expires: millis })(v) ||
@@ -285,6 +293,7 @@ export function validReply<M extends GroupMethod>(
 ): value is GroupCalls[M][1] {
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
+  if ((method === 'groups.open' || method === 'groups.history') && !aboveFloor(value)) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
@@ -312,10 +321,13 @@ export function validReply<M extends GroupMethod>(
     return 'clientMessageId' in input && result.clientMessageId === input.clientMessageId
   const after = 'after' in input && input.after !== undefined ? BigInt(input.after) : undefined
   const head = BigInt(result.head)
-  if (!result.messages.length) return head === (after ?? 0n)
+  // Without a cursor an empty page is a channel with nothing left: no messages, or all removed by retention.
+  const floor = 'floor' in result && result.floor !== undefined ? BigInt(result.floor) : 0n
+  // A cursor below the floor starts at the floor.
+  if (!result.messages.length) return head === (after === undefined || after < floor ? floor : after)
   const start = head - BigInt(result.messages.length)
   return (
-    (after === undefined || start === after) &&
+    (after === undefined || start === (after < floor ? floor : after)) &&
     result.messages.every((item, i) => BigInt(item.sequence) === start + BigInt(i + 1))
   )
 }

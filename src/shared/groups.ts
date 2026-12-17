@@ -36,6 +36,8 @@ type Channel = Group & { channelId: string }
 // Profile-local read and send surface. This subset does not enable the editor.
 export type GroupPage = Channel & {
   head: string
+  /** Retention removed messages up to this sequence. Absent when none were removed (or from an older client). */
+  floor?: string
   messages: { messageId: string; sequence: string; memberId: string; text: string }[]
 }
 const maxGroupMessageBytes = 16 * 1024
