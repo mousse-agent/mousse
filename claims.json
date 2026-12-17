@@ -44,6 +44,19 @@
       "expiresAt": "2026-12-16T17:18:54.574Z"
     },
     {
+      "task": "fix-hide-all-models",
+      "session": "animatrix-k-e2bae7",
+      "machine": "animatrix-k",
+      "branch": "mousse/mousse-hide-all-filtered-models",
+      "paths": [
+        "src/mms/harness/catalog.ts",
+        "src/renderer/components/providers/ProviderModelsSection.tsx",
+        "src/mms/protocol/validators.ts"
+      ],
+      "claimedAt": "2026-12-17T07:03:43.582Z",
+      "expiresAt": "2026-12-17T09:03:43.582Z"
+    },
+    {
       "task": "fix-quoted-reply-chips",
       "session": "animatrix-k-b94118",
       "machine": "animatrix-k",
