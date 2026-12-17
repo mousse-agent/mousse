@@ -376,6 +376,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
+    onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
+      ipcRenderer.on('groups:watch', handler)
+      return () => ipcRenderer.removeListener('groups:watch', handler)
+    },
     onChanged: (cb: () => void): (() => void) => {
       const handler = () => cb()
       ipcRenderer.on('chats:changed', handler)

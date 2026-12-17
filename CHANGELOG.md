@@ -7,7 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
+- In the side panel browser, agents can fill a field by its label, and are told when a page shows a CAPTCHA, a cookie wall or a sign-in form.
+- An open chat Group now shows new messages and member changes as they happen.
 - Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
+- Sent messages no longer get stuck on "Sending…": a small clock shows until sent, or "Not sent" with Retry.
+- Your message now shows above the agent's Thinking row when a queued message starts its turn.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
 - Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.
 - Agents can now search inside any folder by its full path, and run commands like `git log --format` or `npm run format`. Searches of a whole disk and disk formatting are still refused.

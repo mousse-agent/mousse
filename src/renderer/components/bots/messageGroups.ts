@@ -5,7 +5,7 @@
  *
  * Times: messages from one sender in a row within the same minute, with nothing between them, show one time, on the
  * last of them. Another sender, a quiet line, a day line or another minute ends that run. A message still on its way
- * ("Sending…") has no time yet, so it ends the run too: the message above it keeps its time.
+ * always shows its own time, with a small clock beside it, so it ends the run too: the message above it keeps its time.
  */
 
 /** Ten minutes between two messages from one sender keeps them in one group. */
@@ -22,7 +22,7 @@ export interface MessagePlace {
   time: boolean
 }
 
-/** A row to place: `sending` for a message still on its way, which shows "Sending…" in place of a time. */
+/** A row to place: `sending` for a message still on its way, which shows its time with a small clock beside it. */
 export interface PlacedMessage { author: string; at: string; sending?: boolean }
 
 const minuteOf = (time: number) => (Number.isNaN(time) ? Number.NaN : Math.floor(time / 60_000))

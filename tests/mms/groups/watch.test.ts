@@ -1,0 +1,358 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GroupService, type GroupWatchEvent } from '../../../src/mms/groups/GroupService'
+import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
+import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+
+const groupId = 'a'.repeat(32)
+const other = 'e'.repeat(32)
+const channelId = 'c'.repeat(32)
+const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS]
+// What the pinned client advertises for a profile with a private server: more than this app uses.
+const pinned = [...all, 'groups.create', 'groups.create.status', 'groups.pass.supply', 'groups.issuers.set', 'groups.watch']
+
+class Child extends EventEmitter {
+  requests: { id: number; op: string; input: unknown }[] = []
+  stdin = new Writable({
+    write: (bytes: Buffer, _encoding, done) => {
+      this.requests.push(JSON.parse(bytes.subarray(5).toString()))
+      done()
+    }
+  })
+  stdout = new PassThrough()
+  kill = vi.fn((_signal?: NodeJS.Signals) => this.emit('close'))
+  receive(value: unknown) {
+    this.stdout.emit('data', Buffer.from(jsonFrame(value)))
+  }
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+async function started(capabilities: string[] = pinned) {
+  const child = new Child()
+  const invalidate = vi.fn()
+  const groups = new GroupService('p', 'home', invalidate, () => child)
+  const caps = groups.capabilities()
+  child.receive({ re: 1, result: { version: 2, capabilities } })
+  return { child, groups, invalidate, caps: await caps }
+}
+
+async function watched(child: Child, groups: GroupService, events: GroupWatchEvent[], connection = 'w1', id = groupId) {
+  const reply = groups.watch({ groupId: id, channelIds: [channelId] }, connection, (e) => events.push(e))
+  await tick()
+  const request = child.requests.at(-1)!
+  child.receive({ re: request.id, result: { groupId: id, channels: [{ channelId, head: '4' }] } })
+  return reply
+}
+
+describe('Groups hello from the pinned client', () => {
+  it('accepts capability names this app does not know and keeps only the known ones', async () => {
+    const { caps, groups } = await started()
+    expect(caps).toEqual([...all, 'groups.watch'])
+    await groups.close()
+  })
+})
+
+describe('groups.watch', () => {
+  it('is refused without the advertised capability and never reaches the client', async () => {
+    const { child, groups } = await started(all)
+    await expect(groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())).rejects.toMatchObject({ code: 'unsupported' })
+    expect(child.requests.map((r) => r.op)).toEqual(['hello'])
+    await groups.close()
+  })
+
+  it('refuses malformed input', async () => {
+    const { groups } = await started()
+    for (const input of [{ groupId }, { groupId, channelIds: [] }, { groupId, channelIds: Array(9).fill(channelId) }, { groupId: 'x', channelIds: [channelId] }])
+      await expect(groups.watch(input as never, 'w1', vi.fn())).rejects.toMatchObject({ code: 'invalid_params' })
+    await groups.close()
+  })
+
+  it('forwards changes only to the windows watching that Group', async () => {
+    const { child, groups } = await started()
+    const one: GroupWatchEvent[] = [], two: GroupWatchEvent[] = []
+    await expect(watched(child, groups, one)).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    await watched(child, groups, two, 'w2', other)
+    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5' })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '9' })
+    expect(one).toEqual([
+      { groupId, channelId, reason: 'message', head: '5' },
+      { groupId, reason: 'revision', revision: '9' }
+    ])
+    expect(two).toEqual([])
+    await groups.close()
+  })
+
+  it('shares one client watch between windows on the same Group', async () => {
+    const { child, groups } = await started()
+    const one: GroupWatchEvent[] = [], two: GroupWatchEvent[] = []
+    await watched(child, groups, one)
+    await expect(groups.watch({ groupId, channelIds: [channelId] }, 'w2', (e) => two.push(e))).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(1)
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '2' })
+    expect(one).toHaveLength(1)
+    expect(two).toHaveLength(1)
+    groups.unwatch(groupId, 'w1')
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '3' })
+    expect(one).toHaveLength(1)
+    expect(two).toHaveLength(2)
+    await groups.close()
+  })
+
+  it('ends the watch for every window and frees its slot', async () => {
+    const { child, groups } = await started()
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'access_denied' })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '3' })
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'access_denied' }])
+    // Watching again asks the client again.
+    await watched(child, groups, events)
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(2)
+    await groups.close()
+  })
+
+  it('ends every watch when the client stops', async () => {
+    const { child, groups } = await started()
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    child.emit('close')
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'unavailable' }])
+    await groups.close()
+  })
+
+  it('stops the client on a malformed change and drops events nobody asked for', async () => {
+    const { child, groups } = await started()
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    // Another kind of event (a pass step) and an unwatched Group are not for any window.
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    child.receive({ ev: 'groups.pass', step: 'secret-step' })
+    child.receive({ ev: 'groups.pass', step: 'x' })
+    expect(debug).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('secret-step')
+    debug.mockRestore()
+    child.receive({ ev: 'groups.changed', groupId: other, reason: 'revision', revision: '1' })
+    expect(events).toEqual([])
+    expect(child.kill).not.toHaveBeenCalled()
+    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', extra: 1 })
+    expect(child.kill).toHaveBeenCalled()
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'unavailable' }])
+    await groups.close()
+  })
+
+  it('accepts only the client\'s own end codes', async () => {
+    const { child, groups } = await started()
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'made_up' })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('holds at most 8 client watches', async () => {
+    const { child, groups } = await started()
+    for (let i = 0; i < 8; i++) await watched(child, groups, [], 'w1', i.toString(16).repeat(32))
+    await expect(groups.watch({ groupId: 'f'.repeat(32), channelIds: [channelId] }, 'w1', vi.fn())).rejects.toMatchObject({ code: 'limit' })
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(8)
+    await groups.close()
+  })
+
+  it('drops a window from every watch when it closes', async () => {
+    const { child, groups } = await started()
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    groups.forget('w1')
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '3' })
+    expect(events).toEqual([])
+    await groups.close()
+  })
+})
+
+describe('watch frames with a watchId (mousse-spaces #58)', () => {
+  it('sends no queued watch for a window that closed while an earlier call was in flight', async () => {
+    const { child, groups } = await started()
+    const read = groups.call('groups.info', { groupId })
+    await tick()
+    const lifetime = new AbortController()
+    const watch = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn(), lifetime.signal)
+    await tick()
+    lifetime.abort()
+    child.receive({ re: child.requests.at(-1)!.id, error: 'unavailable' })
+    await expect(read).rejects.toBeTruthy()
+    await expect(watch).rejects.toMatchObject({ code: 'unavailable' })
+    await tick()
+    expect(child.requests.map((r) => r.op)).not.toContain('groups.watch')
+    await groups.close()
+  })
+
+  it('keeps a queued watch for the second window when the first closes', async () => {
+    const { child, groups } = await started()
+    const read = groups.call('groups.info', { groupId })
+    await tick()
+    const one = new AbortController(), two = new AbortController()
+    const events: GroupWatchEvent[] = []
+    const first = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn(), one.signal)
+    const second = groups.watch({ groupId, channelIds: [channelId] }, 'w2', (e) => events.push(e), two.signal)
+    await tick()
+    one.abort()
+    groups.forget('w1')
+    child.receive({ re: child.requests.at(-1)!.id, error: 'unavailable' })
+    await expect(read).rejects.toBeTruthy()
+    await tick()
+    const watch = child.requests.at(-1)!
+    expect(watch.op).toBe('groups.watch')
+    child.receive({ re: watch.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
+    await expect(second).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    await first.catch(() => {})
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '5' })
+    expect(events).toEqual([{ groupId, reason: 'revision', revision: '5' }])
+    await groups.close()
+  })
+
+  it('accepts a watchId and lets an old watch\'s end not end a new one', async () => {
+    const { child, groups } = await started([...pinned, 'groups.unwatch'])
+    const first: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => first.push(e))
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1' } })
+    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'revision', revision: '2' })
+    expect(first).toEqual([{ groupId, reason: 'revision', revision: '2' }])
+
+    // The last window leaves: MMS unwatches. A new window watches before the old watch's end arrives.
+    groups.unwatch(groupId, 'w1')
+    await tick()
+    const unwatch = child.requests.at(-1)!
+    expect(unwatch).toMatchObject({ op: 'groups.unwatch', input: { groupId } })
+    const second: GroupWatchEvent[] = []
+    const again = groups.watch({ groupId, channelIds: [channelId] }, 'w2', (e) => second.push(e))
+    await tick()
+    child.receive({ re: unwatch.id, result: { groupId, unwatched: true } })
+    await tick()
+    // It waits for the old watch's end before asking again.
+    expect(child.requests.at(-1)!.op).toBe('groups.unwatch')
+    child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'unwatched' })
+    await tick()
+    const next = child.requests.at(-1)!
+    expect(next.op).toBe('groups.watch')
+    child.receive({ re: next.id, result: { groupId, channels: [{ channelId, head: '6' }], watchId: '2' } })
+    await expect(again).resolves.toEqual({ groupId, channels: [{ channelId, head: '6' }] })
+    // A late frame of the old watch is not the new one's.
+    child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'unwatched' })
+    child.receive({ ev: 'groups.changed', groupId, watchId: '2', reason: 'revision', revision: '7' })
+    expect(second).toEqual([{ groupId, reason: 'revision', revision: '7' }])
+    await groups.close()
+  })
+})
+
+describe('groups.unwatch on a newer client', () => {
+  it('ends the client watch when its last window leaves, and a new watch waits for that', async () => {
+    const { child, groups } = await started([...pinned, 'groups.unwatch'])
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    groups.unwatch(groupId, 'w1')
+    await tick()
+    const request = child.requests.at(-1)!
+    expect(request).toMatchObject({ op: 'groups.unwatch', input: { groupId } })
+    // Watching again before the client confirmed waits, then asks the client again.
+    const again = groups.watch({ groupId, channelIds: [channelId] }, 'w2', vi.fn())
+    child.receive({ re: request.id, result: { groupId, unwatched: true } })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'unwatched' })
+    await tick()
+    const next = child.requests.at(-1)!
+    expect(next.op).toBe('groups.watch')
+    child.receive({ re: next.id, result: { groupId, channels: [{ channelId, head: '6' }] } })
+    await expect(again).resolves.toEqual({ groupId, channels: [{ channelId, head: '6' }] })
+    expect(events).toEqual([])
+    await groups.close()
+  })
+
+  it('sends no unwatch to a client that does not offer it', async () => {
+    const { child, groups } = await started()
+    await watched(child, groups, [])
+    groups.forget('w1')
+    await tick()
+    expect(child.requests.map((r) => r.op)).not.toContain('groups.unwatch')
+    await groups.close()
+  })
+})
+
+describe('groups.watch dispatch', () => {
+  const ctx = (overrides: Partial<DomainConnectionContext> = {}) =>
+    ({
+      connection: {
+        id: 'win',
+        clientType: 'gui',
+        capabilities: new Set([CHAT_CAPABILITY]),
+        binding: { profileId: 'p', epoch: 1 },
+        emitConnectionEvent: vi.fn(async () => {}),
+        ...overrides
+      }
+    }) as HandlerContext
+
+  it('serves only local windows and sends their changes on their own connection', async () => {
+    const { child, groups } = await started()
+    const domains = new DomainHandlerRegistry()
+    registerGroupWatch(domains, async () => groups)
+    for (const c of [ctx({ clientType: 'bridge' }), ctx({ clientType: 'cli' }), { ...ctx(), routedAgent: true } as HandlerContext])
+      await expect(domains.dispatch(c, 'groups.watch', { groupId, channelIds: [channelId] })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(ctx(), 'groups.watch', { groupId, channelIds: [channelId], extra: 1 })).rejects.toMatchObject({ code: 'invalid_params' })
+    const lifetime = new AbortController()
+    const win = ctx({ lifetime: lifetime.signal })
+    const reply = domains.dispatch(win, 'groups.watch', { groupId, channelIds: [channelId] })
+    await tick()
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '1' }] } })
+    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, head: '1' }] })
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '2' })
+    expect(win.connection!.emitConnectionEvent).toHaveBeenCalledWith('groups.watch', { groupId, reason: 'revision', revision: '2' }, lifetime.signal)
+    // The window closes: nothing more is sent to it.
+    lifetime.abort()
+    child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '3' })
+    expect(win.connection!.emitConnectionEvent).toHaveBeenCalledTimes(1)
+    await domains.dispatch(ctx(), 'groups.unwatch', { groupId })
+    await groups.close()
+  })
+
+  it('makes every window read its Groups again when a change cannot reach one', async () => {
+    const { child, groups, invalidate } = await started()
+    const domains = new DomainHandlerRegistry()
+    registerGroupWatch(domains, async () => groups)
+    // Too many frames pending: the send is refused.
+    const win = ctx({ emitConnectionEvent: vi.fn(async () => Promise.reject(new Error('resource_limit'))) })
+    const reply = domains.dispatch(win, 'groups.watch', { groupId, channelIds: [channelId] })
+    await tick()
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '1' }] } })
+    await reply
+    invalidate.mockClear()
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'access_denied' })
+    await tick()
+    expect(invalidate).toHaveBeenCalledWith('disconnect')
+    await groups.close()
+  })
+
+  it('starts no client watch for a window that closed while its profile was resolved', async () => {
+    const { child, groups } = await started()
+    const domains = new DomainHandlerRegistry()
+    let release!: () => void
+    const resolving = new Promise<void>((resolve) => (release = resolve))
+    registerGroupWatch(domains, async () => {
+      await resolving
+      return groups
+    })
+    const lifetime = new AbortController()
+    const reply = domains.dispatch(ctx({ lifetime: lifetime.signal }), 'groups.watch', { groupId, channelIds: [channelId] })
+    lifetime.abort()
+    release()
+    await expect(reply).rejects.toMatchObject({ code: 'unavailable' })
+    await tick()
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toEqual([])
+    await groups.close()
+  })
+})

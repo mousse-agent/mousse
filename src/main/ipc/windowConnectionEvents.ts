@@ -9,7 +9,9 @@ const CHANNELS: Readonly<Record<string, string>> = {
   // A picture of a thread's browser without a window this window watches.
   'browser.view.frame': 'browser:viewFrame',
   // Live progress of a remote speech call (download state, streamed audio clips, partial transcripts).
-  [SPEECH_REMOTE_PROGRESS_EVENT]: 'speech:remoteProgress'
+  [SPEECH_REMOTE_PROGRESS_EVENT]: 'speech:remoteProgress',
+  // A change to a Group this window watches.
+  'groups.watch': 'groups:watch'
 }
 
 /**

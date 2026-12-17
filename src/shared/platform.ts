@@ -29,7 +29,7 @@ import type { BugReportMethod } from './bugReports'
 import type { RolloutMethod } from './updateRollout'
 import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
-export type PlatformRequestMethod = ChatMethod | GroupMethod | 'groups.capabilities' | HostedGroupMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
+export type PlatformRequestMethod = ChatMethod | GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | HostedGroupMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod | BotsBrowserMethod | BrowserViewMethod | typeof BROWSER_VIEW_CLOSE_METHOD
   | AutomationsMethod

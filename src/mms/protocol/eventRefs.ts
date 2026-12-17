@@ -122,5 +122,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'browser.view.frame': KEYS,
   'speech.remote.progress': KEYS,
   'extension.panelCommand': KEYS,
-  'extension.panelEvent': KEYS
+  'extension.panelEvent': KEYS,
+  'groups.watch': 'none'
 } satisfies Record<ProtocolEventType | ProtocolConnectionEventType, EventRefs>)

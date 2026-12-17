@@ -4,7 +4,9 @@
  * - an empty fill clears the field;
  * - typed text goes after the text already in a field the agent had not put its caret in;
  * - key combinations reach the page's handlers with their modifiers (Control+A selects the field, Control+Enter sends);
- * - a rich editor gets the text once and is read back by its text; a masked field reports what the page made of it.
+ * - a rich editor gets the text once and is read back by its text; a masked field reports what the page made of it;
+ * - a fill aimed at a label's words goes to the field the label names;
+ * - a navigation's result, and opening the tab with an address, say how the page went and what it shows.
  * Mousse's own Chrome runs the same steps in `platformBrowserWorker.formFixes.test.ts`.
  */
 import { spawn } from 'node:child_process'
@@ -18,7 +20,11 @@ import { makeAttachedTempRoot, removeOwnedTempRoot } from './fixtures/agent-plat
 
 interface FormState { name: string; phone: string; notes: string; bio: string; submittedVia: string; combos: string[] }
 interface Step { error: { code?: string; message?: string } | null; outcome: string | null; message: string | null; state: FormState }
-type Evidence = { passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[]; secretFill?: { ok: boolean; result: string } } & Partial<Record<string, Step>>
+interface Navigated { outcome?: string; navigation?: { url: string; state: string; notes?: unknown[] } | null; error?: unknown }
+type Evidence = {
+  passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[]; secretFill?: { ok: boolean; result: string }
+  checkNavigate?: Navigated; checkOpen?: Navigated; plainOpen?: Navigated
+} & Partial<Record<string, Step>>
 
 let evidence: Evidence = {}
 let root = ''
@@ -135,6 +141,24 @@ describe("an agent fills a form in the sidebar's browser", () => {
     expect(evidence.secretFill?.ok, evidence.secretFill?.result).toBe(true)
     expect(evidence.secretFill?.result).toContain('"outcome":"unverified"')
     expect(evidence.secretFill?.result).not.toMatch(/hunter|unter2/)
+  })
+
+  it("fills the field a label names when the fill is aimed at the label's words", () => {
+    expect(step('fillByLabel').error).toBeNull()
+    expect(step('fillByLabel').outcome).toBe('verified')
+    expect(step('fillByLabel').state.name).toBe('Label Target')
+  })
+
+  it('says a human check covers a page it navigated to or opened, as facts beside a page that loaded', () => {
+    expect(evidence.checkNavigate?.error).toBeUndefined()
+    expect(evidence.checkNavigate?.outcome).toBe('verified')
+    expect(evidence.checkNavigate?.navigation).toMatchObject({ state: 'ready', notes: [{ kind: 'human-check', covers: true }] })
+    expect(evidence.checkNavigate?.navigation?.url).toContain('/signs-human-check.html')
+    expect(evidence.checkOpen?.error).toBeUndefined()
+    expect(evidence.checkOpen?.navigation).toMatchObject({ state: 'ready', notes: [{ kind: 'human-check', covers: true }] })
+    // A plain page has no notes.
+    expect(evidence.plainOpen?.navigation).toMatchObject({ state: 'ready' })
+    expect(evidence.plainOpen?.navigation?.notes).toBeUndefined()
   })
 
   it('reports what a masked field shows instead of failing the fill', () => {
