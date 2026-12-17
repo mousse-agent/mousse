@@ -231,6 +231,8 @@ const DECLARED = {
   'settings.set': KEYS,
   'ownerAddress.set': KEYS,
   'ownerAddress.shown': KEYS,
+  'mousseImport.status': KEYS,
+  'mousseImport.answer': KEYS,
   'settings.getOptions': KEYS,
   'settings.titleOptions': KEYS,
   'providers.getUsage': KEYS,

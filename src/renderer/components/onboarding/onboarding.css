@@ -563,3 +563,17 @@
   color: var(--danger);
   font-size: 13px;
 }
+
+/* Mousse localstaging's first-launch question (MousseImport.tsx). It renders outside .settings-page, so it carries the
+   tokens its buttons use. */
+.modal-overlay.onb-import-overlay {
+  --space-4: 4px;
+  --space-12: 12px;
+  --settings-control-h: 28px;
+  --settings-fs-small: 12.5px;
+}
+
+.onb-import p {
+  margin: 0;
+  line-height: 1.5;
+}

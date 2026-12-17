@@ -56,6 +56,7 @@ export type PlatformRequestMethod = ChatMethod | GroupMethod | 'groups.capabilit
   | 'orchestrator.sendAccepted' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.chainHold'
   | 'threads.dismissArchiveKept'
   | 'ownerAddress.set' | 'ownerAddress.shown'
+  | 'mousseImport.status' | 'mousseImport.answer'
 
 export type PlatformRequestErrorShape = import('./errors').AppErrorShape
 

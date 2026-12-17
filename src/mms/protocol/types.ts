@@ -537,6 +537,8 @@ export const PROTOCOL_METHODS = [
   'settings.set',
   'ownerAddress.set',
   'ownerAddress.shown',
+  'mousseImport.status',
+  'mousseImport.answer',
   'settings.getOptions',
   'settings.titleOptions',
   'providers.getUsage',

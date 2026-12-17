@@ -32,6 +32,7 @@ import { Spinner } from '../ui/Spinner'
 import { showToast } from '../ui/Toast'
 import { WindowCaptionButtons } from '../WindowCaptionButtons'
 import { BotWalkthrough } from './BotWalkthrough'
+import { MousseImportDialog, shouldAskMousseImport } from './MousseImport'
 import '../../styles/settings.css'
 import '../../styles/providers.css'
 import './onboarding.css'
@@ -62,24 +63,55 @@ export function OnboardingHost() {
   const profileId = useAppStore((state) => state.profileId)
   const open = useOnboarding((state) => state.open)
   const decided = useRef<string | null>(null)
+  // Mousse localstaging asks first whether to bring the settings from Mousse; setup waits for the answer.
+  const [importFor, setImportFor] = useState<string | null>(null)
   useEffect(() => {
     if (!workspaceReady || !profileId || decided.current === profileId) return
     decided.current = profileId
-    const { projects, threads } = useAppStore.getState()
-    const fresh = !setupDone(profileId) && projects.length === 0 && !threads.some(isThreadStarted)
-    useOnboarding.setState(fresh ? { open: true, projectId: null } : { open: false })
+    // A switch to another profile meanwhile decides for that one instead.
+    void shouldAskMousseImport().then((ask) => {
+      if (decided.current !== profileId) return
+      if (ask) setImportFor(profileId)
+      else decideSetup(profileId)
+    })
   }, [workspaceReady, profileId])
-  return open ? <Onboarding key={profileId} /> : null
+  return (
+    <>
+      {importFor && importFor === profileId && (
+        <MousseImportDialog
+          onDone={(answer) => {
+            setImportFor(null)
+            // Brought from Mousse: set up already, so first-run setup is not shown.
+            if (answer === 'bring') markSetupDone(importFor)
+            decideSetup(importFor)
+          }}
+        />
+      )}
+      {open ? <Onboarding key={profileId} /> : null}
+    </>
+  )
+}
+
+/** Opens first-run setup on a fresh profile: no projects, no started threads, never finished or skipped. */
+function decideSetup(profileId: string): void {
+  if (useAppStore.getState().profileId !== profileId) return
+  const { projects, threads } = useAppStore.getState()
+  const fresh = !setupDone(profileId) && projects.length === 0 && !threads.some(isThreadStarted)
+  useOnboarding.setState(fresh ? { open: true, projectId: null } : { open: false })
+}
+
+function markSetupDone(profileId: string): void {
+  try {
+    localStorage.setItem(profilePreferenceKey(profileId, DONE_PREFERENCE), 'done')
+  } catch {
+    // No storage: setup closes now and may show again on the next start.
+  }
 }
 
 /** Skip leaves an untouched workspace alone. Start chatting can also open a No project thread. */
 function finish(project: Project | undefined, startChat: boolean): void {
   const profileId = useAppStore.getState().profileId
-  try {
-    if (profileId) localStorage.setItem(profilePreferenceKey(profileId, DONE_PREFERENCE), 'done')
-  } catch {
-    // No storage: setup closes now and may show again on the next start.
-  }
+  if (profileId) markSetupDone(profileId)
   useOnboarding.setState({ open: false })
   if (project) void runWithToast('start a thread', () => listProjectAndStartThread(project), { retry: true })
   else if (startChat) void runWithToast('start a thread', createAndSelectNoProjectThread, { retry: true })

@@ -16,6 +16,7 @@ Usage:
   mousse-cli service <subcommand>            MMS daemon control and startup install
   mousse-cli update <subcommand>             Update this Mousse without its desktop app (Linux)
   mousse-cli storage export-json             Write threads back as JSON before a downgrade
+  mousse-cli profile import-from-mousse      Mousse localstaging: bring your settings from Mousse
   mousse-cli diagnostics memory [report]     The service's memory log, and a prefilled issue
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
   mousse-cli net <subcommand>               Network identity, transports and recovery
@@ -208,6 +209,15 @@ export const CONFIG_HELP = `Usage:
   mousse-cli config providers [--provider <id>] [--model <id>] [--api-key <key>]
 `
 
+export const PROFILE_HELP = `Usage:
+  mousse-cli profile import-from-mousse [--empty]
+                                      Mousse localstaging only: bring your settings,
+                                      providers, look, projects, skills and extensions
+                                      from Mousse, as the first-launch question does.
+                                      Sign-ins, bots, threads and schedules stay in
+                                      Mousse. --empty answers Start empty instead.
+`
+
 export const STORAGE_HELP = `Usage:
   mousse-cli storage export-json [--thread <id>]
                                       Write threads kept in thread.db back as the JSON
@@ -290,6 +300,8 @@ export function commandHelp(command: string): string | null {
       return CONFIG_HELP
     case 'storage':
       return STORAGE_HELP
+    case 'profile':
+      return PROFILE_HELP
     case 'diagnostics':
       return DIAGNOSTICS_HELP
     case 'service':

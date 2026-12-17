@@ -1738,6 +1738,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'What bots call the owner is set at a window of the computer that holds the profile (Settings, Set up Mousse, New bot), never from another computer.'
   },
   {
+    methods: ['mousseImport.status', 'mousseImport.answer'],
+    reason: 'Mousse localstaging brings settings from the normal Mousse on the same computer, asked at its own window or command line.'
+  },
+  {
     prefixes: ['extensions.'],
     reason: 'Extensions install and run code on the computer itself; only a person at a window of that computer installs, connects or configures one.'
   },
