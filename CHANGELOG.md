@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
 - Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.

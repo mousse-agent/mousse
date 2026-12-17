@@ -30,13 +30,28 @@ const STOPPED_RESULT: PhoneSpeechRefusal = {
 /**
  * Serves phone speech requests from this window until `stop` is called: waits for jobs, claims
  * each one, runs it with this window's models and sends the answer back. Jobs run concurrently;
- * a job the phone cancelled is aborted.
+ * a job the phone cancelled is aborted. `working` hears `true` when the first job starts and
+ * `false` when the last one ends, so the window can keep its normal priority while it works even
+ * when it is hidden (a hidden window's speech model runs several times slower).
  */
-export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpeechDeps): () => void {
+export function startPhoneSpeechHost(
+  request: SpeechHostRequest,
+  deps: PhoneSpeechDeps,
+  working: (busy: boolean) => void = () => undefined
+): () => void {
   let stopped = false
   let retryMs = FIRST_RETRY_MS
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   const running = new Map<string, RunningJob>()
+  const track = (id: string, entry: RunningJob): void => {
+    running.set(id, entry)
+    if (running.size === 1) working(true)
+  }
+  const untrack = (id: string, entry: RunningJob): void => {
+    if (running.get(id) !== entry) return
+    running.delete(id)
+    if (running.size === 0) working(false)
+  }
 
   /** Tells the daemon a job this window took will not be answered; a job it already ended ignores it. */
   const abandon = (entry: RunningJob): void => {
@@ -49,7 +64,7 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
     if (running.has(notice.id)) return
     const entry: RunningJob = { controller: new AbortController(), jobId: null, ended: false }
     const { controller } = entry
-    running.set(notice.id, entry)
+    track(notice.id, entry)
     try {
       const { job } = await request<{ job: SpeechJobInput | null }>('speech.host.take', { id: notice.id })
       if (!job) return
@@ -77,7 +92,7 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
     } catch (error) {
       console.warn('A phone speech request failed', error)
     } finally {
-      running.delete(notice.id)
+      untrack(notice.id, entry)
       // Whatever ended the run without an answer, the phone should not wait for one.
       abandon(entry)
     }
@@ -112,6 +127,7 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
       entry.controller.abort()
       abandon(entry)
     }
+    if (running.size > 0) working(false)
     running.clear()
   }
 }

@@ -690,6 +690,76 @@ describe('phone speech host loop', () => {
     })
   })
 
+  describe('keeping the window at normal priority while it works', () => {
+    // A hidden window's renderer runs at background priority, where a speech model is several times slower: the host
+    // says when it starts and stops working, so the window can stay at normal priority for exactly that long.
+    function workingHost() {
+      const waits: Array<(value: unknown) => void> = []
+      const finished: string[] = []
+      const request: SpeechHostRequest = async <T,>(method: string, params?: Record<string, unknown>) => {
+        if (method === 'speech.host.wait') return new Promise<T>((resolve) => waits.push(resolve as (value: unknown) => void))
+        if (method === 'speech.host.take') {
+          const id = String(params?.id)
+          return { job: { ...job('transcribe', 'dictation', { mimeType: 'audio/webm' }, bytesToBase64(new Uint8Array([1]))), id } } as T
+        }
+        if (method === 'speech.host.finish') finished.push(String(params?.id))
+        return { active: true } as T
+      }
+      const transcriptions: Array<(text: string) => void> = []
+      const fake = fakeDeps({
+        transcribe: () => new Promise<string>((resolve) => transcriptions.push(resolve)),
+        states: { [RECOMMENDED_STT_MODEL_ID]: { status: 'downloaded' } }
+      })
+      const model = LOCAL_STT_MODELS.find((entry) => entry.id === RECOMMENDED_STT_MODEL_ID)!
+      fake.deps.setDictationSelection({ source: 'local', modelId: model.id, label: model.label })
+      const signals: boolean[] = []
+      const stop = startPhoneSpeechHost(request, fake.deps, (busy) => signals.push(busy))
+      const announce = async (...ids: string[]) => {
+        await vi.waitFor(() => expect(waits.length).toBeGreaterThan(0))
+        waits.shift()!({ jobs: ids.map((id) => ({ id, op: 'transcribe', kind: 'dictation' })), cancelled: [] })
+      }
+      return { signals, transcriptions, finished, announce, stop }
+    }
+
+    it('works from the moment it takes a dictation until its answer is sent', async () => {
+      const host = workingHost()
+      expect(host.signals).toEqual([])
+      await host.announce('sj_test_job_1')
+      await vi.waitFor(() => expect(host.transcriptions).toHaveLength(1))
+      // Transcribing: the window has said it works, and not yet that it stopped.
+      expect(host.signals).toEqual([true])
+      host.transcriptions[0]('hello')
+      await vi.waitFor(() => expect(host.finished).toEqual(['sj_test_job_1']))
+      await vi.waitFor(() => expect(host.signals).toEqual([true, false]))
+      host.stop()
+      expect(host.signals).toEqual([true, false])
+    })
+
+    it('stays working until the last of several jobs ends', async () => {
+      const host = workingHost()
+      await host.announce('sj_test_job_1', 'sj_test_job_2')
+      await vi.waitFor(() => expect(host.transcriptions).toHaveLength(2))
+      host.transcriptions[0]('one')
+      await vi.waitFor(() => expect(host.finished).toEqual(['sj_test_job_1']))
+      expect(host.signals).toEqual([true])
+      host.transcriptions[1]('two')
+      await vi.waitFor(() => expect(host.signals).toEqual([true, false]))
+      host.stop()
+    })
+
+    it('stops working once when the window stops in the middle of a job', async () => {
+      const host = workingHost()
+      await host.announce('sj_test_job_1')
+      await vi.waitFor(() => expect(host.transcriptions).toHaveLength(1))
+      host.stop()
+      expect(host.signals).toEqual([true, false])
+      // The job ending afterwards does not say so a second time.
+      host.transcriptions[0]('late')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(host.signals).toEqual([true, false])
+    })
+  })
+
   describe('remote speech settings management and service toggle', () => {
     it('includes speech preferences and service status in options', async () => {
       const fake = fakeDeps()

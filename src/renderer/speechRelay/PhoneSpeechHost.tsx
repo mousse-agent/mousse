@@ -64,12 +64,17 @@ const windowDeps: PhoneSpeechDeps = {
 
 const request: SpeechHostRequest = (method, params) => window.mousse.platformRequest.request(method, params ?? {})
 
+/** Keeps this window at normal priority while it works for another device, even when it is hidden. */
+const working = (busy: boolean): void => {
+  void window.mousse.speech.setWorking(busy).catch(() => undefined)
+}
+
 /**
  * Mounted once at the app root: lets paired phones dictate and hear messages with this window's
  * speech models. Restarts when the window switches profile.
  */
 export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
-  useEffect(() => startPhoneSpeechHost(request, windowDeps), [profileId])
+  useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
   return null
 }
