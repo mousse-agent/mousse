@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Hash, Lock, Users, X } from '../../lib/icons'
-import { canCreate, offers, type EditMethod, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { canApprove, canCreate, offers, type EditMethod, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
@@ -16,6 +16,54 @@ function totals(people: number, bots: number) {
     bots +
     ' ' +
     (bots === 1 ? 'bot' : 'bots')
+  )
+}
+
+/** Owners and admins approve or deny people who asked to join. Only when the client offers it. */
+function JoinRequests({ view }: { view: GroupView }) {
+  const { group } = view
+  const { approvals, online, requests, loadRequests, decide } = useGroupsStore()
+  const allowed = approvals && canApprove(group)
+  useEffect(() => {
+    if (allowed) void loadRequests(group.groupId)
+  }, [allowed, group.groupId, group.revision, loadRequests])
+  const state = requests.get(group.groupId)
+  if (!allowed || !state || (!state.items.length && !state.error)) return null
+  return (
+    <SettingsGroup title={'Join requests · ' + state.items.length}>
+      {state.items.map((r) => {
+        const busy = !!state.deciding || !online
+        return (
+          <SettingsRow
+            key={r.requestId}
+            leading={<RosterAvatar name={r.displayName} />}
+            title={r.displayName}
+            description={'Code ' + r.comparison.match(/.{1,4}/g)!.join(' ')}
+            control={
+              <span className="group-request-actions">
+                <button
+                  className="settings-btn"
+                  disabled={busy}
+                  aria-label={'Deny ' + r.displayName}
+                  onClick={() => void decide(view, r.requestId, false)}
+                >
+                  Deny
+                </button>
+                <button
+                  className="settings-btn"
+                  disabled={busy}
+                  aria-label={'Approve ' + r.displayName}
+                  onClick={() => void decide(view, r.requestId, true)}
+                >
+                  Approve
+                </button>
+              </span>
+            }
+          />
+        )
+      })}
+      {state.error && <p role="alert">{state.error}</p>}
+    </SettingsGroup>
   )
 }
 
@@ -170,6 +218,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
           )}
         </SettingsGroup>
       )}
+      {whole && <JoinRequests view={view} />}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow
