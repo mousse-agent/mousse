@@ -10,6 +10,7 @@
 import { createContext, runInContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { dispatchAction } from '../src/browser-worker/action/dispatch'
+import { actionOutcome } from '../src/browser-worker/action/outcome'
 import { waitForStillPage } from '../src/browser-worker/action/stillPage'
 import type { ActionableTarget } from '../src/browser-worker/action/actionability'
 import type { CdpTransport } from '../src/browser-worker/cdp/transport'
@@ -79,14 +80,14 @@ const toggle = (page: { state: State }) => { page.state = page.state !== true }
 describe('a check reads back the box it clicked', () => {
   it('clicks an unchecked box once, and is done when it shows checked', async () => {
     const { page, cdp } = scriptedPage({ state: false, onClick: toggle })
-    await check(cdp, targetOf(page.box), true)
+    expect(await check(cdp, targetOf(page.box), true)).toEqual({ stateRead: true })
     expect(page.state).toBe(true)
     expect(page.clicks).toHaveLength(1)
   })
 
   it('does not click a box already in the state asked for', async () => {
     const { page, cdp } = scriptedPage({ state: true, onClick: toggle })
-    await check(cdp, targetOf(page.box), true)
+    expect(await check(cdp, targetOf(page.box), true)).toEqual({ stateRead: true })
     expect(page.clicks).toHaveLength(0)
   })
 
@@ -99,7 +100,7 @@ describe('a check reads back the box it clicked', () => {
 
   it('waits a frame for a page that shows the click late, without clicking again', async () => {
     const { page, cdp } = scriptedPage({ state: false, onClick: (box) => { box.nextFrame = () => toggle(box) } })
-    await check(cdp, targetOf(page.box), true)
+    expect(await check(cdp, targetOf(page.box), true)).toEqual({ stateRead: true })
     expect(page.state).toBe(true)
     expect(page.clicks).toHaveLength(1)
   })
@@ -133,11 +134,28 @@ describe('a check reads back the box it clicked', () => {
 
   it('clicks a control with no state to read once when asked to check it, and leaves it when asked to uncheck it', async () => {
     const asked = scriptedPage({ state: null })
-    await check(asked.cdp, targetOf(asked.page.box), true)
+    expect(await check(asked.cdp, targetOf(asked.page.box), true)).toEqual({ stateRead: false })
     expect(asked.page.clicks).toHaveLength(1)
     const left = scriptedPage({ state: null })
-    await check(left.cdp, targetOf(left.page.box), false)
+    expect(await check(left.cdp, targetOf(left.page.box), false)).toEqual({ stateRead: false })
     expect(left.page.clicks).toHaveLength(0)
+  })
+})
+
+describe('a check is verified only when its box was read', () => {
+  const action = { type: 'check', target: { kind: 'ref', ref: 'el_box' }, checked: true } as const
+
+  it('is verified when the box was read in the state asked for', () => {
+    expect(actionOutcome(action, { stateRead: true })).toBe('verified')
+  })
+
+  it('is not checked when the control has no state to read, or nothing said what it read', () => {
+    expect(actionOutcome(action, { stateRead: false })).toBe('unverified')
+    expect(actionOutcome(action, {})).toBe('unverified')
+  })
+
+  it('is verified when the state the agent asked to see was seen', () => {
+    expect(actionOutcome(action, { stateRead: false, expected: true })).toBe('verified')
   })
 })
 

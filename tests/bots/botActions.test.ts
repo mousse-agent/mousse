@@ -35,7 +35,7 @@ import { toolNeeds } from '../../src/mms/run/mcp/appTools/authority'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { botFixture, chatOf, createBot, finish, flush, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
-import { keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
+import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
 
 /** A one-pixel PNG, as a browser screenshot hands it over. */
 const SCREENSHOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
@@ -180,10 +180,28 @@ it('holds once, frees the slot, and Send executes exactly the stored arguments o
   expect(f.store.lastMainDispatch(t.workId)?.prompt.text).toContain('delivered')
 })
 
-it("a held action's card shows the screenshot its work took for it before the owner answers, and the report after it does not again", async () => {
+/** The work takes a screenshot of the page: saved in its files folder, never kept for a message (botBrowserScreenshot.test.ts). */
+function workScreenshot(t: Awaited<ReturnType<typeof setup>>): string {
+  const said = keepToolImages({ activationId: t.workId, filesFolder: t.work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: SCREENSHOT }], share: false })
+  const saved = /Saved in your files folder: (.+?)\. Your owner sees it only when you show it/.exec(said ?? '')?.[1]
+  expect(saved, said).toBeDefined()
+  return saved!
+}
+
+it("a held action's card carries no screenshot by itself", async () => {
   const t = await setup(true)
-  // The work takes a screenshot of the page (botBrowserScreenshot.test.ts: what browser_screenshot keeps), then its call is held.
-  expect(keepToolImages({ activationId: t.workId, filesFolder: t.work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: SCREENSHOT }] })).toContain('Your owner sees')
+  workScreenshot(t)
+  await t.call()
+  const action = f.bots.actions.forWork(t.workId)!
+  expect(chatOf(f, t.botId).flatMap((message) => message.attachments ?? [])).toEqual([])
+  expect(action.message_id).toBeDefined()
+})
+
+it("a held action's card shows the screenshot its work attached for it (files_attach) before the owner answers, and the report after it does not again", async () => {
+  const t = await setup(true)
+  // The work attaches the screenshot it took (files_attach keeps it for the next message), then its call is held.
+  const saved = workScreenshot(t)
+  expect(keepToolFiles(t.workId, [{ name: saved.split(/[\\/]/).at(-1)!, path: saved }])).toHaveLength(1)
   await t.call()
   const action = f.bots.actions.forWork(t.workId)!
   const messages = chatOf(f, t.botId)

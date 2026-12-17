@@ -8,11 +8,12 @@ import {
 } from '../../../shared/browser/automation'
 
 /**
- * How every browser tool reports a page that loads, for the model: done once it committed and its
- * document is ready, still loading is no failure, and the problem classes not to retry.
+ * How every browser tool reports a page that loads, for the model, as facts: done once it committed
+ * and its document is ready, still loading is no failure, a page that opened is never a failure, and
+ * the classes of a navigation that opened no page.
  */
 export const BROWSER_NAVIGATION_GUIDE =
-  'When a result has a navigation field (the managed browser gives one), it says how the page went. state "loading" means it is still loading, which is not a failure: carry on, or browser_wait for {"type":"document-ready"}. A page that opened is never a failure because of what is on it: its note says what it shows that you may deal with (a sign-in form, a cookie banner, a human check that is part of the page, a page not found or a server error). A page that fails comes back as site_unreachable (check the address; try again later at most once), site_blocked (the site refused this browser and shows nothing a person could get past: don\'t retry it), needs_person (a human check or consent wall covers the page, whatever status the site answered with: a person can get past it, so don\'t retry it or get around it, ask the person; or a sign-in the browser can\'t show), browser_refused (an unsafe port, the browser\'s own rules, or a certificate it does not trust: never get around it), or browser_cannot_start, each with what to do next. The browser session stays open whatever a page did.'
+  'When a result has a navigation field (the managed browser gives one), it says how the page went. state "loading" means it is still loading, which is not a failure; browser_wait for {"type":"document-ready"} waits for it. A page that opened is never a failure, whatever it shows or the HTTP status it came with: its note says what it shows (a sign-in form, a cookie banner or consent dialog, a human check, an error status such as 401, 403, 404, 429 or 5xx). A navigation that opened no page fails as site_unreachable (the address is wrong, or the site or the connection is down), site_blocked (the site\'s headers refused the page), browser_refused (an unsafe port, the browser\'s own rules, or a certificate it does not trust) or browser_cannot_start. The browser session stays open whatever a page did.'
 
 export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   {
@@ -47,7 +48,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   {
     name: 'browser_act',
     description:
-      'Perform one browser action using the sessionId, tabId, generation, observationId and controlLeaseId from the latest observation. Copy element refs exactly. Example action: {"type":"fill","target":{"kind":"ref","ref":"el_123"},"text":"hello"}; then {"type":"key","key":"Enter"}. Target requires kind:"ref", not elementRef or a selector. Use the returned observation for the next action. Coordinate/image-point actions require a vision-capable host binding. For navigate, back, forward and reload in the managed browser, the result has action.navigation (see browser_open): "loading" is still loading, not a failure, and its note says what the page shows.',
+      'Perform one browser action using the sessionId, tabId, generation, observationId and controlLeaseId from the latest observation. Copy element refs exactly. Example action: {"type":"fill","target":{"kind":"ref","ref":"el_123"},"text":"hello"}; then {"type":"key","key":"Enter"}. Target requires kind:"ref", not elementRef or a selector. Use the returned observation for the next action. Coordinate/image-point actions require a vision-capable host binding. For navigate, back, forward and reload in the managed browser, the result has action.navigation (see browser_open): "loading" is still loading, not a failure, and its note says what the page shows. action.outcome is "verified" only when something confirmed the effect (a fill read back, a check box\'s state, a page that loaded, or the expected state you passed); otherwise it is "unverified": the action ran, and nothing checked it.',
     capability: 'browser.action',
     vision: true,
     effect: 'external'
@@ -69,7 +70,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   {
     name: 'browser_request_human',
     description:
-      'Transfer browser control to the human through a durable handoff. After a successful handoff, end the current turn and wait for the user before any further browser action.',
+      'Transfer browser control to the human through a durable handoff. While they hold the browser, browser actions are refused; they hand it back when they are done.',
     capability: 'browser.task',
     vision: false,
     effect: 'external'

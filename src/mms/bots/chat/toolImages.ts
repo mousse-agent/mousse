@@ -48,7 +48,8 @@ function hold(activationId: string, entries: readonly Held[]): void {
 /**
  * Keeps the pictures one tool call returned for `activationId`'s next message, saved in `filesFolder`. Returns the line
  * the bot is told (that its owner sees them, and where they are; which ones they don't, and why), or undefined when there
- * is nothing to tell (no picture the chat shows).
+ * is nothing to tell (no picture the chat shows). With `share` false (a browser screenshot) they are only saved: the
+ * owner sees one when the bot shows it in a message.
  */
 export function keepToolImages(input: {
   activationId: string | undefined
@@ -56,11 +57,14 @@ export function keepToolImages(input: {
   /** Who returned them, for the file names: "github-screenshot". */
   source: string
   images: ReadonlyArray<{ data: string }>
+  /** Whether the next message carries them to the owner (the default), or they are only saved. */
+  share?: boolean
   now?: Date
 }): string | undefined {
   const { activationId, filesFolder } = input
   if (!activationId || !filesFolder || !input.images.length) return undefined
-  const room = roomOf(activationId)
+  const share = input.share !== false
+  const room = share ? roomOf(activationId) : { pictures: Number.POSITIVE_INFINITY, any: Number.POSITIVE_INFINITY }
   const kept: KeptImage[] = []
   const skipped = { large: 0, room: 0, full: 0, unsaved: 0 }
   for (const image of input.images) {
@@ -81,11 +85,11 @@ export function keepToolImages(input: {
       }
     }
   }
-  hold(activationId, kept.map((image) => ({ ...image, kind: 'picture' as const })))
+  if (share) hold(activationId, kept.map((image) => ({ ...image, kind: 'picture' as const })))
   const one = kept.length === 1
-  const lines = kept.length
-    ? [`[Your owner sees ${one ? 'this picture' : `these ${kept.length} pictures`} under your next message, so don't add ${one ? 'it' : 'them'} to it. Saved in your files folder: ${kept.map((image) => image.path).join(', ')}]`]
-    : []
+  const lines = !kept.length ? []
+    : share ? [`[Your owner sees ${one ? 'this picture' : `these ${kept.length} pictures`} under your next message, so don't add ${one ? 'it' : 'them'} to it. Saved in your files folder: ${kept.map((image) => image.path).join(', ')}]`]
+      : [`[Saved in your files folder: ${kept.map((image) => image.path).join(', ')}. Your owner sees ${one ? 'it' : 'one'} only when you show it in your message (![what it shows](its path)).]`]
   const why = [
     ...(skipped.large ? [`${count(skipped.large)} over ${MAX_BOT_IMAGE_BYTES / (1024 * 1024)} MB`] : []),
     ...(skipped.room ? [`${count(skipped.room)} past the ${MAX_IMAGES_PER_MESSAGE} one message shows`] : []),
@@ -93,7 +97,9 @@ export function keepToolImages(input: {
     ...(skipped.unsaved ? [`${count(skipped.unsaved)} that could not be saved in your files folder`] : [])
   ]
   const missed = skipped.large + skipped.room + skipped.full + skipped.unsaved
-  if (why.length) lines.push(`[Not saved or shown to your owner: ${why.join('; ')}. Tell them in words what they need from ${missed === 1 ? 'it' : 'them'}.]`)
+  if (why.length) lines.push(share
+    ? `[Not saved or shown to your owner: ${why.join('; ')}. Tell them in words what they need from ${missed === 1 ? 'it' : 'them'}.]`
+    : `[Not saved in your files folder: ${why.join('; ')}.]`)
   return lines.length ? lines.join('\n') : undefined
 }
 

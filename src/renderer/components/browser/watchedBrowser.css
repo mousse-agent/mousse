@@ -50,18 +50,16 @@
 .watched-browser-dialog-actions button { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .watched-browser-dialog-actions button.is-primary { color: #fff; background: var(--accent); }
 .watched-browser-dialog-hint { margin: 0; font-size: 12px; color: var(--text-secondary); }
-.watched-browser-retry, .watched-browser-give-back { height: 22px; padding: 0 9px; border-radius: 6px; font-size: 11px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
-.watched-browser-retry:hover, .watched-browser-give-back:hover:not(:disabled) { background: color-mix(in srgb, var(--text-secondary) 20%, transparent); }
+.watched-browser-retry { height: 22px; padding: 0 9px; border-radius: 6px; font-size: 11px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.watched-browser-retry:hover { background: color-mix(in srgb, var(--text-secondary) 20%, transparent); }
 .watched-browser-closed { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: rgba(24, 21, 28, .6); color: #fff; font-size: 13px; }
 .watched-browser-closed p { margin: 0; }
 .watched-browser-closed button { padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 500; color: #fff; background: var(--accent); }
 /* One line, always there and as tall as its buttons, whatever it says: a change of it never resizes the stage, and so
-   the page. Its words give way (the whole line is in its tooltip); Give back keeps its place at the end. */
+   the page. Its words give way (the whole line is in its tooltip); Retry and the count of other asks keep their place. */
 .watched-browser-note { display: flex; align-items: center; gap: 10px; height: 22px; box-sizing: content-box; margin: 0; padding: 9px 14px 12px; font-size: 11px; line-height: 22px; color: var(--text-secondary); white-space: nowrap; }
 .watched-browser-note > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .watched-browser-note > button { flex: none; }
-.watched-browser-give-back { margin-left: auto; }
-.watched-browser-give-back:disabled { opacity: .45; }
 /* Its menu is the thread browser's (.browser-menu): the page's edit commands, with their keys, and the zoom. */
 .watched-browser-menu > button:disabled { opacity: .45; cursor: default; }
 .watched-browser-menu > button:disabled:hover { background: none; }
@@ -74,9 +72,5 @@
 .watched-browser-dropdown-anchor { position: absolute; pointer-events: none; }
 .watched-browser-dropdown { min-width: max(160px, var(--floating-anchor-width, 0px)); max-width: min(480px, calc(100vw - 16px)); }
 
-/* The agent's ask on the page held here: how many more wait on other pages, and Resume beside Give back. */
+/* How many more of the agent's asks wait on its other pages (the take-over toggle answers the one on the page shown). */
 .watched-browser-asks { margin-left: auto; padding: 0 6px; font-size: 11px; color: var(--text-secondary); }
-.watched-browser-resume { height: 22px; margin-left: auto; padding: 0 9px; border-radius: 6px; font-size: 11px; font-weight: 500; color: var(--text-primary); background: rgba(var(--accent-rgb), .18); }
-.watched-browser-resume:hover:not(:disabled) { background: rgba(var(--accent-rgb), .28); }
-.watched-browser-resume:disabled { opacity: .5; }
-.watched-browser-asks + .watched-browser-resume, .watched-browser-asks + .watched-browser-give-back, .watched-browser-resume + .watched-browser-give-back { margin-left: 6px; }

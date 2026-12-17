@@ -2,7 +2,7 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { Bot, User } from '../../src/renderer/lib/icons'
+import { Pause, Play } from '../../src/renderer/lib/icons'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BrowserActivityIndicator,
@@ -45,43 +45,51 @@ function buttonByText(text: string): HTMLButtonElement | undefined {
   return [...document.querySelectorAll('button')].find((button) => button.textContent === text)
 }
 
-describe('who is using the tab, in the browser toolbar', () => {
-  it('reads the tab\'s activity, and shows nothing for an idle or disconnected tab', () => {
+describe('who has the tab, in the browser toolbar', () => {
+  const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-label="Take over"]')
+  const drawn = (icon: typeof Play) => {
+    const element = document.createElement('div')
+    element.innerHTML = renderToStaticMarkup(createElement(icon, { size: 16 }))
+    return element.querySelector('svg')?.innerHTML
+  }
+
+  it('reads the tab\'s activity: a disconnected tab is idle', () => {
     expect(browserTabActivity(undefined)).toBe('idle')
     expect(browserTabActivity({ owner: 'agent' })).toBe('idle')
     expect(browserTabActivity({ owner: 'agent', activity: 'agent-busy' })).toBe('agent-busy')
     expect(browserTabActivity({ owner: 'disconnected', activity: 'agent-busy' })).toBe('idle')
-    render(createElement(BrowserActivityIndicator, { activity: 'idle', busy: false, onResume: vi.fn() }))
-    expect(host.innerHTML).toBe('')
   })
 
+  // Rows: the tab's activity, what screen readers hear of it, and whether the person has it (the toggle pressed).
   it.each([
-    ['agent-busy', 'Agent is acting in this tab — click the page to take over', Bot],
-    ['agent-waiting', 'Agent waiting to use this tab', Bot],
-    ['user-active', 'You’re using this tab', User],
-    ['waiting-human', 'The agent handed this tab to you', User]
-  ] as const)('%s: says so in its tooltip with the agent\'s or the person\'s icon, and asks nothing', (activity, text, icon) => {
-    render(createElement(BrowserActivityIndicator, { activity, busy: false, onResume: vi.fn() }))
-    const indicator = host.querySelector('.browser-activity')!
-    expect(indicator.getAttribute('data-state')).toBe(activity)
-    expect(indicator.getAttribute('title')).toBe(text)
-    expect(indicator.querySelector('[role="status"]')?.textContent).toBe(text)
-    const drawn = document.createElement('div')
-    drawn.innerHTML = renderToStaticMarkup(createElement(icon, { size: 14 }))
-    expect(indicator.querySelector('svg')?.innerHTML).toBe(drawn.querySelector('svg')?.innerHTML)
+    ['idle', '', false],
+    ['agent-busy', 'Agent is acting in this tab', false],
+    ['agent-waiting', 'Agent waiting to use this tab', true],
+    ['user-active', 'You’re using this tab', true],
+    ['waiting-human', 'The agent handed this tab to you', true]
+  ] as const)('%s: one Take over toggle, Pause while the agent has the tab and Play while the person does; a press takes it over or hands it back', (activity, text, held) => {
+    const onTakeOver = vi.fn()
+    const onHandBack = vi.fn()
+    render(createElement(BrowserActivityIndicator, { activity, busy: false, onTakeOver, onHandBack }))
+    expect(host.querySelectorAll('button')).toHaveLength(1)
+    expect(toggle()!.getAttribute('aria-pressed')).toBe(String(held))
+    expect(toggle()!.querySelector('svg')?.innerHTML).toBe(drawn(held ? Play : Pause))
+    expect(toggle()!.title).toContain(held ? 'Hand back to the agent' : 'Take over from the agent')
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(text)
     // No switch, and no question to answer.
     expect(host.querySelector('[role="switch"]')).toBeNull()
     expect(host.querySelector('[data-mousse-decision]')).toBeNull()
-    expect(buttonByText('Resume agent') !== undefined).toBe(activity === 'waiting-human')
+    click(toggle())
+    expect((held ? onHandBack : onTakeOver)).toHaveBeenCalledOnce()
+    expect((held ? onTakeOver : onHandBack)).not.toHaveBeenCalled()
   })
 
-  it('hands a tab the agent gave the person back with Resume agent', () => {
-    const onResume = vi.fn()
-    render(createElement(BrowserActivityIndicator, { activity: 'waiting-human', busy: false, onResume }))
-    click(buttonByText('Resume agent'))
-    expect(onResume).toHaveBeenCalledOnce()
-    render(createElement(BrowserActivityIndicator, { activity: 'waiting-human', busy: true, onResume }))
-    expect(buttonByText('Resume agent')?.disabled).toBe(true)
+  it('cannot be pressed while a take over or hand back is on its way', () => {
+    const onTakeOver = vi.fn()
+    render(createElement(BrowserActivityIndicator, { activity: 'idle', busy: true, onTakeOver, onHandBack: vi.fn() }))
+    expect(toggle()!.disabled).toBe(true)
+    click(toggle())
+    expect(onTakeOver).not.toHaveBeenCalled()
   })
 })
 

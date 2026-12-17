@@ -4449,28 +4449,23 @@ html[data-theme='high-contrast'] {
 .browser-access-agent .browser-access-icon { color: var(--accent); }
 .browser-access-human .browser-access-icon { color: var(--text-primary); }
 
-/* Who is using the in-app tab, beside the address bar (`BrowserActivityIndicator`); nothing while it is idle. */
+/* Who has the in-app tab, beside the address bar (`BrowserActivityIndicator`): the take-over toggle alone. */
 .browser-activity {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   flex-shrink: 0;
-  padding: 0 4px 0 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
 }
 
-.browser-activity-icon { flex-shrink: 0; }
-.browser-activity-agent-busy .browser-activity-icon { color: var(--accent); }
-.browser-activity-agent-waiting .browser-activity-icon { opacity: 0.6; animation: browser-activity-pulse 1.6s steps(12, jump-none) infinite; }
-@keyframes browser-activity-pulse { 50% { opacity: 0.25; } }
+/* The take-over toggle of every browser view (`BrowserTakeOverToggle`): a toolbar icon button like its neighbours.
+   Pressed (the person has the page) it takes the toolbar's own "on" colour; while the agent waits for the page back,
+   its Play icon pulses gently. Both states are the same size: nothing moves when it changes. */
+.browser-toolbar-btn.browser-take-over[aria-pressed='true'] { color: var(--accent); }
+.browser-take-over.is-waiting svg { animation: browser-take-over-pulse 1.6s steps(12, jump-none) infinite; }
+@keyframes browser-take-over-pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) {
-  .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
+  .browser-take-over.is-waiting svg { animation: none; }
 }
-[data-motion='off'] .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
-.browser-activity-resume { padding: 2px 8px; border: 1px solid var(--ui-line); border-radius: 6px; background: transparent; color: var(--text-primary); font-size: 12px; cursor: pointer; }
-.browser-activity-resume:hover:not(:disabled) { background: var(--ui-hover); }
-.browser-activity-resume:disabled { opacity: .5; cursor: default; }
+[data-motion='off'] .browser-take-over.is-waiting svg { animation: none; }
 
 /* The last browser action's result or error, directly under the toolbar. */
 .browser-notice {

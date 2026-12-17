@@ -162,7 +162,6 @@ export class IndependentSession implements WorkerSession {
       userDataDir: this.userDataDir,
       headless: true,
       browserVersion: this.config.browserVersion,
-      automationMarkedPerPage: true,
       // No window of Chromium's own at start: every page is a lane's window, so the blank one only cost memory.
       extraArgs: [...new Set([...(this.config.chromeExtraArgs ?? []), NO_STARTUP_WINDOW])],
       signal: abort

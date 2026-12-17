@@ -57,7 +57,7 @@ describe('profile child transport', () => {
     const first = groups.call('groups.list', {})
     const next = groups.call('groups.send', send)
     expect(start).toHaveBeenCalledExactlyOnceWith('profile-root')
-    expect(child.requests).toEqual([{ id: 1, op: 'hello', input: { version: 1 } }])
+    expect(child.requests).toEqual([{ id: 1, op: 'hello', input: { version: 2 } }])
     for (const byte of hello) child.receive(Buffer.from([byte]))
     await Promise.resolve()
     expect(child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.list', input: {} }])
@@ -180,7 +180,7 @@ describe('profile child transport', () => {
     }
     const { child, groups } = setup()
     const pending = groups.call('groups.list', {})
-    child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.list'] } }))
+    child.receive(frame({ re: 1, result: { version: 3, capabilities: ['groups.list'] } }))
     await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
     expect(child.requests).toHaveLength(1)
     expect(child.kill).toHaveBeenCalledOnce()
