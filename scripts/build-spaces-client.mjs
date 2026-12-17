@@ -11,7 +11,7 @@
 //
 // The sources are checkouts of exactly those commits in `native/spaces-client/source/mousse-spaces` and
 // `.../source/mousse-net` (Cargo finds the sibling by path), fetched from MOUSSE_SPACES_REPO and MOUSSE_NET_REPO (a
-// URL or a local repository; GitHub by default). A checkout with changes or untracked files is left alone and the
+// URL or a local repository; GitHub by default). A checkout with changes, untracked or ignored files is left alone and the
 // build stops. It is built with `--locked --target <triple>`; CARGO_TARGET_DIR is honoured. On Windows it builds with
 // MSVC and links the C runtime in, as the network helper does.
 import { spawnSync } from 'node:child_process'
@@ -93,11 +93,15 @@ for (const { dir, commit, repo } of sources) {
     const format = commit.length === 64 ? 'sha256' : 'sha1'
     if (run('git', ['init', '-q', `--object-format=${format}`, dir]).status !== 0) stop(`could not create ${dir}`)
   } else {
-    const status = git('status', '--porcelain', '--untracked-files=all')
+    // Ignored files count too: a stray `.cargo/config.toml` or `.env` would change what Cargo builds.
+    const status = git('status', '--porcelain', '--untracked-files=all', '--ignored')
     if (status.status !== 0) stop(`${dir} is not a readable git checkout`)
     const changed = status.stdout.split(/\r?\n/).filter(Boolean)
     if (changed.length > 0)
-      stop(`${dir} has ${changed.length} changed or untracked file(s); commit or move them before it checks out the pinned commit`)
+      stop(
+        `${dir} has ${changed.length} changed, untracked or ignored file(s) (${changed.slice(0, 3).map((line) => line.slice(3)).join(', ')}); ` +
+          'move them, or delete the checkout, before it checks out the pinned commit'
+      )
   }
   if (git('cat-file', '-e', `${commit}^{commit}`).status !== 0) {
     const byId = git('fetch', '-q', ...(fresh ? ['--depth', '1'] : []), repo, commit)
