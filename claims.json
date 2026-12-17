@@ -72,27 +72,6 @@
       "expiresAt": "2026-12-16T18:15:47.985Z"
     },
     {
-      "task": "mousse/approval-card-stays-open-on-message",
-      "session": "animatrix-k-d6ed82",
-      "machine": "animatrix-k",
-      "branch": "mousse/approval-card-stays-open-on-message",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/orchestrator/UserQuestionService.ts",
-        "src/mms/orchestrator/steerHold.ts",
-        "src/mms/run/CommandPolicy.ts",
-        "src/mms/run/ThreadApprovals.ts",
-        "src/mms/run/RunEngine.ts",
-        "src/mms/harness",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/renderer/components/ApprovalNotice.tsx",
-        "src/cli/interactive/approvals.ts"
-      ],
-      "claimedAt": "2026-12-16T20:41:20.962Z",
-      "expiresAt": "2026-12-16T22:41:20.962Z"
-    },
-    {
       "task": "prune-low-signal-tests",
       "session": "animatrix-k-5abe85",
       "machine": "animatrix-k",
