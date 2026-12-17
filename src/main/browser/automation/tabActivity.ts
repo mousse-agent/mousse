@@ -109,6 +109,16 @@ export class TabActivity {
     this.refresh()
   }
 
+  /**
+   * The agent's session left the tab: a take over has no one left to hold it from, and no toggle shows to end it. The
+   * person's input lease, and the address bar or picker in use, still hold it.
+   */
+  endTakeOver(): void {
+    if (this.disposed || !this.taken) return
+    this.taken = false
+    this.refresh()
+  }
+
   /** The address bar or element picker is in use on this tab. */
   pinned(): boolean { return !this.disposed && this.pins.size > 0 }
 

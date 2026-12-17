@@ -1081,21 +1081,28 @@ const PAGE_SIGNS_FUNCTION = `function (...shadowFrames) {
   return { status, title: document.title, url: location.href, ...(humanCheck ? { humanCheck } : {}), ...(consent ? { consent } : {}), ...(signInForm ? { signInForm } : {}), ...(scripted ? { scripted } : {}) }
 }`
 
-export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+/**
+ * Waits for the page of `cdpSessionId` to load after a navigation. Resolves true when its main frame reported a load
+ * (or a same-document navigation), false when nothing did within the wait (at most 8 s): the caller then cannot say
+ * the page loaded.
+ */
+export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
   await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, { sessionId: cdpSessionId })
-  // Unknown (a transport with no frame tree): any same-document navigation of this session counts.
+  // Unknown (a transport with no frame tree): any lifecycle event or same-document navigation of this session counts.
   const mainFrameId = await mainFrame(cdp, cdpSessionId).then((frame) => frame.id, () => undefined)
-  await new Promise<void>((resolve, reject) => {
+  return await new Promise<boolean>((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup()
-      resolve()
+      resolve(false)
     }, Math.min(timeoutMs, 8_000))
     const onEvent = (params: unknown, sessionId?: string) => {
       if (sessionId && sessionId !== cdpSessionId) return
-      const name = (params as { name?: string } | undefined)?.name
-      if (name === 'DOMContentLoaded' || name === 'load' || name === 'networkIdle') {
+      const event = params as { name?: string; frameId?: string } | undefined
+      // A child frame's load is not this page's.
+      if (mainFrameId && event?.frameId && event.frameId !== mainFrameId) return
+      if (event?.name === 'DOMContentLoaded' || event?.name === 'load' || event?.name === 'networkIdle') {
         cleanup()
-        resolve()
+        resolve(true)
       }
     }
     const onAbort = () => {
@@ -1109,7 +1116,7 @@ export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeo
       const frameId = (params as { frameId?: string } | undefined)?.frameId
       if (mainFrameId && frameId && frameId !== mainFrameId) return
       cleanup()
-      resolve()
+      resolve(true)
     }
     const cleanup = () => {
       clearTimeout(timer)

@@ -411,4 +411,22 @@ describe('waiting for a page to load after an action', () => {
     expect(Date.now() - started).toBeLessThan(1_000)
     expect(cdp.listenerCount('Page.navigatedWithinDocument')).toBe(0)
   })
+  it("says whether the page loaded: only its main frame's load counts, and a wait that runs out says no", async () => {
+    const cdp = new NavigationTransport()
+    const send = cdp.send.bind(cdp)
+    cdp.send = (async <T>(method: string) => method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', url: 'https://fixture.test/' } } } as T : send<T>(method)) as typeof cdp.send
+    // Nothing loads (a page that hangs, a Back with no history): the wait runs out and confirms nothing.
+    expect(await waitForLoad(cdp, 'tab', 50)).toBe(false)
+    // A child frame's load, or another tab's, is not this page's.
+    const waited = waitForLoad(cdp, 'tab', 200)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    cdp.lifecycle('load', 'child')
+    cdp.lifecycle('load', 'main', 'new', 'other')
+    expect(await waited).toBe(false)
+    const loads = waitForLoad(cdp, 'tab', 5_000)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    cdp.lifecycle('DOMContentLoaded')
+    expect(await loads).toBe(true)
+    expect(cdp.listeners()).toBe(0)
+  })
 })

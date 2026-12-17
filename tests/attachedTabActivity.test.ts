@@ -786,6 +786,26 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
+  it("ends the person's take over of its tab when the session that drove it closes, and keeps it while another still drives it", async () => {
+    const h = harness()
+    h.add('uitab_a', threadId)
+    h.add('uitab_b', threadId)
+    const driver = await h.backend.call(req('session.open', { uiTabId: 'uitab_b', threadId, runId: 'run_2' }))
+    const driverId = (driver.result as { session: BrowserSessionRecord }).session.id
+    h.activity('uitab_b').takeOver()
+    // A session that only listed the tab leaves the take over alone: it holds past the press's own lease.
+    const lister = await h.open()
+    expect((await h.listTabs(lister.id)).map((tab) => tab.title)).toContain('uitab_b')
+    expect((await h.backend.call(req('session.close', { sessionId: lister.id }))).ok).toBe(true)
+    h.clock.advance(USER_ACTIVE_LEASE_MS)
+    expect(h.activity('uitab_b').userActive()).toBe(true)
+    // The one that drove it closes: no toggle shows on a tab no agent is on, so nothing would end it.
+    expect((await h.backend.call(req('session.close', { sessionId: driverId }))).ok).toBe(true)
+    expect(h.activity('uitab_b').userActive()).toBe(false)
+    expect(h.activity('uitab_b').state()).toBe('idle')
+    await h.backend.shutdown()
+  })
+
   it('opens no new tab while the person has the browser the agent handed them', async () => {
     const h = harness()
     h.add('uitab_a', threadId)

@@ -287,6 +287,8 @@ export class ManagedSession {
    * session: it is theirs to answer, so the agent's actions there are refused until it closes.
    */
   private readonly dialogsLeftOpen = new Set<string>()
+  /** Pages whose open dialog came up while the person held the browser, by CDP session: only these are theirs at give-back. */
+  private readonly dialogsOpenedForPerson = new Set<string>()
   /** What each tab's last navigation ran into, or what its opened page needs, by CDP session: for people watching. */
   private readonly tabProblems = new Map<string, BrowserProblem>()
   /** A tab's page to be read again for what it needs (`recheckPage`), by CDP session. */
@@ -588,11 +590,16 @@ export class ManagedSession {
     // A page's dialog (alert, confirm, prompt, leave page) stops it until it is answered: a person watching is shown it.
     cdp.on('Page.javascriptDialogOpening', (params: unknown, sessionId?: string) => {
       if (!sessionId || !live() || ![...this.tabs.values()].some((entry) => entry.cdpSessionId === sessionId)) return
+      if (this.controlOwner === 'human') this.dialogsOpenedForPerson.add(sessionId)
+      else this.dialogsOpenedForPerson.delete(sessionId)
       this.human.pageDialog(sessionId, pageDialogOf(params))
     })
     cdp.on('Page.javascriptDialogClosed', (_params: unknown, sessionId?: string) => {
       if (sessionId && live() && this.human.dialog(sessionId)) this.human.pageDialog(sessionId, undefined)
-      if (sessionId) this.dialogsLeftOpen.delete(sessionId)
+      if (sessionId) {
+        this.dialogsLeftOpen.delete(sessionId)
+        this.dialogsOpenedForPerson.delete(sessionId)
+      }
     })
     // The page asks for files while a person holds the browser (`interceptChooser`): their view answers
     // it, and names the site that asks (the frame's own, which may be another site's inside the page).
@@ -616,6 +623,7 @@ export class ManagedSession {
         this.attached.delete(sessionId)
         this.loadingTabs.delete(sessionId)
         this.dialogsLeftOpen.delete(sessionId)
+        this.dialogsOpenedForPerson.delete(sessionId)
         if (target && this.attachWork.get(target.targetId)?.sessionId === sessionId) this.attachWork.delete(target.targetId)
       }
       if (sessionId && this.frames.has(sessionId)) {
@@ -1404,8 +1412,9 @@ export class ManagedSession {
         })
         return result
       }
-      // Verified only when something confirmed the effect; otherwise it ran and nothing checked it.
-      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded: navigation?.state === 'ready', expected: Boolean(request.expected) })
+      // Verified only when something confirmed the effect; otherwise it ran and nothing checked it. A navigation Chromium
+      // dropped (`replaced`: a 204, another navigation) loaded nothing, though the tab's old page reads as ready.
+      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded: navigation?.state === 'ready' && !navigation.replaced, expected: Boolean(request.expected) })
       const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome, dispatched: true, observation,
@@ -2030,12 +2039,15 @@ export class ManagedSession {
 
   /**
    * After Take over: a page the agent's action was still loading stops, so it never commits for the person. After Give
-   * back: a dialog the person left open stays theirs to answer (`dialogsLeftOpen`).
+   * back: a dialog that came up while the person held the browser, and is still open, stays theirs to answer
+   * (`dialogsLeftOpen`); one the agent's own step opened stays the agent's.
    */
   private async afterControlMoved(loadingForAgent?: string): Promise<void> {
     this.dialogsLeftOpen.clear()
     if (this.controlOwner === 'agent') {
-      for (const tab of this.tabs.values()) if (this.human.dialog(tab.cdpSessionId)) this.dialogsLeftOpen.add(tab.cdpSessionId)
+      for (const tab of this.tabs.values()) {
+        if (this.human.dialog(tab.cdpSessionId) && this.dialogsOpenedForPerson.has(tab.cdpSessionId)) this.dialogsLeftOpen.add(tab.cdpSessionId)
+      }
     }
     const cdp = this.chrome?.cdp
     if (!cdp || !loadingForAgent) return

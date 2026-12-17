@@ -440,6 +440,7 @@ export class AttachedPageSession {
       try { await tab.transport?.close() } catch { /* already gone */ }
       tab.transport = null
       this.releaseTurnHold(tab)
+      this.endTakeOver(tab)
     }
     this.touch()
     this.emitControl('all')
@@ -460,6 +461,7 @@ export class AttachedPageSession {
       tab.stopNav?.()
       tab.stopNav = null
       this.releaseTurnHold(tab)
+      this.endTakeOver(tab)
       if (reason !== 'debugger') {
         try { tab.transport?.releaseAttachment() } catch { /* already gone */ }
       }
@@ -1241,8 +1243,10 @@ export class AttachedPageSession {
           await keyboardFocus?.release(request.controlLeaseId === this.controlLeaseId)
         }
       }
+      // Whether the page reported loading: a wait that ran out, or a step that never left the page, confirms nothing.
+      let loaded = false
       if (navigates && !sameDocument) {
-        await waitForLoad(this.requireCdp(tab), ATTACHED_CDP_SESSION, request.timeoutMs, abort.signal)
+        loaded = await waitForLoad(this.requireCdp(tab), ATTACHED_CDP_SESSION, request.timeoutMs, abort.signal)
         this.refs.invalidateTab(state.publicId)
       }
       if (request.action.type === 'drag') await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1264,8 +1268,10 @@ export class AttachedPageSession {
         })
         return result
       }
-      // Verified only when something confirmed the effect (a navigation's load was waited for above).
-      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded: navigates, expected: Boolean(request.expected) })
+      // A hash change loads nothing: it is confirmed when the page now shows its address.
+      if (sameDocument && request.action.type === 'navigate') loaded = observation.url === browserNavigationUrl(request.action.url)
+      // Verified only when something confirmed the effect (a navigation's page reported loading above).
+      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded, expected: Boolean(request.expected) })
       const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome, dispatched: true, observation,
@@ -1524,6 +1530,15 @@ export class AttachedPageSession {
     } catch {
       // A page that refused it still works where focus is not needed; the hold stays for its painting.
     }
+  }
+
+  /**
+   * The session leaves a tab it drove: the person's take over of it ends with it, since no toggle shows on a tab no agent
+   * is on. A tab it only listed, or one another live session still drives, keeps it.
+   */
+  private endTakeOver(tab: SessionTab): void {
+    if (!tab.claimed || this.port?.drivenByOther(tab.uiTabId, this.id)) return
+    tab.activity.endTakeOver()
   }
 
   /** The bot's turn hold on a tab ends (`holdForTurn`): background throttling comes back once nothing else holds the page. */
