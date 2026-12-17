@@ -205,13 +205,31 @@ describe('a side panel opening a thread the window last saw stopped', () => {
     ['really was cut off', 'stopped']
   ] as const)('shows the turn as read when its run %s', async (_how, phase) => {
     await seenStopped(LOCAL)
-    const release = holdRead(LOCAL, answer(LOCAL, phase))
+    reads.set(LOCAL, { value: answer(LOCAL, phase) })
     const from = sent.length
     await invoke('threads:focus', LOCAL, true)
-    expect(await held(LOCAL)).toBeUndefined()
-    release()
     await vi.waitFor(() => expect(lastTold(LOCAL, from)?.phase).toBe(phase))
     expect((await held(LOCAL))?.phase).toBe(phase)
     await invoke('threads:focus', LOCAL, false)
+  })
+
+  it("of another computer, answered from the copy kept on disk: does not take the copy's turn", async () => {
+    await seenStopped(REMOTE)
+    reads.set(REMOTE, { value: answer(REMOTE, 'streaming', { savedCopy: true }) })
+    const from = sent.length
+    await invoke('threads:focus', REMOTE, true)
+    await vi.waitFor(() => expect(guiMms.turnStatusForSender).toHaveBeenLastCalledWith(7, REMOTE))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(told(REMOTE, from)).toEqual([])
+    await invoke('threads:focus', REMOTE, false)
+  })
+})
+
+describe('a read of the opened thread that fails', () => {
+  it('leaves the thread with the turn it had', async () => {
+    await seenStopped(LOCAL)
+    reads.delete(LOCAL)
+    await expect(invoke('threads:select', LOCAL)).rejects.toThrow('no answer')
+    expect((await held(LOCAL))?.phase).toBe('stopped')
   })
 })

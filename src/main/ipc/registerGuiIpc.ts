@@ -1332,7 +1332,7 @@ export function registerGuiIpc(
     broadcast('turns:state', Object.fromEntries(map), profileId)
     return held
   }
-  /** The window moved on before the thread's read answered: it keeps the turn it had, unless one came since. */
+  /** The thread's read did not answer for this open: it keeps the turn it had, unless one came since. */
   const keepForgottenTurn = (forgotten: TurnState | undefined, profileId: string): void => {
     const map = turnStateMapFor(profileId)
     if (!forgotten || map.has(forgotten.threadId)) return
@@ -3277,7 +3277,14 @@ export function registerGuiIpc(
     // Opening a thread clears its Done (on the computer that owns it, for every window). Nothing waits for it.
     void guiMms.request('threads.markSeen', { threadId }).catch(() => undefined)
 
-    const snap = await guiMms.snapshotThread(threadId)
+    let snap: Awaited<ReturnType<typeof guiMms.snapshotThread>>
+    try {
+      snap = await guiMms.snapshotThread(threadId)
+    } catch (error) {
+      // Not read: the thread keeps the turn it had, unless it was opened again meanwhile (that open's read says).
+      if (gen === selectGeneration || currentPresentation().getActiveThreadId() !== threadId) keepForgottenTurn(forgotten, turnProfile)
+      throw error
+    }
     // A newer select won the race — discard this snapshot.
     if (gen !== selectGeneration || currentPresentation().getActiveThreadId() !== threadId) {
       // Opened again meanwhile (a double click, or away and back): that open's read says its turn.
@@ -3522,31 +3529,26 @@ export function registerGuiIpc(
     const presentation = currentPresentation()
     presentation.setSideThreadFocused(threadId, focused === true)
     if (presentation.getActiveThreadId() === threadId) return
-    // A panel opening the thread reads its turn as opening it in the main pane does (`forgetEndedTurn`); the panel
-    // reads only the transcript itself, and does not wait for this.
-    const profileId = currentProfileKey()
-    const forgotten = focused === true ? forgetEndedTurn(threadId, profileId) : undefined
     await guiMms.request('threads.focus', { threadId, focused: focused === true })
-    if (focused === true) void showSideThreadTurn(threadId, profileId, forgotten)
+    // The panel reads only the transcript itself: the turn is read here, and the panel does not wait for it.
+    if (focused === true) void showSideThreadTurn(threadId, currentProfileKey())
   })
 
-  /** The turn of a thread a side panel opened, as the service has it now (`forgetEndedTurn`). */
-  const showSideThreadTurn = async (threadId: string, profileId: string, forgotten: TurnState | undefined): Promise<void> => {
+  /**
+   * The turn of a thread a side panel opened, as the service has it now: the window may hold an old one, as when a
+   * thread is opened in the main pane (`forgetEndedTurn`). A read that fails changes nothing.
+   */
+  const showSideThreadTurn = async (threadId: string, profileId: string): Promise<void> => {
     const senderId = guiMms.getCurrentSenderId()
-    try {
-      if (senderId === null) throw new Error('no window')
-      const status = await guiMms.turnStatusForSender(senderId, threadId)
-      // A copy kept on disk is not the turn now: the live thread's `turn.state` is.
-      if (status.savedCopy) return
-      const map = turnStateMapFor(profileId)
-      const held = map.get(threadId)
-      const turn = held && !answerApplies(profileId, 'turn', status, threadId) ? held : resnapshotTurnState(threadId, status, held)
-      map.set(threadId, turn)
-      broadcast('orchestrator:turn-state', turn, profileId)
-    } catch {
-      // Not read: the panel keeps the turn it showed before.
-      keepForgottenTurn(forgotten, profileId)
-    }
+    if (senderId === null) return
+    const status = await guiMms.turnStatusForSender(senderId, threadId).catch(() => undefined)
+    // A copy kept on disk is not the turn now: the live thread's `turn.state` is.
+    if (!status || status.savedCopy) return
+    const map = turnStateMapFor(profileId)
+    const held = map.get(threadId)
+    const turn = held && !answerApplies(profileId, 'turn', status, threadId) ? held : resnapshotTurnState(threadId, status, held)
+    map.set(threadId, turn)
+    broadcast('orchestrator:turn-state', turn, profileId)
   }
 
   registerHandler('threads:clearContext', async (_e, threadId: string) => {
