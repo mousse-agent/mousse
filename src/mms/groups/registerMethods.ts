@@ -1,12 +1,12 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import type { GroupCalls, GroupCapabilities, GroupMethod, HostedGroupMethod } from '../../shared/groups'
+import type { GroupCalls, GroupCapabilities, GroupMethod, GroupWatchInput, HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall, hostedListMerge, ownsHosted } from './hosted/methods'
-import { hostedMethods, validHostedInput, methods, validInput } from './validation'
+import { hostedMethods, validHostedInput, methods, validInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -119,6 +119,109 @@ export function registerGroupCapabilities(
       }
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
       return { capabilities: await groups.capabilities(connection?.lifetime) } satisfies GroupCapabilities
+    }
+  })
+}
+
+/**
+ * Live updates for the Group a window shows (issue #3287): `groups.watch` subscribes this window, and the client's
+ * changes arrive as `groups.watch` events on this window's own connection only. `groups.unwatch` drops the window
+ * (the client's watch stays until the client ends it), as does closing the window.
+ */
+export function registerGroupWatch(
+  domains: DomainHandlerRegistry,
+  resolve: (profileId: string) => Promise<GroupService>
+) {
+  const tracked = new Set<string>()
+  const local = async (context: Parameters<Parameters<typeof domains.register>[0]['handle']>[0], profileId?: string) => {
+    const connection = context.connection
+    if (
+      !profileId ||
+      !connection ||
+      !connectionIsLocal(connection) ||
+      connection.clientType !== 'gui' ||
+      connection.bridgeCaller ||
+      context.routedAgent ||
+      !connection.emitConnectionEvent
+    )
+      throw new DomainRpcError('access_denied', 'A local window is required')
+    if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+    let groups: GroupService
+    try {
+      groups = await resolve(profileId)
+    } catch {
+      throw new DomainRpcError('unavailable', 'Group profile unavailable')
+    }
+    if (groups.profileId !== profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
+    return { connection, groups }
+  }
+  const groupOnly = (params: unknown) =>
+    !!params &&
+    typeof params === 'object' &&
+    !Array.isArray(params) &&
+    Object.keys(params).length === 1 &&
+    typeof (params as { groupId?: unknown }).groupId === 'string' &&
+    /^[a-f0-9]{32}$/.test((params as { groupId: string }).groupId)
+  domains.register<GroupWatchInput>({
+    method: 'groups.watch',
+    refs: 'none',
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      if (!validWatchInput(params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(params)
+    },
+    async handle(context, params, binding) {
+      const { connection, groups } = await local(context, binding?.profileId)
+      const lifetime = connection.lifetime
+      const key = `${groups.profileId}\n${connection.id}`
+      if (!tracked.has(key)) {
+        tracked.add(key)
+        lifetime?.addEventListener(
+          'abort',
+          () => {
+            tracked.delete(key)
+            groups.forget(connection.id)
+          },
+          { once: true }
+        )
+      }
+      if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+      const reply = await groups.watch(
+        params,
+        connection.id,
+        (event) => {
+          if (lifetime?.aborted) return groups.forget(connection.id)
+          // A lost change (too many frames pending) must not hide one: above all an `ended` for lost access.
+          // The window then reads its Groups again and finds what changed.
+          void connection.emitConnectionEvent!('groups.watch', event, lifetime).catch(() => {
+            if (!lifetime?.aborted) groups.stale()
+          })
+        },
+        lifetime
+      )
+      if (lifetime?.aborted) {
+        groups.forget(connection.id)
+        throw new DomainRpcError('unavailable', 'Connection closed')
+      }
+      return reply
+    }
+  })
+  domains.register<{ groupId: string }>({
+    method: 'groups.unwatch',
+    refs: 'none',
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      if (!groupOnly(params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(params as { groupId: string })
+    },
+    async handle(context, params, binding) {
+      const { connection, groups } = await local(context, binding?.profileId)
+      groups.unwatch(params.groupId, connection.id)
+      return {}
     }
   })
 }

@@ -186,6 +186,7 @@ export type ProtocolConnectionEventType =
   | 'speech.remote.progress'
   | 'extension.panelCommand'
   | 'extension.panelEvent'
+  | 'groups.watch'
 export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = [
   'bridge.hub.thread',
   'mcp.auth-url',
@@ -194,7 +195,9 @@ export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventTy
   'browser.view.frame',
   'speech.remote.progress',
   'extension.panelCommand',
-  'extension.panelEvent'
+  'extension.panelEvent',
+  // A change to a Group this window watches (`GroupWatchEvent`).
+  'groups.watch'
 ]
 
 /**

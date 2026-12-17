@@ -41,11 +41,10 @@ import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScr
 import { captureViewportScreenshot } from '../observation/screenshot'
 import { framesInside, placeAttachedFrame, type FrameBounds, type FrameTreeEntry, type FrameTreeNode } from './frameTree'
 import { MAX_WAIT_MS, SCREENCAST_MAX_HEIGHT, ViewerCaptures, type ViewerTabInfo } from '../observation/screencast'
-import { labelledControl, prepareActionableTarget, readFilledText, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
+import { prepareActionableTarget, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
+import { actionableElement, runActStep } from '../action/actStep'
 import { frameStepAt, pointInFrame } from '../action/framePoint'
-import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../action/fileChooser'
-import { actionOutcome, fillReadBack, UNCHECKED_ACTION_MESSAGE } from '../action/outcome'
-import { dispatchAction, dispatchHumanInput, type ActionDispatched, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
+import { dispatchAction, dispatchHumanInput, type ActionDispatched, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { browserNoteForPerson, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
 import { HumanInputDriver, pageDialogOf, pictureSpot } from './humanInput'
@@ -53,7 +52,7 @@ import { focusOf } from './focusWatch'
 import { CdpDisconnectedError, isCdpTargetGoneError } from '../cdp/connection'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep, workerWarning } from '../util'
 import { BrowserWorkerError, isBrowserWorkerError } from '../errors'
-import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl } from './progress'
+import { RepeatedActionTracker, sameDocumentUrl } from './progress'
 import { WATCHED_BROWSER_PAGE, WATCHED_BROWSER_PANE, sameWatchedBrowserPageSize, watchedBrowserPageSize, type WatchedBrowserPageSize } from '../../shared/browser/watched'
 
 export interface SessionConfig {
@@ -157,7 +156,6 @@ const MAX_IMAGE_POINT_FRAME_DEPTH = 8
  * Actions that need the field itself: one aimed at a label's words acts on the field the label names. Not `check`: a
  * styled checkbox hides its input, and a click on its label's words already toggles it.
  */
-const FIELD_ACTIONS = new Set<BrowserActionRequest['action']['type']>(['fill', 'type', 'select'])
 
 /** A target that is only a viewport point (a wheel at a spot): no element stands behind it. */
 function pointTarget(cdpSessionId: string, point: { x: number; y: number }): ActionableTarget {
@@ -1324,111 +1322,62 @@ export class ManagedSession {
       if (signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
       signal.addEventListener('abort', onAbort, { once: true })
     }
-    this.inFlight = { requestId: request.requestId, dispatched: false, abort, tabSessionId: tab.cdpSessionId }
-    // How far it got, for an agent whose action a person's Take over cuts short.
-    let effect: BrowserTakeoverEffect = 'not-applied'
+    const inFlight = { requestId: request.requestId, dispatched: false, abort, tabSessionId: tab.cdpSessionId }
+    this.inFlight = inFlight
+    // Whether the input went through, for an agent whose action a person's Take over cuts short.
+    let applied = false
     const pageBefore = tab.page
     this.clearDownloadQuarantine()
     this.downloadNames.clear()
     this.downloadStates.clear()
-    const at = nowIso(this.clock)
-    this.journal.append({
-      at, profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-      generation: this.generation, phase: 'intent', actionType: request.action.type, dispatched: false
-    })
-    let dispatched = false
-    let choosers: AgentChooserWatch | undefined
-    let actionEffect: ActionDispatched | undefined
     try {
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      const target = await this.resolveActionTarget(request, tab)
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      if (!humanLease) await this.glideCursor(request, tab, target, abort.signal)
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      // The page may have moved while the cursor glided: an image point is acted on only where it still lands.
-      await this.recheckImagePoints(request, tab, target, abort.signal)
-      if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
-      // Resolved while its observation is still held: the observation after the action may evict it.
-      const expectedNode = this.expectedNode(tab, request)
-      this.inFlight.dispatched = true
-      dispatched = true
-      effect = 'unknown'
-      this.journal.append({
-        at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-        generation: this.generation, phase: 'dispatched', actionType: request.action.type, dispatched: true
-      })
-      const actionSessionId = target && 'from' in target
-        ? target.from.cdpSessionId === target.to.cdpSessionId
-          ? target.from.cdpSessionId
-          : (fail('unsupported', 'Cross-frame drag is not certified'), tab.cdpSessionId)
-        : target?.cdpSessionId ?? tab.cdpSessionId
-      this.viewers?.acted(tab.publicId)
-      // A navigation is done once its page committed and is ready; later loading is reported, not waited for.
-      const ceilingMs = Math.min(request.timeoutMs, navigationPace.ceilingMs())
-      // A hash change keeps its document: its refs stay (its screenshots' points are fenced by `routeSeq`).
-      const sameDocument = request.action.type === 'navigate' && sameDocumentUrl(tab.url, request.action.url)
-      let navigation: BrowserNavigation | undefined
-      if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
-      else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
-        navigation = await this.navigateHistoryOf(tab, request.action.type, { signal: abort.signal, ceilingMs })
-      else if (humanLease) actionEffect = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
-      else {
-        // While the agent's step runs, a file chooser its input opens is the step's (`watchAgentChoosers`).
-        choosers = await watchAgentChoosers(this.requireChrome().cdp, {
-          sessionIds: [...new Set([tab.cdpSessionId, actionSessionId])],
-          // An upload on a button: only the targeted frame's chooser takes the files.
-          upload: request.action.type === 'upload' && target && !('from' in target) && !isFileInputTarget(target)
-            ? { sessionId: target.cdpSessionId, ...(target.frameId ? { frameId: target.frameId } : {}) }
-            : undefined,
-          // A person who took the browser meanwhile answers the chooser in their view: their interception stays.
-          keep: () => this.controlOwner === 'human'
-        })
-        actionEffect = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, choosers)
-      }
-      effect = 'applied'
-      const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
-      if (navigation && !sameDocument) this.refs.invalidateTab(tab.publicId)
-      else this.recheckPage(tab)
-      if (request.action.type === 'drag') {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        // The cursor ends where the drag dropped.
-        if (this.cursor && target && 'from' in target) this.cursor = { ...this.cursor, x: target.to.point.x, y: target.to.point.y, at: this.clock().getTime() }
-      }
-      // A fill is read back once, as the field shows it: never typed again (the text may already be in). A saved
-      // password's fill is never read back: its message would quote the password to the agent, whatever the field says it is.
-      const filled = request.action.type === 'fill' && !('secret' in request.action) && target && !('from' in target) && !target.secret
-        ? fillReadBack(request.action.text, await readFilledText(this.requireChrome().cdp, target.cdpSessionId, target.objectId, abort.signal))
-        : undefined
-      const observation = await this.observe({ tabId: tab.publicId })
-      if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
-      if (request.expected && !this.matchWait(observation, request.expected, expectedNode)) {
-        const result: BrowserActionResult = {
-          requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
-          code: 'timeout', message: withChooserGuidance('Expected state was not observed', request.action, choosers), ...(navigation ? { navigation } : {})
-        }
-        this.journal.append({
+      return await runActStep<ObservedNode>({
+        request, signal: abort.signal, cdp: () => this.requireChrome().cdp, pageSessionId: tab.cdpSessionId, progress: inFlight, repeats: this.repeats,
+        journal: (phase, dispatched, outcome) => this.journal.append({
           at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-          generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: 'unverified'
-        })
-        return result
-      }
-      // Verified only when something confirmed the effect; otherwise it ran and nothing checked it. A navigation Chromium
-      // dropped (`replaced`: a 204, another navigation) loaded nothing, though the tab's old page reads as ready.
-      const outcome = actionOutcome(request.action, { readBack: filled?.matched, stateRead: actionEffect?.stateRead, loaded: navigation?.state === 'ready' && !navigation.replaced, expected: Boolean(request.expected) })
-      const message = withChooserGuidance(undefined, request.action, choosers) ?? filled?.message ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
-      const result: BrowserActionResult = {
-        requestId: request.requestId, outcome, dispatched: true, observation,
-        artifactIds: [...(observation.screenshot ? [observation.screenshot.artifactId] : []), ...downloads.map((item) => item.artifactId)],
-        ...(downloads.length ? { artifacts: downloads } : {}),
-        ...(message ? { message } : {}),
-        ...(navigation ? { navigation } : {})
-      }
-      this.journal.append({
-        at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome
+          generation: this.generation, phase, actionType: request.action.type, dispatched, ...(outcome ? { outcome } : {})
+        }),
+        // A person who took the browser meanwhile answers the chooser in their view: their interception stays.
+        keepChoosers: () => this.controlOwner === 'human',
+        prepare: async () => {
+          const target = await this.resolveActionTarget(request, tab)
+          if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+          if (!humanLease) await this.glideCursor(request, tab, target, abort.signal)
+          if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+          // The page may have moved while the cursor glided: an image point is acted on only where it still lands.
+          await this.recheckImagePoints(request, tab, target, abort.signal)
+          if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+          // Resolved while its observation is still held: the observation after the action may evict it.
+          return { target, expectedNode: this.expectedNode(tab, request) }
+        },
+        send: async (target, actionSessionId, choosers) => {
+          this.viewers?.acted(tab.publicId)
+          // A navigation is done once its page committed and is ready; later loading is reported, not waited for.
+          const ceilingMs = Math.min(request.timeoutMs, navigationPace.ceilingMs())
+          // A hash change keeps its document: its refs stay (its screenshots' points are fenced by `routeSeq`).
+          const sameDocument = request.action.type === 'navigate' && sameDocumentUrl(tab.url, request.action.url)
+          let navigation: BrowserNavigation | undefined
+          let effect: ActionDispatched | undefined
+          if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
+          else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
+            navigation = await this.navigateHistoryOf(tab, request.action.type, { signal: abort.signal, ceilingMs })
+          else if (humanLease) effect = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
+          // While the agent's step runs, a file chooser its input opens is the step's (`watchAgentChoosers`).
+          else effect = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, await choosers())
+          applied = true
+          const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
+          if (navigation && !sameDocument) this.refs.invalidateTab(tab.publicId)
+          else this.recheckPage(tab)
+          // The cursor ends where the drag dropped.
+          if (request.action.type === 'drag' && this.cursor && target && 'from' in target) this.cursor = { ...this.cursor, x: target.to.point.x, y: target.to.point.y, at: this.clock().getTime() }
+          // A navigation Chromium dropped (`replaced`: a 204, another navigation) loaded nothing, though the tab's old page reads as ready.
+          return { effect, navigation, loaded: navigation?.state === 'ready' && !navigation.replaced, downloads }
+        },
+        observe: () => this.observe({ tabId: tab.publicId }),
+        matches: (observation, expected, node) => this.matchWait(observation, expected, node)
       })
-      return result
     } catch (error) {
+      const dispatched = inFlight.dispatched
       if (dispatched) {
         await this.cancelInProgressDownloads()
         await new Promise((resolve) => setTimeout(resolve, 250))
@@ -1438,6 +1387,7 @@ export class ManagedSession {
       // effect (a navigation whose page committed did), so it does not blindly do it again.
       if (!humanLease && abort.signal.reason === 'human_controlled') {
         const navigates = ['navigate', 'reload', 'back', 'forward'].includes(request.action.type)
+        const effect: BrowserTakeoverEffect = applied ? 'applied' : dispatched ? 'unknown' : 'not-applied'
         return this.takenOver(request, dispatched, effect === 'unknown' && navigates && tab.page !== pageBefore ? 'applied' : effect)
       }
       const outcome = this.classifyActError(error, dispatched)
@@ -1450,8 +1400,6 @@ export class ManagedSession {
       }
       throw error
     } finally {
-      // Success, failure, a Stop or a takeover alike: interception ends with the step.
-      await choosers?.stop()
       signal?.removeEventListener('abort', onAbort)
       if (this.inFlight?.requestId === request.requestId) this.inFlight = null
     }
@@ -2644,11 +2592,7 @@ export class ManagedSession {
     const sessionId = stored.cdpSessionId ?? tab.cdpSessionId
     if (sessionId !== tab.cdpSessionId && this.frames.get(sessionId)?.pageSessionId !== tab.cdpSessionId) fail('stale_ref', 'Frame session is detached')
     const signal = this.inFlight?.abort.signal
-    // A form action on a label's words, which observations list beside the field they name, goes to that field.
-    const control = FIELD_ACTIONS.has(request.action.type) ? await labelledControl(this.requireChrome().cdp, sessionId, stored.backendNodeId, signal) : undefined
-    // An upload goes to a file input that may be hidden (observations list those too): it is not refused for that.
-    return prepareActionableTarget(this.requireChrome().cdp, sessionId, control ? { ...stored, backendNodeId: control } : stored, signal,
-      request.action.type === 'upload' ? { fileInput: true } : undefined)
+    return actionableElement(this.requireChrome().cdp, sessionId, stored, request.action, signal)
   }
 
   private requireObservationIdentity(request: BrowserActionRequest, tab: TabState): ReferenceIdentity {

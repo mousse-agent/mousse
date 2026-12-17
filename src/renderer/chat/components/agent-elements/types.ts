@@ -133,6 +133,8 @@ export type AgentChatProps = {
   openingTurn?: OpeningTurn | null;
   /** When an optimistically starting empty thread began, before the daemon reports a turn state. */
   startingSince?: string;
+  /** The queued message the daemon took for the turn now starting, until its saved prompt shows (`MessageList`). */
+  openingPrompt?: UIMessage | null;
 
   classNames?: Partial<ChatClassNames>;
   /** The composer comes from the host: `InputBar` is required. */
