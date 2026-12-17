@@ -233,6 +233,10 @@ import { jobSharedWithComputers, noteSharedWithComputers, privateThreadOf, runSh
 import { mergeRemoteCounts, mergeRemoteInboxes } from './automations/remoteInbox'
 import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from './protocol/remoteAutomationsPort'
 import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
+import { MousseImportService } from './profiles/mousseImport/MousseImportService'
+import { EXTENSION_INSTALL_MS, type MousseImportTarget } from './profiles/mousseImport/apply'
+import { findNormalMousseProfile } from './profiles/mousseImport/plan'
+import { currentAppFlavour } from '../shared/appFlavour'
 import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
 import type { AutomationIndex, ManagerTurn } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
@@ -3256,6 +3260,60 @@ export class MmsProfileServices {
   get webPictures(): WebPictures {
     this.webPicturesKept ??= new WebPictures({ folder: join(this.homeDir, 'web-pictures') })
     return this.webPicturesKept
+  }
+
+  private mousseImportKept?: MousseImportService
+  /** Mousse localstaging's first-launch import from the normal Mousse profile (`profiles/mousseImport`). */
+  get mousseImport(): MousseImportService {
+    this.mousseImportKept ??= new MousseImportService({
+      profileRoot: this.homeDir,
+      flavour: () => currentAppFlavour(),
+      findSource: () => findNormalMousseProfile(),
+      target: () => this.mousseImportTarget()
+    })
+    return this.mousseImportKept
+  }
+
+  /** Where the import writes: the same services a window's own changes go through. */
+  private mousseImportTarget(): MousseImportTarget {
+    const instances = this.harness?.instances
+    const device = { kind: 'device' } as const
+    return {
+      profileRoot: this.homeDir,
+      setSettings: (update) => {
+        this.settings.set(update)
+      },
+      ...(instances
+        ? {
+            instances: {
+              list: async () => Object.fromEntries((await instances.snapshots(device)).map((snapshot) => [snapshot.instanceId, { driver: snapshot.driver, enabled: snapshot.enabled.device }])),
+              add: async (input) => (await instances.addInstance(input)).snapshot.instanceId,
+              configure: async (instanceId, patch) => {
+                await instances.configure(instanceId, patch)
+              },
+              setEnabled: async (instanceId, enabled) => {
+                await instances.setEnabled(instanceId, enabled)
+              },
+              setModelPrefs: async (instanceId, patch) => {
+                await instances.setModelPrefs(instanceId, patch)
+              }
+            }
+          }
+        : {}),
+      openProject: (path) => {
+        this.projects.openProject(path)
+      },
+      importWallpaper: (path) => this.wallpapers.importFile(path, { network: false }),
+      installedExtensions: async () => {
+        await this.extensions.ready
+        return this.extensions.store.listInstalled().map((record) => record.extensionId)
+      },
+      installExtension: async (request) => {
+        await this.extensions.ready
+        // A registry that does not answer leaves that extension out; the question is not held open by it.
+        await this.extensions.installer.install(request, AbortSignal.timeout(EXTENSION_INSTALL_MS))
+      }
+    }
   }
 
   getProfileId(): string {

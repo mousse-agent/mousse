@@ -227,6 +227,8 @@ export const GIT_ACCESS = {
   'settings.set': 'none',
   'ownerAddress.set': 'none',
   'ownerAddress.shown': 'none',
+  'mousseImport.status': 'none',
+  'mousseImport.answer': 'none',
   'settings.getOptions': 'none',
   'settings.titleOptions': 'none',
   'providers.getUsage': 'none',

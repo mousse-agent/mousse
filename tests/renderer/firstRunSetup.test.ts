@@ -704,3 +704,73 @@ describe('Your phone with Mousse ID', () => {
     expect(button('Next')).toBeNull()
   })
 })
+
+describe('Mousse localstaging asks first whether to bring the settings from Mousse', () => {
+  let answers: unknown[]
+  /** The daemon's side: whether it asks, and what an answer brings. */
+  function localstaging(state: 'ask' | 'answered' | 'none', bringProjects: Project[] = []) {
+    answers = []
+    toasts.length = 0
+    const mousse = window.mousse as unknown as { platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
+    const base = mousse.platformRequest.request
+    mousse.platformRequest.request = async (method, params) => {
+      if (method === 'mousseImport.status') return { state }
+      if (method === 'mousseImport.answer') {
+        answers.push(params)
+        const { answer } = params as { answer: string }
+        if (answer === 'empty') return { status: { state: 'answered', answer } }
+        // The import's projects reach the window as `projects.updated` before the answer returns.
+        act(() => useAppStore.setState({ projects: bringProjects }))
+        return {
+          status: { state: 'answered', answer },
+          result: { settings: true, providers: { brought: ['claude'], notBrought: [] }, projects: { brought: bringProjects.length, missing: 0 }, skills: { brought: [], alreadyHere: [] }, wallpapers: 0, extensions: { brought: [], notBrought: [] }, keys: { brought: 0, state: 'not_brought' } }
+        }
+      }
+      return base(method, params)
+    }
+  }
+  const question = () => document.body.querySelector('[role="dialog"][aria-labelledby]')
+  const asked = () => question()?.textContent?.includes('Bring your settings from Mousse?') ?? false
+
+  it('Bring them imports, says what came, and first-run setup is not shown', async () => {
+    localstaging('ask', [site])
+    await mount()
+    expect(asked()).toBe(true)
+    expect(page()).toBeNull()
+    await click('Bring them')
+    expect(answers).toEqual([{ answer: 'bring' }])
+    expect(asked()).toBe(false)
+    expect(page()).toBeNull()
+    expect(toasts.join('\n')).toContain('Brought settings and look, 1 provider, 1 project.')
+  })
+
+  it('Start empty records the answer and first-run setup opens as on any fresh profile', async () => {
+    localstaging('ask')
+    await mount()
+    await click('Start empty')
+    expect(answers).toEqual([{ answer: 'empty' }])
+    expect(asked()).toBe(false)
+    expect(page()).not.toBeNull()
+  })
+
+  it('closing the question answers Start empty', async () => {
+    localstaging('ask')
+    await mount()
+    const close = question()!.querySelector<HTMLButtonElement>('button[aria-label]')!
+    await act(async () => { close.click() })
+    await settle()
+    expect(answers).toEqual([{ answer: 'empty' }])
+    expect(page()).not.toBeNull()
+  })
+
+  it.each([
+    ['answered before', 'answered' as const],
+    ['Mousse itself, or nothing to bring', 'none' as const]
+  ])('%s: not asked, and setup decides as before', async (_label, state) => {
+    localstaging(state)
+    await mount()
+    expect(asked()).toBe(false)
+    expect(answers).toEqual([])
+    expect(page()).not.toBeNull()
+  })
+})

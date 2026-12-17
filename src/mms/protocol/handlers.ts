@@ -140,6 +140,8 @@ import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
+import { MousseImportRefused } from '../profiles/mousseImport/MousseImportService'
+import type { MousseImportAnswerResponse } from '../../shared/mousseImport'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
 import { threadFolderGoesForGood } from '../data/expiredThreads'
@@ -5106,6 +5108,32 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const settings = ctx.mms.settings.get()
       if (claimed) ctx.emitEvent?.('settings.changed', { settings })
       return { claimed, settings }
+    }
+    // Mousse localstaging's first-launch import (`profiles/mousseImport`): a window or the command line of this
+    // computer only, never another computer or a bridge caller.
+    case 'mousseImport.status': {
+      if (!connectionIsLocal(ctx.connection) || ctx.connection?.bridgeCaller || ctx.routedAgent) throw new DomainRpcError('forbidden', 'Only this computer asks to bring settings from Mousse')
+      rejectUnknownKeys(isObject(params) ? params : {}, [])
+      return ctx.mms.mousseImport.status()
+    }
+    case 'mousseImport.answer': {
+      if (!connectionIsLocal(ctx.connection) || ctx.connection?.bridgeCaller || ctx.routedAgent) throw new DomainRpcError('forbidden', 'Only this computer brings settings from Mousse')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['answer', 'again'])
+      if (p.answer !== 'bring' && p.answer !== 'empty') throw new DomainRpcError('invalid_params', 'answer is bring or empty')
+      if (p.again !== undefined && typeof p.again !== 'boolean') throw new DomainRpcError('invalid_params', 'again is true or false')
+      let answered: MousseImportAnswerResponse
+      try {
+        answered = await ctx.mms.mousseImport.answer(p.answer, { again: p.again === true })
+      } catch (error) {
+        if (error instanceof MousseImportRefused) throw new DomainRpcError(error.code, error.message)
+        throw error
+      }
+      if (answered.result) {
+        ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
+        ctx.emitEvent?.('projects.updated', { projects: ctx.mms.projects.listProjects() })
+      }
+      return answered
     }
     case 'settings.titleOptions': {
       // Settings → Agents → Thread titles, from cached state only: no provider check, no bot model read is waited for.

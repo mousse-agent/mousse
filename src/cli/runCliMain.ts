@@ -91,6 +91,9 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'storage':
         await (await import('./commands/storage')).runStorage(args)
         break
+      case 'profile':
+        await (await import('./commands/profile')).runProfile(args)
+        break
       case 'diagnostics':
         await (await import('./commands/diagnostics')).runDiagnostics(args)
         break
