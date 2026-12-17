@@ -87,6 +87,16 @@ function isNothingToUpdate(error: unknown): boolean {
   return typeof code === 'string' && NOTHING_TO_UPDATE.has(code)
 }
 
+/**
+ * A repository without a stable release: electron-updater 6.8.9 wraps the 404 from /releases/latest as an unreadable
+ * feed, so only the message tells it apart from a network or server failure.
+ */
+function isNoStableRelease(error: unknown): boolean {
+  if (isNothingToUpdate(error)) return true
+  const message = error instanceof Error ? error.message : ''
+  return /Unable to find latest version on GitHub[\s\S]*HttpError: 404\b/.test(message)
+}
+
 function errorMessage(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   const firstLine = text.split('\n')[0]!.trim()
@@ -403,8 +413,7 @@ export class DesktopUpdater {
       }
     }
     const offerOf = (outcome: { result?: CheckResult }) => (outcome.result?.isUpdateAvailable ? outcome.result : null)
-    // Stable releases are extra for a nightly build: a failed stable check never blocks the nightly one. That also
-    // covers a repository without a stable release, which electron-updater reports as an unreadable feed.
+    // A failed stable check never stops the nightly one; it fails the whole check only when nightly offers nothing.
     const stable = await check('stable')
     const nightly = await check('nightly')
     const stableOffer = offerOf(stable)
@@ -414,8 +423,17 @@ export class DesktopUpdater {
       // The nightly check came last: check stable again. If that finds nothing now, the backend still holds the nightly.
       return offerOf(await check('stable')) ?? nightlyOffer
     }
-    // A failed nightly check after a stable offer leaves the backend holding the stable offer.
-    if (nightlyOffer ?? stableOffer) return nightlyOffer ?? stableOffer
+    if (nightlyOffer) return nightlyOffer
+    if (stableOffer) {
+      // The stable offer is valid and is what the backend holds; a newer nightly, if any, shows on the next check.
+      if ('error' in nightly && !isNothingToUpdate(nightly.error)) {
+        console.warn('Nightly update check failed; offering the stable release:', errorMessage(nightly.error))
+      }
+      return stableOffer
+    }
+    if ('error' in nightly && !isNothingToUpdate(nightly.error)) throw nightly.error
+    // Without a stable answer, a newer stable release may exist: not up to date.
+    if ('error' in stable && !isNoStableRelease(stable.error)) throw stable.error
     if ('error' in nightly) throw nightly.error
     return nightly.result ?? null
   }

@@ -508,6 +508,35 @@ describe('DesktopUpdater', () => {
     updater.dispose()
   })
 
+  it.each([
+    ['a server error', Object.assign(new Error('Cannot parse releases feed: Error: Unable to find latest version on GitHub (https://github.com/mousse-agent/mousse/releases/latest), please ensure a production release exists: HttpError: 502 Bad Gateway'), { code: 'ERR_UPDATER_INVALID_RELEASE_FEED' })],
+    ['a network error', new Error('net::ERR_CONNECTION_RESET')]
+  ])('a failed stable check with %s is an error, not up to date, when nightly offers nothing', async (_case, failure) => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    backend.releases = { stable: failure, nightly: '0.2.1-nightly.20261216.310' }
+    updater.start()
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS)
+    expect(updater.getState().phase).not.toBe('up-to-date')
+    expect(backend.checks).toBe(2)
+    // Retried on the usual schedule.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(backend.checks).toBe(4)
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'error', error: { during: 'check' } })
+    updater.dispose()
+  })
+
+  it('logs a failed nightly check and keeps the stable offer', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    backend.releases = { stable: '0.3.0', nightly: new Error('net::ERR_CONNECTION_RESET') }
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'available', availableVersion: '0.3.0' })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Nightly update check failed'), 'net::ERR_CONNECTION_RESET')
+    warn.mockRestore()
+    updater.dispose()
+  })
+
   it('reports a failed nightly check when stable offers nothing', async () => {
     const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
     backend.releases = { stable: '0.2.0', nightly: new Error('net::ERR_INTERNET_DISCONNECTED') }
