@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message to a bot that waits for your permission no longer counts as Not now. The ask stays open until you answer it.
 - The sidebar's Working section now shows two threads at rest and grows only while you point at it.
 - A long thread title in the sidebar no longer pops a tooltip over the list; its side card shows it in full.
 - Appearance settings have separate controls for window transparency and for frosted glass on menus and dialogs.
