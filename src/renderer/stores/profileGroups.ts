@@ -3,12 +3,18 @@ import { createStore } from 'zustand/vanilla'
 import { isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
+  GroupCreationAdapter,
   GroupMethod,
   GroupSend,
   GroupsAdapter,
-  GroupSummary
+  GroupSummary,
+  HostedGroupCalls,
+  HostedGroupMethod
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
+import { hostedCreation } from './hostedGroupCreation'
+
+type Calls = GroupCalls & HostedGroupCalls
 
 type Attempt = { input: GroupSend; busy: boolean }
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -162,7 +168,7 @@ export type ChatPort = Pick<
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
 > & {
   chat: ProfileChat
-  creation?: never
+  creation?: GroupCreationAdapter
   join?: never
   'groups.invite'?: never
 }
@@ -178,14 +184,14 @@ export function profileGroups(profile: string) {
   let notify: (() => void) | undefined
   let first: GroupCalls['groups.list'][1] | undefined
   const current = () => live && state().profile === profile
-  async function call<M extends GroupMethod>(
+  async function call<M extends GroupMethod | HostedGroupMethod>(
     method: M,
-    input: GroupCalls[M][0]
-  ): Promise<GroupCalls[M][1]> {
+    input: Calls[M][0]
+  ): Promise<Calls[M][1]> {
     const token = generation
     if (!current() || !ready) throw offline()
     const result = await window.mousse.platformRequest
-      .request<GroupCalls[M][1]>(method, input)
+      .request<Calls[M][1]>(method, input)
       .catch((error: unknown) => {
         const code = (error as { code?: string })?.code
         if (
@@ -225,6 +231,10 @@ export function profileGroups(profile: string) {
     try {
       const page = await call('groups.list', {})
       if (token !== generation || !current() || state().connected) return
+      // Hosted Groups need a helper that serves Plus Spaces: with an older one nothing changes.
+      const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
+      if (token !== generation || !current() || state().connected) return
+      port.creation = hosted?.available ? hostedCreation(hosted, call) : undefined
       first = page
       await state().connect(profile, port)
     } catch {
