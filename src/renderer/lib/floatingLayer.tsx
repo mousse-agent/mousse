@@ -173,6 +173,8 @@ export interface PinnedPopoverOptions {
   side?: 'above' | 'below' | 'right'
   /** Above or below the anchor: `end` lines the layer's right edge up with the anchor's (a row's "…" at its end). */
   align?: 'start' | 'end'
+  /** An element around the anchor (the closest match) whose size changes move the anchor, such as a pane's header. */
+  watch?: string
 }
 
 /**
@@ -191,7 +193,8 @@ export function usePinnedPopover({
   gap = 6,
   padding = 8,
   side = 'above',
-  align = 'start'
+  align = 'start',
+  watch
 }: PinnedPopoverOptions): CSSProperties {
   const hidden: CSSProperties = { position: 'fixed', top: 0, left: 0, zIndex: FLOATING_LAYER_Z_INDEX, visibility: 'hidden' }
   const [style, setStyle] = useState<CSSProperties>(hidden)
@@ -254,7 +257,8 @@ export function usePinnedPopover({
     // The anchor moves when the composer around it changes size (a new thread's rows, a taller draft).
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
     const anchor = anchorRef.current
-    for (const frame of new Set([anchor?.closest<HTMLElement>('.composer'), anchor?.closest<HTMLElement>('.chat-input-area'), anchor?.parentElement])) {
+    const watched = watch ? anchor?.closest<HTMLElement>(watch) : undefined
+    for (const frame of new Set([anchor?.closest<HTMLElement>('.composer'), anchor?.closest<HTMLElement>('.chat-input-area'), anchor?.parentElement, watched])) {
       if (observer && frame) observer.observe(frame)
     }
     return () => {
@@ -262,7 +266,7 @@ export function usePinnedPopover({
       window.removeEventListener('scroll', update, true)
       observer?.disconnect()
     }
-  }, [open, anchorRef, contentRef, maxHeight, minHeight, gap, padding, side, align])
+  }, [open, anchorRef, contentRef, maxHeight, minHeight, gap, padding, side, align, watch])
 
   return style
 }
