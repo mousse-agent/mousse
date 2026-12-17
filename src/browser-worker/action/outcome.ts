@@ -34,23 +34,22 @@ function editorText(text: string): string {
   return text.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim()
 }
 
-/** The most of a field's text a fill's message repeats. */
+/** The most of a field's text, and of the text asked for, a fill's message repeats. */
 const SHOWN_CHARS = 200
+
+const quoted = (text: string) => JSON.stringify(text.length > SHOWN_CHARS ? `${text.slice(0, SHOWN_CHARS)}…` : text)
 
 /**
  * What a fill's read-back says: `matched` when the field shows the text asked for (a rich editor's text as it reads,
- * its paragraphs and spacing aside). A field the page rewrote (a phone number's format, a length limit) is reported
- * with what it shows, never as a failure; one left empty fails. Nothing is ever typed again: the text may already be in.
+ * its paragraphs and spacing aside). Otherwise it says what the field shows and what was asked, as facts, and the fill
+ * is not failed: a page may rewrite what goes in (a phone number's format, a length limit). A field left empty fails.
+ * A password field is never read (`secret`): nothing of it is said. Nothing is ever typed again: the text may already
+ * be in.
  */
-export function fillReadBack(asked: string, shown: { value: string; editor: boolean }): { matched: boolean; message?: string } {
+export function fillReadBack(asked: string, shown: { value: string; editor: boolean; secret?: boolean }): { matched: boolean; message?: string } {
+  if (shown.secret) return { matched: false }
   const value = shown.editor ? editorText(shown.value) : shown.value
   if (value === (shown.editor ? editorText(asked) : asked)) return { matched: true }
   if (asked && !value.trim()) fail('not_actionable', 'Fill did not stick: the field is empty. Read the page again to see why before trying another way.')
-  const quoted = JSON.stringify(value.length > SHOWN_CHARS ? `${value.slice(0, SHOWN_CHARS)}…` : value)
-  return {
-    matched: false,
-    message: asked
-      ? `The field shows ${quoted}: the page changed the text as it went in (a format, such as a phone number's, or a limit).`
-      : `The field still shows ${quoted} after clearing it.`
-  }
+  return { matched: false, message: `The field shows ${quoted(value)}; asked ${asked ? quoted(asked) : 'for it to be empty'}.` }
 }

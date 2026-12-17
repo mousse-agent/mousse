@@ -228,7 +228,8 @@ export async function prepareActionableTarget(
 
 /**
  * What a filled field shows: a field's value, or a rich editor's text (the whole editor's, the target being any part
- * of it). A target that is neither (a wrapper the click went through) is read by the field that has the focus.
+ * of it). A target that is neither (a wrapper the click went through) is read by the field that has the focus. A
+ * password field is never read: it says only that it is one (`secret`).
  */
 export async function readFilledText(
   cdp: CdpTransport,
@@ -236,7 +237,7 @@ export async function readFilledText(
   objectId: string,
   signal?: AbortSignal
 ): Promise<FilledText> {
-  const read = await cdp.send<{ result?: { value?: { value?: unknown; editor?: unknown } } }>('Runtime.callFunctionOn', {
+  const read = await cdp.send<{ result?: { value?: { value?: unknown; editor?: unknown; secret?: unknown } } }>('Runtime.callFunctionOn', {
     objectId,
     functionDeclaration: `function() {
       const field = (node) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement;
@@ -244,6 +245,7 @@ export async function readFilledText(
       let active = target && target.ownerDocument ? target.ownerDocument.activeElement : null;
       while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
       const el = field(target) || (target && target.isContentEditable) || !active || !(field(active) || active.isContentEditable) ? target : active;
+      if (el instanceof HTMLInputElement && el.type === 'password') return { value: '', editor: false, secret: true };
       if (el && el.isContentEditable && !field(el)) {
         let host = el;
         while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
@@ -254,11 +256,14 @@ export async function readFilledText(
     returnByValue: true
   }, { sessionId: cdpSessionId, signal })
   const value = read.result?.value
+  if (value?.secret === true) return { value: '', editor: false, secret: true }
   return { value: typeof value?.value === 'string' ? value.value : '', editor: value?.editor === true }
 }
 
-/** What a field shows (`readFilledText`): its value, or a rich editor's text. */
+/** What a field shows (`readFilledText`): its value, or a rich editor's text; for a password field, only that it is one. */
 export interface FilledText {
   value: string
   editor: boolean
+  /** A password field: its value was not read. */
+  secret?: boolean
 }

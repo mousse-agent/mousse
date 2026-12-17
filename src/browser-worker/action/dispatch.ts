@@ -616,7 +616,7 @@ export function keyPress(name: string, mac = process.platform === 'darwin'): Key
     text = key
   }
   const codes = named ?? letter
-  if (codes && clipboardShortcut(held, codes.code, mac)) fail('policy_denied', `Not sent: ${name} is a clipboard key (copy, cut or paste), and it would read or change the person's clipboard. Text goes in with fill or type.`)
+  if (clipboardShortcut(held, codes?.code ?? keyName, mac)) fail('policy_denied', `Not sent: ${name} is a clipboard key (copy, cut or paste), and it would read or change the person's clipboard. Text goes in with fill or type.`)
   // Control, Alt or Command held: a shortcut, which types nothing.
   const types = held.every((modifier) => modifier === 'shift')
   const main = { key, ...(codes ? { code: codes.code, keyCode: codes.keyCode } : {}), ...(text && types ? { text } : {}) }
@@ -625,11 +625,14 @@ export function keyPress(name: string, mac = process.platform === 'darwin'): Key
 }
 
 /**
- * Copy, cut and paste by their shortcuts (Control or Command with C, X or V; Shift+Delete cuts off a Mac): these reach
- * the clipboard of the computer Mousse runs on, the person's, so an agent's key never sends them.
+ * Copy, cut and paste by their shortcuts, as the platform reads them: Command with C, X or V on a Mac (where Control+V
+ * is Page Down), Control with C, X or V elsewhere, Shift+Delete (cut) off a Mac, and Control, Command or Shift with
+ * Insert. These reach the clipboard of the computer Mousse runs on, the person's, so an agent's key never sends them.
  */
 function clipboardShortcut(held: Modifier[], code: string, mac: boolean): boolean {
-  if ((held.includes('ctrl') || held.includes('meta')) && !held.includes('alt') && /^Key[CXV]$/.test(code)) return true
+  if (held.includes('alt')) return false
+  if (/^Key[CXV]$/.test(code)) return held.includes(mac ? 'meta' : 'ctrl')
+  if (code.toLowerCase() === 'insert') return held.some((modifier) => modifier === 'ctrl' || modifier === 'meta' || modifier === 'shift')
   return !mac && code === 'Delete' && held.length === 1 && held[0] === 'shift'
 }
 

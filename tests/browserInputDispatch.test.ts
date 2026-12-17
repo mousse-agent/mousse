@@ -152,12 +152,34 @@ describe("the agent's key combinations hold their modifiers", () => {
     expect(keyPress(name, false).commands).toBeUndefined()
   })
 
-  it("never sends copy, cut or paste: they reach the clipboard of the person's computer", () => {
-    for (const [name, onMac] of [['Control+v', false], ['ControlOrMeta+v', true], ['Meta+c', true], ['Control+x', false], ['Control+Shift+V', false], ['Shift+Delete', false]] as const) {
-      expect(() => keyPress(name, onMac), name).toThrow(/clipboard key/)
-    }
-    expect(keyPress('Shift+Delete', true).commands).toEqual(['deleteForward'])
-    expect(keyPress('Control+Alt+v', false).main?.key).toBe('v')
+  // [name, on a Mac, refused as a clipboard key]
+  const clipboard: Array<[string, boolean, boolean]> = [
+    ['Control+v', false, true],
+    ['Control+Shift+V', false, true],
+    ['Control+x', false, true],
+    ['Control+c', false, true],
+    ['Shift+Delete', false, true],
+    ['Shift+Insert', false, true],
+    ['Control+Insert', false, true],
+    ['ControlOrMeta+Insert', true, true],
+    ['Meta+Insert', false, true],
+    ['ControlOrMeta+v', true, true],
+    ['Meta+c', true, true],
+    // On a Mac, Control+V is Page Down and Shift+Delete deletes forward; elsewhere Meta+V is no clipboard key.
+    ['Control+v', true, false],
+    ['Control+c', true, false],
+    ['Shift+Delete', true, false],
+    ['Meta+v', false, false],
+    ['Control+Alt+v', false, false],
+    ['Insert', false, false]
+  ]
+  it.each(clipboard)("%s (Mac: %s) is refused as a clipboard key: %s", (name, onMac, refused) => {
+    if (refused) expect(() => keyPress(name, onMac)).toThrow(/clipboard key/)
+    else expect(() => keyPress(name, onMac)).not.toThrow()
+  })
+
+  it('leaves Control+V on a Mac its own command', () => {
+    expect(keyPress('Control+v', true).commands).toEqual(['pageDown'])
   })
 
   it('refuses a name that is neither a key nor modifiers and a key', () => {

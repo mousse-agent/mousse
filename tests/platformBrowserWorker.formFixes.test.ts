@@ -139,4 +139,13 @@ describe.skipIf(!chrome.ok)("an agent fills a form in Mousse's own Chrome", () =
     expect(filled.result?.message).toContain('"(555) 123-4567"')
     expect(pageState(observation).phone).toBe('(555) 123-4567')
   }, 60_000)
+
+  it('never says what a password field shows, even when a fill aimed at its wrapper typed into it', async () => {
+    expect((await act({ type: 'navigate', url: `${origin}/password-wrapper.html` })).ok).toBe(true)
+    const filled = await act({ type: 'fill', target: ref('Secret wrapper', 'group'), text: 'hunter2' })
+    expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
+    // The field kept four characters: a read-back would have quoted them.
+    expect(filled.result?.outcome).toBe('unverified')
+    expect(JSON.stringify(filled.result)).not.toMatch(/hunt|"4"|length/)
+  }, 60_000)
 })

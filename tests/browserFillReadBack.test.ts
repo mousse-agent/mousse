@@ -18,12 +18,16 @@ describe('a fill is read back as the field shows it', () => {
     expect(fillReadBack(asked, { value: shown, editor }).matched).toBe(matched)
   })
 
-  it('reports what a field the page rewrote shows, and does not fail', () => {
+  it('says what a field the page rewrote shows and what was asked, and does not fail', () => {
     const read = fillReadBack('5551234567', { value: '(555) 123-4567', editor: false })
     expect(read.matched).toBe(false)
-    expect(read.message).toContain('"(555) 123-4567"')
+    expect(read.message).toBe('The field shows "(555) 123-4567"; asked "5551234567".')
     expect(fillReadBack('', { value: 'kept', editor: false }).message).toContain('"kept"')
     expect(fillReadBack('x', { value: 'y'.repeat(500), editor: false }).message).toContain(`"${'y'.repeat(200)}…"`)
+  })
+
+  it('says nothing of a password field, and does not fail or match it', () => {
+    expect(fillReadBack('hunter2', { value: '', editor: false, secret: true })).toEqual({ matched: false })
   })
 
   it('fails a fill that left the field empty', () => {
