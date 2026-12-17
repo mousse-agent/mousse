@@ -62,7 +62,7 @@ export function MousseImportDialog({ onDone }: { onDone: (answer: MousseImportAn
       }
     >
       <div className="onb-import" data-mousse-decision="">
-        <p>Your look, model choices, providers, projects, skills and extensions. Sign-ins, bots and threads stay in Mousse.</p>
+        <p>Your look, model choices, providers and their API keys, projects, skills and extensions. Sign-ins, bots and threads stay in Mousse.</p>
         {error && <p role="alert" className="chat-error">{error}</p>}
       </div>
     </Modal>

@@ -212,8 +212,9 @@ export const CONFIG_HELP = `Usage:
 export const PROFILE_HELP = `Usage:
   mousse-cli profile import-from-mousse [--empty]
                                       Mousse localstaging only: bring your settings,
-                                      providers, look, projects, skills and extensions
-                                      from Mousse, as the first-launch question does.
+                                      providers and their API keys, look, projects,
+                                      skills and extensions from Mousse, as the
+                                      first-launch question does.
                                       Sign-ins, bots, threads and schedules stay in
                                       Mousse. --empty answers Start empty instead.
 `
