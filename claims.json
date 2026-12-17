@@ -14,7 +14,7 @@
         "src/renderer/components/SubscriptionUsagePage.tsx"
       ],
       "claimedAt": "2026-12-17T06:34:53.383Z",
-      "expiresAt": "2026-12-17T08:34:53.383Z"
+      "expiresAt": "2026-12-17T08:52:48.220Z"
     },
     {
       "task": "bot-chat-wall-stays-open-on-message",
