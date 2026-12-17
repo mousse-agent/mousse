@@ -39,14 +39,13 @@ function hello(version: 1 | 2) {
       !('capabilities' in value)
     )
       return false
-    const allowed = value.version === 1 ? chatMethods : methods
     const caps = value.capabilities
-    return (
-      Array.isArray(caps) &&
-      caps.length <= allowed.length &&
-      caps.every((cap) => allowed.includes(cap)) &&
-      new Set(caps).size === caps.length
-    )
+    if (!Array.isArray(caps) || new Set(caps).size !== caps.length) return false
+    // Version 1 lists only the chat methods. Version 2 lists every operation this client and profile have: a newer
+    // client may name operations MMS does not know yet (they are never called), and a hosted-only profile leaves
+    // some out.
+    if (value.version === 1) return caps.length <= chatMethods.length && caps.every((cap) => chatMethods.includes(cap))
+    return caps.length <= 64 && caps.every((cap) => typeof cap === 'string' && /^groups\.[a-z][a-z.]{0,47}$/u.test(cap))
   }
 }
 
@@ -110,7 +109,8 @@ class Session {
   async capabilities(): Promise<GroupMethod[]> {
     const { capabilities } = await this.ready
     if (this.stopped) throw failure()
-    return capabilities
+    // Only operations MMS forwards reach a window.
+    return capabilities.filter((cap) => methods.includes(cap))
   }
 
   async call<M extends GroupMethod>(
