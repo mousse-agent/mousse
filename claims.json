@@ -100,17 +100,6 @@
       "expiresAt": "2026-12-16T18:13:56.495Z"
     },
     {
-      "task": "fix-turn-window-remount-loop",
-      "session": "animatrix-k-585dc4",
-      "machine": "animatrix-k",
-      "branch": "fix-turn-window-remount-loop",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/virtual/use-turn-window.ts"
-      ],
-      "claimedAt": "2026-12-16T13:58:12.775Z",
-      "expiresAt": "2026-12-16T15:58:12.775Z"
-    },
-    {
       "task": "fix/engine-forbidden-reasons",
       "session": "animatrix-k-5e583e",
       "machine": "animatrix-k",
@@ -247,6 +236,19 @@
       ],
       "claimedAt": "2026-12-17T10:05:31.785Z",
       "expiresAt": "2026-12-17T12:05:31.785Z"
+    },
+    {
+      "task": "mousse/refactor-unify-act-loop-sidebar-chrome",
+      "session": "animatrix-k-5ae4a7",
+      "machine": "animatrix-k",
+      "branch": "mousse/refactor-unify-act-loop-sidebar-chrome",
+      "paths": [
+        "src/browser-worker/action/actStep.ts",
+        "src/main/browser/automation/session.ts",
+        "src/browser-worker/session/Session.ts"
+      ],
+      "claimedAt": "2026-12-17T16:11:33.361Z",
+      "expiresAt": "2026-12-17T18:11:33.361Z"
     },
     {
       "task": "mousse/safety-cdp-allowlist-owned-sessions",
