@@ -362,7 +362,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         globalSequence: this.revision,
         ...(person ? { connection: { id: `device:${person.node}`, capabilities: new Set<string>(), clientType: 'bridge' as const } } : {}),
         emitEvent: (type, data) => {
-          if (type === 'threads.updated') this.services.events.broadcast('threads:updated', data)
+          if (type === 'threads.updated') this.services.events.emit({ channel: 'threads:updated', data })
         }
       },
       method,
@@ -412,7 +412,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       { touch: false }
     )
     const thread = agent?.subagent && agent.hidden ? this.services.threads.setThreadHidden(updated.id, true) : updated
-    this.services.events.broadcast('threads:updated', { threads: this.services.threads.listAllThreads() })
+    this.services.events.emit({ channel: 'threads:updated', data: { threads: this.services.threads.listAllThreads() } })
     if (prepare === true && !started) this.prepareFor(caller.node, thread.id)
     return { ...result, thread }
   }
@@ -502,7 +502,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (rawLink !== undefined && !link) return { ok: false, error: 'Invalid checkout link.' }
     try {
       const project = s.projects.openProject(folder.real, checkoutLinkWithinPermission(link, caller ? this.deviceLimit?.(caller.node) ?? 'ask' : undefined))
-      s.events.broadcast('projects:updated', s.projects.listProjects())
+      s.events.emit({ channel: 'projects:updated', data: s.projects.listProjects() })
       return { ok: true, project }
     } catch (error) {
       if (error instanceof DomainRpcError) return { ok: false, error: error.message }
@@ -515,7 +515,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (!folder.ok) return folder
     const s = this.services
     const project = s.projects.setProjectPath(projectId, folder.real)
-    s.events.broadcast('projects:updated', s.projects.listProjects())
+      s.events.emit({ channel: 'projects:updated', data: s.projects.listProjects() })
     return { ok: true, project }
   }
   /**
@@ -581,7 +581,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
             scope: projectId ? { kind: 'project', projectId } : { kind: 'device' }
           })
           const modelOverride = s.orchestrator.setThreadModelOverride(threadId, override)
-          s.events.broadcast('threads:updated', { threads: s.threads.listAllThreads() })
+          s.events.emit({ channel: 'threads:updated', data: { threads: s.threads.listAllThreads() } })
           return { ok: true, modelOverride: modelOverride ?? null }
         } catch (error) {
           return failure(error)

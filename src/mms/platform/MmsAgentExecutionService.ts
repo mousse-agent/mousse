@@ -126,7 +126,7 @@ export class MmsAgentExecutionService {
     let result: AgentExecutionResult | undefined
     try {
       registry.create({ cliType: resolved.runtimeKind, executionMode: 'headless', worktreePath: workspace, branch: '', task: input.prompt, status: 'running' }, runId)
-      this.services.events.broadcast('threads:updated', this.services.threads.listAllThreads())
+      this.services.events.emit({ channel: 'threads:updated', data: this.services.threads.listAllThreads() })
       this.services.orchestrator.recordAgentDefinitionMessages(thread.id, [{ id: `${runId}:user`, role: 'user', content: input.prompt, timestamp: userAt, turnId: runId }])
       const context: AgentRuntimeContextSnapshot = { profileId: this.services.profileId, threadId: thread.id, definitionId: resolved.definitionId,
         history: [], selectedFiles: [], memory: { scope: resolved.settings.memory.scope, entries: [] } }
@@ -158,7 +158,7 @@ export class MmsAgentExecutionService {
       this.running.delete(runId)
       this.lifecycle.signal.removeEventListener('abort', cancelQuestions)
       cancelQuestions()
-      this.services.events.broadcast('threads:updated', this.services.threads.listAllThreads())
+      this.services.events.emit({ channel: 'threads:updated', data: this.services.threads.listAllThreads() })
     }
   }
 

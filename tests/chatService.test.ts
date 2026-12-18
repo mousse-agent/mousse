@@ -82,7 +82,7 @@ function fixture(outputs: Array<string | AssistantMessage> = ['done'], override?
     outputs: outputs.map((text) => typeof text === 'string' ? providerResponse([{ type: 'text', text }], 'stop') : text) })
   runtimes.push(() => { orch.setRunEngine(null); engine.store.db.close(); harness.stop() })
   const options = { services: { profileId, getProfileHomeDir: () => root, projects, threads, questions,
-    events: { broadcast: vi.fn() }, orchestrator: {
+    events: { emit: vi.fn() }, orchestrator: {
       recordAgentDefinitionMessages: vi.fn(), runAgentDefinition: async (request: AgentExecutionRequest) => {
         requests.push(request)
         return override ? override(request) : orch.runAgentDefinition(request)
