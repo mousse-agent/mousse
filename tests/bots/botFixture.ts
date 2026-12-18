@@ -229,7 +229,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     providerLabel: (instanceId) => (instanceId.startsWith('claude') ? 'Claude' : 'OpenAI')
   }
   // The one scheduler: bots' schedules are jobs in the shared store, handed to the engine's run lane.
-  const jobStore = new ScheduledJobStore(MousseConfigStore.load(join(base, 'mousse-home')))
+  const jobStore = new ScheduledJobStore(MousseConfigStore.loadProfile(join(base, 'mousse-home')))
   const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('bot tests run no agent jobs') } }, jobStore)
   scheduler.setClock(() => new Date(clock.now))
   const book = new BotScheduleBook({ jobs: scheduler, label: (when) => host.scheduleLabel!(when), now: () => new Date(clock.now) })

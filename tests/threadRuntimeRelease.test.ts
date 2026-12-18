@@ -27,12 +27,10 @@ describe('thread runtimes are released', () => {
   let runtimes: ThreadRuntimeManager
   let questions: UserQuestionService
   let clock: number
-  const previous = { home: process.env.MOUSSE_HOME, sqlite: process.env.MOUSSE_SQLITE_THREAD_STORE }
+  const previous = { home: process.env.MOUSSE_HOME }
 
   beforeEach(() => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-runtime-release-')))
-    // Threads in thread.db, so an idle session can be released as in the app.
-    process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
     store = new ThreadDataStore(new ProjectManager())
     orch = createOrchestrator(home, store)
     // Saved as the profile saves (`persistOrchestratorThread`), so an idle session can be released.
@@ -52,8 +50,6 @@ describe('thread runtimes are released', () => {
     try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* left for the OS */ }
     if (previous.home === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previous.home
-    if (previous.sqlite === undefined) delete process.env.MOUSSE_SQLITE_THREAD_STORE
-    else process.env.MOUSSE_SQLITE_THREAD_STORE = previous.sqlite
   })
 
   /** A thread whose turn finished and was seen, with a finished agent saved: what most threads look like. */

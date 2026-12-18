@@ -634,7 +634,7 @@ function startGuiApp(): void {
       // A retry after a failed first window reuses these: IPC is registered once
       // with them, so new ones would leave IPC on a controller nothing starts.
       if (!settings) {
-        const config = MousseConfigStore.load(homeDir, { persist: false })
+        const config = MousseConfigStore.windowSettings(homeDir)
         settings = new SettingsStore(config)
         settings.set({ appearance: readStartupAppearance(homeDir, settings.get().appearance) })
       }

@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
-import { migrateWorktreeDefaultSetting } from '../src/mms/data/newThreadChoice'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import type { ModelOverride } from '../src/shared/providerInstances'
 import type { Thread } from '../src/shared/types'
@@ -144,40 +143,5 @@ describe('a new thread made with the model and mode its creator names', () => {
     const routed = { ...ctx, connection: { clientType: 'bridge', bridgeCaller: { node: 'n1', user: 'u', maxPermissionMode: 'ask' } } } as unknown as HandlerContext
     await expect(dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: project.id, permissionMode: 'full' })).rejects.toThrow(/at most/)
     expect(threads.size).toBe(0)
-  })
-})
-
-describe('the removed "Start new threads in a worktree" setting', () => {
-  const stored = () => (JSON.parse(readFileSync(join(home, 'mousse.conf'), 'utf-8')) as { settings?: { runs?: Record<string, unknown> } }).settings?.runs
-
-  it('turned off on disk, becomes the default checkout of every project with no choice, later ones too, and is removed', () => {
-    // As an older build left it in mousse.conf.
-    const config = MousseConfigStore.load(home)
-    config.updateSettingsSection({ runs: { resumeAfterUsageLimit: true, worktreeByDefault: false } as never })
-    const fromDisk = MousseConfigStore.load(home)
-    migrateWorktreeDefaultSetting(fromDisk)
-    expect(stored()).not.toHaveProperty('worktreeByDefault')
-    expect(stored()).toMatchObject({ resumeAfterUsageLimit: true, newThreadWorktree: false })
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().runs.newThreadWorktree).toBe(false)
-    // No project is written: a project added after the migration takes the same default.
-    expect(new ProjectManager(home).listProjects()).toEqual([])
-  })
-
-  it('is safe to run again when the key could not be removed, and left on it changes nothing', () => {
-    const config = MousseConfigStore.load(home)
-    config.updateSettingsSection({ runs: { worktreeByDefault: false } as never })
-    const stuck = Object.assign(MousseConfigStore.load(home), { removeRunsKey: () => { throw new Error('read-only') } })
-    expect(() => migrateWorktreeDefaultSetting(stuck)).toThrow('read-only')
-    expect(stored()).toMatchObject({ worktreeByDefault: false, newThreadWorktree: false })
-    migrateWorktreeDefaultSetting(MousseConfigStore.load(home))
-    expect(stored()).toMatchObject({ newThreadWorktree: false })
-    expect(stored()).not.toHaveProperty('worktreeByDefault')
-
-    rmSync(join(home, 'mousse.conf'), { force: true })
-    const on = MousseConfigStore.load(home)
-    on.updateSettingsSection({ runs: { worktreeByDefault: true } as never })
-    migrateWorktreeDefaultSetting(MousseConfigStore.load(home))
-    expect(stored()).not.toHaveProperty('worktreeByDefault')
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().runs.newThreadWorktree).toBe(true)
   })
 })

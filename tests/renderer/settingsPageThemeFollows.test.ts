@@ -52,7 +52,7 @@ describe('an open Settings page and a theme an agent changes', () => {
 
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-theme-page-'))
-    service = new SettingsStore(MousseConfigStore.load(home))
+    service = new SettingsStore(MousseConfigStore.loadProfile(home))
     service.set({ experimental: { profiler: { enabled: true } } } as MousseSettingsUpdate)
     changed = []
     const settings = {

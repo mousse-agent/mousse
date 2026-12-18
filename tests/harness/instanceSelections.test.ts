@@ -20,14 +20,14 @@ describe('stored selections', () => {
   it('title and skill models keep their instance; a choice by provider name alone clears it', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-instance-selections-'))
     try {
-      const settings = new SettingsStore(MousseConfigStore.load(home))
+      const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
       settings.set({ title: WORK, integrations: { skills: { model: { review: WORK } } } })
-      const reloaded = new SettingsStore(MousseConfigStore.load(home))
+      const reloaded = new SettingsStore(MousseConfigStore.loadProfile(home))
       expect(reloaded.get().title).toEqual(WORK)
       expect(reloaded.get().integrations.skills.model.review).toEqual(WORK)
 
       reloaded.set({ title: LEGACY, integrations: { skills: { model: { review: LEGACY } } } })
-      const cleared = new SettingsStore(MousseConfigStore.load(home)).get()
+      const cleared = new SettingsStore(MousseConfigStore.loadProfile(home)).get()
       expect(cleared.title).toEqual(LEGACY)
       expect(cleared.integrations.skills.model.review).toEqual(LEGACY)
 

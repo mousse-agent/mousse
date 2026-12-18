@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Archive, Check, ChevronUp, ExternalLink, Logout, MoreHorizontal, Palette, Pencil, Plus, Settings, UserCircle } from '../../lib/icons'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
 import { confirmNavigation } from '../../services/navigationGuards'
-import { migrateLegacyProfilePreferences } from '../../lib/profilePreferences'
 import { nextProfileColor, profileColor } from '../../lib/profilePalette'
 import { beginProfileSwitch } from '../../lib/providerSnapshots'
 import { FloatingPortal, useFloatingPosition, usePinnedPopover } from '../../lib/floatingLayer'
@@ -106,7 +105,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     setError(null)
     const selected = result.profiles.find((profile) => profile.id === shown)
     if (selected) {
-      migrateLegacyProfilePreferences(selected)
       onSwitched?.(selected)
     }
   }
@@ -222,7 +220,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       switched = true
       if (epoch !== requestEpoch.current) return false
       setOpen(false)
-      migrateLegacyProfilePreferences(result.profile)
       onSwitched?.(result.profile)
       return true
     } catch (cause) {
@@ -234,7 +231,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       if (moved?.id === ref) {
         switched = true
         setOpen(false)
-        migrateLegacyProfilePreferences(moved)
         onSwitched?.(moved)
         return true
       }

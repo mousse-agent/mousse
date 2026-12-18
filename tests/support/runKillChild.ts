@@ -45,7 +45,6 @@ type Scenario = 'starting' | 'accepted' | 'streaming' | 'tool' | 'uncertain' | '
 const [mode, home, scenario] = process.argv.slice(2) as ['first' | 'restart', string, Scenario | undefined]
 const twoDrains = scenario === 'steer-two-drains' || scenario === 'steer-two-drains-ack'
 process.env.MOUSSE_HOME = home
-process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
 const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
 const marker = (name: string): string => join(home, name)
 
@@ -133,7 +132,6 @@ class KillAdapter implements ProviderAdapter {
 
 const daemon = (pid: number, adapter: KillAdapter) => {
   const d = phase6Daemon(home, [adapter], { pid, orchestratorBoot: true })
-  d.store.setSqliteStoreEnabled(true)
   const save = (threadId: string | null): void => {
     if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
     d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: d.orch.getNativeContext(threadId) }))

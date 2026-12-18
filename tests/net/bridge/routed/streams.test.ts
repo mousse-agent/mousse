@@ -138,7 +138,6 @@ describe('what a private stream carries', () => {
 describe('a thread stream opened cold', () => {
   async function owner(first = '0:') {
     const o = await routedOwner({ streams: true })
-    o.f.mms.threads.setSqliteStoreEnabled(true)
     const t = o.f.mms.threads.createThread('Long', undefined, undefined, { started: true })
     const all = Array.from({ length: 8 }, (_, index) => message(index, (index ? `${index}:` : first).padEnd(512 * 1024, 'x')))
     o.f.mms.threads.mutateThreadData(t.id, () => ({ messages: all as never }))

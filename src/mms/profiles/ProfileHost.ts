@@ -13,11 +13,6 @@ import type { ProfilePublicDto, ProfileRecord, ProfileRemovePreview } from '../.
 import { ProfileError, ProfileNotFoundError, ProfileRevisionConflictError } from '../../shared/profiles/errors'
 import { createInstallationPaths, createProfilePaths, type InstallationPaths } from './paths'
 import { ProfileManager } from './ProfileManager'
-import { ProfileMigrationService } from './migration/MigrationService'
-import {
-  createControlStoreCredentialAdapter,
-  createRetainingGitWorktreeAdapter
-} from './migration/adapters'
 import { assertOwnedPath, assertProfileId, canonicalizeAbsolutePath } from './pathSafety'
 
 interface PendingProfileRemoval {
@@ -69,30 +64,6 @@ export class ProfileHost {
     this.manager = ProfileManager.open(this.installation)
     this.recoverPendingRemovals()
     this.installationConfig = shared.installationConfig ?? MousseConfigStore.loadInstallation(this.installation.homeDir)
-  }
-
-  static async bootstrap(
-    installationHome: string,
-    shared: Omit<ProfileHostShared, 'options'> & { options?: MmsOptions }
-  ): Promise<ProfileHost> {
-    const installation = createInstallationPaths(installationHome)
-    const manager = ProfileManager.open(installation)
-    const migration = new ProfileMigrationService(installation, manager)
-    migration.run({
-      adapters: {
-        credentials: createControlStoreCredentialAdapter(),
-        gitWorktrees: createRetainingGitWorktreeAdapter()
-      }
-    })
-    if (!manager.isInitialized()) {
-      manager.initializeFresh()
-    }
-    const host = new ProfileHost({
-      ...shared,
-      options: { ...shared.options, homeDir: installationHome }
-    })
-    host.defaultProfileId = manager.getDefaultProfileId()
-    return host
   }
 
   getDefaultProfileId(): ProfileId {
@@ -575,7 +546,6 @@ export class ProfileHost {
       listProfiles: () => this.manager.list().map((profile) => ({ id: profile.id, displayName: profile.displayName })),
       // A sign-in the profiles share stays while another profile still uses it.
       otherProfilesUse: (instanceId) => this.otherProfilesUse(record.id, instanceId),
-      allowLegacyProjectData: isDefault,
       inheritProcessEnvironment: isDefault,
       includeExternalCliConfigs: isDefault
     })

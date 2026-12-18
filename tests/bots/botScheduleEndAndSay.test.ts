@@ -15,7 +15,7 @@ it.each([false, true])('an unfinished scheduler claim retried after the stale cu
   const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' }, 'owner')
   await f.bots.reconcileOnStartup()
   recordTickerHeartbeat(false, join(f.base, 'mousse-home'), new Date(T0))
-  const store = new ScheduledJobStore(MousseConfigStore.load(join(f.base, 'mousse-home')))
+  const store = new ScheduledJobStore(MousseConfigStore.loadProfile(join(f.base, 'mousse-home')))
   const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('no run') } }, store)
   scheduler.setClock(() => new Date(f.clock.now))
   scheduler.setBotRunner({ findOccurrence: (input) => f.bots.findScheduledOccurrence(input), runOccurrence: (input) => f.bots.runScheduledOccurrence(input) })

@@ -69,7 +69,7 @@ describe('scheduled jobs run as turns', () => {
   /** A scheduler over a real daemon, wired the way a profile wires it. */
   const boot = (adapters: ScriptedAdapter[], options: { pid?: number; start?: boolean; recover?: boolean; drivers?: HarnessDriver[] } = {}): World => {
     const daemon = phase6Daemon(fx.home, adapters, { pid: options.pid, ...(options.drivers ? { drivers: options.drivers } : {}) })
-    const config = MousseConfigStore.load(fx.home)
+    const config = MousseConfigStore.loadProfile(fx.home)
     const jobs = new ScheduledJobStore(config)
     jobs.setRunProbe(daemon.orch.scheduledRunProbe())
     const service = new ScheduledJobService({ runIsolated: (prompt, ingress) => daemon.orch.runIsolatedScheduledJob(prompt, ingress) }, jobs, daemon.store, daemon.projects)

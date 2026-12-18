@@ -48,7 +48,7 @@ describe('Settings › Pill', () => {
     document.body.append(host)
     root = createRoot(host)
     home = mkdtempSync(join(tmpdir(), 'mousse-pill-settings-'))
-    store = new SettingsStore(MousseConfigStore.load(home))
+    store = new SettingsStore(MousseConfigStore.loadProfile(home))
     bots = []
     status = { waylandFallback: false, bindings: {} }
     statusListeners = []

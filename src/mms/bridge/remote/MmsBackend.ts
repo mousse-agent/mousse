@@ -733,29 +733,27 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async warm(threadId: string, options: { newestOnly?: boolean } = {}): Promise<void> {
     const s = this.services
     if (!this.remoteThread(threadId) || s.orchestrator.hasSession(threadId)) return
-    if (s.threads.usesThreadDb(threadId)) {
-      const { maxBytes: budget, limit } = snapshotLimits(options)
-      // Counted before the read: a save by this process after it means the page may miss what was saved.
-      const saves = s.threads.threadDbSaveCount(threadId)
-      // An index range of the newest rows: the older ones are not read.
-      const page = await s.threads.readMessagePage(threadId, {
-        limit,
-        maxBytes: budget,
-        images: true,
-        imageBudget: REMOTE_MESSAGE_IMAGES_MAX_CHARS
-      })
-      // A page showing work still running loads the thread after all: loading it settles work a previous daemon
-      // left running.
-      if (page && !page.messages.some(isOpenActivityRow)) {
-        const key = `${budget}:${threadId}`
-        this.pages.delete(key)
-        this.pages.set(key, { page, saves, readAt: Date.now() })
-        for (const stale of this.pages.keys()) {
-          if (this.pages.size <= WARM_PAGES_MAX) break
-          this.pages.delete(stale)
-        }
-        return
+    const { maxBytes: budget, limit } = snapshotLimits(options)
+    // Counted before the read: a save by this process after it means the page may miss what was saved.
+    const saves = s.threads.threadDbSaveCount(threadId)
+    // An index range of the newest rows: the older ones are not read.
+    const page = await s.threads.readMessagePage(threadId, {
+      limit,
+      maxBytes: budget,
+      images: true,
+      imageBudget: REMOTE_MESSAGE_IMAGES_MAX_CHARS
+    })
+    // A page showing work still running loads the thread after all: loading it settles work a previous daemon
+    // left running.
+    if (page && !page.messages.some(isOpenActivityRow)) {
+      const key = `${budget}:${threadId}`
+      this.pages.delete(key)
+      this.pages.set(key, { page, saves, readAt: Date.now() })
+      for (const stale of this.pages.keys()) {
+        if (this.pages.size <= WARM_PAGES_MAX) break
+        this.pages.delete(stale)
       }
+      return
     }
     await s.threads.warmThread(threadId)
   }
@@ -788,7 +786,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async messagesBefore(threadId: string, before: string, limit: number): Promise<unknown> {
     if (!this.remoteThread(threadId)) throw new NetError('stream_unknown', 'Thread not found.')
     const s = this.services
-    const fromDatabase = !s.orchestrator.hasSession(threadId) && s.threads.usesThreadDb(threadId)
+    const fromDatabase = !s.orchestrator.hasSession(threadId)
     let page: { messages: ChatMessage[]; earlier?: EarlierMessages } | undefined = fromDatabase
       ? await s.threads.readMessagePage(threadId, { before, limit, maxBytes: PHONE_MESSAGES_PAGE_BYTES, images: true })
       : undefined

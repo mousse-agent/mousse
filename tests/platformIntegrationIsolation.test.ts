@@ -37,8 +37,8 @@ describe('I04 integration ownership and project identity', () => {
       expect(existsSync(join(project, '.mousse', 'skills', 'same-name'))).toBe(false)
       expect(getProjectIdentity(project)).toContain('project-')
 
-      const settingsA = new SettingsStore(MousseConfigStore.load(profileA))
-      const settingsB = new SettingsStore(MousseConfigStore.load(profileB))
+      const settingsA = new SettingsStore(MousseConfigStore.loadProfile(profileA))
+      const settingsB = new SettingsStore(MousseConfigStore.loadProfile(profileB))
       settingsA.set({ integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: [skillA.installationId] } } })
       settingsB.set({ integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: [skillB.installationId] } } })
       const snapA = await skillsA.discover({ projectPath: project, refresh: true })

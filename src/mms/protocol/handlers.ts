@@ -1053,7 +1053,7 @@ async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, ide
  */
 async function replyOf(ctx: HandlerContext, threadId: string, messageId: string): Promise<ChatMessage | undefined> {
   if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-  const message = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+  const message = !ctx.mms.orchestrator.hasSession(threadId)
     ? await ctx.mms.threads.readMessage(threadId, messageId)
     : ctx.mms.orchestrator.getMessages(threadId).find((item) => item.id === messageId)
   return message?.role === 'assistant' ? message : undefined
@@ -3346,14 +3346,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Opening a thread that is not loaded reads one page from its database in the read worker; the whole thread
       // is loaded only when something needs it (a turn, a queue drain). A page showing work still running loads the
       // session after all: loading it settles work a previous daemon left running.
-      const page = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) && withTranscript
+      const page = !ctx.mms.orchestrator.hasSession(threadId) && withTranscript
         ? await ctx.mms.threads.readMessagePage(threadId, {
           limit: newest ?? Number.MAX_SAFE_INTEGER,
           maxBytes: newest ? ROUTED_SNAPSHOT_MESSAGE_BYTES : Number.MAX_SAFE_INTEGER,
           images: true
         })
         : undefined
-      const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) &&
+      const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) &&
         (!withTranscript || (page !== undefined && !page.messages.some(isOpenActivityRow)))
       if (pageOnly) {
         // Masked as a loaded thread's messages are: a value registered as a secret after a message was saved too.
@@ -3402,7 +3402,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const cursor = before ?? after
       let page: { messages: ChatMessage[]; earlier?: unknown; later?: unknown } | undefined
-      const fromDatabase = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const fromDatabase = !ctx.mms.orchestrator.hasSession(threadId)
       if (fromDatabase) {
         // An index range in the read worker; the thread is not loaded.
         page = await ctx.mms.threads.readMessagePage(threadId, { before, after, limit, maxBytes: ROUTED_MESSAGES_PAGE_BYTES })
@@ -3432,7 +3432,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const seq = asBoundedInt(p.seq, 'seq', { min: 0, max: Number.MAX_SAFE_INTEGER })
       const epoch = asOptionalBoundedInt(p.epoch, 'epoch', { min: 0, max: Number.MAX_SAFE_INTEGER })
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      if (!ctx.mms.threads.usesThreadDb(threadId)) return { reset: true, messages: [], removed: [] }
       const changes = await ctx.mms.threads.readMessageChanges(threadId, seq, epoch)
       ctx.mms.orchestrator.maskThreadMessages(threadId, changes.messages)
       return { ...changes, messages: changes.messages.map(withoutImageBytes) }
@@ -3446,7 +3445,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const queueItemId = asOptionalString(p.queueItemId, 256)
       if ((messageId === undefined) === (queueItemId === undefined)) throw new DomainRpcError('invalid_params', 'Name a messageId or a queueItemId.')
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const owner = messageId !== undefined
         ? unloaded
           ? await ctx.mms.threads.readMessage(threadId, messageId)
@@ -3487,7 +3486,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // thread deleted or cleared meanwhile hands nothing over.
       if (webImageAddress(src)) {
         const shown = async () => {
-          const now = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+          const now = !ctx.mms.orchestrator.hasSession(threadId)
             ? await ctx.mms.threads.readMessage(threadId, messageId)
             : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
           const address = now?.role === 'assistant' && ctx.mms.threads.getThread(threadId)
@@ -3509,7 +3508,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         await shown()
         return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
       }
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const reply = unloaded
         ? await ctx.mms.threads.readMessage(threadId, messageId)
         : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
@@ -6884,9 +6883,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const local = connectionIsLocal(ctx.connection)
       const see = otherComputersSee(ctx.mms.threads)
-      // Another device hears of a blocked legacy trash entry only for a thread it may see; one that names no thread is
-      // about the trash itself.
-      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash().filter((entry) => local || !entry.threadId || see(entry.threadId))
       const store = ctx.mms.threads.lifecycleStore
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
@@ -6905,7 +6901,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return {
           lifecycles: lifecycles.map(lifecycleForReply),
           taskNames,
-          migrationDiagnostics,
           trashPolicy: ctx.mms.lifecycle.cleanup.policy(),
           trashSweepStatus: ctx.mms.lifecycle.cleanup.sweepStatus()
         }
@@ -6914,14 +6909,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A thread another device may not see answers as one that isn't here.
       const hidden = !local && !see(threadId)
       if (hidden || !store.get(threadId)) {
-        if (migrationDiagnostics.some((entry) => !entry.threadId || entry.threadId === threadId)) {
-          return { lifecycle: null, inventory: null, migrationDiagnostics }
-        }
         if (hidden) throw new Error(`Thread not found: ${threadId}`)
         ctx.mms.threads.getThreadDir(threadId)
       }
       const lifecycle = store.require(threadId)
-      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle), migrationDiagnostics }
+      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle) }
     }
     case 'storage.policy': {
       const cleanup = ctx.mms.lifecycle.cleanup
@@ -6982,24 +6974,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { report: ctx.mms.storageCleanup.lastReport() }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
-    case 'storage.exportThreadJson': {
-      // Before going back to a build without thread.db: each thread's data is written back as its JSON files.
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Exporting threads is only available on this computer.')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId'])
-      const threadId = asOptionalString(p.threadId, 256)
-      const ids = threadId ? [threadId] : ctx.mms.threads.listAllThreads().map((thread) => thread.id)
-      if (threadId && !ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const results: Array<{ threadId: string; exported: boolean; error?: string }> = []
-      for (const id of ids) {
-        try {
-          results.push({ threadId: id, exported: ctx.mms.threads.exportThreadToJson(id).exported })
-        } catch (error) {
-          results.push({ threadId: id, exported: false, error: error instanceof Error ? error.message : String(error) })
-        }
-      }
-      return { results }
-    }
     case 'storage.usage': {
       const p = isObject(params) ? params : {}
       const usage = await ctx.mms.storageUsage.measure({ refresh: asOptionalBoolean(p.refresh, 'refresh') === true })

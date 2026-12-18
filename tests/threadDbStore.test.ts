@@ -1,14 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
-import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
 import { sqliteFilePath } from '../src/mms/data/sqliteFilePath'
 import { sameAsSkeleton, skeletonOf } from '../src/mms/data/threadDb/jsonSkeleton'
-import { legacyFingerprint } from '../src/mms/data/legacyThreadData'
 import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
 
 const message = (id: string, content: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
@@ -169,29 +167,6 @@ describe('sqliteFilePath', () => {
     expect(sqliteFilePath(':memory:', 'win32')).toBe(':memory:')
     expect(sqliteFilePath('/home/me/.mousse/thread.db', 'linux')).toBe('/home/me/.mousse/thread.db')
     expect(sqliteFilePath('/Users/me/.mousse/thread.db', 'darwin')).toBe('/Users/me/.mousse/thread.db')
-  })
-})
-
-describe('thread database import', () => {
-  let dir: string
-  beforeEach(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threadimport-')))
-  })
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
-
-  it('builds a verified copy of the JSON files and refuses a source that changed', () => {
-    const messages = Array.from({ length: 20 }, (_, i) => message(`m${i}`, `t${i}`))
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify(messages))
-    writeFileSync(join(dir, 'agents.json'), '[]')
-    writeFileSync(join(dir, 'tasks.json'), '[]')
-    const engine = new ThreadDbEngine({ idleCloseMs: 0 })
-    const fingerprint = legacyFingerprint(dir)
-    const built = engine.build(dir, { tmpName: 'thread.db.import-test', fingerprint })
-    expect(built).toMatchObject({ ok: true, messages: 20 })
-    writeFileSync(join(dir, 'messages.json'), JSON.stringify(messages.slice(1)))
-    const stale = engine.build(dir, { tmpName: 'thread.db.import-test2', fingerprint })
-    expect(stale).toEqual({ ok: false, stale: true })
-    expect(readdirSync(dir).filter((name) => name.includes('import-test2'))).toEqual([])
   })
 })
 

@@ -15,7 +15,6 @@ Usage:
   mousse-cli config <subcommand>             Read/write ~/.mousse/mousse.conf
   mousse-cli service <subcommand>            MMS daemon control and startup install
   mousse-cli update <subcommand>             Update this Mousse without its desktop app (Linux)
-  mousse-cli storage export-json             Write threads back as JSON before a downgrade
   mousse-cli diagnostics memory [report]     The service's memory log, and a prefilled issue
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
   mousse-cli net <subcommand>               Network identity, transports and recovery
@@ -205,14 +204,6 @@ export const CONFIG_HELP = `Usage:
   mousse-cli config providers [--provider <id>] [--model <id>] [--api-key <key>]
 `
 
-export const STORAGE_HELP = `Usage:
-  mousse-cli storage export-json [--thread <id>]
-                                      Write threads kept in thread.db back as the JSON
-                                      files older versions read. Run it before going
-                                      back to an older version; the database is kept
-                                      beside the files.
-`
-
 export const DIAGNOSTICS_HELP = `The service samples memory only while the profiler is on (Settings > Labs).
 
 Usage:
@@ -274,8 +265,6 @@ export function commandHelp(command: string): string | null {
       return ENGINE_HELP
     case 'config':
       return CONFIG_HELP
-    case 'storage':
-      return STORAGE_HELP
     case 'diagnostics':
       return DIAGNOSTICS_HELP
     case 'service':

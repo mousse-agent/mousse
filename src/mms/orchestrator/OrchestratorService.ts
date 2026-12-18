@@ -13003,8 +13003,7 @@ export class OrchestratorService extends EventEmitter {
     for (const result of this.turnResults.values()) if (result.payload.threadId === threadId) return 'turn result pending'
     for (const continuation of this.pendingContinuations.values()) if (continuation.threadId === threadId) return 'continuation pending'
     try {
-      // Kept in thread.db, so a reload reads exactly what is saved; threads still on JSON files stay.
-      if (!store.getThread(threadId) || !store.usesThreadDb(threadId)) return 'not in thread.db'
+      if (!store.getThread(threadId)) return 'thread unavailable'
       // Archive, delete, expiry and retention close the thread's admission while they run.
       if (store.lifecycleStore?.get(threadId)) store.assertThreadAdmission(threadId)
       // Empty queue on disk, steer items and claims included, and no unfinished agent queue command.
@@ -13028,7 +13027,6 @@ export class OrchestratorService extends EventEmitter {
    * after it. Returns true when released; a failed save leaves the thread loaded.
    */
   releaseIfIdle(threadId: string): boolean {
-    if (!this.residency.isEnabled()) return false
     if (this.releaseHoldReason(threadId) !== undefined) return false
     const session = this.sessions.get(threadId)!
     const store = this.threadStore!

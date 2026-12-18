@@ -21,8 +21,6 @@ import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
-import { ThreadGenerationStore } from '../src/mms/data/ThreadGenerationStore'
-import { ThreadRecoveryService } from '../src/mms/data/ThreadRecoveryService'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
 import { clearGitPolicyLog, gitPolicyLog } from '../src/mms/git/gitPolicy'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
@@ -157,7 +155,6 @@ test('an expiry that stopped after its intent is settled from what is gone', asy
   new ThreadJournal(f.location).append({ operationId: 'interrupted', operationType: PRESERVED_EXPIRY_OPERATION, state: 'prepared', details: { phase: 'intent', refs: [{ name: ref, sha }] } })
   f.git(f.cwd, 'update-ref', '-d', ref, sha)
   // Opening the thread leaves the intent to its owner, and nothing else waits on it: no pause, no blocked Undo.
-  expect(new ThreadRecoveryService(new ThreadGenerationStore(f.location)).reconcile().cancelledOperations).not.toContain('interrupted')
   expect(f.expiries().at(-1)).toMatchObject({ operationId: 'interrupted', state: 'prepared' })
   expect(() => new ChangeReceiptService(f.location).assertNoPendingOperation()).not.toThrow()
   expect(new ThreadWorkspaceManager(f.location).hasPendingOperation()).toBe(false)

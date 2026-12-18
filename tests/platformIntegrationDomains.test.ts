@@ -25,7 +25,7 @@ function service(profileId: string): IntegrationDomainServices {
   const profileRoot = mkdtempSync(join(tmpdir(), 'mousse-integration-domain-'))
   roots.push(profileRoot)
   const context = { profileId, profileRoot, secrets: { resolveEnv: (text: string) => text } }
-  const settings = new SettingsStore(MousseConfigStore.load(profileRoot))
+  const settings = new SettingsStore(MousseConfigStore.loadProfile(profileRoot))
   const projects = new ProjectManager(profileRoot)
   const skills = new SkillsRegistry(context), mcp = new McpRegistry(context)
   const manager = new McpManager(mcp, settings, async () => {})

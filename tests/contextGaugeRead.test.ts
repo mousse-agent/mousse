@@ -21,20 +21,17 @@ import { createOrchestrator } from './run/phase6Fixture'
 vi.setConfig({ testTimeout: 60_000 })
 
 let home: string
-const previous = { home: process.env.MOUSSE_HOME, sqlite: process.env.MOUSSE_SQLITE_THREAD_STORE }
+const previous = { home: process.env.MOUSSE_HOME }
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-gauge-read-')))
   process.env.MOUSSE_HOME = home
-  process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
 })
 
 afterEach(() => {
   try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* left for the OS */ }
   if (previous.home === undefined) delete process.env.MOUSSE_HOME
   else process.env.MOUSSE_HOME = previous.home
-  if (previous.sqlite === undefined) delete process.env.MOUSSE_SQLITE_THREAD_STORE
-  else process.env.MOUSSE_SQLITE_THREAD_STORE = previous.sqlite
 })
 
 const at = '2026-01-01T00:00:00.000Z'

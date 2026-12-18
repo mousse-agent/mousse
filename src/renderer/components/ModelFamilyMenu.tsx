@@ -30,7 +30,7 @@ import { listingKey, listingServes } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
 import { useCommandBindings, useCommandOverlay, useCommands } from '../commands/commandRegistry'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
-import { favoriteKey, useModelFavorites, type ModelFavoriteKey, type ModelFavorites } from '../lib/modelFavorites'
+import { useModelFavorites, type ModelFavorites } from '../lib/modelFavorites'
 import type { StatusDescription } from '../../shared/harness/status'
 import { formatBinding, type CommandId } from '../../shared/commands'
 
@@ -103,7 +103,7 @@ interface ModelFamilyMenuProps {
 }
 
 /** An offer of another computer: nothing of this computer's hides or stars its models. */
-const OFFERED_ELSEWHERE: ModelFavorites = { isFavorite: () => false, toggle: () => undefined, hiddenOf: () => undefined }
+const OFFERED_ELSEWHERE: ModelFavorites = { isFavorite: () => false, toggle: () => undefined, hiddenOf: () => undefined, canToggle: () => false }
 
 interface FlatModelEntry {
   providerId: string
@@ -130,7 +130,7 @@ interface FlatModelEntry {
   brandLabel: string
   /** The provider lists models from several makers (a multi-brand API). */
   multiBrand: boolean
-  key: ModelFavoriteKey
+  key: string
   /** Every model of the family is an older one (`LlmModelOption.older`), folded behind "Show more". */
   older: boolean
   /** The model a single request sends in its place (`TitleModelListing.runsAs`), for the row's tooltip. */
@@ -334,7 +334,7 @@ function ProfileModelFamilyMenu({
           brandId: family.brandId,
           brandLabel: family.brandLabel,
           multiBrand: Boolean(provider.multiBrand),
-          key: favoriteKey(provider.instanceId ?? provider.providerId, family.familyId),
+          key: JSON.stringify([provider.listing, family.familyId]),
           older: family.variants.every((variant) => provider.olderIds.has(variant.id) || provider.olderIds.has(parseThinkingSuffixFromModelId(variant.id).baseId)),
           ...(() => {
             const runsAs = family.variants.map((variant) => provider.runsAs.get(variant.id)).find(Boolean)
@@ -348,7 +348,7 @@ function ProfileModelFamilyMenu({
 
   const { isFavorite: isProviderFavorite } = favorites
   const isEntryFavorite = useCallback(
-    (entry: FlatModelEntry) => isProviderFavorite({ id: entry.providerId, instanceId: entry.instanceId }, entry.family),
+    (entry: FlatModelEntry) => isProviderFavorite(entry.instanceId, entry.family),
     [isProviderFavorite]
   )
 
@@ -587,7 +587,7 @@ function ProfileModelFamilyMenu({
   const handleToggleFavorite = (entry: FlatModelEntry, event: React.MouseEvent) => {
     event.preventDefault()
     event.stopPropagation()
-    favorites.toggle({ id: entry.providerId, instanceId: entry.instanceId }, entry.family)
+    favorites.toggle(entry.instanceId, entry.family)
   }
 
   const bindings = useCommandBindings()
@@ -786,7 +786,7 @@ function ProfileModelFamilyMenu({
             <ChevronRight size={12} className="model-picker-row-chevron" />
           ) : null}
         </button>
-        {offeredBy ? null : <button
+        {favorites.canToggle(entry.instanceId) ? <button
           type="button"
           className={`model-picker-star${isFavorite ? ' active' : ''}`}
           aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
@@ -794,7 +794,7 @@ function ProfileModelFamilyMenu({
           onClick={(event) => handleToggleFavorite(entry, event)}
         >
           <Star size={14} strokeWidth={2} fill={isFavorite ? 'currentColor' : 'none'} />
-        </button>}
+        </button> : null}
         {shortcut ? (
           <span
             className="model-picker-shortcut"

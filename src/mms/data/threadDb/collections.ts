@@ -41,7 +41,6 @@ function contextFrom(header: Loose, prefix: string, collections: Map<string, unk
   const { $retired, ...rest } = header
   const context: Loose = { ...rest, messages: collections.get(`${prefix}a`) ?? [] }
   if ($retired === true) context.retiredMessages = collections.get(`${prefix}r`) ?? []
-  // Keep the field order the app writes, so exports diff cleanly against the files they came from.
   return context
 }
 
@@ -110,22 +109,4 @@ export function rowFields(collection: string, value: unknown): { msgId: string |
     kind: typeof record.kind === 'string' ? record.kind : null,
     ts: typeof ts === 'string' ? ts : typeof ts === 'number' && Number.isFinite(ts) ? new Date(ts).toISOString() : null
   }
-}
-
-/** A comparable form of thread data: what JSON keeps, with no sessions and an empty session list made equal. */
-export function normalizedForCompare(data: StoredThreadData): string {
-  return JSON.stringify({
-    messages: data.messages,
-    agents: data.agents,
-    tasks: data.tasks,
-    llmContext: data.llmContext ?? null,
-    mousseAgentSessions: data.mousseAgentSessions?.length ? data.mousseAgentSessions : []
-  }, sortedKeys)
-}
-
-function sortedKeys(_key: string, value: unknown): unknown {
-  if (!isRecord(value)) return value
-  const out: Loose = {}
-  for (const key of Object.keys(value).sort()) out[key] = value[key]
-  return out
 }

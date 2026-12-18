@@ -3,7 +3,7 @@ import type { LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsO
 import { describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { AddOptionMethod, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption } from '../../../shared/harness/types'
 import { Plus, RefreshCw } from '../../lib/icons'
-import { saveModelPrefs, useLegacyFavoritesImport } from '../../lib/modelFavorites'
+import { saveModelPrefs } from '../../lib/modelFavorites'
 import {
   DEVICE_SCOPE,
   applySnapshot,
@@ -181,7 +181,6 @@ function ProvidersPage({
     void reload()
     return followRemoteProviders(node)
   }, [node, reload])
-  useLegacyFavoritesImport()
   // Local servers' lists are read again when the page opens (once its list is known), never on a timer.
   const localRefreshed = useRef(false)
   useEffect(() => {

@@ -15,19 +15,19 @@ describe('corrupt state quarantine', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const home = tmp(); const garbage = '{ not json é ]]'
     writeFileSync(join(home, 'mousse.conf'), garbage)
-    const conf = MousseConfigStore.readOrMigrate(join(home, 'mousse.conf'))
+    const conf = MousseConfigStore.loadProfile(home)
     const quarantined = readdirSync(home).filter((name) => name.startsWith('mousse.conf.corrupt-'))
     expect(quarantined).toHaveLength(1)
     expect(quarantined[0]).not.toContain(':')
     expect(readFileSync(join(home, quarantined[0]!), 'utf8')).toBe(garbage)
     expect(() => JSON.parse(readFileSync(join(home, 'mousse.conf'), 'utf8'))).not.toThrow()
-    expect(conf.version).toBeDefined()
+    expect(conf.get().version).toBeDefined()
   })
 
   it('does not quarantine a valid mousse.conf', () => {
     const home = tmp()
-    MousseConfigStore.readOrMigrate(join(home, 'mousse.conf'))
-    MousseConfigStore.readOrMigrate(join(home, 'mousse.conf'))
+    MousseConfigStore.loadProfile(home)
+    MousseConfigStore.loadProfile(home)
     expect(readdirSync(home).filter((name) => name.includes('.corrupt-'))).toEqual([])
   })
 

@@ -116,7 +116,7 @@ async function upgraded(options: UpgradeOptions = {}) {
   // As the profile builds it: pi entries are listed from the real credential service.
   const instanceMap = new ProviderInstanceService({ providerAuth, store: { read: () => ({ instances, seedVersion: 1 }), write: (next) => { instances = next.instances } } })
   // The profile's settings (the real store): the default and the title model name the old entry.
-  const settings = new SettingsStore(MousseConfigStore.load(home))
+  const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
   settings.set(read('settings.json'))
   const holder: { auth?: ChatGptAuth } = {}
   const installation = {

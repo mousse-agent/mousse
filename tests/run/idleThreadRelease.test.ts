@@ -108,15 +108,13 @@ class HoldingAdapter implements ProviderAdapter {
 
 describe('idle threads are released from memory and reload exactly as they were', () => {
   let home: string | undefined
-  const previous = { home: process.env.MOUSSE_HOME, sqlite: process.env.MOUSSE_SQLITE_THREAD_STORE }
+  const previous = { home: process.env.MOUSSE_HOME }
   const daemons: Phase6Daemon[] = []
 
   afterEach(async () => {
     for (const daemon of daemons.splice(0)) await daemon.stop().catch(() => undefined)
     if (previous.home === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previous.home
-    if (previous.sqlite === undefined) delete process.env.MOUSSE_SQLITE_THREAD_STORE
-    else process.env.MOUSSE_SQLITE_THREAD_STORE = previous.sqlite
     if (home) {
       try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* the OS cleans up */ }
     }
@@ -127,7 +125,6 @@ describe('idle threads are released from memory and reload exactly as they were'
   const daemonAt = (dir: string, adapter: HoldingAdapter): Phase6Daemon => {
     const d = phase6Daemon(dir, [adapter])
     daemons.push(d)
-    d.store.setSqliteStoreEnabled(true)
     d.orch.setPersistCallback((threadId) => {
       if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
       d.store.mutateThreadData(threadId, () => ({
@@ -141,7 +138,6 @@ describe('idle threads are released from memory and reload exactly as they were'
   const world = () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-idle-release-'))
     process.env.MOUSSE_HOME = home
-    process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
     mkdirSync(join(home, 'project'))
     const adapter = new HoldingAdapter()
     const d = daemonAt(home, adapter)

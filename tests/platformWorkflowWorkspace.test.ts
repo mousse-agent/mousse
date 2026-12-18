@@ -93,7 +93,7 @@ function coordinatorFixture() {
   mkdirSync(profileRoot)
   const profileId = randomUUID()
   const projects = new ProjectManager(profileRoot)
-  const threads = new ThreadDataStore(projects, profileRoot, { allowLegacyProjectData: false })
+  const threads = new ThreadDataStore(projects, profileRoot, { })
   projects.setThreadStore(threads)
   const registry = new WorkflowRegistry({ profileId, profileRoot })
   const coordinator = new MmsWorkflowCoordinator({ profileId, profileRoot, projects, threads, registry })

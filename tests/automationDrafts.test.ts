@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 function setup(options: { ceiling?: PermissionMode } = {}) {
-  const store = new ScheduledJobStore(MousseConfigStore.load(home))
+  const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
   const prompts: string[] = []
   const service = new ScheduledJobService({ runIsolated: async (prompt) => { prompts.push(prompt); return { text: 'Done.', silent: false } } }, store)
   ;(service as unknown as { stopped: boolean }).stopped = false
@@ -97,7 +97,7 @@ describe('automation drafts', () => {
     expect(on.expiresAt).toBeUndefined()
     expect(Date.parse(on.nextRunAt!)).toBeGreaterThan(Date.now())
     // It stays on through a reload, with no draft left on it.
-    const reloaded = new ScheduledJobStore(MousseConfigStore.load(home)).getJob(on.id)!
+    const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(home)).getJob(on.id)!
     expect(reloaded.draft).toBeUndefined()
     expect(reloaded.enabled).toBe(true)
   })

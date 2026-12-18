@@ -22,7 +22,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   home = mkdtempSync(join(tmpdir(), 'mousse-run-settings-screen-'))
-  store = new SettingsStore(MousseConfigStore.load(home))
+  store = new SettingsStore(MousseConfigStore.loadProfile(home))
 })
 
 afterEach(() => {
@@ -47,7 +47,7 @@ function show(initial?: Partial<MousseSettings['runs']>) {
   return { updates }
 }
 
-const saved = () => new SettingsStore(MousseConfigStore.load(home)).get().runs
+const saved = () => new SettingsStore(MousseConfigStore.loadProfile(home)).get().runs
 const resume = () => host.querySelector<HTMLButtonElement>('[aria-label="Resume after usage limits reset"]')!
 const click = (target: Element) => act(() => { (target as HTMLElement).click() })
 const optionLabels = () => {

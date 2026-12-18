@@ -82,7 +82,7 @@ function assertRefsPresent(claims: Claims, listing: string): void {
   }
 }
 
-/** Registration and legacy copies publish pre-existing Undo claims under the same lease as release. */
+/** Registration publishes pre-existing Undo claims under the same lease as release. */
 export function withCopiedUndoClaims<T>(location: string, publish: () => T): T {
   const claims = threadUndoClaims(location)
   if (!claims) return publish()
