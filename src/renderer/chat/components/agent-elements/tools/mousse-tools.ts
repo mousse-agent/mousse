@@ -138,11 +138,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   keep_working: ["keep", "the thread working in Mousse"],
   // Subagents and tasks
   delegate_task: ["start", "a subagent in Mousse"],
-  create_subagent: ["start", "a subagent in Mousse"],
-  create_subagents: ["start", "subagents in Mousse"],
   subagent_start: ["start", "a subagent in Mousse"],
   continue_subagent: ["message", "a subagent in Mousse"],
-  recall_subagent: ["message", "a subagent in Mousse"],
   subagent_send: ["message", "a subagent in Mousse"],
   task_status: ["check", "a subagent in Mousse"],
   subagent_result: ["check", "a subagent in Mousse"],

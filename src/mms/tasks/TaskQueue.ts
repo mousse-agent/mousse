@@ -38,7 +38,6 @@ function clampProgress(value: number): number {
  *
  * Mutations are synchronous on the Node main thread (serialized with the event loop),
  * so concurrent IPC / tool / lifecycle callers see consistent state without a mutex.
- * Linked-agent lifecycle automation continues to use {@link updateStatus} / {@link linkAgent}.
  */
 export class TaskQueue extends EventEmitter {
   private tasks = new Map<string, Task>()
@@ -65,10 +64,6 @@ export class TaskQueue extends EventEmitter {
         status: normalizeTaskStatus(task.status)
       })
     }
-  }
-
-  create(description: string, agentId?: string): Task {
-    return this.createTask({ description, agentId })
   }
 
   /**
@@ -107,40 +102,6 @@ export class TaskQueue extends EventEmitter {
 
   get(id: string): Task | undefined {
     return this.tasks.get(id)
-  }
-
-  updateStatus(id: string, status: TaskStatus): Task | undefined {
-    if (!isValidTaskStatus(status)) {
-      throw new Error(
-        `Invalid task status "${String(status)}". Expected one of: ${TASK_STATUSES.join(', ')}`
-      )
-    }
-    const task = this.tasks.get(id)
-    if (!task) return undefined
-    task.status = status
-    this.notify()
-    return task
-  }
-
-  linkAgent(id: string, agentId: string): Task | undefined {
-    const task = this.tasks.get(id)
-    if (!task) return undefined
-    task.agentId = agentId
-    this.notify()
-    return task
-  }
-
-  updateProgress(
-    id: string,
-    update: { progress?: number; message?: string; summary?: string }
-  ): Task | undefined {
-    const task = this.tasks.get(id)
-    if (!task) return undefined
-    if (update.progress !== undefined) task.progress = clampProgress(update.progress)
-    if (update.message !== undefined) task.progressMessage = update.message
-    if (update.summary !== undefined) task.summary = update.summary
-    this.notify()
-    return task
   }
 
   /**

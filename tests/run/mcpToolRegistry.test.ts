@@ -64,7 +64,7 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
     }
     expect((registry.get('delegate_task')!.inputSchema.properties as Record<string, unknown>).modeCeiling).toBeUndefined()
     // The older names stay callable (the delegation ones in process, or as a variant of a thread tool) but are never listed.
-    for (const hidden of ['create_subagent', 'create_subagents', 'recall_subagent', 'integrate_delegation', 'integrate_subagent', 'list_delegations', 'queue_enqueue'])
+    for (const hidden of ['list_delegations', 'queue_enqueue'])
       expect(listed.some((tool) => tool.name === hidden), hidden).toBe(false)
   })
 
@@ -254,7 +254,6 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
     const listed = registry.listForThread('parent').map((tool) => tool.name)
     expect(listed).toContain('question_ask')
     expect(listed).not.toContain('queue_enqueue')
-    expect(listed).not.toContain('integrate_delegation')
   })
 
   it('a tool Settings turned off is refused at call time with the reason, and writes no ledger row', async () => {
@@ -563,15 +562,6 @@ describe('workspace-changing tools and the permission mode', () => {
     const outcome = await call()
     expect(refusalOf(outcome)).toMatchObject({ code: 'mousse_unreadable', message: expect.stringContaining('permission mode could not be read'), refused: { code: 'unavailable' } })
     expect(asked).toEqual([])
-  })
-
-  it('the retired integrate_delegation is not offered over MCP and asks nothing', async () => {
-    const { call, asked, delegation, registry } = await setup('ask', 'reject')
-    await expect(call('integrate_delegation', { delegationId: 'd1' })).rejects.toMatchObject({ code: 'mousse_unknown_tool' })
-    expect(delegation.reportResult).not.toHaveBeenCalled()
-    expect(asked).toEqual([])
-    // In process it stays dispatchable for replayed transcripts, and changes no workspace.
-    expect(registry.get('integrate_delegation')).toMatchObject({ callable: 'in_process', access: 'actsAsCaller', readOnlySafe: true })
   })
 
   it('refuses a call that names another thread before it asks the user anything', async () => {

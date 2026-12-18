@@ -13,29 +13,23 @@ export type SubagentToolName =
   | 'task_status'
   | 'task_cancel'
   | 'list_subagents'
-  | 'integrate_delegation'
 
 /** Name of the Mousse server in every runtime's MCP configuration. */
 const MOUSSE_SERVER = 'mousse'
 
 const TOOLS: Readonly<Record<string, SubagentToolName>> = {
   delegate_task: 'delegate_task',
-  create_subagent: 'delegate_task',
   continue_subagent: 'continue_subagent',
-  recall_subagent: 'continue_subagent',
   answer_subagent: 'answer_subagent',
   task_status: 'task_status',
   task_cancel: 'task_cancel',
   list_subagents: 'list_subagents',
-  list_delegations: 'list_subagents',
-  integrate_delegation: 'integrate_delegation',
-  integrate_subagent: 'integrate_delegation'
+  list_delegations: 'list_subagents'
 }
 
 /**
  * The subagent tool a name stands for, or null for any other tool. A name qualified with another
- * server (`mcp__other__delegate_task`) is not Mousse's tool. `create_subagents` (a batch of
- * several tasks) is not one task, so it is not a subagent tool here. `thread_create` is one when its `input` (the
+ * server (`mcp__other__delegate_task`) is not Mousse's tool. `thread_create` is one when its `input` (the
  * call's arguments, or the record kept of them) names `kind: subagent`: it starts a subagent as `delegate_task` did.
  */
 export function subagentToolName(raw: string | null | undefined, input?: unknown): SubagentToolName | null {

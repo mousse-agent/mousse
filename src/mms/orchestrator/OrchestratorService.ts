@@ -311,7 +311,7 @@ import { TaskQueue } from '../tasks/TaskQueue'
 import { WorktreeManager } from '../worktree/WorktreeManager'
 import { PtyManager } from '../terminals/PtyManager'
 import { filterActionsForChatMode, parseActions, rejectOrchestrationAction, stripActionBlocks } from './actions'
-import type { DelegateTaskInput, DelegationToolCall, DelegationToolHost, NamedAgentToolRequest, SubagentRef } from '../run/mcp/appTools/delegation'
+import type { DelegateTaskInput, DelegationToolCall, DelegationToolHost, SubagentRef } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from '../harness/turnEvents'
 import type { BrowserRuntimePort } from '../../shared/browser/runtime'
 import {
@@ -375,8 +375,6 @@ import { CodeRevertService } from '../actions/CodeRevertService'
 import { PublishService } from '../actions/PublishService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { ConversationBranchService } from '../actions/ConversationBranchService'
-import type { MousseFeatureFlags } from '../../shared/featureFlags'
-import { DEFAULT_FEATURE_FLAGS } from '../../shared/featureFlags'
 import { ThreadActionService, UNCAPTURED_START_FILE, UNRECORDED_END_FILE, type TurnStartCheck } from '../actions/ThreadActionService'
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
@@ -1133,18 +1131,6 @@ export interface TurnStartPayload extends TurnStartRequest {
   runId: string
 }
 
-/** `turn.start` payload of an `integration` run (SPEC §14.4): merges one delegated result. */
-interface IntegrationTurnPayload {
-  kind: 'integration'
-  threadId: string
-  runId: string
-  delegationId: string
-}
-
-function isIntegrationTurnPayload(payload: unknown): payload is IntegrationTurnPayload {
-  return Boolean(payload) && typeof payload === 'object' && (payload as { kind?: unknown }).kind === 'integration'
-}
-
 /**
  * `turn.start` payload of a `provider-continuation` run: the turn a provider's runtime started on
  * its own after a background task finished. `note` is the line the transcript shows for it.
@@ -1317,7 +1303,7 @@ function isContinuationTurnPayload(payload: unknown): payload is ContinuationTur
 }
 
 /** The `turn.start` payload kinds this build runs; any other string `kind` is refused (PR 6 §4). */
-const KNOWN_TURN_PAYLOAD_KINDS: readonly string[] = ['wake', 'integration', 'continuation', 'bot']
+const KNOWN_TURN_PAYLOAD_KINDS: readonly string[] = ['wake', 'continuation', 'bot']
 
 /**
  * A bot turn's preamble: its context pack (memory and history, built by Mousse and frozen for the activation, Bot
@@ -3244,7 +3230,6 @@ export class OrchestratorService extends EventEmitter {
   private startupDrainTimer: ReturnType<typeof setTimeout> | null = null
   private startupDrainPending: string[] = []
   private startupDrainScheduled = new Set<string>()
-  private featureFlags: MousseFeatureFlags = { ...DEFAULT_FEATURE_FLAGS }
   private turnStates = new Map<string, TurnState>()
   /** Latest provider window per recent thread. Samples belong to live turns and stay in memory. */
   private readonly providerContexts = new Map<string, { instanceId: string; model: string; turnId: string; used: number; size: number }>()
@@ -8803,11 +8788,6 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     if (isWakeTurnPayload(effect.payload)) return this.executeWakeEffect(effect, effect.payload, signal)
-    // Work started on the thread's behalf, or a scheduled occurrence, never runs beside a pause.
-    if (this.cancelStartOnPausedThread(effect)) return
-    if (isIntegrationTurnPayload(effect.payload)) return this.executeIntegrationEffect(effect.payload, signal)
-    if (isContinuationTurnPayload(effect.payload)) return this.executeContinuationEffect(effect, effect.payload, signal)
-    if (isBotTurnPayload(effect.payload)) return this.executeBotEffect(effect.payload, signal)
     // A payload of a kind this build does not know is refused, never cast to a send: a later
     // kind is as inert here as a bot payload is in a build without bots.
     if (hasUnknownTurnPayloadKind(effect.payload, KNOWN_TURN_PAYLOAD_KINDS)) {
@@ -8817,6 +8797,10 @@ export class OrchestratorService extends EventEmitter {
       })
       return
     }
+    // Work started on the thread's behalf, or a scheduled occurrence, never runs beside a pause.
+    if (this.cancelStartOnPausedThread(effect)) return
+    if (isContinuationTurnPayload(effect.payload)) return this.executeContinuationEffect(effect, effect.payload, signal)
+    if (isBotTurnPayload(effect.payload)) return this.executeBotEffect(effect.payload, signal)
     const stored = effect.payload as TurnStartPayload
     const entry = this.turnResults.get(stored.runId)
     if (entry?.abandoned) return
@@ -9401,21 +9385,8 @@ export class OrchestratorService extends EventEmitter {
     if (!run || run.status !== 'queued' || isResumeSource(run.source)) return false
     if (!isFencedSource(run.source) && !isPauseHeldSource(run.source)) return false
     if (!engine.store.getPausedRun(run.threadId)) return false
-    // An integration that never started says so: the generic row would call its outcome unknown and send the model
-    // to check a workspace nothing has touched.
-    const integration = isIntegrationTurnPayload(effect.payload) ? effect.payload : undefined
-    const notice = integration
-      ? {
-          kind: 'reconcile_notice' as const,
-          payload: {
-            type: 'integration_failed' as const,
-            delegationId: integration.delegationId,
-            text: `Integration of delegated task ${integration.delegationId} did not start because the thread was paused by a usage limit. Nothing was merged; ask for it again.`
-          }
-        }
-      : undefined
     this.markRun(runId, (runs, id) => {
-      if (runs.getRun(id)?.status === 'queued') runs.markTerminal(id, 'cancelled', { error: 'The thread is paused by a usage limit.' }, notice ? { notice } : {})
+      if (runs.getRun(id)?.status === 'queued') runs.markTerminal(id, 'cancelled', { error: 'The thread is paused by a usage limit.' })
     })
     if (isContinuationTurnPayload(effect.payload)) {
       // The model has not heard that its background task finished: the notice stays for the continuation (or
@@ -9432,7 +9403,7 @@ export class OrchestratorService extends EventEmitter {
       }
       this.harness.discardContinuations(effect.payload.threadId, effect.payload.continuationId)
       this.endContinuationHold(effect.payload.continuationId, true)
-    } else if (!integration && !isBotTurnPayload(effect.payload)) {
+    } else if (!isBotTurnPayload(effect.payload)) {
       const stored = effect.payload as TurnStartPayload
       const entry = this.turnResults.get(stored.runId)
       this.skipUnstartableTurn(entry?.payload ?? stored, entry, engine.getRun(runId) ?? run)
@@ -10796,70 +10767,16 @@ export class OrchestratorService extends EventEmitter {
       this.delegateTask(parentThreadId, parentRunId, input, call)
     const continueSubagent = (input: { subagent: string; prompt: string }, call: DelegationToolCall) =>
       this.continueSubagent(parentThreadId, parentRunId, input, call)
-    // The retired merge tools (`integrate_delegation`, `integrate_subagent`) merge nothing: they return the task's
-    // frozen result, which the caller brings in with Git.
-    const reportResult = (ref: SubagentRef) => {
-      const task = this.resolveTask(parentThreadId, ref, 'finished')
-      if (!task.ok) return task.refusal
-      const remote = this.remoteSubagentComputer(task.delegation)
-      if (remote)
-        return {
-          delegationId: task.delegation.delegationId,
-          merged: false,
-          note: remoteSubagentResultText(remote)
-        }
-      const report = this.delegationResultReport(task.delegation)
-      return {
-        delegationId: task.delegation.delegationId,
-        merged: false,
-        note: 'Mousse no longer merges subagent results into your files. Bring the work in yourself with git, from the snapshots below.',
-        ...(report ? { workspaceResult: report, workspaceResultText: formatSubagentResultReport(report) } : { workspaceResultText: 'The task left no recorded file change.' })
-      }
-    }
-    const listDelegations = () => this.listDelegations(parentThreadId)
-    const named = (request: NamedAgentToolRequest): DelegateTaskInput => {
-      const write = request.access === 'write'
-      const workspace = write ? 'isolated' : request.workspace ?? 'shared'
-      return {
-        prompt: request.task,
-        title: request.name,
-        workspace,
-        role: write ? 'implement' : 'research',
-        // The older named tools default to a read-only reader in the caller's folder, as they always did; one asked
-        // for a worktree of its own keeps every tool, as it always did.
-        ...(workspace === 'shared' ? { readOnly: true } : {}),
-        wake: 'always'
-      }
-    }
     return {
       delegateTask,
       continueSubagent,
       answerSubagent: (input, call) => this.answerSubagent(parentThreadId, parentRunId, input, call.toolCallId),
       taskStatus: (ref, options) => this.taskStatus(parentThreadId, ref, options),
       taskCancel: (ref, call) => this.taskCancel(parentThreadId, ref, call ? cancelRequestKey(parentThreadId, parentRunId, call.toolCallId) : undefined),
-      listDelegations,
+      listDelegations: () => this.listDelegations(parentThreadId),
       listSubagents: () => this.listSubagents(parentThreadId),
       listComputers: () => this.listComputers(parentThreadId),
-      listModels: (input) => this.listModels(parentThreadId, input),
-      reportResult,
-      named: {
-        create: async (request, call) => ({ name: request.name, ...(await delegateTask(named(request), call)) }),
-        createBatch: async (requests, call) => {
-          if (requests.length === 0)
-            throw new Error('A named batch starts at least one assignment')
-          const results: unknown[] = []
-          for (const [index, request] of requests.entries()) {
-            try {
-              results.push({ name: request.name, ...(await delegateTask(named(request), { toolCallId: `${call.toolCallId}:${index}` })) })
-            } catch (error) {
-              results.push({ name: request.name, error: error instanceof Error ? error.message : String(error) })
-            }
-          }
-          return { results }
-        },
-        // The older name for `continue_subagent`.
-        recall: async (request, call) => ({ name: request.agent, ...(await continueSubagent({ subagent: request.agent, prompt: request.task }, call) as object) })
-      }
+      listModels: (input) => this.listModels(parentThreadId, input)
     }
   }
 
@@ -11599,19 +11516,17 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The task a tool call names. A `delegationId` must be the caller's; a `subagent` is resolved to the
-   * caller's direct subagent and its latest task (`finished`: its latest task that completed). A name that
+   * caller's direct subagent and its latest task. A name that
    * resolves to nothing is a refusal value, not an error.
    */
-  private resolveTask(parentThreadId: string, ref: SubagentRef, which: 'latest' | 'finished' = 'latest') {
+  private resolveTask(parentThreadId: string, ref: SubagentRef) {
     if (ref.delegationId) return { ok: true as const, delegation: this.ownedDelegation(parentThreadId, ref.delegationId) }
     const target = this.resolveSubagentTarget(parentThreadId, ref.subagent ?? '')
     if (!target.ok) return { ok: false as const, refusal: target.refusal }
     const tasks = this.requireRunEngine().delegations.listForChildThread(target.childThreadId).filter((task) => task.parentThreadId === parentThreadId)
-    const pick = which === 'finished'
-      ? tasks.filter((task) => (task.status === 'result_available' || task.status === 'acknowledged') && task.result?.runStatus === 'completed').at(-1)
-      : tasks.at(-1)
+    const pick = tasks.at(-1)
     if (!pick)
-      return { ok: false as const, refusal: { started: false as const, code: 'no_task' as const, message: which === 'finished' ? `"${target.title}" has no completed task to integrate yet.` : `"${target.title}" has no task.` } }
+      return { ok: false as const, refusal: { started: false as const, code: 'no_task' as const, message: `"${target.title}" has no task.` } }
     return { ok: true as const, delegation: pick }
   }
 
@@ -11770,34 +11685,6 @@ export class OrchestratorService extends EventEmitter {
       return binding.access === 'read-only' || (binding.access === undefined && binding.sharedPath) ? 'read-only' : 'full'
     } catch {
       return 'full'
-    }
-  }
-
-  /**
-   * An `integration` run an older version queued (the retired `integrate_delegation`). Mousse no longer merges a
-   * subagent's result, so it runs nothing: the run ends `cancelled`, and the parent hears why, with the task's
-   * frozen result so it can bring the work in with Git.
-   */
-  private async executeIntegrationEffect(payload: IntegrationTurnPayload, signal: AbortSignal): Promise<void> {
-    const engine = this.requireRunEngine()
-    if (engine.getRun(payload.runId)?.status !== 'queued') return
-    if (this.refuseOnBotThread(payload.runId, payload.threadId)) return
-    let report: SubagentResultReport | undefined
-    try {
-      // Building the report reads the thread's repository: a pending macOS permission prompt holds only this run.
-      const waited = await this.waitForThreadFolders(payload.threadId, undefined, AbortSignal.any([signal, this.lifecycle.signal]))
-      const delegation = waited === 'ready' ? engine.delegations.get(payload.delegationId) : undefined
-      if (delegation) report = this.delegationResultReport(delegation)
-    } catch { /* The notice still says nothing was merged. */ }
-    const notice = `Integration of delegated task ${payload.delegationId}, queued by an earlier version, was not run: Mousse no longer merges subagent results. Nothing in your files changed; bring the work in with git.${report ? `\n${formatSubagentResultReport(report)}` : ''}`
-    this.markRun(payload.runId, (runs, id) => {
-      if (runs.getRun(id)?.status === 'queued') runs.markTerminal(id, 'cancelled', { error: 'Mousse no longer merges subagent results.' }, { notice: { kind: 'reconcile_notice', payload: { type: 'integration_failed', delegationId: payload.delegationId, text: notice } } })
-    })
-    try {
-      const session = this.getOrCreateSession(payload.threadId)
-      this.sessionAls.run(session, () => this.addSystemMessage(notice))
-    } catch (error) {
-      console.warn('integration notice could not reach the transcript', { runId: payload.runId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -12311,10 +12198,6 @@ export class OrchestratorService extends EventEmitter {
       console.warn('run engine could not record a queued item', { queueItemId: item.id, error: error instanceof Error ? error.message : String(error) })
       return undefined
     }
-  }
-
-  setFeatureFlags(flags: MousseFeatureFlags): void {
-    this.featureFlags = { ...DEFAULT_FEATURE_FLAGS, ...flags }
   }
 
   setRuntimeManager(
@@ -13340,10 +13223,6 @@ export class OrchestratorService extends EventEmitter {
     this.maskThreadSecrets(threadId, messages)
     const visible = messages.filter((message) => !message.hidden).map((message) => this.shownMessage(threadId, message))
     this.emit('thread-messages', { threadId, messages: [...visible], ...(replace ? { replace: true } : {}) })
-    // Legacy unscoped mirror only for the GUI-bound (selected) thread.
-    if (threadId === this.boundSession.threadId) {
-      this.emit('messages-sync', [...visible])
-    }
   }
 
   /**
@@ -13360,7 +13239,6 @@ export class OrchestratorService extends EventEmitter {
     this.emit('thread-messages', { threadId: session.threadId, messages: changed.map((message) => this.shownMessage(session.threadId, message)), partial: true })
   }
 
-  /** Always emit thread-scoped add; legacy `message` only for the bound session. */
   private emitMessageAdded(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.noteTranscriptChanged(threadId, this.session)
@@ -13368,12 +13246,8 @@ export class OrchestratorService extends EventEmitter {
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message', { threadId, message: shown })
-    if (threadId === this.boundSession.threadId) {
-      this.emit('message', shown)
-    }
   }
 
-  /** Always emit thread-scoped update; legacy `message-updated` only for the bound session. */
   private emitMessageUpdated(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.noteTranscriptChanged(threadId, this.session)
@@ -13381,9 +13255,6 @@ export class OrchestratorService extends EventEmitter {
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message-updated', { threadId, message: shown })
-    if (threadId === this.boundSession.threadId) {
-      this.emit('message-updated', shown)
-    }
   }
 
   /**
@@ -21170,7 +21041,7 @@ export class OrchestratorService extends EventEmitter {
     if (agent.status === 'starting' && !agent.worktreePath) {
       this.agents.updateStatus(agent.id, 'cancelled')
       const task = this.tasks.findByAgentId(agent.id)
-      if (task) this.tasks.updateStatus(task.id, 'cancelled')
+      if (task) this.tasks.update(task.id, { status: 'cancelled' })
       return [`[agent] Cancelled discovery for ${agent.id.slice(0, 8)}`]
     }
     if (isTerminalAgentStatus(agent.status) && merge) {
@@ -21317,17 +21188,17 @@ export class OrchestratorService extends EventEmitter {
         logs.push(`[result] Recorded the result of ${agent.branch}; nothing was merged.\n${formatSubagentResultReport(result.report)}`)
         this.agents.updateStatus(agent.id, 'completed')
         if (task) {
-          this.tasks.updateProgress(task.id, {
+          this.tasks.update(task.id, {
+            status: 'completed',
             progress: 100,
             message: `Result of ${agent.branch} recorded; not merged`
           })
-          this.tasks.updateStatus(task.id, 'completed')
         }
       } else {
         logs.push(`[result] Could not record the result of ${agent.branch}: ${result.error}`)
         // Nothing was changed; the worker's worktree and branch stay, and completing it can be tried again.
         this.agents.updateStatus(agent.id, 'ready')
-        task && this.tasks.updateProgress(task.id, {
+        if (task) this.tasks.update(task.id, {
           message: `Result not recorded; worktree and branch kept: ${result.error}`
         })
       }
@@ -21335,8 +21206,8 @@ export class OrchestratorService extends EventEmitter {
       // Stop without merge is cancellation — not success. Keep worktree/branch recoverable.
       this.agents.updateStatus(agent.id, 'cancelled')
       if (task) {
-        this.tasks.updateStatus(task.id, 'cancelled')
-        this.tasks.updateProgress(task.id, {
+        this.tasks.update(task.id, {
+          status: 'cancelled',
           message: 'Stopped without merge; worktree and branch retained.'
         })
       }

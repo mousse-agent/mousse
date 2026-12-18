@@ -15,7 +15,7 @@ import { noteThreadBranchChanged } from '../workspace/threadHeads'
 import { ChangeReceiptService } from './ChangeReceiptService'
 import { gitAsync, LISTING, mergeTreesAsync, refuseUnsafeChangesAsync, treeOfAsync, tryGitAsync } from './git'
 import { restoreCommandsText, restoreKindOf } from './restoreCommands'
-import { coverageNotice, exactBytesNotice, exactTreeOfAsync, namedGapsAsync, leftAsIsNotice, moveOutcome, moveProgressAsync, plannedExactAsync, plannedExactGapsAsync, preservedNotice, restoreChangeAsync, snapshotOfTreeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
+import { coverageNotice, exactBytesNotice, exactTreeOfAsync, namedGapsAsync, leftAsIsNotice, moveOutcome, moveProgressAsync, plannedExactAsync, preservedNotice, recoverRestoreSnapshot, restoreChangeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
 import { retentionWindowText } from '../../shared/undoRetention'
 import type { RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireLiveUndoRef } from './undoRefClaims'
@@ -67,12 +67,12 @@ interface SwitchIntent {
   ours: string
   /** The tree the switch turns the files into. */
   expectedTree: string
-  /** Its exact tree (see `snapshots.ts`), when the switch was exact; absent in intents written before. */
+  /** Its exact tree when the switch was exact. */
   expectedExactTree?: string
   /** The selected branch's own code (its ref when the switch began). */
   own: string
   /** The code of the branch being left: what it keeps when the switch does not happen. */
-  base?: string
+  base: string
   restoreContext: boolean
 }
 
@@ -272,7 +272,7 @@ export class ConversationBranchService {
           if (!refused && (!progress || moveOutcome(progress) !== 'not-applied')) throw error
           const files = progress?.other.length ? progress.other : named
           this.journal.append({ operationId, operationType: 'conversation-activate', state: 'cancelled', details: { branchId, files, error: message } })
-          this.stayOn(leaving, intent.base ?? intent.ours, intent.ours)
+          this.stayOn(leaving, intent.base, intent.ours)
           if (refused || files.length) throw new ConversationSwitchInterruptedError(files, selected.name)
           throw error
         }
@@ -449,17 +449,18 @@ export class ConversationBranchService {
           const intent = entry.details as SwitchIntent
           const branches = this.list()
           const branch = branches.find((item) => item.id === intent.branchId)
-          if (!branch || !intent.expectedTree || !intent.ours || !intent.own) throw new Error('Conversation branch recovery does not match the recorded branch.')
-          const exact = await plannedExactAsync(workspacePath, intent.ours, intent.expectedExactTree)
-          const outcome = moveOutcome(await moveProgressAsync(workspacePath, await treeOfAsync(workspacePath, intent.ours), intent.expectedTree, exact))
-          if (outcome === 'partial') throw new Error('Switching conversation branches stopped partway, and the files match neither the state before nor the state after the switch; resolve the differences by hand.')
-          if (outcome === 'not-applied') {
+          if (!branch || !intent.expectedTree || !intent.ours || !intent.own || !intent.base) throw new Error('Conversation branch recovery does not match the recorded branch.')
+          const applied = await recoverRestoreSnapshot(workspacePath, intent, {
+            reason: `switch to conversation branch ${branch.id}`,
+            threadId: new ThreadWorkspaceManager(this.threadDirectory).load()?.threadId,
+            operationId: entry.operationId
+          })
+          if (!applied) {
             this.journal.append({ operationId: entry.operationId, operationType: 'conversation-activate', state: 'cancelled', details: { branchId: intent.branchId, recoveredBeforeFiles: true } })
-            this.stayOn(intent.leaving, intent.base ?? intent.ours, intent.ours)
+            this.stayOn(intent.leaving, intent.base, intent.ours)
             continue
           }
-          // The files are recorded as the switch planned them; anything that appeared since is an edit made since.
-          const snapshot = await snapshotOfTreeAsync(workspacePath, intent.expectedTree, { reason: `switch to conversation branch ${branch.id}`, threadId: new ThreadWorkspaceManager(this.threadDirectory).load()?.threadId, operationId: entry.operationId }, exact?.to, await plannedExactGapsAsync(workspacePath, intent.ours, intent.expectedTree))
+          const snapshot = applied.end
           await this.settle(workspacePath, branches, branch, snapshot, { branchId: branch.id, snapshotSha: snapshot.sha, own: intent.own, at: new Date().toISOString() })
           this.journal.append({ operationId: entry.operationId, operationType: 'conversation-activate', state: 'context_pending', details: { branchId: branch.id, snapshotSha: snapshot.sha, restoreContext: intent.restoreContext, recovered: true } })
           if (intent.restoreContext) await restoreContext(branch)

@@ -228,8 +228,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const unknown = await rpc(server.url, attachment.token, call(2, 'no_such_tool'))
     // The codes are the wire contract provider runtimes see, so they are pinned literally (-32601 is JSON-RPC's method-not-found).
     expect(unknown.body.error).toMatchObject({ code: -32601, data: { reason: 'mousse_unknown_tool' } })
-    // A hidden (in-process only) tool is unknown over MCP.
-    expect((await rpc(server.url, attachment.token, call(3, 'create_subagents', { agents: [{ name: 'a', task: 'b' }] }))).body.error).toMatchObject({ code: -32601 })
     // A tool that fails on its own input is a tool result the model can read, not a protocol error.
     const invalid = await rpc(server.url, attachment.token, call(4, 'task_update', { id: '' }))
     expect(invalid.body.error).toBeUndefined()

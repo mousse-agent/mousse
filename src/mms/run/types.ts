@@ -201,7 +201,7 @@ export const LOCAL_ACTION_SOURCES: ReadonlySet<string> = new Set(['undo', 'rever
 /**
  * A Stop ended the run, whether a person pressed it, another thread's agent asked for it, or it reached the thread
  * from the thread that launched it (`interruptedBy` `user`, `agent` or `launcher`). Everything that treats "the user
- * stopped it" specially (no wake, no integration notice, no redelivery) asks this, so such a Stop is never taken for a
+ * stopped it" specially (no wake or redelivery) asks this, so such a Stop is never taken for a
  * failure. Who stopped it is `interruptedBy` itself: only `user` means a person stopped this thread.
  */
 export function stoppedByPerson(outcome: { interruptedBy?: string } | null | undefined): boolean {
@@ -720,7 +720,7 @@ export function hasUnknownTurnPayloadKind(payload: unknown, known: readonly stri
 
 /**
  * A `turn.start` payload that carries an ordinary send (its `input`), so a queued run whose effect
- * died can be started again from it (reconciler rule 5). Wake and integration payloads carry no
+ * died can be started again from it (reconciler rule 5). Wake payloads carry no
  * `input`; a queue item's payload (`queueItemId`) is restarted by the message queue's own recovery.
  */
 export interface SendTurnPayload {

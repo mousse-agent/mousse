@@ -182,28 +182,6 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
     })
   })
 
-  describe('an agent\'s Stop settles as a user\'s', () => {
-    it('an integration run an agent stopped still leaves its thread the "interrupted" notice (the person may not know), where a user\'s Stop leaves none', async () => {
-      fx = delegationFixture()
-      const integration = async (threadId: string) => {
-        const sent = await fx!.engine.dispatch({ kind: 'send', threadId, clientRequestId: `integrate:${threadId}`, source: 'integration' })
-        if (sent.status !== 'accepted') throw new Error('send rejected')
-        fx!.engine.markStarting(sent.runId)
-        return fx!.engine.markRunning(sent.runId)
-      }
-      const inboxRows = (threadId: string) => Number(fx!.store.db.statement('SELECT COUNT(*) AS n FROM inbox WHERE thread_id = ?').get(threadId)?.n)
-      const byUser = await integration('by-user')
-      fx.engine.stopSubtree({ threadId: 'by-user', reason: 'user', runId: byUser.runId })
-      fx.engine.markTerminal(byUser.runId, 'interrupted', { interruptedBy: 'user' })
-      expect(inboxRows('by-user')).toBe(0)
-      const byAgent = await integration('by-agent')
-      fx.engine.stopSubtree({ threadId: 'by-agent', reason: 'agent', runId: byAgent.runId, actor: actor() })
-      fx.engine.markTerminal(byAgent.runId, 'interrupted', { interruptedBy: 'user' })
-      expect(fx.engine.getRun(byAgent.runId)?.outcome?.interruptedBy).toBe('agent')
-      expect(inboxRows('by-agent')).toBe(1)
-    })
-  })
-
   describe('a message an agent sent', () => {
     it('is remembered on its run with the hop count, and never ends a usage-limit pause by starting, however it came to be queued', async () => {
       fx = delegationFixture()
