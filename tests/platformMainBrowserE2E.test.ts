@@ -251,6 +251,7 @@ describe('main-agent existing in-app browser pipeline', () => {
     })
     let child: ReturnType<typeof spawn> | undefined
     try {
+      await main.start()
       const endpoint = await protocol.start()
       await new Promise<void>((done) => site.listen(0, '127.0.0.1', done))
       const port = (site.address() as { port: number }).port
