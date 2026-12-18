@@ -44,7 +44,11 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.confirm': 'none',
   'groups.create': 'none',
   'groups.status': 'none',
-  'groups.devices': 'none'
+  'groups.devices': 'none',
+  'groups.transfer.offer': 'none',
+  'groups.transfer.pending': 'none',
+  'groups.transfer.accept': 'none',
+  'groups.transfer.status': 'none'
 }
 
 // These are local chat commands. Only the profile process negotiates Groups
