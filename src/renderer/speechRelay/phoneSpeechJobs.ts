@@ -34,7 +34,6 @@ import {
   type PhoneSpeechSelection,
   type SpeechJobInput
 } from '../../shared/speechRelay'
-import { spokenShortFormsIfEnglish } from '../readAloud/shortForms'
 import { markdownToSpeechText, splitSpeechChunks } from '../readAloud/speechText'
 import type { SpeechPreferences } from '../speech/speechPreferences'
 import { ipcErrorMessage } from '../utils/voiceErrors'
@@ -390,7 +389,8 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   const missing = await localModelReady('readAloud', selection, deps)
   if (missing) return missing
   if (io.signal.aborted) return cancelled()
-  const text = markdownToSpeechText(String(job.params.text ?? ''))
+  const rawText = String(job.params.text ?? '')
+  const text = markdownToSpeechText(rawText)
   if (!text) return refuse('invalid', 'There is nothing to read aloud in this message.')
   const preferences = deps.preferences()
   const voice = deps.voiceFor(preferences, selection)
@@ -407,14 +407,14 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   }
   try {
     if (selection.source === 'local') {
-      await deps.synthesizeLocal(selection.modelId, text, {
+      await deps.synthesizeLocal(selection.modelId, rawText, {
         signal: stop.signal,
         voice,
         speed: preferences.speed,
         onClip: (samples, sampleRate) => send(encodeWav(samples, sampleRate), 'audio/wav', 1)
       })
     } else {
-      const chunks = splitSpeechChunks(spokenShortFormsIfEnglish(text), PROVIDER_TTS_MAX_CHARS)
+      const chunks = splitSpeechChunks(text, PROVIDER_TTS_MAX_CHARS)
       // The next chunk is requested while this one is sent; never more than one ahead.
       const request = (index: number): Promise<ProviderSpeechResult> | null => {
         if (index >= chunks.length || stop.signal.aborted) return null

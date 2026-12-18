@@ -211,4 +211,17 @@ describe('the Projects tree', () => {
     expect(threadsApi.delete).toHaveBeenCalledWith('c')
     expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
   })
+
+  it('leaves an unticked project\'s threads out of Archived too, and lists them again in the Threads cards', () => {
+    const threads = [thread('kept', 'Fix tests', { archivedAt: at }), thread('unticked', 'Shopping list', { projectId: 'p2', archivedAt: at }), thread('loose', 'Loose', { projectId: undefined, archivedAt: at })]
+    show(threads, { projects })
+    act(() => useThreadFilterStore.getState().setProjectHidden('p2', true))
+    const toggle = host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!
+    if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    expect(row('kept')).not.toBeNull()
+    expect(row('loose')).not.toBeNull()
+    expect(row('unticked')).toBeNull()
+    show(threads, { projects, view: 'threads' })
+    expect(row('unticked')).not.toBeNull()
+  })
 })
