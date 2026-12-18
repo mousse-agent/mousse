@@ -1,4 +1,5 @@
 import { getDefaultSettings } from '../../src/shared/settings'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 /**
  * A bot uses its owner's MCP tools (docs/bots.md, "Use your MCP tools"): every server set up now is its work's without
  * asking, the chat too (as quick calls), a consult has none, and nothing is asked for one; About switches MCP off as a whole or one
@@ -205,7 +206,7 @@ it('losing a read-only hint through tools/list_changed makes the next work call 
     settings.integrations.mcp.enabledServers = ['srv-github']
   })
   const config = testServerConfig({ id: 'mousse:srv-github', installationId: 'srv-github', name: 'GitHub' })
-  const manager = new McpManager({ discover: async () => ({ servers: [config], sources: [], diagnostics: [] }) } as never, store as never, async () => {}, {
+  const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: [config], sources: [], diagnostics: [] }) }, store as never, async () => {}, {
     clientFactory: { connect: async () => ({
       onToolsChanged: listener => { notify = listener },
       listTools: async () => ({ tools: [{ name: 'create_issue', inputSchema: { type: 'object' }, annotations: { readOnlyHint: hint } }] }),

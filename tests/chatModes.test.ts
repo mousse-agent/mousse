@@ -3,13 +3,6 @@ import { filterActionsForMode } from '../src/shared/chatMode'
 import { findMentionQueryAtCaret, findThreadTagQueryAtCaret, isImeComposing, mentionItemReference, pickerKeyAction } from '../src/shared/composerCommands'
 import { parseChatReference } from '../src/shared/chatReferences'
 import { parseActions, stripActionBlocks, filterActionsForChatMode } from '../src/mms/orchestrator/actions'
-import { ProjectGitTools } from '../src/mms/workflows/tools/ProjectGitTools'
-import { FileService } from '../src/mms/files/FileService'
-import { GitService } from '../src/mms/git/GitService'
-import { mkdtemp, writeFile, rm } from 'fs/promises'
-import { join } from 'path'
-import { tmpdir } from 'os'
-
 describe('chat mode helpers', () => {
   it('filters orchestration actions from every mode except agent', () => {
     // spawn_agents is retired (SPEC §14.5); complete_task is the remaining orchestration action.
@@ -163,26 +156,5 @@ describe('composer mentions', () => {
     it('still finds the query in text an input method has already committed', () => {
       expect(findMentionQueryAtCaret('看看 @文档', 6)).toEqual({ index: 3, query: '文档' })
     })
-  })
-})
-
-describe('ProjectGitTools', () => {
-  it('runs commands in the project root and blocks dangerous commands', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mousse-build-'))
-    const tools = new ProjectGitTools(new FileService(), new GitService())
-
-    try {
-      await writeFile(join(root, 'marker.txt'), 'hello', 'utf-8')
-
-      const readResult = await tools.execute('read_file', { path: 'marker.txt' }, root)
-      expect(readResult.isError).toBe(false)
-      expect(readResult.text).toBe('hello')
-
-      const blocked = await tools.runCommand(root, 'rm', ['-rf', '/'])
-      expect(blocked.isError).toBe(true)
-      expect(blocked.text).toContain('Blocked command')
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
   })
 })

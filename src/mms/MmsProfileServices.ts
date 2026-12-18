@@ -106,7 +106,6 @@ import { createBotModelResolver, type BotModelChooser } from './bots/model/BotMo
 import { UsageLimitTracker } from './models/usageLimits'
 import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegistry } from './bots/supervisor/BotProcessRegistry'
 import { BotScheduleBook, botJobWhenOf } from './scheduled/botJobs'
-import { migrateBotSchedules } from './scheduled/botScheduleMigration'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
 import { RunStore } from './run/RunStore'
@@ -164,10 +163,7 @@ import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../sh
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
 import type { ProfileHost } from './profiles/ProfileHost'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from './integrations/profileContext'
+import type { IntegrationRuntimeContext } from './integrations/profileContext'
 import { NetService } from './net/NetService'
 import { ComputerIdentity } from './identity/computer'
 import { BridgeProfileService } from './bridge/BridgeProfileService'
@@ -779,21 +775,17 @@ export class MmsProfileServices {
     })
     this.providerInstances.list()
     this.providerAccess = createProviderAccess(this.providerAuth, this.providerInstances)
-    this.integrationContext = shared.personal
-      ? {
-          profileId: this.profileId,
-          profileRoot: homeDir,
-          secrets: createProfileSecretAdapter({
-            profileRoot: homeDir,
-            inheritProcessEnv: shared.inheritProcessEnvironment === true
-          })
-        }
-      : createLegacySingleProfileContext({ profileId: this.profileId, profileRoot: homeDir })
+    this.integrationContext = {
+      profileId: this.profileId,
+      profileRoot: homeDir,
+      secrets: createProfileSecretAdapter({
+        profileRoot: homeDir,
+        inheritProcessEnv: !shared.personal || shared.inheritProcessEnvironment === true
+      })
+    }
     this.mcpRegistry = new McpRegistry(this.integrationContext)
     this.skillsRegistry = new SkillsRegistry(this.integrationContext)
-    this.mcpManager = new McpManager(this.mcpRegistry, this.settings, opts?.openExternal, {
-      context: this.integrationContext
-    })
+    this.mcpManager = new McpManager(this.mcpRegistry, this.settings, opts?.openExternal)
     this.fileService = new FileService()
     this.gitService = new GitService()
     this.lineEditStats = new LineEditStatsStore(homeDir)
@@ -1194,7 +1186,6 @@ export class MmsProfileServices {
       oneShot: ({ selection, prompt, signal }) => botNameOneShot(harness, { selection, prompt, ...(signal ? { signal } : {}) }),
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
-      scheduleLabel: (when) => botScheduleLabel(when),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
       // No internet: a bot waits instead of failing (a DNS lookup and a connection, never a model call).
       connectivity: createBotConnectivity({
@@ -1614,23 +1605,6 @@ export class MmsProfileServices {
     // One scheduler for bots too: a bot's schedule is a job whose Who is the bot, run in the bot's run lane. Its
     // occurrences start only after the bot startup pass (`startOwned`); each tick then does the bots' upkeep.
     this.botSchedules = new BotScheduleBook({ jobs: this.scheduled, label: (when) => botScheduleLabel(when) })
-    // An older build that saved the jobs dropped the fields it does not know (a bot's link, drafts, keys...): put back.
-    try {
-      const restored = this.scheduledStore.restoreDroppedFields()
-      if (restored.length) console.info('scheduled jobs: fields an older build dropped were put back', { jobs: restored.length })
-    } catch (error) {
-      console.warn('scheduled jobs: fields an older build dropped could not be put back', { error: error instanceof Error ? error.message : String(error) })
-    }
-    // Schedules earlier builds kept in `bots.db` move here once (marked there, never deleted), before anything ticks.
-    if (opened) {
-      try {
-        const moved = migrateBotSchedules({ bots: opened.store, jobs: this.scheduledStore })
-        if (moved.moved.length || moved.marked.length || moved.repaired.length || moved.removed.length) console.info('bot schedules moved to the shared scheduler', { moved: moved.moved.length, marked: moved.marked.length, repaired: moved.repaired.length, removed: moved.removed.length })
-        for (const failure of moved.failed) console.warn('a bot schedule could not be moved; the next start tries again', failure)
-      } catch (error) {
-        console.warn('bot schedules could not be moved; the next start tries again', { error: error instanceof Error ? error.message : String(error) })
-      }
-    }
     // The Automations inbox: every run, its report, usage and the Needs you queue (`automations/automations.db`).
     try {
       this.automationRuns = new AutomationRuns({ profileHome: homeDir, botReportLevel: (id, level) => this.personalBots?.scheduledReportLevel(id, level) ?? level })

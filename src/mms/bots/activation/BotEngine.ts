@@ -36,8 +36,7 @@ import { chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch
 import { grantedPermissions, permissionId, restorePermission, switchedOffPermission, withoutPermission } from '../chat/projection'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { atomicWriteJsonSync } from '../../data/AtomicFs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { classifyCommand } from '../../../shared/bots/personal/commandRisk'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
@@ -140,12 +139,12 @@ import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } fro
 import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
 import { type BOT_FILE_ACCESS_REFUSALS, botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
-import { heldStartFailure, mousseHeldSpawn, publicWebRoute, type LocalNetworkEntry } from '../sandbox/mousseRunner'
+import { heldStartFailure, publicWebRoute, type LocalNetworkEntry } from '../sandbox/mousseRunner'
 import { BotLocalNetworks, LocalNetworkError } from '../sandbox/localNetwork'
 import { chosenBubblewrap, linuxSandboxHelpers } from '../sandbox/linuxHelpers'
 import { onChildPath } from '../sandbox/probe'
 import { botServerAlreadyOpen, botServerAskRefusal, botServerDeclinedLine, botServerOpenedLine, botServersSystemLine, serverAskHostPort, serversHoldText, type BotForwardChange, type BotLocalForward, type BotLocalServersView, type BotSandboxServers, type BotServerAsk, type BotServersHold } from '../../../shared/bots/personal/localServers'
-import { BotCommandRunner, BotCommandRunnerError, HELD_LAUNCH_MS, botRunnerRoute, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../sandbox/commandRunner'
+import { BotCommandRunner, BotCommandRunnerError, HELD_LAUNCH_MS, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../sandbox/commandRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
@@ -173,7 +172,7 @@ import { createBotAuthority, extensionServerOf, runtimeExpandedPath, type BotFil
 import { type BotChatImages, BotChatService, chatInput, messageInput } from '../chat/BotChatService'
 import { BotTransferService } from '../transfer/BotTransferService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
-import { BotDefinitionError, upgradeDefinitionV1, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
+import { BotDefinitionError, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import { isBuiltInBot } from '../builtIn'
 import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
@@ -608,8 +607,6 @@ export interface BotEngineHost {
    * a rename or a changed permission applies at the next turn. `identity`: its look and face picture in one line.
    */
   instructions?(bot: { name: string; description: string; filesFolder: string; fileAccess?: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
-  /** A schedule in plain words ("every weekday · 09:00"; WP3's `describeSchedule`). */
-  scheduleLabel?(when: BotSchedule['when']): string
   /** The provider family of an instance in plain words ("Claude"), never a model. */
   providerLabel?(instanceId: string): string
   /** The models the owner may pick by hand in About and on the create row (#673): each entry's models, with their reasoning levels. */
@@ -904,21 +901,6 @@ const NOT_ENDED = ['queued', 'running', 'waiting_grant', 'paused', 'blocked'] as
 
 /** Gate refusals that become a wall: the owner can answer them. */
 const ESCALATABLE: ReadonlySet<WallReason['kind']> = new Set(['tool', 'skill', 'mcp', 'command_needs_approval'])
-
-/** Whether a thread's narrow list holds commands but not Full commands (an older bot's, which ran every command). */
-function threadNarrowLacksFull(thread: { narrow?: { tools?: readonly string[] } }): boolean {
-  return thread.narrow?.tools?.includes('shell') === true && !thread.narrow.tools.includes(FULL_COMMANDS_TOOL)
-}
-
-/** `definition` with Full commands beside commands in every thread's narrow list that holds them. */
-function narrowWithFullCommands(definition: BotDefinition): BotDefinition {
-  const widen = <T extends { narrow?: BotDefinition['main']['narrow'] }>(thread: T): T =>
-    threadNarrowLacksFull(thread) ? { ...thread, narrow: { ...thread.narrow, tools: [...thread.narrow!.tools!, FULL_COMMANDS_TOOL] } } : thread
-  return { ...definition, main: widen(definition.main), context: definition.context.map(widen) }
-}
-
-/** Beside `bots.db`: whether bots made before auto-mode commands were moved (`upgradeCommands`). */
-export const COMMANDS_UPGRADE_FILE = 'commands-upgrade.json'
 
 /** What a run is told when one of its commands waits for the owner's OK (`commandRisk`). */
 function botCommandAskedText(reason: string): string {
@@ -1338,13 +1320,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       publicWeb: () => publicWebRoute(linuxSandboxHelpers())
     })
     this.sandboxes = new BotSandboxResolver({
-      // With the runner off (`MOUSSE_BOT_RUNNER=legacy`) no allowance applies: only the runner tracks what one lets start.
-      setting: (botId) => {
-        const setting = this.sandboxSetting(botId)
-        if (!setting.allowances || botRunnerRoute() === 'runner') return setting
-        const { allowances: _off, ...rest } = setting
-        return rest
-      },
+      setting: (botId) => this.sandboxSetting(botId),
       support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox()),
       // A bot's turns work in its files folder (the Codex adapter's `cwd`), whose project settings a runtime may load.
       folder: (botId) => this.filesFolder(botId)
@@ -1831,8 +1807,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
       this.dropWebPictures(botId)
-      // The rows its schedules were moved from (`bot_schedules`), kept until now.
-      this.store.deleteSchedules(botId)
       // Its asks, activations (their inputs and results), dispatches, grants and context generations go too.
       this.store.deleteBotRows(botId)
       for (const thread of threads) this.store.dropThread(thread.threadId)
@@ -1940,7 +1914,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
       this.dropWebPictures(botId)
-      this.store.deleteSchedules(botId)
       this.store.deleteBotRows(botId)
       this.store.run('DELETE FROM bot_turn_usage WHERE bot_id = ?', botId)
       this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ?', botId)
@@ -1973,7 +1946,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
       this.dropWebPictures(botId)
-      this.store.deleteSchedules(botId)
       this.store.deleteBotRows(botId)
       this.store.run('DELETE FROM bot_turn_usage WHERE bot_id = ?', botId)
       this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ?', botId)
@@ -5051,8 +5023,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** What the owner keeps allowing the bot's background commands, while its sandbox is on (`BotSandboxAllowance`). */
   private sandboxAllowances(botId: string): readonly BotSandboxAllowance[] | undefined {
     const setting = this.sandboxSetting(botId)
-    // Without the runner (`MOUSSE_BOT_RUNNER=legacy`) they give nothing, so the bot isn't told of them.
-    return setting.sandbox === 'on' && botRunnerRoute() === 'runner' ? setting.allowances : undefined
+    return setting.sandbox === 'on' ? setting.allowances : undefined
   }
 
   /** About → Can use → Sandbox commands: the setting, and what the bot's work commands run with now (probed). */
@@ -5092,7 +5063,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const launches = this.runner.launches(botId)
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     const background = runner ?? (instanceId ? undefined : policy)
-    const lifetime = botRunnerRoute() === 'runner' && background && background.kind !== 'unavailable' ? runnerLifetime(platform, background.kind, this.runnerHelper(platform)) : undefined
+    const lifetime = background && background.kind !== 'unavailable' ? runnerLifetime(platform, background.kind, this.runnerHelper(platform)) : undefined
     const setting = this.sandboxSetting(botId)
     const servers = this.serversView(botId, setting, background ?? policy)
     return { setting, computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries, ...(reach ? { reach } : {}), ...(launches.length ? { launches } : {}), ...(lifetime ? { runnerLifetime: lifetime } : {}), servers }
@@ -7538,7 +7509,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * thread is checked as at approval; the rest of the grant is not approved again. Unfinished
    * activations move to the wider grant. The draft gets the same permission; its other edits stay.
    */
-  private allowForBot(botId: string, permission: BotPermissionRequest, amount: number | undefined, remembered?: BotManifest, threads: (definition: BotDefinition) => BotDefinition = (definition) => definition): void {
+  private allowForBot(botId: string, permission: BotPermissionRequest, amount: number | undefined, remembered?: BotManifest): void {
     const entry = this.entry(botId)
     const published = entry.published
     const grant = this.store.activeGrant(botId)
@@ -7548,7 +7519,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const wider = widen(grant.manifest)
     const problem = manifestProblem(wider)
     if (problem) throw new BotEngineError('invalid_answer', problem)
-    const next: BotDefinition = threads({ ...published, permissions: widen(published.permissions) })
+    const next: BotDefinition = { ...published, permissions: widen(published.permissions) }
     const refused = [next.main, ...next.context].map((thread) => this.checkThread(thread, wider, botId)).find((check) => !check.ok)
     if (refused) throw new BotEngineError('policy_unenforceable', refused.reason ?? 'A thread of this bot cannot hold its permissions.', { thread: refused.key })
     let revision: BotDefinition
@@ -7566,7 +7537,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.regrant(botId, grant.digest, digest, revision.revision!)
     })
     try {
-      const draft = entry.draftHash === published.revision ? next : threads({ ...entry.draft, permissions: widen(entry.draft.permissions) })
+      const draft = entry.draftHash === published.revision ? next : { ...entry.draft, permissions: widen(entry.draft.permissions) }
       this.host.definitions.save(draft, entry.draftHash)
     } catch (error) {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
@@ -14823,8 +14794,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.holdsCommands(botId)) throw new BotEngineError('permission_required', 'Background commands need "run commands". Ask for it with permission_ask (the tool shell), then start it again.')
     // The turn itself must hold it too: a run whose thread is narrowed to no commands starts none in the background.
     if (!this.turnHoldsCommands(setting)) throw new BotEngineError('permission_required', "This turn doesn't run commands, so it can't start a background command. Say in your reply what you would run.")
-    const route = botRunnerRoute()
-    if (route === 'legacy' && input.sandbox.kind === 'unavailable') throw new BotEngineError('sandbox_unavailable', botSandboxRefusal(input.sandbox, this.sandboxComputer()))
     // A destructive command (`commandRisk`) runs in the background only under the bot's Full commands as its grant gives
     // them now, or after its work's own check asked the owner (`watch_start` in work). The chat runs no command itself,
     // so from there it goes to work.
@@ -14835,7 +14804,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (destructive && !full && setting.lane === 'chat')
       throw new BotEngineError('permission_required', "This command needs your owner's OK before it runs. Start it from your work, where they are asked.")
     // Through the runner, the setting this turn read must still be the bot's when the command starts.
-    if (route === 'runner' && !this.runner.current(botId, input.sandbox.revision)) throw new BotEngineError('sandbox_changed', BOT_RUNNER_FENCED)
+    if (!this.runner.current(botId, input.sandbox.revision)) throw new BotEngineError('sandbox_changed', BOT_RUNNER_FENCED)
     // From a run it is detached: its end wakes the chat (a wake on a `watcher` event), never the run that started it.
     const chain = this.wakeAllowance(botId, from, false, true)
     const title = (input.title?.trim() || summarise(command)).slice(0, MAX_WORK_TITLE_CHARS)
@@ -14868,13 +14837,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (input.sandbox.kind === 'unavailable') this.holdWatcher(botId, watcherId, ready, input.sandbox, forget)
     else {
       try {
-        this.spawnWatcher(botId, watcherId, ready, input.sandbox, route, route === 'runner' ? input.local : undefined)
+        this.spawnWatcher(botId, watcherId, ready, input.sandbox, input.local)
       } catch (error) {
         // The sandbox's own program is missing: the owner's card, as for any held start that fails. Through the runner the
         // command provably never started, so it is kept for that card like one whose sandbox can't start.
         const code = (error as NodeJS.ErrnoException | undefined)?.code
-        const failure = input.sandbox.kind === 'held' && code ? this.watcherSandboxFailed(botId, { kind: 'failed', message: code }, '', route === 'legacy') : undefined
-        if (route === 'runner' && failure && this.store.rearmWake(watcherId, { ...event, held: true }, new Date(this.now() + HELD_LAUNCH_MS).toISOString())) {
+        const failure = input.sandbox.kind === 'held' && code ? this.watcherSandboxFailed(botId, { kind: 'failed', message: code }, '') : undefined
+        if (failure && this.store.rearmWake(watcherId, { ...event, held: true }, new Date(this.now() + HELD_LAUNCH_MS).toISOString())) {
           keep(true)
           this.holdWatcher(botId, watcherId, ready, { kind: 'unavailable', revision: input.sandbox.revision, ...failure }, forget)
         }
@@ -14898,11 +14867,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Starts a checked background command whose wake is written: its scratch folder and its process. `runner`: through
-   * Mousse's runner (`runnerSpawn`), which owns its lifetime and records the revision it started under; `legacy`: as
-   * before the runner. Throws when it can't start; then nothing of it is left.
+   * Starts a checked background command after saving its wake. The runner tracks its process lifetime and the
+   * sandbox revision that admitted it.
    */
-  private spawnWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }>, route: 'runner' | 'legacy', local?: LocalNetworkEntry): void {
+  private spawnWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }>, local?: LocalNetworkEntry): void {
     const scratch = join(this.store.directory, 'scratch', `watch-${watcherId}`)
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     try {
@@ -14914,10 +14882,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const folders = { cwd, writable: [cwd, scratch], readOnly: [], toolHome: scratch, ...(local ? { local } : {}) }
       // Held: in the sandbox, with its files folder and its own scratch; open: a shell, as the owner's own commands run
       // (through the runner on Windows: inside its Job object).
-      const program = route === 'runner'
-        ? runnerSpawn({ policy, command: ready.command, folders, platform, env: process.env, helper: this.runnerHelper(platform) }).program
-        : policy.kind === 'held' ? (({ program: file, args }) => ({ file, args }))(mousseHeldSpawn(policy, ready.command, folders, platform)) : undefined
-      if (route === 'runner') this.runner.started(watcherId, botId, policy.revision, policy.allowance)
+      const { program } = runnerSpawn({ policy, command: ready.command, folders, platform, env: process.env, helper: this.runnerHelper(platform) })
+      this.runner.started(watcherId, botId, policy.revision, policy.allowance)
       this.watchers.start({ id: watcherId, botId, title: ready.title, command: ready.command, ...(ready.match ? { match: ready.match } : {}), limitMs: ready.minutes * 60_000, cwd, env, ...(program ? { program } : {}), ...(policy.kind === 'held' ? { held: true } : {}) })
       // It runs on Full commands: it stops if they go.
       if (ready.destructive) this.fullWatchers.add(watcherId)
@@ -15053,7 +15019,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       throw new BotEngineError('launch_gone', 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
     try {
       // Started at once, with nothing awaited since the revision was checked.
-      this.spawnWatcher(botId, launchId, held.start, policy, 'runner')
+      this.spawnWatcher(botId, launchId, held.start, policy)
     } catch (error) {
       this.store.rearmWake(launchId, { ...waiting, held: true }, startedAt)
       this.dropHeldWatcher(launchId, 'held_failed')
@@ -15189,7 +15155,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const revoked = this.revokedWatchers.delete(spec.id)
     if (end.kind === 'stopped' && !revoked) return
     const held = spec.held ?? Boolean(spec.program)
-    const failure = held && end.kind !== 'stopped' ? this.watcherSandboxFailed(spec.botId, end, tail, false) : undefined
+    const failure = held && end.kind !== 'stopped' ? this.watcherSandboxFailed(spec.botId, end, tail) : undefined
     // Its sandbox's program could not be started: the command never ran, so the runner keeps it for the card.
     if (failure && end.kind === 'failed' && started && this.runner.current(spec.botId, started.revision)) {
       const event = this.store.reminder(spec.id)?.event
@@ -15220,10 +15186,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * A held background command whose sandbox failed to start, before the command ran (`heldStartFailure`): the sandbox is
-   * unavailable until it starts again, and (with `card`) the owner gets the card. Its failure, or undefined when the
-   * command's end was its own.
+   * unavailable until it starts again. Returns the sandbox failure when the end can be attributed to it.
    */
-  private watcherSandboxFailed(botId: string, end: WatcherEnd, tail: string, card = true): BotSandboxUnavailable | undefined {
+  private watcherSandboxFailed(botId: string, end: WatcherEnd, tail: string): BotSandboxUnavailable | undefined {
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     const spawnError = end.kind === 'failed' ? /\b(E[A-Z]+)\b/.exec(end.message)?.[1] : undefined
     if (end.kind !== 'exit' && !spawnError) return undefined
@@ -15231,8 +15196,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!failure) return undefined
     try {
       this.sandboxes.startFailed(botId, { runner: 'mousse' }, failure)
-      const policy = this.sandboxes.resolveNow(botId, { runner: 'mousse' }, 'watcher')
-      if (card && policy.kind === 'unavailable') this.sandboxCard(botId, policy, RUNNER_ENTRY)
     } catch (error) {
       console.warn("a bot's sandbox failure could not be recorded", { botId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -16568,24 +16531,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return added
   }
 
-  /** A schedule in plain words, for a schedule a format-1 definition carried. */
-  private scheduleLabel(when: BotSchedule['when']): string {
-    try {
-      const label = this.host.schedules?.labelOf(when)
-      if (label) return label
-    } catch {
-      // Below.
-    }
-    try {
-      const label = this.host.scheduleLabel?.(when)
-      if (label) return label
-    } catch {
-      // Below.
-    }
-    if (when.kind === 'interval') return when.minutes % 60 === 0 ? `every ${when.minutes === 60 ? 'hour' : `${when.minutes / 60} hours`}` : `every ${when.minutes} minutes`
-    return when.expr
-  }
-
   /** No new dispatch may start for a schedule removed from the shared store. Running turns may finish. */
   private readonly removedSchedules = new Set<string>()
 
@@ -16938,25 +16883,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Format-1 definitions become format 2 (§5.2), once, when the profile opens: each draft is
-   * written back with its look; a published revision is published again in format 2 (the same
-   * manifest, so the grant's digest still holds) and its schedules move to `bot_schedules` (from
-   * where `migrateBotSchedules` moves them on to the shared store); a draft
-   * that was never published is published with the starter grant only, approved on first chat.
-   * The draft is written last, so an upgrade that stopped before it resumes at the next open.
-   */
-  upgradeDefinitions(): void {
-    for (const botId of this.host.definitions.ids()) {
-      try {
-        if (!this.host.definitions.isFormat1(botId)) continue
-        this.upgradeOne(botId)
-      } catch (error) {
-        console.warn('a bot definition could not be upgraded', { botId, error: error instanceof Error ? error.message : String(error) })
-      }
-    }
-  }
-
-  /**
    * Work time has no limit any more: an ask for more of it that an older build left open is answered for the owner once,
    * when the profile opens, so what waited on it goes on. A chat's wall counts as allowed this time, and the startup pass
    * carries its turn on (`reconcileActivation`, answered before a restart); a run's ask is withdrawn, and work that waited
@@ -16979,85 +16905,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     for (const row of answered) this.republishAsk(row.id)
     for (const [botId, room] of settled) this.afterRoom(botId, room)
-  }
-
-  /**
-   * Bots made before "Run commands" became auto mode, moved once when the profile opens (docs/bots.md, "Run commands"):
-   * one whose grant held `shell` (every command, never asked about) keeps that as Full commands (`shell_full`); one
-   * without it gets "Run commands", as every new bot has. Kept in `commands-upgrade.json` beside `bots.db`: the plan is
-   * written before any grant changes and done after, so a crash between them redoes the same plan, and once done the
-   * pass never runs again (a new bot's `shell` is never taken for an old one's). A bot whose commands are switched off
-   * keeps them off; one whose runtime can't hold commands keeps what it had (the log says so).
-   */
-  upgradeCommands(): void {
-    const path = join(this.store.directory, COMMANDS_UPGRADE_FILE)
-    let file: { version: number; plan?: Record<string, 'full' | 'basic'> } | undefined
-    try {
-      file = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined
-    } catch {
-      file = undefined
-    }
-    if (file?.version === 2) return
-    let plan = file?.version === 1 && file.plan && typeof file.plan === 'object' ? file.plan : undefined
-    if (!plan) {
-      plan = {}
-      for (const botId of this.host.definitions.ids()) {
-        const grant = this.store.activeGrant(botId)
-        if (grant) plan[botId] = grant.manifest.tools.includes('shell') ? 'full' : 'basic'
-      }
-      atomicWriteJsonSync(path, { version: 1, plan })
-    }
-    let failed = 0
-    for (const [botId, kind] of Object.entries(plan)) {
-      try {
-        const grant = this.store.activeGrant(botId)
-        if (!grant) continue
-        const tools = grant.manifest.tools
-        if (kind === 'full') {
-          // A thread narrowed to commands keeps every command too: its narrow list gets Full commands beside them.
-          const published = this.entry(botId).published
-          const narrowLacks = published !== undefined && published !== null && [published.main, ...published.context].some(threadNarrowLacksFull)
-          if (!tools.includes(FULL_COMMANDS_TOOL) || narrowLacks) this.allowForBot(botId, { tool: FULL_COMMANDS_TOOL }, undefined, undefined, narrowWithFullCommands)
-        } else if (!tools.includes('shell') && !this.permissionOff(botId, { tool: 'shell' })) this.allowForBot(botId, { tool: 'shell' }, undefined)
-      } catch (error) {
-        failed++
-        console.warn('a bot kept its commands as they were for now; Mousse tries again when it next opens', { botId, error: error instanceof Error ? error.message : String(error) })
-      }
-    }
-    // Done only once every bot moved: one that failed is tried again, from the same plan, when the profile next opens.
-    if (!failed) atomicWriteJsonSync(path, { version: 2 })
-  }
-
-  private upgradeOne(botId: string): void {
-    const entry = this.host.definitions.get(botId)
-    if (!entry) return
-    const look = entry.draft.look
-    const registry = this.store.registry(botId)
-    const raw = registry?.revision ? this.host.definitions.rawRevision(botId, registry.revision) : undefined
-    const legacy = raw && !('format' in raw) ? raw : undefined
-    // Stopped after its published revision and schedules moved, before the draft was written back:
-    // that revision stays (its permissions too), and only the draft is left to write.
-    const resumed = raw && 'format' in raw ? entry.published : undefined
-    this.store.ensureRegistry(botId)
-    let published: BotDefinition
-    if (resumed) {
-      published = resumed
-    } else if (legacy) {
-      published = this.host.definitions.publishRevision(upgradeDefinitionV1(legacy, look))
-      this.store.db.transaction(() => {
-        for (const schedule of legacy.triggers.schedules ?? [])
-          this.store.putSchedule({ id: schedule.id, botId, when: schedule.when, prompt: schedule.prompt, label: this.scheduleLabel(schedule.when), createdBy: 'owner', createdAt: this.store.now() })
-        this.store.setPublished(botId, published.revision!)
-      })
-    } else {
-      // Never published: published now with the starter grant only.
-      published = this.host.definitions.publishRevision({ ...entry.draft, permissions: starterManifest() })
-      this.store.setPublished(botId, published.revision!)
-    }
-    // The draft follows: unchanged since it was published, it becomes the new revision.
-    const draft = resumed ? entry.draft : entry.published && entry.draftHash === registry?.revision ? published : legacy ? entry.draft : published
-    this.host.definitions.save(draft)
-    mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
   }
 
   private activationSummary(row: BotActivationRow): BotActivationSummary {

@@ -143,7 +143,6 @@ function world(): World {
     clearContext: () => {},
     oneShot: async () => 'Dinner Helper',
     instructions: (bot) => botInstructions(bot),
-    scheduleLabel: (when) => botScheduleLabel(when),
     schedules: book
   }
   engine = new BotEngine(host)

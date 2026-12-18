@@ -25,7 +25,6 @@ import { botProfileText } from '../../../bots/profile'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
-import { botRunnerRoute } from '../../../bots/sandbox/commandRunner'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../../shared/bots/personal/catalogue'
 
 /**
@@ -1310,11 +1309,11 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         // as the bot's sandbox says for Mousse's own runner, probed now (an unavailable one posts the owner's card: through
         // the runner, the card that keeps this command).
         try {
-          const sandbox = await bot.sandbox.runner('watcher', botRunnerRoute() === 'runner' ? { card: false } : undefined)
+          const sandbox = await bot.sandbox.runner('watcher', { card: false })
           // Held through the runner: it joins the bot's own sandbox network, where its other commands reach its server.
           // One that can't start gives it a network of its own, as before.
           let local: { enter: readonly string[] } | undefined
-          if (sandbox.kind === 'held' && botRunnerRoute() === 'runner') local = await bot.sandbox.localNetwork?.(sandbox).catch(() => undefined)
+          if (sandbox.kind === 'held') local = await bot.sandbox.localNetwork?.(sandbox).catch(() => undefined)
           const started = watchers.start(call.botId, call.activationId, {
             sandbox,
             ...(local ? { local } : {}),
