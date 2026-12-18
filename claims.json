@@ -29,6 +29,21 @@
       "expiresAt": "2026-12-17T22:48:06.365Z"
     },
     {
+      "task": "consolidate-durable-turn-delivery",
+      "session": "animatrix-k-0a0c7e",
+      "machine": "animatrix-k",
+      "branch": "consolidate-durable-turn-delivery",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/orchestrator/UserQuestionService.ts",
+        "src/mms/run",
+        "src/mms/MmsProfileServices.ts",
+        "tests/run"
+      ],
+      "claimedAt": "2026-12-18T20:04:37.535Z",
+      "expiresAt": "2026-12-18T22:04:37.535Z"
+    },
+    {
       "task": "consolidate-redundant-paths",
       "session": "animatrix-k-a3257d",
       "machine": "animatrix-k",
@@ -53,19 +68,6 @@
       ],
       "claimedAt": "2026-12-17T18:31:05.584Z",
       "expiresAt": "2026-12-17T20:31:05.584Z"
-    },
-    {
-      "task": "fix-run-interrupted-on-thread-open",
-      "session": "animatrix-k-81f0a0",
-      "machine": "animatrix-k",
-      "branch": "fix-run-interrupted-on-thread-open",
-      "paths": [
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/main/mms/GuiMmsController.ts",
-        "src/renderer/stores/appStore.ts"
-      ],
-      "claimedAt": "2026-12-17T18:01:21.291Z",
-      "expiresAt": "2026-12-17T20:01:21.291Z"
     },
     {
       "task": "groups-hosted-create-stall",
