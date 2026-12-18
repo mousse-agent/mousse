@@ -173,7 +173,9 @@ export class GroupBotBridge {
   constructor(
     private readonly groups: GroupBotClient,
     private readonly turns: GroupBotTurns,
-    private readonly store: GroupBotBridgeStore
+    private readonly store: GroupBotBridgeStore,
+    /** The binding as it is now: re-read before each invocation, so a removed person or binding never invokes it. */
+    private readonly current?: (binding: GroupBotBinding) => GroupBotBinding | undefined
   ) {}
 
   /** Read one bound bot's new mentions and answer them. */
@@ -276,7 +278,11 @@ export class GroupBotBridge {
           handled: seen ? state.handled : [...state.handled, mention.messageId].slice(-KEPT)
         }
         save()
-        if (seen || !binding.allowed.includes(mention.memberId)) continue
+        if (seen) continue
+        const now = this.current ? this.current(binding) : binding
+        // Unbound meanwhile: nothing more is asked for this binding.
+        if (!now) break
+        if (!now.allowed.includes(mention.memberId)) continue
         // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
         const recent = await this.groups
           .call('groups.history', {

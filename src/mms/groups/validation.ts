@@ -7,6 +7,7 @@ import {
   type GroupMethod,
   type GroupServerCalls,
   type GroupSummary,
+  type GroupTransferCalls,
   type GroupWatchEvent,
   type GroupWatchInput,
   type HostedGroupMethod
@@ -133,7 +134,7 @@ const editOutputs = {
   'groups.commands.status': exact({
     ...op,
     state: (s) => s === 'committed',
-    result: (r) => memberInvite(r) || saved(r) || registered(r) || revision(r) || muteState(r)
+    result: (r) => memberInvite(r) || saved(r) || registered(r) || transferReceipt(r) || revision(r) || muteState(r)
   }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
@@ -151,11 +152,15 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-// Bot ops (mousse-spaces #59, #60). Exact shapes: nothing else, so no key, ever crosses into MMS.
+// Bot ops (mousse-spaces #59, #60, #65). Exact shapes: nothing else, so no private key, ever crosses into MMS.
+const publicKey: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{130}$/.test(v)
 const registered = exact({ revision: count, botId: id })
 const ownBot = { ...group, botId: id }
 const botInputs = {
-  'groups.bots.register': exact({ ...edit, name }),
+  'groups.bots.prepare': exact({ ...group, ...op, name }),
+  'groups.bots.register': (v: unknown) =>
+    exact({ ...edit, name })(v) || exact({ ...edit, name, ownerMemberId: id, publicKey })(v),
+  'groups.bots.approve': exact({ ...edit, botId: id, publicKey }),
   'groups.bots.remove': exact({ ...edit, botId: id }),
   'groups.bots.list': exact(group),
   'groups.bots.pending': exact(group),
@@ -169,7 +174,9 @@ const mention = exact(
   { truncated: (v) => v === true }
 )
 const botOutputs = {
+  'groups.bots.prepare': exact({ ...group, name, publicKey }),
   'groups.bots.register': registered,
+  'groups.bots.approve': revision,
   'groups.bots.remove': revision,
   // The client's limits: at most 256 bots per Group (`MAX_BOTS`) and 256 bot keys per profile.
   'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', 256) }),
@@ -237,10 +244,68 @@ const serverOutputs = {
     exact({ ...deviceOp, state: (s) => s === 'added', ...group })(v)
 } satisfies Record<keyof GroupServerCalls, Rule>
 
+// Ownership transfer ops (version 2). Keys and signatures stay inside the child process.
+const transferReceipt = exact({ revision: count, successorMemberId: id })
+const transferOfferResult: Rule = (v) =>
+  exact({
+    ...op,
+    ...group,
+    transferId: id,
+    successorMemberId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'offered' || s === 'expired'
+  })(v) ||
+  exact({
+    ...op,
+    ...group,
+    transferId: id,
+    successorMemberId: id,
+    expectedRevision: count,
+    state: (s) => s === 'committed',
+    revision: count
+  })(v)
+const pendingTransferOffer: Rule = (v) =>
+  exact({
+    transferId: id,
+    fromMemberId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'pending'
+  })(v) ||
+  exact({
+    transferId: id,
+    fromMemberId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'accepted',
+    acceptanceExpires: millis
+  })(v)
+const transferInputs = {
+  'groups.transfer.offer': exact({ ...edit, successorMemberId: id }),
+  'groups.transfer.pending': exact(group),
+  'groups.transfer.accept': exact({ ...edit, transferId: id }),
+  'groups.transfer.status': exact({ ...group, ...op })
+} satisfies Record<keyof GroupTransferCalls, Rule>
+const transferOutputs = {
+  'groups.transfer.offer': transferOfferResult,
+  'groups.transfer.pending': exact({ ...group, offers: list(pendingTransferOffer, 'transferId', 64) }),
+  'groups.transfer.accept': exact({
+    ...op,
+    ...group,
+    transferId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'accepted' || s === 'expired'
+  }),
+  'groups.transfer.status': transferOfferResult
+} satisfies Record<keyof GroupTransferCalls, Rule>
+
 const inputs: Record<GroupMethod, Rule> = {
   ...editInputs,
   ...botInputs,
   ...serverInputs,
+  ...transferInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group),
   'groups.channels.info': exact(channel),
@@ -275,7 +340,8 @@ const outputs: Record<GroupMethod, Rule> = {
   'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
   ...editOutputs,
   ...botOutputs,
-  ...serverOutputs
+  ...serverOutputs,
+  ...transferOutputs
 }
 /** The five chat methods a version 1 client advertises. */
 export const chatMethods: readonly GroupMethod[] = GROUP_CHAT_METHODS
@@ -309,6 +375,7 @@ export function validReply<M extends GroupMethod>(
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
+  if (Object.hasOwn(transferOutputs, method)) return validTransfer(method as keyof GroupTransferCalls, anyInput, value)
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
   if ('groups' in result)
     return (
@@ -376,6 +443,20 @@ function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown)
   return true
 }
 
+function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: unknown): boolean {
+  const i = input as Record<string, unknown>
+  const r = value as Record<string, unknown>
+  if (r.groupId !== i.groupId) return false
+  if ('opId' in i && r.opId !== i.opId) return false
+  if (method === 'groups.transfer.offer') {
+    return r.successorMemberId === i.successorMemberId && r.expectedRevision === i.expectedRevision
+  }
+  if (method === 'groups.transfer.accept') {
+    return r.transferId === i.transferId && r.expectedRevision === i.expectedRevision
+  }
+  return true
+}
+
 /** The client watches 1 to 8 channels of one Group. */
 export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, 8)(v) && (v as unknown[]).length > 0 }) as (
   value: unknown
@@ -400,7 +481,10 @@ const unwatchReply = exact({ ...group, unwatched: flag })
 export const validUnwatchReply = (groupId: string, value: unknown): value is { groupId: string; unwatched: boolean } =>
   unwatchReply(value) && (value as { groupId: string }).groupId === groupId
 const changes: Rule[] = [
-  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count }, watchTag),
+  exact(
+    { ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count },
+    { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
+  ),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)
 ]
@@ -421,6 +505,7 @@ function validBot(method: keyof GroupBotCalls, input: unknown, value: unknown): 
   const i = input as Record<string, unknown>
   const r = value as Record<string, unknown>
   if ('groupId' in r && r.groupId !== i.groupId) return false
+  if (method === 'groups.bots.prepare') return r.name === i.name
   // A registration names its new bot; every other reply names the bot it was asked about.
   if ('botId' in r && 'botId' in i && r.botId !== i.botId) return false
   if (method !== 'groups.bots.mentions') return true

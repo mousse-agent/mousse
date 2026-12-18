@@ -71,7 +71,8 @@ export type GroupCalls = {
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
-    GroupServerCalls
+  GroupServerCalls &
+  GroupTransferCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
   'groups.list',
@@ -118,7 +119,7 @@ export type GroupEditCalls = {
   'groups.pending.decide': [PendingDecision, Revision]
   'groups.commands.status': [
     Group & Operation,
-    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot }
+    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot | TransferReceipt }
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
@@ -154,8 +155,10 @@ export const GROUP_EDIT_METHODS = [
   'groups.leave',
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
-/** A bot a member registered for itself: the client made and keeps its key; MMS sees only the ID. */
+/** A bot a member registered: the owner's client made and keeps its private key; MMS sees only the ID. */
 export type RegisteredBot = Revision & { botId: string }
+/** A bot key prepared locally by its owner: only the 65-byte uncompressed SEC1 public key crosses IPC. */
+export type PreparedBotKey = Group & { name: string; publicKey: string }
 /** A person's mention of a bot this profile runs. Only people's mentions are listed, never a bot's. */
 export type BotMention = {
   cursor: string
@@ -176,7 +179,12 @@ export type BotReplyStatus =
  * the client: no call or reply carries one. A member registers only its own bots.
  */
 export type GroupBotCalls = {
-  'groups.bots.register': [Group & Operation & { expectedRevision: string; name: string }, RegisteredBot]
+  'groups.bots.prepare': [Group & Operation & { name: string }, PreparedBotKey]
+  'groups.bots.register': [
+    Group & Operation & { expectedRevision: string; name: string; ownerMemberId?: string; publicKey?: string },
+    RegisteredBot
+  ]
+  'groups.bots.approve': [Group & Operation & { expectedRevision: string; botId: string; publicKey: string }, Revision]
   'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
   'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
   'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
@@ -196,7 +204,9 @@ export type GroupBotCalls = {
   'groups.bots.reply.status': [Group & Operation & { botId: string }, BotReplyStatus]
 }
 export const GROUP_BOT_METHODS = [
+  'groups.bots.prepare',
   'groups.bots.register',
+  'groups.bots.approve',
   'groups.bots.remove',
   'groups.bots.list',
   'groups.bots.pending',
@@ -204,10 +214,93 @@ export const GROUP_BOT_METHODS = [
   'groups.bots.reply',
   'groups.bots.reply.status'
 ] as const satisfies readonly (keyof GroupBotCalls)[]
+/** Bot runner ops kept strictly inside MMS's bot bridge; never offered to a window. */
+export const GROUP_BOT_RUNNER_METHODS = [
+  'groups.bots.list',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+] as const satisfies readonly (keyof GroupBotCalls)[]
+/**
+ * A Group bot this profile runs, answered by one of this computer's own Mousse bots, and the members whose mentions
+ * invoke it. Anyone else's mention is read and skipped.
+ */
+export type GroupBotBindingRecord = { groupId: string; botId: string; mousseBotId: string; allowed: string[] }
+/** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
+export type GroupBotBindingCalls = {
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
+  'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
+  'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
+  /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
+  'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+}
+export const GROUP_BOT_BINDING_METHODS = [
+  'groups.bots.bindings.list',
+  'groups.bots.bindings.set',
+  'groups.bots.bindings.remove',
+  'groups.bots.own.remove'
+] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.
  */
+export type TransferReceipt = Revision & { successorMemberId: string }
+export type TransferOfferInput = Edit & { successorMemberId: string }
+export type TransferOfferResult =
+  | (Group &
+      Operation & {
+        transferId: string
+        successorMemberId: string
+        expectedRevision: string
+        expires: number
+        state: 'offered' | 'expired'
+      })
+  | (Group &
+      Operation & {
+        transferId: string
+        successorMemberId: string
+        expectedRevision: string
+        state: 'committed'
+        revision: string
+      })
+export type PendingTransferOffer =
+  | {
+      transferId: string
+      fromMemberId: string
+      expectedRevision: string
+      expires: number
+      state: 'pending'
+    }
+  | {
+      transferId: string
+      fromMemberId: string
+      expectedRevision: string
+      expires: number
+      state: 'accepted'
+      acceptanceExpires: number
+    }
+export type TransferAcceptInput = Edit & { transferId: string }
+export type TransferAcceptResult = Group &
+  Operation & {
+    transferId: string
+    expectedRevision: string
+    expires: number
+    state: 'accepted' | 'expired'
+  }
+export type TransferStatusInput = Group & Operation
+export type GroupTransferCalls = {
+  'groups.transfer.offer': [TransferOfferInput, TransferOfferResult]
+  'groups.transfer.pending': [Group, Group & { offers: PendingTransferOffer[] }]
+  'groups.transfer.accept': [TransferAcceptInput, TransferAcceptResult]
+  'groups.transfer.status': [TransferStatusInput, TransferOfferResult]
+}
+export const GROUP_TRANSFER_METHODS = [
+  'groups.transfer.offer',
+  'groups.transfer.pending',
+  'groups.transfer.accept',
+  'groups.transfer.status'
+] as const satisfies readonly (keyof GroupTransferCalls)[]
+
 export const GROUP_WATCH = 'groups.watch'
 export type GroupCapability = GroupMethod | typeof GROUP_WATCH
 export type GroupWatchInput = Group & { channelIds: string[] }
@@ -218,7 +311,7 @@ export type GroupWatchInput = Group & { channelIds: string[] }
 export type GroupWatchReply = Group & { channels: { channelId: string; head: string }[] }
 /** A change the window reads again: a new message (`groups.open` with `after`), or the Group's details. */
 export type GroupWatchEvent =
-  | (Channel & { reason: 'message'; head: string })
+  | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string })
   | (Group & { reason: 'revision'; revision: string })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
@@ -301,6 +394,12 @@ export interface GroupsAdapter {
     GroupEditCalls['groups.commands.status'][0],
     GroupEditCalls['groups.commands.status'][1]
   >
+  // Cross-member bot prepare, register, approve, pending and remove. Optional: only when advertised.
+  'groups.bots.prepare'?: Method<GroupBotCalls['groups.bots.prepare'][0], GroupBotCalls['groups.bots.prepare'][1]>
+  'groups.bots.register'?: Method<GroupBotCalls['groups.bots.register'][0], GroupBotCalls['groups.bots.register'][1]>
+  'groups.bots.approve'?: Method<GroupBotCalls['groups.bots.approve'][0], GroupBotCalls['groups.bots.approve'][1]>
+  'groups.bots.pending'?: Method<GroupBotCalls['groups.bots.pending'][0], GroupBotCalls['groups.bots.pending'][1]>
+  'groups.bots.remove'?: Method<GroupBotCalls['groups.bots.remove'][0], GroupBotCalls['groups.bots.remove'][1]>
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<

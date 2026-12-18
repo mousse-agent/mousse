@@ -295,3 +295,42 @@ describe('GroupBotBridge review fixes', () => {
     }
   })
 })
+
+describe('GroupBotBridge: the current binding', () => {
+  it('re-reads who may mention the bot before each invocation', async () => {
+    const fake = fakeGroups()
+    let allowed = [owner, stranger]
+    const asked: string[] = []
+    let removeStranger = () => {}
+    const bot = {
+      mention: vi.fn(async (input: { memberId: string; messageId: string }) => {
+        asked.push(input.messageId)
+        // The owner takes the stranger off the list while the first turn runs.
+        removeStranger()
+        return { reply: 'ok' }
+      })
+    }
+    const current = (b: GroupBotBinding) => ({ ...b, allowed })
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore(), current)
+    await bridge.poll(binding)
+    fake.post(mention(1, owner))
+    fake.post(mention(2, stranger))
+    removeStranger = () => {
+      allowed = [owner]
+    }
+    await bridge.poll(binding)
+    expect(asked).toEqual([messageId(1)])
+  })
+
+  it('asks nothing more once the binding is gone', async () => {
+    const fake = fakeGroups()
+    let bound = true
+    const bot = { mention: vi.fn(async () => ((bound = false), { reply: 'ok' })) }
+    const bridge = new GroupBotBridge(fake.groups, bot, memoryBridgeStore(), (b) => (bound ? b : undefined))
+    await bridge.poll(binding)
+    fake.post(mention(1))
+    fake.post(mention(2))
+    await bridge.poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+  })
+})

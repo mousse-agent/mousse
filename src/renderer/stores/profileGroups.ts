@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
-import { isGroupMessageText } from '../../shared/groups'
+import { GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
   GroupCapabilities,
@@ -14,7 +14,13 @@ import type {
   HostedGroupMethod,
   HostedGroupsState,
   DevicesInput,
-  DevicesResult
+  DevicesResult,
+  PendingTransferOffer,
+  TransferAcceptInput,
+  TransferAcceptResult,
+  TransferOfferInput,
+  TransferOfferResult,
+  TransferStatusInput
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -37,6 +43,9 @@ function conversation(
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
     pending: new Map<string, Attempt>(),
+    // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
+    // against (bounded to 240 per channel).
+    liveMentions: new Map<string, Map<string, { messageId: string; mentions: readonly string[] }>>(),
     revision: 0,
     // Live updates of the open Group: `paused` after its watch ended for a reason other than lost access.
     // `full`: the client already watches as many Groups as it can.
@@ -80,20 +89,49 @@ function conversation(
     },
     forgetDrafts(group?: GroupSummary, channelId?: string) {
       const drafts = new Map(store.getState().drafts)
-      if (!group) drafts.clear()
-      else if (channelId) drafts.delete(channelKey(group, channelId))
-      else for (const channel of group.channels) drafts.delete(channelKey(group, channel.channelId))
-      store.setState({ drafts })
+      const liveMentions = new Map(store.getState().liveMentions)
+      if (!group) {
+        drafts.clear()
+        liveMentions.clear()
+      } else if (channelId) {
+        const k = channelKey(group, channelId)
+        drafts.delete(k)
+        liveMentions.delete(k)
+      } else {
+        for (const channel of group.channels) {
+          const k = channelKey(group, channel.channelId)
+          drafts.delete(k)
+          liveMentions.delete(k)
+        }
+      }
+      store.setState({ drafts, liveMentions })
+    },
+    recordMentions(
+      group: GroupSummary,
+      channelId: string,
+      sequence: string,
+      messageId: string,
+      mentions: readonly string[]
+    ) {
+      if (!mentions.length) return
+      const id = channelKey(group, channelId)
+      const liveMentions = new Map(store.getState().liveMentions)
+      const entries = new Map(liveMentions.get(id))
+      entries.set(sequence, { messageId, mentions })
+      while (entries.size > 240) entries.delete(entries.keys().next().value!)
+      liveMentions.set(id, entries)
+      store.setState({ liveMentions })
     },
     reconcile(groups: GroupSummary[]) {
-      const { drafts, pending } = store.getState()
-      if (!drafts.size && !pending.size) return
+      const { drafts, pending, liveMentions } = store.getState()
+      if (!drafts.size && !pending.size && !liveMentions.size) return
       const allowed = new Set(
         groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
       )
       store.setState({
         drafts: new Map([...drafts].filter(([id]) => allowed.has(id))),
-        pending: new Map([...pending].filter(([id]) => allowed.has(id)))
+        pending: new Map([...pending].filter(([id]) => allowed.has(id))),
+        liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))
       })
     },
     interrupt() {
@@ -190,17 +228,36 @@ export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
 // Join request approvals need all three: read, decide, and read back a lost decision.
 const APPROVAL_METHODS = ['groups.pending.list', 'groups.pending.decide', 'groups.commands.status'] as const
 type ApprovalMethod = (typeof APPROVAL_METHODS)[number]
+export type TransferPort = {
+  offer(input: TransferOfferInput): Promise<TransferOfferResult>
+  pending(input: { groupId: string }): Promise<{ groupId: string; offers: PendingTransferOffer[] }>
+  accept(input: TransferAcceptInput): Promise<TransferAcceptResult>
+  status(input: TransferStatusInput): Promise<TransferOfferResult>
+}
+// Cross-member bot registration and owner approval (issue #3287). Only attached when advertised.
+export const MEMBER_BOT_METHODS = [
+  'groups.bots.prepare',
+  'groups.bots.register',
+  'groups.bots.approve',
+  'groups.bots.pending',
+  'groups.bots.remove'
+] as const
+type MemberBotMethod = (typeof MEMBER_BOT_METHODS)[number]
 export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
 > &
-  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod>> & {
+  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod>> & {
     chat: ProfileChat
     creation?: GroupCreationAdapter
     /** This member's devices in a Group on a private server, when the client offers them (D4). */
     'groups.devices'?: (input: DevicesInput) => Promise<DevicesResult>
+    /** Ownership transfer ops when advertised by the client (Rule 7). */
+    transfer?: TransferPort
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
     edits: ReadonlySet<ChatEdit>
+    /** The client offers a member's own bots: register, remove, list, and the status read for a lost one. */
+    botOps?: boolean
   }
 
 // One attachment per window binding. Discovery is lazy, and a failed probe
@@ -292,7 +349,15 @@ export function profileGroups(profile: string) {
     if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
     const view = state().view
     if (event.reason === 'message') {
+      if (event.mentions?.length && event.messageId) {
+        const group =
+          view?.group.groupId === event.groupId
+            ? view.group
+            : state().groups.find((g) => g.groupId === event.groupId)
+        if (group) chat.recordMentions(group, event.channelId, event.head, event.messageId, event.mentions)
+      }
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
+      state().bumpTransferSignal()
     } else if (event.reason === 'revision') void state().refresh()
     else if (event.error === 'unwatched') chat.store.setState({ live: 'off' })
     else if (event.error === 'access_denied') {
@@ -330,6 +395,7 @@ export function profileGroups(profile: string) {
     const has = (method: string) => capabilities.includes(method)
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     port.edits = edits
+    port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]
@@ -344,6 +410,17 @@ export function profileGroups(profile: string) {
     else delete port['groups.invite']
     if (has('groups.devices')) port['groups.devices'] = (input) => call('groups.devices', input)
     else delete port['groups.devices']
+    if (GROUP_TRANSFER_METHODS.every(has)) {
+      port.transfer = {
+        offer: (input) => call('groups.transfer.offer', input),
+        pending: (input) => call('groups.transfer.pending', input),
+        accept: (input) => call('groups.transfer.accept', input),
+        status: (input) => call('groups.transfer.status', input)
+      }
+    } else delete port.transfer
+    for (const method of MEMBER_BOT_METHODS)
+      if (has(method)) port[method] = ((input: never) => call(method, input)) as never
+      else delete port[method]
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
     if (!port.join) delete port.join
     servers = offersServers(capabilities)

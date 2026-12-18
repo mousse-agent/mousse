@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ChatPort, ProfileChat } from './profileGroups'
+import type { ChatPort, ProfileChat, TransferPort } from './profileGroups'
 import type {
   ChannelInfo,
   GroupInfo,
@@ -13,7 +13,14 @@ import type {
   InviteResult,
   PendingDecision,
   PendingRequest,
-  DevicesInput
+  DevicesInput,
+  PendingTransferOffer,
+  TransferAcceptInput,
+  TransferAcceptResult,
+  TransferOfferInput,
+  TransferOfferResult,
+  PreparedBotKey,
+  RegisteredBot
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
@@ -68,6 +75,10 @@ const HOSTED_EDITS: ReadonlySet<string> = new Set()
  * Whether one Group offers an edit. Capabilities belong to the Group's provider: a hosted Group never borrows the
  * chat client's list, even in a profile that has both.
  */
+/** A frozen add or remove of one of your bots in a Group (`GroupBots`). */
+export type GroupBotWrite =
+  | { kind: 'add'; opId: string; mousseBotId: string; name: string; allowed: string[] }
+  | { kind: 'remove'; opId: string; botId: string; name: string }
 export function offers(
   state: { edits: ReadonlySet<string> | null; groups: readonly GroupSummary[] },
   method: EditMethod | 'groups.invite',
@@ -353,10 +364,32 @@ export type Departure = Readonly<{
   error?: string
 }>
 
+/** Pending bot waiting for its owner's approval. */
+export type PendingMemberBot = { botId: string; name: string; ownerMemberId: string }
+
+/** Cross-member bot operations, capability-gated to private-server Groups (Rule 7). */
+export type MemberBotPort = {
+  canPrepare: boolean
+  canRegisterFor: boolean
+  canApproveBot: boolean
+  canPending: boolean
+  canRemove: boolean
+  prepare(groupId: string, name: string): Promise<PreparedBotKey>
+  registerFor(view: GroupView, ownerMemberId: string, name: string, publicKey: string): Promise<RegisteredBot>
+  approveBot(view: GroupView, botId: string, publicKey: string): Promise<{ revision: string }>
+  pending(groupId: string): Promise<PendingMemberBot[]>
+  remove(view: GroupView, botId: string): Promise<void>
+}
+
+/** Transient cross-member bot status kept across Group refreshes within one session. */
+export type MemberBotNotice = { registeredBotId?: string; approvedNotice?: string }
+
 interface GroupsState {
   departure: Departure | null
   startDeparture(view: GroupView, kind: 'leave' | 'delete'): void
   closeDeparture(): void
+  memberBots: MemberBotPort | null
+  memberBotNotices: ReadonlyMap<string, MemberBotNotice>
   requests: ReadonlyMap<string, JoinRequests>
   approvals: boolean
   loadRequests(groupId: string): Promise<void>
@@ -373,6 +406,23 @@ interface GroupsState {
   creation: CreationSession | null
   /** This member's devices in the open Group, when its client offers them (D4). */
   devices: ChatPort['groups.devices'] | null
+  /** Ownership transfer ops when advertised by the client (Rule 7). */
+  transfer: TransferPort | null
+  transferSignal: number
+  bumpTransferSignal(): void
+  transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
+  transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
+  transferPending(groupId: string): Promise<PendingTransferOffer[]>
+  transferAccept(view: GroupView, transferId: string): Promise<TransferAcceptResult>
+  forgetTransfer(groupId: string): void
+  /**
+   * Adding or removing one of your bots in a Group, frozen with its opId until it has an answer (Rule 4): it outlives
+   * the Group info panel, so reopening still says "Can't confirm yet" and reads it back, never sending it again.
+   */
+  botWrites: ReadonlyMap<string, GroupBotWrite>
+  setBotWrite(groupId: string, write: GroupBotWrite | null): void
+  /** The unsettled offer frozen for a Group, so a lost reply is read back by status, never resent (Rule 4). */
+  frozenTransfer(groupId: string): { opId: string; successorMemberId: string } | undefined
   /** Sets the devices call and the receipt lookup its writes are read back with. */
   connectDevices(devices: ChatPort['groups.devices'] | null, status?: GroupsAdapter['groups.commands.status']): void
   /**
@@ -395,6 +445,8 @@ interface GroupsState {
   chat: ProfileChat | null
   // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
   edits: ReadonlySet<string> | null
+  /** The chat Group client offers a member's own bots (Rule 7). */
+  botOps: boolean
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -415,18 +467,24 @@ interface GroupsState {
 }
 
 const initial = {
+  memberBots: null,
+  memberBotNotices: new Map<string, MemberBotNotice>(),
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
+  botWrites: new Map<string, GroupBotWrite>(),
   departure: null,
   requests: new Map<string, JoinRequests>(),
   approvals: false,
   invitations: null,
   devices: null,
+  transfer: null,
+  transferSignal: 0,
   creation: null,
   pendingCreation: null,
   chat: null,
   edits: null,
+  botOps: false,
   connected: false,
   online: false,
   groups: [],
@@ -437,6 +495,9 @@ const initial = {
   busy: false,
   error: null
 }
+
+/** Cross-member bot writes whose outcome is not known yet, by profile and target; kept across reconnects (Rule 4). */
+const unresolvedMemberBotWrites = new Map<string, { groupId: string; opId: string }>()
 
 export const useGroupsStore = create<GroupsState>((set, get) => {
   let api: GroupsAdapter | ChatPort | null = null
@@ -450,6 +511,36 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   const unsettled = new Map<string, { key: string; opId: string; expectedRevision: string }>()
   // Device writes whose outcome is unknown, frozen whole, by Group and target.
   const deviceWrites = new Map<string, Readonly<DevicesInput & { opId: string }>>()
+  // Ownership transfer requests frozen with their opId until settled (Rule 4).
+  const transferOffers = new Map<string, Readonly<TransferOfferInput>>()
+  const transferAccepts = new Map<string, Readonly<TransferAcceptInput>>()
+  // Unsettled offers are polled here, not in Group info, so a successor's 60-second acceptance is submitted
+  // even while the panel is closed.
+  const offerWatches = new Map<string, ReturnType<typeof setInterval>>()
+  function unwatchOffer(groupId: string) {
+    const timer = offerWatches.get(groupId)
+    if (timer !== undefined) clearInterval(timer)
+    offerWatches.delete(groupId)
+  }
+  function watchOffer(view: GroupView, opId: string) {
+    const groupId = view.group.groupId
+    unwatchOffer(groupId)
+    const timer = setInterval(() => {
+      void get()
+        .transferStatus(view, opId)
+        .then(
+          (result) => {
+            if (result.state === 'offered') return
+            get().bumpTransferSignal()
+            if (result.state === 'committed') void get().refresh()
+          },
+          (error) => {
+            if (settled(codeOf(error))) unwatchOffer(groupId)
+          }
+        )
+    }, 3000)
+    offerWatches.set(groupId, timer)
+  }
   let deviceStatus: GroupsAdapter['groups.commands.status'] | undefined
   let stop: (() => void) | undefined
   // An interrupted read leaves no active workspace. Only this session may
@@ -492,6 +583,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     stop?.()
     stop = undefined
     api = null
+    transferOffers.clear()
+    transferAccepts.clear()
+    for (const timer of offerWatches.values()) clearInterval(timer)
+    offerWatches.clear()
   }
   // Automatic navigation retires the old channel's writes just like a click.
   // A refresh of the same target keeps its token: a change notification may
@@ -734,12 +829,188 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         )
       }
       deviceStatus = port?.['groups.commands.status']
+      const canPrepare = !!port?.['groups.bots.prepare']
+      // Older clients advertise register for their own bots only; the cross-member payload needs the new ops.
+      const canRegisterFor = !!(
+        port?.['groups.bots.register'] &&
+        port['groups.commands.status'] &&
+        port['groups.bots.prepare'] &&
+        port['groups.bots.approve']
+      )
+      const canApproveBot = !!(port?.['groups.bots.approve'] && port['groups.commands.status'])
+      const canPending = !!port?.['groups.bots.pending']
+      const canRemove = !!(port?.['groups.bots.remove'] && port['groups.commands.status'])
+      const hasMemberBots = canPrepare || canRegisterFor || canApproveBot || canPending
+      const privateGroup = (groupId: string) =>
+        owner === session &&
+        !!port &&
+        port.online() &&
+        !get().groups.find((g) => g.groupId === groupId)?.hosted
+      // An unresolved write keeps its whole request, across reconnects, until it settles. A retry reads the receipt
+      // of that opId first and resends the same request only when the child does not know the opId (Rule 4).
+      type Receipt<T> = { done: T } | 'absent' | 'unclear'
+      const journaled = async <I extends { groupId: string; opId: string }, T>(
+        key: string,
+        build: (opId: string) => I,
+        send: (input: I) => Promise<T>,
+        receipt?: (input: I) => Promise<Receipt<T>>
+      ): Promise<T> => {
+        const slot = `${profile}:${key}`
+        const saved = unresolvedMemberBotWrites.get(slot) as I | undefined
+        if (saved && receipt) {
+          const found = await receipt(saved)
+          if (found === 'unclear') throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
+          if (found !== 'absent') {
+            unresolvedMemberBotWrites.delete(slot)
+            return found.done
+          }
+        }
+        const input = saved ?? build(crypto.randomUUID().replaceAll('-', ''))
+        unresolvedMemberBotWrites.set(slot, input)
+        try {
+          const result = await send(input)
+          unresolvedMemberBotWrites.delete(slot)
+          return result
+        } catch (error) {
+          if (settled(codeOf(error))) {
+            unresolvedMemberBotWrites.delete(slot)
+            throw error
+          }
+          const found = receipt ? await receipt(input) : 'unclear'
+          if (typeof found !== 'object') throw error
+          unresolvedMemberBotWrites.delete(slot)
+          return found.done
+        }
+      }
+      const statusOf =
+        <T>(pick: (result: Record<string, unknown>) => T | undefined) =>
+        async (input: { groupId: string; opId: string }): Promise<Receipt<T>> => {
+          const status = port?.['groups.commands.status']
+          if (!status) return 'unclear'
+          try {
+            const check = await status.call(port, { groupId: input.groupId, opId: input.opId })
+            if (check.opId !== input.opId || check.state !== 'committed') return 'unclear'
+            const done = pick(check.result as Record<string, unknown>)
+            return done === undefined ? 'unclear' : { done }
+          } catch (error) {
+            return codeOf(error) === 'unknown_operation' ? 'absent' : 'unclear'
+          }
+        }
+      const memberBots: MemberBotPort | null =
+        port && hasMemberBots
+          ? {
+              canPrepare,
+              canRegisterFor,
+              canApproveBot,
+              canPending,
+              canRemove,
+              async prepare(groupId, name) {
+                const fn = port['groups.bots.prepare']
+                if (!fn || !privateGroup(groupId)) throw denied()
+                return journaled(
+                  `prepare:${groupId}:${name}`,
+                  (opId) => ({ groupId, opId, name }),
+                  (input) => fn.call(port, input)
+                )
+              },
+              async registerFor(view, ownerMemberId, name, publicKey) {
+                const fn = port['groups.bots.register']
+                const status = port['groups.commands.status']
+                const { group } = view
+                if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
+                const result = await journaled(
+                  `register:${group.groupId}:${ownerMemberId}:${publicKey}`,
+                  (opId) => ({
+                    groupId: group.groupId,
+                    opId,
+                    expectedRevision: group.revision,
+                    name,
+                    ownerMemberId,
+                    publicKey
+                  }),
+                  (input): Promise<RegisteredBot> => fn.call(port, input),
+                  statusOf((r) => ('botId' in r ? (r as RegisteredBot) : undefined))
+                )
+                if (owner === session) {
+                  const memberBotNotices = new Map(get().memberBotNotices)
+                  memberBotNotices.set(group.groupId, {
+                    ...memberBotNotices.get(group.groupId),
+                    registeredBotId: result.botId
+                  })
+                  set({ memberBotNotices })
+                  await get().refresh()
+                }
+                return result
+              },
+              async approveBot(view, botId, publicKey) {
+                const fn = port['groups.bots.approve']
+                const status = port['groups.commands.status']
+                const { group } = view
+                if (!fn || !status || !privateGroup(group.groupId)) throw denied()
+                const result = await journaled(
+                  `approve:${group.groupId}:${botId}:${publicKey}`,
+                  (opId) => ({
+                    groupId: group.groupId,
+                    opId,
+                    expectedRevision: group.revision,
+                    botId,
+                    publicKey
+                  }),
+                  (input): Promise<{ revision: string }> => fn.call(port, input),
+                  statusOf((r) => (typeof r.revision === 'string' ? { revision: r.revision } : undefined))
+                )
+                if (owner === session) {
+                  const memberBotNotices = new Map(get().memberBotNotices)
+                  memberBotNotices.set(group.groupId, {
+                    ...memberBotNotices.get(group.groupId),
+                    approvedNotice: 'Bot approved. This device is now its runner.'
+                  })
+                  set({ memberBotNotices })
+                  await get().refresh()
+                }
+                return result
+              },
+              async pending(groupId) {
+                const fn = port['groups.bots.pending']
+                const group = get().groups.find((g) => g.groupId === groupId)
+                if (!fn || !privateGroup(groupId) || !group || !canApprove(group)) return []
+                const res = await fn.call(port, { groupId })
+                return res.groupId === groupId ? res.bots : []
+              },
+              async remove(view, botId) {
+                const fn = port['groups.bots.remove']
+                const status = port['groups.commands.status']
+                const { group } = view
+                if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
+                await journaled(
+                  `remove:${group.groupId}:${botId}`,
+                  (opId) => ({
+                    groupId: group.groupId,
+                    opId,
+                    expectedRevision: group.revision,
+                    botId
+                  }),
+                  async (input) => {
+                    await fn.call(port, input)
+                    return true
+                  },
+                  statusOf(() => true)
+                )
+                if (owner === session) await get().refresh()
+              }
+            }
+          : null
       set({
         ...initial,
+        memberBots,
+        // Frozen bot writes outlive a reconnect: only another profile clears them (Rule 4).
+        botWrites: get().botWrites,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
+        botOps: !!(port && 'chat' in port && port.botOps),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
+        transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
         connected: !!port,
         join,
         pendingJoin,
@@ -1040,6 +1311,111 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     connectDevices(devices, status) {
       deviceStatus = status
       set({ devices: devices ?? null })
+    },
+    bumpTransferSignal() {
+      set((s) => ({ transferSignal: s.transferSignal + 1 }))
+    },
+    async transferOffer(view, successorMemberId) {
+      const transfer = get().transfer
+      if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
+      const groupId = view.group.groupId
+      const key = groupId + '/' + successorMemberId
+      const started = session
+      const request =
+        transferOffers.get(key) ??
+        Object.freeze({
+          groupId,
+          opId: crypto.randomUUID().replaceAll('-', ''),
+          expectedRevision: view.group.revision,
+          successorMemberId
+        })
+      transferOffers.set(key, request)
+      try {
+        const result = await transfer.offer({ ...request })
+        if (result.state === 'committed' || result.state === 'expired') transferOffers.delete(key)
+        else if (started === session) watchOffer(view, request.opId)
+        return result
+      } catch (error) {
+        if (settled(codeOf(error)) && transferOffers.get(key) === request) transferOffers.delete(key)
+        else if (started === session) watchOffer(view, request.opId)
+        throw error
+      }
+    },
+    async transferStatus(view, opId) {
+      const transfer = get().transfer
+      if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
+      const started = session
+      let result: TransferOfferResult
+      try {
+        result = await transfer.status({ groupId: view.group.groupId, opId })
+      } catch (error) {
+        // The child never journaled this offer (it failed before the write): nothing to read back, so the
+        // owner may start a new offer with a fresh opId. The old opId is never resent.
+        if (codeOf(error) === 'unknown_operation' && started === session) {
+          // Only the lookup's own offer: never a newer offer or another profile's.
+          const groupId = view.group.groupId
+          for (const [k, req] of transferOffers)
+            if (req.groupId === groupId && req.opId === opId) {
+              transferOffers.delete(k)
+              unwatchOffer(groupId)
+            }
+        }
+        throw error
+      }
+      if ((result.state === 'committed' || result.state === 'expired') && started === session) {
+        // Settle only this lookup's offer: a newer offer for the Group keeps its entry and its watch.
+        for (const [k, req] of transferOffers)
+          if (req.groupId === view.group.groupId && req.opId === opId) {
+            transferOffers.delete(k)
+            unwatchOffer(view.group.groupId)
+          }
+      }
+      return result
+    },
+    async transferPending(groupId) {
+      const transfer = get().transfer
+      if (!transfer) return []
+      const res = await transfer.pending({ groupId })
+      return res.groupId === groupId ? res.offers : []
+    },
+    async transferAccept(view, transferId) {
+      const transfer = get().transfer
+      if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
+      const groupId = view.group.groupId
+      const key = groupId + '/' + transferId
+      const request =
+        transferAccepts.get(key) ??
+        Object.freeze({
+          groupId,
+          opId: crypto.randomUUID().replaceAll('-', ''),
+          expectedRevision: view.group.revision,
+          transferId
+        })
+      transferAccepts.set(key, request)
+      try {
+        const result = await transfer.accept({ ...request })
+        if (result.state === 'expired') transferAccepts.delete(key)
+        return result
+      } catch (error) {
+        if (settled(codeOf(error)) && transferAccepts.get(key) === request) transferAccepts.delete(key)
+        throw error
+      }
+    },
+    setBotWrite(groupId, write) {
+      const botWrites = new Map(get().botWrites)
+      if (write) botWrites.set(groupId, write)
+      else botWrites.delete(groupId)
+      set({ botWrites })
+    },
+    frozenTransfer(groupId) {
+      for (const req of transferOffers.values())
+        if (req.groupId === groupId) return { opId: req.opId, successorMemberId: req.successorMemberId }
+      return undefined
+    },
+    forgetTransfer(groupId) {
+      unwatchOffer(groupId)
+      for (const [k, req] of transferOffers) if (req.groupId === groupId) transferOffers.delete(k)
+      for (const [k, req] of transferAccepts) if (req.groupId === groupId) transferAccepts.delete(k)
     },
     async deviceWrite(view, input) {
       const devices = get().devices

@@ -183,6 +183,7 @@ import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
+import { BotBindings } from './groups/bots/bindings'
 import { engineGroupTurns } from './groups/bots/engineTurns'
 import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
@@ -461,6 +462,8 @@ export class MmsProfileServices {
   private updateRolloutsInstance?: UpdateRollouts
   readonly chatNetwork: ChatNetworkBindingService
   readonly groups: GroupService
+  /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
+  readonly groupBotBindings: BotBindings
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private bridgeService?: BridgeProfileService
@@ -1979,6 +1982,7 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
     this.startGroupBotBridge()
     this.hostedGroups = new HostedGroups(
       this.profileId,
@@ -4262,23 +4266,49 @@ export class MmsProfileServices {
    * It runs only when this profile has personal bots, and does nothing until a bot is bound (the UI adds bindings) or
    * when the chat Group client lacks the bot ops.
    */
+  /** Whether a personal bot lives on this computer (bots of other computers can't answer here). */
+  isLocalBot(botId: string): boolean {
+    try {
+      return !!this.personalBotStore?.registry(botId)
+    } catch {
+      return false
+    }
+  }
+
   private startGroupBotBridge(): void {
     const engine = this.personalBots
     const store = this.personalBotStore
     if (!engine || !store) return
-    const runner = new GroupBotRunner({
-      bridge: new GroupBotBridge(
-        this.groups,
-        engineGroupTurns({ engine, store }),
-        fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
-      ),
-      // Bound in the UI (the next PR); none until then.
-      bindings: () => [],
-      groups: this.groups,
-      log: (message) => console.warn(message)
+    const bindings = () => {
+      try {
+        return this.groupBotBindings.list()
+      } catch (error) {
+        console.warn('group bot bindings could not be read', error instanceof Error ? error.message : String(error))
+        return []
+      }
+    }
+    const bridge = new GroupBotBridge(
+      this.groups,
+      engineGroupTurns({ engine, store }),
+      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
+      // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
+      (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
+    )
+    const start = () => {
+      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
+      void runner.start()
+      return runner
+    }
+    let runner = start()
+    // A binding added, changed or removed in the window: watch and poll what is bound now.
+    const off = this.groupBotBindings.onChange(() => {
+      runner.stop()
+      runner = start()
     })
-    void runner.start()
-    this.platform.onDispose(() => runner.stop())
+    this.platform.onDispose(() => {
+      off()
+      runner.stop()
+    })
   }
 
   private startRunEngineWorkers(): void {

@@ -31,9 +31,11 @@ describe('Groups local dispatch', () => {
     const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     expect([...domains.methods()].sort()).toEqual([
+      'groups.bots.approve',
       'groups.bots.list',
       'groups.bots.mentions',
       'groups.bots.pending',
+      'groups.bots.prepare',
       'groups.bots.register',
       'groups.bots.remove',
       'groups.bots.reply',
@@ -65,7 +67,11 @@ describe('Groups local dispatch', () => {
       'groups.protect',
       'groups.retention',
       'groups.send',
-      'groups.status'
+      'groups.status',
+      'groups.transfer.accept',
+      'groups.transfer.offer',
+      'groups.transfer.pending',
+      'groups.transfer.status'
     ])
     expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
     for (const [ctx, code] of [

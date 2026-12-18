@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { groupClientInstalled } from '../../../src/mms/groups/pipe'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS } from '../../../src/shared/groups'
 
 // Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
 // The profile is provisioned offline only: hello loads it, and nothing connects to a server.
@@ -59,15 +59,22 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       const capabilities = await groups.capabilities()
       // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
-        [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS, ...GROUP_SERVER_METHODS, 'groups.watch']
+        [
+          ...GROUP_CHAT_METHODS,
+          ...GROUP_EDIT_METHODS,
+          ...GROUP_BOT_METHODS,
+          ...GROUP_SERVER_METHODS,
+          ...GROUP_TRANSFER_METHODS,
+          'groups.watch'
+        ]
           // The smoke server is at 127.0.0.1: invitations need an address others can reach.
           .filter((op) => op !== 'groups.invite')
           .sort()
       )
-      // The full version 2 list: what a window gets, plus hosted Groups and `groups.unwatch`, which MMS uses itself
-      // (they stay out of the window's list).
+      // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch` and
+      // `groups.watch.mentions`, which MMS uses itself or does not forward yet (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(40)
+      expect(listed).toHaveLength(47)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
@@ -75,7 +82,8 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           'groups.invite',
           'groups.issuers.set',
           'groups.pass.supply',
-          'groups.unwatch'
+          'groups.unwatch',
+          'groups.watch.mentions'
         ].sort()
       )
     } finally {

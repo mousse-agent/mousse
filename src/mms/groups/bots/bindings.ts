@@ -1,0 +1,58 @@
+import * as fs from 'node:fs'
+import { dirname } from 'node:path'
+import type { GroupBotBindingRecord } from '../../../shared/groups'
+
+type File = { v: 1; bindings: GroupBotBindingRecord[] }
+
+/**
+ * Which of this profile's Group bots a local Mousse bot answers for, and who may mention it (issue #3287, D5). Kept in
+ * one file (`groups/bot-bindings.json`), replaced atomically. Only a missing file is empty: any other fault throws and
+ * the file is kept.
+ */
+export class BotBindings {
+  private readonly listeners = new Set<() => void>()
+
+  constructor(private readonly path: string) {}
+
+  list(): GroupBotBindingRecord[] {
+    let text: string
+    try {
+      text = fs.readFileSync(this.path, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    const file = JSON.parse(text) as File
+    if (file?.v !== 1 || !Array.isArray(file.bindings)) throw new Error('Unreadable bot bindings')
+    return file.bindings
+  }
+
+  /** Bind (or rebind) one Group bot. */
+  set(binding: GroupBotBindingRecord): void {
+    const others = this.list().filter((b) => !(b.groupId === binding.groupId && b.botId === binding.botId))
+    this.write([...others, binding])
+  }
+
+  remove(groupId: string, botId: string): void {
+    this.write(this.list().filter((b) => !(b.groupId === groupId && b.botId === botId)))
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private write(bindings: GroupBotBindingRecord[]): void {
+    fs.mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
+    const file: File = { v: 1, bindings }
+    fs.writeFileSync(`${this.path}.tmp`, JSON.stringify(file), { mode: 0o600 })
+    fs.renameSync(`${this.path}.tmp`, this.path)
+    for (const listener of this.listeners) {
+      try {
+        listener()
+      } catch {
+        // A listener's fault never undoes a saved binding.
+      }
+    }
+  }
+}
