@@ -124,8 +124,8 @@ async function launcher() {
     return { ...(out.isError ? { isError: true } : {}), body, text: out.text }
   }
   /** A thread launched on the owner by this launcher's agent (with `notify` when asked). */
-  const launch = async (firstMessage?: string, notify = false) => {
-    const out = await tool('thread_create', { kind: 'thread', computer: t.node, title: `Launched ${++seq}`, ...(firstMessage ? { message: firstMessage } : {}), ...(notify ? { notify: true } : {}), clientRequestId: `launch-${seq}` })
+  const launch = async (message?: string, notify = false) => {
+    const out = await tool('thread_create', { kind: 'thread', computer: t.node, title: `Launched ${++seq}`, ...(message ? { message } : {}), ...(notify ? { notify: true, userRequestedThread: true } : {}), clientRequestId: `launch-${seq}` })
     if (out.isError) throw new Error(out.text)
     const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
     return { far, id: qualifyId(t.node, far), runId: out.body.runId as string | undefined, body: out.body }

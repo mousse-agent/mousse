@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ThreadDbClient } from '../../src/mms/data/threadDb/threadDbClient'
 import { readAgentThreadReceipt } from '../../src/mms/orchestrator/agentThreadIntent'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
@@ -322,18 +323,29 @@ describe('thread_create end to end (SPEC §15.1)', () => {
 
     /** Throws once, when the store writes `file` of the thread the creation decided on (the creator's own files are left alone). */
     const failOnce = (w: World, file: string) => {
-      atomicWrites.before = (path) => {
+      const fault = (path: string) => {
         if (!path.endsWith(file)) return
         const decided = w.d.engine.store.listUnfinishedThreadCreations('1970-01-01T00:00:00.000Z').map((receipt) => readAgentThreadReceipt(receipt)?.intent.threadId)
         if (!decided.some((id) => id && path.includes(id))) return
-        atomicWrites.before = undefined
+        disarm()
         throw new Error(`crash while writing ${file}`)
       }
+      let disarm = () => { atomicWrites.before = undefined }
+      if (file === 'meta.json') {
+        atomicWrites.before = fault
+        return
+      }
+      const call = ThreadDbClient.prototype.callSync
+      const spy = vi.spyOn(ThreadDbClient.prototype, 'callSync').mockImplementation(function (this: ThreadDbClient, op, ...args) {
+        if (op === 'create') fault(join(String(args[0]), 'thread.db'))
+        return Reflect.apply(call, this, [op, ...args])
+      })
+      disarm = () => spy.mockRestore()
     }
 
     it.each([
-      ['meta.json', 'between the lifecycle registration and meta.json'],
-      ['messages.json', 'after meta.json and before messages.json']
+      ['thread.db', 'after lifecycle registration and before SQLite creation'],
+      ['meta.json', 'after SQLite creation and before meta.json']
     ])('inside createThread, %s (%s): the retry leaves one complete thread', async (file) => {
       const { w, replies } = await crashed((world) => failOnce(world, file))
       expect(refusal(replies[GO])).toMatch(/crash while writing/)
