@@ -2192,7 +2192,7 @@ export interface MousseAgentSessionUsage {
  * never pollute model context on resume.
  */
 export interface MousseAgentSessionSnapshot {
-  version: 1 | 2
+  version: 2
   agentId: string
   worktreePath: string
   /** Managed episode authority; worktreePath remains the project cwd. */
@@ -2204,7 +2204,7 @@ export interface MousseAgentSessionSnapshot {
   messages: ChatMessage[]
   /** Pi-native transcript used for LLM resume (assistant + tool results). */
   history?: import('./transcript').Message[]
-  /** Version 2 preserves the archive and active compaction checkpoint. */
+  /** The archived messages and the active compaction checkpoint. */
   nativeContext?: NativeLlmContext
   runState: MousseAgentRunState
   usage?: MousseAgentSessionUsage
