@@ -190,8 +190,6 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.create': ['hidden', 'subagent'],
   // An owner from before it answers with every message hit, which still names the threads that match.
   'threads.search': ['perThread', 'titlesOnly'],
-  // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
-  'threads.archive': ['force'],
   'threads.delete': ['discard'],
   // An owner from before it starts the terminal in the thread's folder.
   'pty.create': ['cwd'],
@@ -820,8 +818,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.pin': write('thread', ['threadId', 'pinned'], THREAD_AND_PROJECT),
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
-  // Version 3: `force`, Stop and archive: the person's Archive is refused while it would stop something (`thread_busy`),
-  // unless it says so. An owner from before it archives anyway, so it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
+  // Version 3: `force` opts into stopping work as part of archiving. A busy thread otherwise refuses Archive.
   'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
