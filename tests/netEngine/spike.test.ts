@@ -25,7 +25,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { NETWORKING_RESTART_MESSAGE } from '../../src/mms/net/NetService'
-import { NON_KEEPER_MESSAGE } from '../../src/mms/netEngine/NetEngineService'
+import { NEEDS_BRIDGE_MESSAGE, NON_KEEPER_MESSAGE } from '../../src/mms/netEngine/NetEngineService'
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import type { DomainConnectionContext } from '../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
@@ -861,6 +861,21 @@ describe('a profile that joined another computer’s v1 network', () => {
       details: { reason: 'not_keeper' }
     })
     expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
+    // Turned on to create a Group (the window's netEngine.enable with leaveBridge) needs only the engine: it is refused
+    // here, before the switch moves, and Bridge stays off.
+    const local = {
+      id: 'groups-window',
+      clientType: 'gui' as const,
+      capabilities: new Set([NET_LOCAL_CAPABILITY]),
+      binding: { profileId: t.caller.profileId, epoch: 1 }
+    }
+    const switchBefore = engine.settings()
+    await expect(
+      dispatchMethod({ mms: t.caller, connection: local, globalSequence: () => 0 }, 'netEngine.enable', { leaveBridge: true })
+    ).rejects.toMatchObject({ message: NEEDS_BRIDGE_MESSAGE })
+    expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
+    expect(engine.settings()).toEqual(switchBefore)
+    expect(engine.on()).toBe(false)
     // The switch turns v1 back on, and the engine starts.
     await engine.enable()
     expect(engine.on()).toBe(true)

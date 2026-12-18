@@ -47,18 +47,18 @@ function Link({ id }: { id: string }) {
 const signals = { engine: new Set<(c: { profileId?: string }) => void>(), service: new Set<(s: string) => void>() }
 let hosted: HostedGroupsState | 'older'
 let listReply: Record<string, unknown> = { groups: [] }
-async function mount(initial: HostedGroupsState | 'older') {
+async function mount(initial: HostedGroupsState | 'older', answer?: (method: string, input: unknown) => Promise<unknown>) {
   hosted = initial
   signals.engine.clear()
   signals.service.clear()
-  const request = vi.fn(async (method: string) => {
+  const request = vi.fn(answer ?? (async (method: string) => {
     if (method === 'groups.list') return listReply
     if (method === 'groups.hosted.state') {
       if (hosted === 'older') throw Object.assign(new Error(), { code: 'unsupported' })
       return hosted
     }
     throw new Error('Unexpected ' + method)
-  })
+  }))
   const bots = fakeBots()
   installPreload(bots, {
     platformRequest: { request },
@@ -184,4 +184,53 @@ it('says when only hosted Groups could be listed because the chat side did not a
   listReply = { groups: [] }
   await act(async () => useGroupsStore.getState().refresh())
   expect(useGroupsStore.getState().error).toBeNull()
+})
+
+/**
+ * A profile as a fresh install leaves it: networking off, the older Mousse Net off, no chat profile yet. `olderSpaces`:
+ * `net init` turned the older Spaces on.
+ */
+function freshProfile(olderSpaces = false) {
+  let on = false
+  const enabled: unknown[] = []
+  const answer = async (method: string, input: unknown): Promise<unknown> => {
+    if (method === 'net.status') return { enabled: olderSpaces, features: { netBridge: olderSpaces, netSpaces: olderSpaces } }
+    if (method === 'netEngine.status') return { on, enabled: on, helper: { state: on ? 'running' : 'stopped' } }
+    if (method === 'netEngine.enable') {
+      enabled.push(input)
+      on = true
+      for (const fn of signals.engine) fn({})
+      return { on, enabled: on, helper: { state: 'running' } }
+    }
+    // Without networking the chat Group client has nothing to open, as GroupService answers then.
+    if (method === 'groups.list') {
+      if (!on) throw Object.assign(new Error(), { code: 'unavailable' })
+      return { groups: [] }
+    }
+    if (method === 'groups.hosted.state') return state(on)
+    if (method === 'groups.capabilities') return { capabilities: [] }
+    if (method === 'groups.hosted.prepare') return { state: 'ready' }
+    throw new Error('Unexpected ' + method)
+  }
+  return { answer, enabled }
+}
+
+it('with networking off, Create a new Group turns on networking alone and opens creation, with no older Space entry', async () => {
+  const fresh = freshProfile()
+  await mount(state(false), fresh.answer)
+  expect(host.querySelector('button[aria-label="Open a Space"]')).toBeNull()
+  expect(useGroupsStore.getState().creation).toBeNull()
+  await act(async () => (plus() as HTMLButtonElement).click())
+  await act(async () => undefined)
+  // Only the engine: the older Bridge stays as the owner left it.
+  expect(fresh.enabled).toEqual([{ leaveBridge: true }])
+  expect(useGroupsStore.getState().creation?.scope).toBe('scope')
+  expect(useChatsStore.getState()).toMatchObject({ newChatOpen: true, newChatKind: 'createGroup' })
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('offers the older Open a Space only to a profile that has the older Spaces on', async () => {
+  await mount(state(false), freshProfile(true).answer)
+  await act(async () => undefined)
+  expect(host.querySelector('button[aria-label="Open a Space"]')).toBeTruthy()
 })

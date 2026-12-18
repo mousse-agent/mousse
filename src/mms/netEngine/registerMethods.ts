@@ -133,6 +133,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
       )
     if (!ok) throw new DomainRpcError('bad_request', `${method} needs hosts [{host, grant}]`)
   }
+  if (method === 'netEngine.enable' && fields.leaveBridge !== undefined && typeof fields.leaveBridge !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} takes leaveBridge as true or false`)
   if (method === 'netEngine.loginStart' && typeof fields.start !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs start`)
   if (method === 'netEngine.plusAddress' && (typeof fields.address !== 'string' || fields.address.length > 2048))
@@ -250,7 +252,8 @@ export function registerNetEngineMethods(
             case 'netEngine.status':
               return engine.status()
             case 'netEngine.enable':
-              await engine.switchOn()
+              // `leaveBridge`: turned on to create a Group, which needs only the engine: the old Bridge stays as it is.
+              await engine.switchOn({ leaveBridge: p.leaveBridge === true })
               return engine.status()
             case 'netEngine.disable':
               await engine.disable()

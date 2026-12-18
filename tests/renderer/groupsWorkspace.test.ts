@@ -437,7 +437,8 @@ it('keeps local Chats when profile discovery is unavailable', async () => {
   request.mockRejectedValueOnce({ code: 'unsupported' })
   await mount('profile')
   expect(request).toHaveBeenCalledWith('groups.list', {})
-  expect(find('Open a Space')).toBeTruthy()
+  // The older Mousse Net Spaces are off here: no entry into them.
+  expect(find('Open a Space')).toBeUndefined()
   expect(find('Refresh Groups')).toBeUndefined()
   expect(document.body.querySelector('[role="alert"]')).toBeNull()
 })
@@ -711,7 +712,7 @@ it('does not offer a member a composer when only admins can post', async () => {
 
 it('keeps the legacy Groups section without a session', async () => {
   await mount(false)
-  expect(find('Open a Space')).toBeTruthy()
+  expect(find('Open a Space')).toBeUndefined()
   expect(find('Add channel')).toBeUndefined()
   expect(document.body.textContent).toContain('No groups')
 })
@@ -2469,7 +2470,11 @@ it.each([
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     expect(document.body.querySelector('.group-join')).toBeNull()
   }
-  if (mode === 'capability') expect(find('Open a Space')).toBeTruthy()
+  // Join is gone with the capability; the older Spaces are off here, so nothing takes its place.
+  if (mode === 'capability') {
+    expect(find('Join Group')).toBeUndefined()
+    expect(find('Open a Space')).toBeUndefined()
+  }
 })
 
 it('bounds receipt verification and ignores a late general detail until a fresh check', async () => {

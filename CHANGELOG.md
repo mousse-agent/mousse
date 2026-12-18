@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Add one of your bots to a chat Group, and choose who can mention it there.
 - Transfer Group ownership to another member from Group info.

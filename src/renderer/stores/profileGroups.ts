@@ -467,9 +467,13 @@ export function profileGroups(profile: string) {
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
   let rereading = false
+  // A signal while a read runs (networking turned on: the helper starts, then serves Plus) is read once more after it.
+  let again = false
   async function rehost() {
-    if (rereading || !current() || !ready || !requested) return
+    if (!current() || !ready || !requested) return
+    if (rereading) return void (again = true)
     rereading = true
+    again = false
     const token = generation
     try {
       const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
@@ -482,6 +486,7 @@ export function profileGroups(profile: string) {
       } else if (!state().connected && next) void discover()
     } finally {
       rereading = false
+      if (again) void rehost()
     }
   }
   function connection(up: boolean) {
