@@ -48,12 +48,14 @@ function failure(code = 'unavailable') {
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
 export type ManagedOp = (typeof MANAGED_OPS)[number] | 'groups.issuers.set'
 
-/** `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a key or a pass. */
+/** `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. */
 export type PassNeeded = {
-  purpose: 'open' | 'initialize'
+  purpose: 'open' | 'initialize' | 'bot'
   groupId?: string
   spaceId?: string
   creationOpId?: string
+  botKeyHash?: string
+  botPublicKey?: string
 }
 export type PassBrokerFn = (events: PassNeeded[]) => Promise<void>
 
@@ -68,19 +70,34 @@ class Refused extends DomainRpcError {
 }
 
 const ID = /^[0-9a-f]{32}$/u
+const HASH = /^[0-9a-f]{64}$/u
+const PUBKEY = /^04[0-9a-f]{128}$/u
 const HANDLE = /^[A-Za-z0-9_-]{1,128}$/u
 function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
-  const { ev, purpose, groupId, spaceId, creationOpId, ...rest } = value
-  if (ev !== 'pass.needed' || Object.keys(rest).length || (purpose !== 'open' && purpose !== 'initialize'))
+  const { ev, purpose, groupId, spaceId, creationOpId, botKeyHash, botPublicKey, ...rest } = value
+  if (
+    ev !== 'pass.needed' ||
+    Object.keys(rest).length ||
+    (purpose !== 'open' && purpose !== 'initialize' && purpose !== 'bot')
+  )
     return undefined
   if (groupId !== undefined && (typeof groupId !== 'string' || !HANDLE.test(groupId))) return undefined
   for (const id of [spaceId, creationOpId]) if (id !== undefined && (typeof id !== 'string' || !ID.test(id))) return undefined
-  if (purpose === 'initialize' ? !creationOpId : !spaceId) return undefined
+  if (botKeyHash !== undefined && (typeof botKeyHash !== 'string' || !HASH.test(botKeyHash))) return undefined
+  if (botPublicKey !== undefined && (typeof botPublicKey !== 'string' || !PUBKEY.test(botPublicKey))) return undefined
+  if (purpose === 'bot') {
+    if (!spaceId || !botKeyHash || !botPublicKey || creationOpId !== undefined) return undefined
+  } else {
+    if (botKeyHash !== undefined || botPublicKey !== undefined) return undefined
+    if (purpose === 'initialize' ? !creationOpId : !spaceId) return undefined
+  }
   return {
     purpose,
     ...(groupId ? { groupId: groupId as string } : {}),
     ...(spaceId ? { spaceId: spaceId as string } : {}),
-    ...(creationOpId ? { creationOpId: creationOpId as string } : {})
+    ...(creationOpId ? { creationOpId: creationOpId as string } : {}),
+    ...(botKeyHash ? { botKeyHash: botKeyHash as string } : {}),
+    ...(botPublicKey ? { botPublicKey: botPublicKey as string } : {})
   }
 }
 

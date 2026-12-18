@@ -217,6 +217,12 @@ export class GroupBotBridge {
         })
       } catch (error) {
         if (codeOf(error) === 'access_denied') throw new Revoked()
+        if (codeOf(error) === 'pass_required') {
+          // Refused before the client journaled it: never sent, so resent later with the same opId.
+          state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: false } : p)) }
+          save()
+          return
+        }
         // Uncertain: kept as pending and read back with reply.status on the next poll.
         return
       }

@@ -187,6 +187,23 @@ describe('GroupBotBridge review fixes', () => {
     expect(store.load(binding).uncertain).toEqual(['group-reply-old'])
   })
 
+  it('resends a reply the client refused for a missing pass, with the same opId', async () => {
+    const fake = fakeGroups()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(fake.groups, turns(), store)
+    await bridge.poll(binding)
+    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }] })
+    fake.call.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('pass'), { code: 'pass_required' })
+    })
+    await bridge.poll(binding)
+    expect(store.load(binding).pending).toEqual([{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }])
+    await bridge.poll(binding)
+    expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-p', channelId, text: 'later' })
+    expect(fake.calls('groups.bots.reply.status')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
+  })
+
   it('runs one mention once even when two polls overlap', async () => {
     const fake = fakeGroups()
     let release!: () => void

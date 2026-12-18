@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes } from 'node:crypto'
+import { createHash, createPublicKey, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
@@ -321,8 +321,32 @@ export class ManagedHosted {
   }
 
   private async supply(event: PassNeeded): Promise<void> {
+    if (event.purpose === 'bot') {
+      const { spaceId, botKeyHash, botPublicKey } = event
+      if (!spaceId || !botKeyHash || !botPublicKey) throw new SpacesTransportError('invalid')
+      const actualHash = createHash('sha256').update(bytes(botPublicKey)).digest('hex')
+      if (actualHash !== botKeyHash) throw new SpacesTransportError('invalid')
+      const pass = await this.resolve(spaceId, botPublicKey, 'bot')
+      const supply = () =>
+        this.call('groups.pass.supply', {
+          spaceId,
+          purpose: 'bot',
+          botKeyHash,
+          origin: pass.origin,
+          serverKey: pass.serverKey,
+          pass: pass.pass,
+          expires: pass.expires
+        })
+      try {
+        await supply()
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+        await supply()
+      }
+      return
+    }
     const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
-    let purpose = event.purpose
+    let purpose: 'open' | 'initialize' = event.purpose
     let pass: Pass
     try {
       pass = await this.resolve(spaceId, devicePublicKey, purpose, purpose === 'initialize' ? opId : undefined)
@@ -364,11 +388,11 @@ export class ManagedHosted {
     }
   }
 
-  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device. */
+  /** `POST /v1/spaces/resolve` through the helper. Binds the pass to this Space, purpose and device (or bot) key. */
   private async resolve(
     spaceId: string,
     devicePublicKey: string,
-    purpose: 'open' | 'initialize',
+    purpose: 'open' | 'initialize' | 'bot',
     creationOpId?: string
   ): Promise<Pass> {
     const request = new Map<number, CborValue>([
