@@ -23,6 +23,10 @@ import { Worker } from 'node:worker_threads'
  * Lines go straight to `daemon.log` (`[warn:stall]`), from this thread: the main thread's own writes are buffered and
  * would wait out the stall. They hold function names and script paths below the app's folder (`out/cli/index.js:120:7`),
  * never values, arguments or the home folder. At most `maxPerHour` stalls are sampled an hour; the rest are counted.
+ *
+ * A shorter hold, from `noteMs` up to `thresholdMs`, gets one line when it ends, with its length and `busyMs` and no
+ * stack, so a freeze of a second or so in the service is in the log and is not taken for the network. At most
+ * `maxNotesPerHour` of those an hour; the rest are counted on the next one.
  */
 
 export interface DaemonStallWatchOptions {
@@ -42,6 +46,10 @@ export interface DaemonStallWatchOptions {
   maxFrames?: number
   /** Stalls sampled in any hour, at most. */
   maxPerHour?: number
+  /** A main thread held this long, but less than `thresholdMs`, gets one line when it is back. */
+  noteMs?: number
+  /** Short holds logged in any hour, at most. */
+  maxNotesPerHour?: number
 }
 
 export interface DaemonStallWatch {
@@ -52,6 +60,8 @@ export const STALL_THRESHOLD_MS = 2_000
 export const STALL_RESAMPLE_MS = 10_000
 export const STALL_MAX_SAMPLES = 4
 export const STALL_MAX_PER_HOUR = 30
+export const STALL_NOTE_MS = 500
+export const STALL_MAX_NOTES_PER_HOUR = 60
 
 /**
  * Plain JavaScript run with `eval`, so it needs no bundle entry of its own, like the exit watchdog's. It never waits on
@@ -62,7 +72,7 @@ const { workerData } = require('node:worker_threads')
 const { Session } = require('node:inspector')
 const { appendFileSync, mkdirSync } = require('node:fs')
 const { dirname } = require('node:path')
-const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour } = workerData
+const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour, noteMs, maxNotesPerHour } = workerData
 const beat = new BigInt64Array(beatBuffer)
 const lastBeat = () => Number(Atomics.load(beat, 0))
 // The main thread's own CPU time at its last stamp, in microseconds; -1 where the runtime cannot tell.
@@ -95,13 +105,18 @@ let open = null
 let broken = false
 const sampledAt = []
 let skipped = 0
+// A short hold under way (from noteMs), and the short holds logged this hour and left out since the last one.
+let brief = null
+const notedAt = []
+let notesSkipped = 0
 
-const allowed = (now) => {
-  while (sampledAt.length && now - sampledAt[0] > 3600000) sampledAt.shift()
-  if (sampledAt.length >= maxPerHour) return false
-  sampledAt.push(now)
+const within = (times, max, now) => {
+  while (times.length && now - times[0] > 3600000) times.shift()
+  if (times.length >= max) return false
+  times.push(now)
   return true
 }
+const allowed = (now) => within(sampledAt, maxPerHour, now)
 
 const close = () => {
   if (!open) return
@@ -172,6 +187,22 @@ setInterval(() => {
   const now = Date.now()
   const since = lastBeat()
   const held = now - since
+  if (brief && since > brief.since) {
+    // Back before it was a stall: one line, no stack. One that became a stall has the stall's lines instead.
+    if (!(stall && stall.since === brief.since)) {
+      if (within(notedAt, maxNotesPerHour, now)) {
+        const cpu = lastCpu()
+        const fields = {}
+        if (cpu >= 0 && brief.cpuSince >= 0) fields.busyMs = Math.round((cpu - brief.cpuSince) / 1000)
+        if (notesSkipped) fields.unloggedShortHolds = notesSkipped
+        notesSkipped = 0
+        write('main thread was held ' + seconds(since - brief.since) +
+          (fields.busyMs === undefined ? '' : ', busy ' + seconds(fields.busyMs) + ' of it') + ' ' + JSON.stringify(fields))
+      } else notesSkipped++
+    }
+    brief = null
+  }
+  if (!brief && noteMs < thresholdMs && held >= noteMs) brief = { since, cpuSince: lastCpu() }
   if (stall && since > stall.since) {
     if (!stall.quiet) {
       // CPU the main thread spent between its last stamp before the stall and its first after: near the stall's length
@@ -241,7 +272,9 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
       maxSamples: opts.maxSamples ?? STALL_MAX_SAMPLES,
       pollMs: opts.pollMs ?? 250,
       maxFrames: opts.maxFrames ?? 20,
-      maxPerHour: opts.maxPerHour ?? STALL_MAX_PER_HOUR
+      maxPerHour: opts.maxPerHour ?? STALL_MAX_PER_HOUR,
+      noteMs: opts.noteMs ?? STALL_NOTE_MS,
+      maxNotesPerHour: opts.maxNotesPerHour ?? STALL_MAX_NOTES_PER_HOUR
     },
     resourceLimits: { maxOldGenerationSizeMb: 64 }
   })
