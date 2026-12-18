@@ -230,8 +230,7 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
     transcriptPending: id !== null && !cached && !carried.size && !(target && !isThreadStarted(target)),
     // Agents/tasks are always re-fetched with the snapshot (small, thread-scoped).
     agents: [],
-    tasks: [],
-    loading: false
+    tasks: []
   }
 }
 
@@ -518,8 +517,6 @@ export interface AppState {
   extensionsInitialId: string | null
   /** Opens or closes the Extensions page; `extensionId` opens it on that extension's page. */
   setExtensionsOpen: (open: boolean, extensionId?: string | null) => void
-  /** @deprecated use turnStates[threadId]?.phase instead â€” kept for compat */
-  loading: boolean
   /** `deviceName` is the name this computer shows itself by: its nickname here (Settings → Devices), else `realDeviceName`. */
   appInfo: { platform: string; repoRoot: string; llmProvider: string; deviceName?: string; realDeviceName?: string } | null
   /** The name given this computer on itself (Settings → Devices); undefined for none. */
@@ -605,6 +602,9 @@ export interface AppState {
   backgroundWorkByThread: Record<string, ThreadBackgroundWork>
   setBackgroundWork: (work: ThreadBackgroundWork) => void
   turnStates: TurnStateSnapshot
+  /** Prompts awaiting admission, by profile and thread. This also covers sends made by a quick action. */
+  pendingPromptSends: Record<string, number>
+  beginPromptSend: (profileId: string, threadId: string | null) => () => void
   /** Stops shown before the daemon confirmed them, by thread (`lib/optimisticStop`). Not persisted. */
   stopRequests: Record<string, StopRequest>
   mainView: MainView
@@ -735,7 +735,6 @@ export interface AppState {
   setThreadsSidebarWidth: (width: number) => void
   setSettingsOpen: (open: boolean) => void
   setScheduledOpen: (open: boolean) => void
-  setLoading: (loading: boolean) => void
   setAppInfo: (info: AppState['appInfo']) => void
   setSelfNickname: (nickname: string | undefined) => void
   setThreadsSidebarOpen: (open: boolean) => void
@@ -1302,7 +1301,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setExtensionsOpen: (extensionsOpen, extensionId = null) => set(extensionsOpen
     ? { extensionsOpen, extensionsInitialId: extensionId, settingsOpen: false, scheduledOpen: false, usageOpen: false }
     : { extensionsOpen, extensionsInitialId: null }),
-  loading: false,
   appInfo: null,
   selfNickname: undefined,
   shortcuts: {},
@@ -1372,6 +1370,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     })
   },
   turnStates: {},
+  pendingPromptSends: {},
   stopRequests: {},
   mainView: DEFAULT_MAIN_VIEW,
   openedSurfaceKinds: [],
@@ -1585,7 +1584,22 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setThreadsSidebarWidth: (threadsSidebarWidth) => set({ threadsSidebarWidth }),
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false, extensionsOpen: false } : { settingsOpen }),
   setScheduledOpen: (scheduledOpen) => set(scheduledOpen ? { scheduledOpen, settingsOpen: false, usageOpen: false, extensionsOpen: false } : { scheduledOpen }),
-  setLoading: (loading) => set({ loading }),
+  beginPromptSend: (profileId, threadId) => {
+    const key = workspacePendingKey(profileId, threadId)
+    set(({ pendingPromptSends }) => ({ pendingPromptSends: { ...pendingPromptSends, [key]: (pendingPromptSends[key] ?? 0) + 1 } }))
+    let pending = true
+    return () => {
+      if (!pending) return
+      pending = false
+      set(({ pendingPromptSends }) => {
+        const next = { ...pendingPromptSends }
+        const remaining = (next[key] ?? 0) - 1
+        if (remaining > 0) next[key] = remaining
+        else delete next[key]
+        return { pendingPromptSends: next }
+      })
+    }
+  },
   setAppInfo: (appInfo) => set((state) => ({ appInfo: withSelfNickname(appInfo, state.selfNickname) })),
   setSelfNickname: (selfNickname) =>
     set((state) => (state.selfNickname === selfNickname ? state : { selfNickname, appInfo: withSelfNickname(state.appInfo, selfNickname) })),
@@ -1976,8 +1990,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       turnStates: {},
       stopRequests: {},
       documentTabs: [],
-      activeDocumentTabByThread: {},
-      loading: false
+      activeDocumentTabByThread: {}
     }
   }),
   addBrowserTab: (ownerThreadId, options) => {

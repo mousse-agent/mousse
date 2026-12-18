@@ -104,7 +104,7 @@ async function settle(rounds = 10): Promise<void> {
 
 async function renderChat(messages: ChatMessage[] = [{ id: 'm-1', role: 'user', content: 'Export the logo', timestamp: now } as ChatMessage]): Promise<void> {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false, activeThreadId: THREAD.id, threads: [THREAD], messages })
+  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, settingsOpen: false, activeThreadId: THREAD.id, threads: [THREAD], messages })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()
