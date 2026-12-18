@@ -49,7 +49,10 @@ profile share it. Mousse never reads the credentials itself.
 - Whether `agy` is already signed in is asked of `agy` itself: it opens a session without signing in.
   This runs on Sign in, and on an explicit check (Add, Check again, after an install), never at
   start-up. When it succeeds, the card shows Signed in with no Google flow. Otherwise Google's
-  sign-in runs as before, now on `agy`.
+  sign-in runs on `agy`: an `agy` with `acp --login` runs that terminal sign-in, whose link goes to
+  the browser and whose Google page shows a code to paste into Mousse, on this computer and from
+  another one. `agy` 1.6.0's ACP sign-in opens a blank onboarding page instead. An older `agy`
+  without `--login` keeps its browser sign-in on this computer.
 - Sign out signs `agy` out on this computer, which ends the sign-in for the user's own `agy` and every
   Mousse profile too. The button's tooltip says so.
 - The 1.1.1 server keeps its own sign-in in a file in the profile (`AGY_ACP_FORCE_FILE_STORAGE=1`).

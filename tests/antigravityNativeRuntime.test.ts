@@ -76,6 +76,7 @@ function agentProcess(requests: string[], state: { signedOut: boolean }) {
         request: vi.fn(async (method: string) => {
           requests.push(method)
           if (method === methods.agent.initialize) return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { sessionCapabilities: { resume: {} } }, agentInfo: { name: NATIVE_AGENT_NAME, version: '1.5.13' } }
+          if (method === methods.agent.authenticate) { state.signedOut = false; return {} }
           if ((method === methods.agent.session.new || method === methods.agent.session.resume) && state.signedOut) throw RequestError.authRequired()
           if (method === methods.agent.session.new || method === methods.agent.session.resume)
             return { sessionId: 'agent-session', configOptions: [{ id: 'model', type: 'select', options: [{ value: 'account-model', name: 'Account Model' }] }] }
@@ -609,7 +610,7 @@ describe('launching each runtime', () => {
   })
 })
 
-describe('a sign-in started on another computer', () => {
+describe("agy's terminal sign-in", () => {
   const LOGIN_HELP = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n  --login          Log in with Google interactively, then exit (ACP terminal auth)\n'
   /** Google's link of `agy acp --login`, its shape as agy 1.5.20 printed it in a probe; the ids are made up. */
   const loginLink = (state: string) =>
@@ -624,18 +625,19 @@ describe('a sign-in started on another computer', () => {
     await vi.waitFor(() => expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(true))
     return spawned.calls.find((call) => call.args.includes('--login'))!
   }
-  const remoteSession = (id: string) => {
-    const session = new LoginSession(id, { remote: true })
+  const remoteSession = (id: string, remote = true) => {
+    const session = new LoginSession(id, { remote })
     const events: ProviderLoginEvent[] = []
     session.on('event', (event: ProviderLoginEvent) => events.push(event))
     return { session, events }
   }
   const typed = (stdin: PassThrough) => String(stdin.read() ?? '')
 
-  it("runs agy's terminal sign-in: its link and a paste field go there, the pasted code is typed in here, and agy's browser sign-in never starts", async () => {
+  // agy 1.6.0's ACP sign-in opens a blank onboarding page on this computer too, so a local sign-in takes the same path.
+  it.each([['started on another computer', true], ['started on this computer', false]])("%s: runs agy's terminal sign-in: its link and a paste field are shown, the pasted code is typed in, and agy's browser sign-in never starts", async (_name, remote) => {
     spawned.help = LOGIN_HELP
     const { service, requests, agent, home } = setup({ manual: 'agy', signedOut: true })
-    const { session, events } = remoteSession('remote-1')
+    const { session, events } = remoteSession('remote-1', remote)
     const signingIn = service.login(session, home)
     const call = await loginCall()
     expect(call.args).toEqual(['acp', '--gemini-dir', join(home, 'providers', 'antigravity', 'gemini-home'), '--app-data-dir', 'antigravity-acp', '--login'])
@@ -653,6 +655,17 @@ describe('a sign-in started on another computer', () => {
     call.child.emit('exit', 0, null)
     expect(await signingIn).toMatchObject({ success: true })
     expect(requests).not.toContain(methods.agent.authenticate)
+  })
+
+  it('keeps the browser sign-in on this computer for an agy without a terminal sign-in, and refuses it from another computer', async () => {
+    spawned.help = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n'
+    const local = setup({ manual: 'agy', signedOut: true })
+    expect(await local.service.login(new LoginSession('local-old'), local.home)).toMatchObject({ success: true })
+    expect(local.requests).toContain(methods.agent.authenticate)
+    expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(false)
+    const remote = setup({ manual: 'agy', signedOut: true })
+    expect(await remote.service.login(new LoginSession('remote-old', { remote: true }), remote.home)).toMatchObject({ success: false, error: expect.stringMatching(/only in a browser on the computer it runs on/) })
+    expect(remote.requests).not.toContain(methods.agent.authenticate)
   })
 
   it('types in the address of the page Google ended on only when it belongs to this sign-in; another one brings the field back with why', async () => {

@@ -539,10 +539,13 @@ export class AntigravityProviderService {
         this.isolationError = SHARED_SIGN_IN_MESSAGE
         throw new Error(SHARED_SIGN_IN_MESSAGE)
       }
-      // From another computer: `agy`'s own sign-in opens a browser here, on a link that returns to this computer and
-      // that Mousse never sees (seen on agy 1.5.20: `xdg-open` with a `localhost` callback). Its terminal sign-in shows a
-      // link whose page hands out a code, which the person pastes where they are; the agent is then checked afresh.
-      if (!newSession && native && session.remote) {
+      // `agy`'s ACP sign-in (`authenticate`) is not used when its terminal sign-in exists. From another computer it opens
+      // a browser here, on a link that returns to this computer and that Mousse never sees (seen on agy 1.5.20:
+      // `xdg-open` with a `localhost` callback). On this computer agy 1.6.0 opens a blank page instead
+      // (`127.0.0.1/onboarding?login=true&acpOnboarding=1`, whose socket never connects). Its terminal sign-in shows a
+      // link whose page hands out a code, which the person pastes into Mousse; the agent is then checked afresh. An
+      // `agy` without it keeps its browser sign-in on this computer, and is refused from another one.
+      if (!newSession && native && (session.remote || await this.terminalLoginSupported())) {
         this.acp.close(process)
         await this.terminalLogin(session, live)
         session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Checking the sign-in…' })
@@ -569,14 +572,19 @@ export class AntigravityProviderService {
     } finally { ended.abort() }
   }
 
+  /** Whether this `agy` has its terminal sign-in (`agy acp --login`). */
+  private async terminalLoginSupported(): Promise<boolean> {
+    const runtime = this.runtime()
+    return this.options.loginIn !== undefined || (runtime !== undefined && (await readAgyAcpFlags(runtime.binary)).login)
+  }
+
   /**
-   * `agy acp --login` for a sign-in started on another computer: its Google link goes to the page there, the code
+   * `agy acp --login`, for a sign-in on this computer or started on another one: its Google link goes to the person's browser, the code
    * Google's page then shows is pasted there and typed in here. Resolves once it exits successfully; rejects with its
    * reason otherwise. An `agy` without it is refused with what to do, never sent to its browser sign-in on this computer.
    */
   private async terminalLogin(session: LoginSession, signal: AbortSignal): Promise<void> {
-    const runtime = this.runtime()
-    const supported = this.options.loginIn !== undefined || (runtime !== undefined && (await readAgyAcpFlags(runtime.binary)).login)
+    const supported = await this.terminalLoginSupported()
     signal.throwIfAborted()
     if (!supported) throw new Error('This version of Antigravity can sign in only in a browser on the computer it runs on. Update Antigravity there, or sign in on that computer.')
     session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
