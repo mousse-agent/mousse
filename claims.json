@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "antigravity-local-code-sign-in",
+      "session": "animatrix-k-cb0a09",
+      "machine": "animatrix-k",
+      "branch": "antigravity-local-code-sign-in",
+      "paths": [
+        "src/mms/harness/acp/presets/antigravity"
+      ],
+      "claimedAt": "2026-12-18T18:01:29.485Z",
+      "expiresAt": "2026-12-18T20:01:29.485Z"
+    },
+    {
       "task": "bot-bubble-inline-time-reminder-rows",
       "session": "animatrix-k-5f7ed4",
       "machine": "animatrix-k",
@@ -15,19 +26,6 @@
       ],
       "claimedAt": "2026-12-17T19:56:08.172Z",
       "expiresAt": "2026-12-17T21:56:08.172Z"
-    },
-    {
-      "task": "browser-engine-bench",
-      "session": "animatrix-k-9d999a",
-      "machine": "animatrix-k",
-      "branch": "browser-engine-bench",
-      "paths": [
-        "tests/fixtures/browser/bench",
-        "scripts/browser-bench.mjs",
-        "tests/browserBench.test.ts"
-      ],
-      "claimedAt": "2026-12-17T14:21:06.170Z",
-      "expiresAt": "2026-12-17T16:21:06.170Z"
     },
     {
       "task": "clickable-hidden-inputs",
@@ -80,21 +78,6 @@
       "expiresAt": "2026-12-18T16:59:15.031Z"
     },
     {
-      "task": "helper-takes-parent-tab",
-      "session": "animatrix-k-a08d8a",
-      "machine": "animatrix-k",
-      "branch": "helper-takes-parent-tab",
-      "paths": [
-        "src/mms/browser/MmsBrowserService.ts",
-        "src/mms/browser/automation/BrowserSessionManager.ts",
-        "src/mms/browser/automation/BrowserToolDispatcher.ts",
-        "src/mms/orchestrator/browser/tools.ts",
-        "src/mms/platform/MmsProfilePlatform.ts"
-      ],
-      "claimedAt": "2026-12-17T12:36:02.338Z",
-      "expiresAt": "2026-12-17T15:52:16.654Z"
-    },
-    {
       "task": "hosted-group-bots",
       "session": "Aeonix-b4f75f",
       "machine": "Aeonix",
@@ -104,34 +87,6 @@
       ],
       "claimedAt": "2026-12-18T04:06:18.848Z",
       "expiresAt": "2026-12-18T06:06:18.848Z"
-    },
-    {
-      "task": "localstaging-checklist-panel",
-      "session": "animatrix-k-fd9d15",
-      "machine": "animatrix-k",
-      "branch": "mousse/localstaging-checklist-panel",
-      "paths": [
-        "src/renderer/components/localstaging",
-        "src/main/localstaging",
-        "src/shared/localstaging.ts",
-        "scripts/localstaging/combine.mjs",
-        "scripts/localstaging.mjs"
-      ],
-      "claimedAt": "2026-12-17T14:57:32.038Z",
-      "expiresAt": "2026-12-17T16:57:32.038Z"
-    },
-    {
-      "task": "localstaging-first-launch-import",
-      "session": "animatrix-k-d5d018",
-      "machine": "animatrix-k",
-      "branch": "mousse/localstaging-first-launch-import",
-      "paths": [
-        "src/mms/profiles/mousseImport",
-        "src/renderer/components/onboarding",
-        "src/cli/commands/profile.ts"
-      ],
-      "claimedAt": "2026-12-17T15:02:19.902Z",
-      "expiresAt": "2026-12-17T17:02:19.902Z"
     },
     {
       "task": "mousse/mention-markers-live-updates",
