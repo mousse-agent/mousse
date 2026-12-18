@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "antigravity-local-code-sign-in",
-      "session": "animatrix-k-cb0a09",
-      "machine": "animatrix-k",
-      "branch": "antigravity-local-code-sign-in",
-      "paths": [
-        "src/mms/harness/acp/presets/antigravity"
-      ],
-      "claimedAt": "2026-12-18T18:01:29.485Z",
-      "expiresAt": "2026-12-18T20:01:29.485Z"
-    },
-    {
       "task": "bot-bubble-inline-time-reminder-rows",
       "session": "animatrix-k-5f7ed4",
       "machine": "animatrix-k",
