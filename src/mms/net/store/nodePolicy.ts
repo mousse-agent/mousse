@@ -55,8 +55,8 @@ export const DEFAULT_AGENT_REACH: AgentReach = 'launched'
 export const DEFAULT_MAX_PERMISSION_MODE: PermissionMode = 'accept_edits'
 /**
  * A new phone starts at Full access: it is the owner's own, and Devices has no control to raise it. A phone of the
- * account with no saved policy reads so, from the authority's record of it (`SqliteNodePolicy`'s `kindOf`); one let in
- * with "Let a device in" is raised to it once, the first time it says it is a phone (`EnginePairing.heard`).
+ * legacy account with no saved policy reads so only when the authority recorded it as a phone. An engine
+ * pairing's hello descriptor has no effect on its permission mode.
  */
 export const DEFAULT_PHONE_MAX_PERMISSION_MODE: PermissionMode = 'full'
 /** Terminals from another device are off until the owner turns them on for that device. */

@@ -7,7 +7,7 @@ import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import {
   clearOfflineSignInError,
   openPlusDashboard,
@@ -315,6 +315,19 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             </span>
           }
         />
+        {status.account?.acceptShared !== undefined && (
+          <SettingsRow
+            title="Accept phone approvals from your other computers"
+            control={
+              <Switch
+                checked={status.account.acceptShared}
+                label="Accept phone approvals from your other computers"
+                disabled={busy}
+                onChange={(on) => void call('netEngine.account.acceptShared', { on })}
+              />
+            }
+          />
+        )}
         {relay && (
           <SettingsRow
             indent

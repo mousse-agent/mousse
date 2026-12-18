@@ -35,6 +35,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
+  'netEngine.routes.removeTunnel',
   'netEngine.routes.test',
   'netEngine.cloudflare.connect',
   'netEngine.cloudflare.stop',
@@ -67,12 +68,9 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
   // A phone on the Plus account waiting for Allow: Allow (with its level), Not now or Block; Allow… on a waiting
-  // phone's row opens its card again; and "Let phones on my Plus account in without asking" (a level, or null)
+  // phone's row opens its card again
   'netEngine.account.answer',
   'netEngine.account.reopen',
-  'netEngine.account.autoAllow',
-  // An allowed phone's level, from its row in Phones on your account
-  'netEngine.account.setLevel',
   // Unblock on a blocked phone's row: it waits for Allow again
   'netEngine.account.unblock',
   // "Accept phone approvals from your other computers" (account trust §16), on or off
@@ -312,6 +310,8 @@ export interface NetEngineDevice {
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
+  /** Stable identity of the device across pairing incarnations. */
+  deviceId?: string
   name: string
   /** Its own name, when a nickname given on this computer shows in `name` instead. */
   realName?: string
@@ -754,6 +754,7 @@ export interface NetEnginePlus {
  * (`account.devices`, kind `client`).
  */
 export interface NetEngineAccountPhone {
+  deviceId?: string
   /** The app's identity (hex). */
   id: string
   /** What the row calls it: from the platform until the app labels itself. */
@@ -764,8 +765,6 @@ export interface NetEngineAccountPhone {
   lastSeenAt?: number
   /** It joined the account while this daemon ran (not on the first read after start). */
   joinedAt?: number
-  /** Allowed here, at this level (from its grant's role). */
-  level?: 'view' | 'work' | 'full'
   /** Waiting for Allow here: its request, to open the card again after Not now. */
   waiting?: string
   /** Blocked on this computer, as the helper says (`account.devices` member `blocked`; not reported before it does). */
@@ -777,11 +776,6 @@ export interface NetEngineAccount {
   /** `off`, `signed_out`, `unsupported`, `active`, `key_changed`, `error`, or a newer word. */
   state: string
   phones: NetEngineAccountPhone[]
-  /**
-   * "Let phones on my Plus account in without asking": the role every account phone gets here, or null (ask for
-   * each). Absent when the helper does not say (an older helper, or account access off).
-   */
-  autoAllow?: string | null
   /**
    * The account's other computers, for "Also allow on" on a phone's card (account trust §16). Only while the helper
    * has `account-shared-allow` and the list names one.
@@ -811,7 +805,7 @@ export interface NetEngineAccountComputer {
 export interface NetEngineAccountNotice {
   /** `allowed-<request>` or `shared-<request>`. */
   id: string
-  kind: 'allowed_by' | 'shared_failed'
+  kind: 'allowed_by' | 'shared_failed' | 'shared_sent'
   /** The phone's name. */
   name: string
   by?: string

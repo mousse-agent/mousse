@@ -683,6 +683,24 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', direction: 'out' }])
   })
 
+  it('updates a phone’s inbound route and removes a host tunnel from its row', async () => {
+    const tunnel = 'wss://phone-tunnel.example/mousse-net/1'
+    const phone = device({ node: 'n1', name: 'Phone', deviceKind: 'phone', direction: 'in', online: false, state: 'offline' })
+    const reach = { lan: true, tailnet: false, public: [], tunnels: [tunnel] }
+    const d = daemon({ devices: [phone], reach })
+    await mount()
+    const routes = () => host.querySelector('[aria-label="Routes used by Phone"]')
+    expect(routes()?.textContent).toContain('phone-tunnel.example')
+
+    await d.change({ devices: [{ ...phone, state: 'connected', route: 'lan', dialledThere: true }], reach })
+    expect(routes()?.querySelector('[data-route-state="in use"]')?.textContent).toContain('In use')
+    await click(button('Actions for Tunnel phone-tunnel.example'))
+    await click(button('Remove route'))
+    expect(d.called('netEngine.routes.removeTunnel')).toEqual([{ route: tunnel }])
+    await d.change({ devices: [phone], reach: { ...reach, tunnels: [] } })
+    expect(routes()?.textContent).not.toContain('phone-tunnel.example')
+  })
+
   it('lists the same network on a computer used one way, and the ticket hints approved at Connect as fallbacks', async () => {
     daemon({
       devices: [

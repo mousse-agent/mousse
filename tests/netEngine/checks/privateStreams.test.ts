@@ -133,7 +133,7 @@ describe('phase1a.private-streams', () => {
   /** Refused by the owner (not a timeout, nor this side's own checks). */
   async function ownerRefused(reason: string, work: () => Promise<unknown>): Promise<void> {
     const error = await refused(reason, work)
-    expect(codeOf(error), String(error)).toBe('forbidden')
+    expect(['forbidden', 'policy_denied']).toContain(codeOf(error))
   }
 
   async function nothingServed(when: string): Promise<void> {

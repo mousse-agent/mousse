@@ -21,9 +21,8 @@ vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
-const { EngineAccountPhonesGroup } = await import('../../src/renderer/components/netEngine/EngineAccountPhonesGroup')
+const { EnginePlusGroup } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
-const { useAccountAnswerNotices } = await import('../../src/renderer/components/netEngine/accountAnswerNotices')
 
 const CARD: NetEngineAccountApproval = {
   kind: 'account',
@@ -59,7 +58,6 @@ let host: HTMLElement
 beforeEach(() => {
   calls.length = 0
   toasts.length = 0
-  useAccountAnswerNotices.setState({ notices: [] })
   fail = {}
   useAppStore.setState({ profileId: 'prf_a', profileReady: true })
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -124,35 +122,11 @@ describe('the card for a phone on the account', () => {
   })
 })
 
-describe('Phones on your account, with Allow', () => {
-  const phone = { id: 'aa', name: 'Android phone', platform: 'android' }
-
-  it('the setting is off by default; turning it on asks for the level, then sends it', async () => {
-    current = status({}, { state: 'active', phones: [], autoAllow: null })
-    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    const toggle = document.querySelector<HTMLElement>('[role="switch"]')
-    expect(toggle?.getAttribute('aria-checked')).toBe('false')
-    await click(toggle)
-    expect(calls).toEqual([])
-    expect(picked()).toContain('Work on threads')
-    await click(button('Turn on'))
-    expect(calls).toEqual([['netEngine.account.autoAllow', { access: accessPreset('work').fields }]])
-  })
-
-  it('turning it off sends null', async () => {
-    current = status({}, { state: 'active', phones: [], autoAllow: 'work' })
-    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    expect(text()).toContain('They get Work on threads.')
-    await click(document.querySelector<HTMLElement>('[role="switch"]'))
-    expect(calls).toEqual([['netEngine.account.autoAllow', { access: null }]])
-  })
-})
-
 describe('Also allow on (account trust §16)', () => {
   const STUDIO = { endpoint: 'c1'.repeat(16), name: 'Studio', device: '1a2b3c4d5e6f7a8b' }
   const LAPTOP = { endpoint: 'd2'.repeat(16), name: 'Windows PC', device: '9f8e7d6c5b4a3921' }
   const withComputers = () =>
-    status({ approvals: [CARD] }, { state: 'active', phones: [], autoAllow: null, computers: [STUDIO, LAPTOP] })
+    status({ approvals: [CARD] }, { state: 'active', phones: [], computers: [STUDIO, LAPTOP] })
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')]
 
   it('lists the other computers with their short device id, all ticked', async () => {
@@ -186,7 +160,7 @@ describe('Also allow on (account trust §16)', () => {
   })
 
   it('is not on the card when the account names no other computer', async () => {
-    current = status({ approvals: [CARD] }, { state: 'active', phones: [], autoAllow: null })
+    current = status({ approvals: [CARD] }, { state: 'active', phones: [] })
     await mount(createElement(AccountAllowHost))
     expect(text()).not.toContain('Also allow on')
     expect(boxes()).toHaveLength(0)
@@ -198,17 +172,16 @@ describe('Accept phone approvals from your other computers (account trust §16)'
   const toggle = () => document.querySelector<HTMLElement>(`[role="switch"][aria-label="${NAME}"]`)
 
   it('shows on when the helper says so, and turning it off asks the daemon', async () => {
-    current = status({}, { state: 'active', phones: [], autoAllow: null, acceptShared: true })
-    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    current = status({}, { state: 'active', phones: [], acceptShared: true })
+    await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
     expect(toggle()?.getAttribute('aria-checked')).toBe('true')
     await click(toggle())
     expect(calls).toEqual([['netEngine.account.acceptShared', { on: false }]])
   })
 
   it('is absent when the helper does not say (an older helper)', async () => {
-    current = status({}, { state: 'active', phones: [], autoAllow: null })
-    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    expect(text()).toContain('Phones on your account')
+    current = status({}, { state: 'active', phones: [] })
+    await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
     expect(toggle()).toBeNull()
   })
 })

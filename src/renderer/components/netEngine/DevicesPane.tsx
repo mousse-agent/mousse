@@ -19,6 +19,8 @@ export interface PaneStatus {
 /** One device: its row in the list and what its detail shows. */
 export interface PaneEntry {
   node: string
+  deviceId?: string
+  canRename?: false
   name: string
   /** Its own name, when `name` is one given on this computer. */
   realName?: string
@@ -113,10 +115,13 @@ export function DevicesPane({
   const listRef = useRef<HTMLDivElement>(null)
   // Until one is picked, the page opens on the first device that needs something, else the first.
   const opened = useRef<string | undefined>(undefined)
-  if (opened.current === undefined && entries.length)
-    opened.current = (entries.find((entry) => entry.needs?.length) ?? entries[0]!).node
+  if (opened.current === undefined && entries.length) {
+    const first = entries.find((entry) => entry.needs?.length) ?? entries[0]!
+    opened.current = first.deviceId ?? first.node
+  }
   const chosen =
-    entries.find((entry) => entry.node === selected) ?? entries.find((entry) => entry.node === opened.current) ?? entries[0]
+    entries.find((entry) => (entry.deviceId ?? entry.node) === selected || entry.node === selected) ??
+    entries.find((entry) => (entry.deviceId ?? entry.node) === opened.current) ?? entries[0]
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     const index = entries.findIndex((entry) => entry.node === chosen?.node)
     const next =
@@ -131,7 +136,7 @@ export function DevicesPane({
               : undefined
     if (next === undefined || !entries[next]) return
     event.preventDefault()
-    onSelect(entries[next].node)
+    onSelect(entries[next].deviceId ?? entries[next].node)
     listRef.current?.querySelectorAll<HTMLButtonElement>('.prov-item-hit')[next]?.focus()
   }
   return (
@@ -141,7 +146,7 @@ export function DevicesPane({
           const on = entry.node === chosen?.node
           return (
             <div
-              key={entry.node}
+              key={entry.deviceId ?? entry.node}
               className={`prov-item engine-device-item${on ? ' is-selected' : ''}${entry.quiet ? ' is-off' : ''}`}
               data-device-node={entry.node}
             >
@@ -153,7 +158,7 @@ export function DevicesPane({
                   aria-pressed={on}
                   // One tab stop: the arrows move between rows.
                   tabIndex={on ? 0 : -1}
-                  onClick={() => onSelect(entry.node)}
+                  onClick={() => onSelect(entry.deviceId ?? entry.node)}
                 />
                 <span className="prov-logo engine-device-icon">{entry.icon}</span>
                 <span className="prov-item-text">
@@ -193,12 +198,12 @@ export function DevicesPane({
       </div>
       <div className="prov-pane-editor">
         {chosen && (
-          <div key={chosen.node} className="prov-editor engine-device-detail" data-device-detail={chosen.node}>
+          <div key={chosen.deviceId ?? chosen.node} className="prov-editor engine-device-detail" data-device-detail={chosen.node}>
             <div className="engine-device-head">
               <span className="engine-device-icon">{chosen.icon}</span>
               <span className="engine-device-title">
                 <span className="engine-device-name">
-                  {onRename ? (
+                  {onRename && chosen.canRename !== false ? (
                     <DeviceNickname
                       name={chosen.name}
                       realName={chosen.realName}

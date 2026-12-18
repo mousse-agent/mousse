@@ -8,7 +8,6 @@ import {
 import { errorText } from '../devices/useDaemonCall'
 import { showToast } from '../ui/Toast'
 import { Modal } from '../ui/Modal'
-import { addAccountAnswerNotice } from './accountAnswerNotices'
 import { accountQuestion } from './accountPhones'
 import { AllowPrompt } from './AllowPrompt'
 import { useEngineStatus } from './useEngineStatus'
@@ -42,7 +41,8 @@ function AlsoAllowOn({
 }) {
   return (
     <fieldset className="engine-share engine-also-allow">
-      <legend title="It gets the same level on the ticked computers, without asking there.">Also allow on</legend>
+      <legend title="Send this approval through Mousse Plus to the selected computers.">Also allow on</legend>
+      <p className="settings-muted">The selected computers get the same access when they receive the approval.</p>
       {computers.map((computer) => (
         <label key={computer.endpoint} className="engine-share-item">
           <input
@@ -77,8 +77,6 @@ export function AccountAllowHost() {
   // An error whose card is gone stays as a notice: never an actionable card for an ended request.
   useEffect(() => {
     if (!gone || !error) return
-    // Kept in Phones on your account until dismissed (a toast alone can be pushed out by newer ones).
-    addAccountAnswerNotice(error)
     showToast({ key: `account-answer-${error.request}`, tone: 'error', title: error.name, message: error.text, durationMs: Infinity })
     setError(undefined)
   }, [gone, error])
@@ -112,7 +110,7 @@ export function AccountAllowHost() {
   }
   const question = accountQuestion(card)
   return (
-    <Modal open hideTitle className="access-ask-prompt" title={question} onClose={close}>
+    <Modal open keepOnBackdrop hideTitle className="access-ask-prompt" title={question} onClose={close}>
       <div className="settings-scope">
         <AllowPrompt
           key={card.request}

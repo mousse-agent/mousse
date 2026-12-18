@@ -37,6 +37,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.join.probe': ['ticket'],
   'netEngine.join.probe.cancel': ['ticket'],
   'netEngine.routes.test': ['route'],
+  'netEngine.routes.removeTunnel': ['route'],
   'netEngine.ssh.resolve': ['target'],
   'netEngine.ssh.probe': ['routeId'],
   'netEngine.ssh.trust': ['routeId', 'sha256'],
@@ -56,7 +57,6 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.accountPhoneNotice.claim': ['id'],
   'netEngine.account.answer': ['request', 'choice'],
   'netEngine.account.reopen': ['request'],
-  'netEngine.account.setLevel': ['id'],
   'netEngine.account.unblock': ['id'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
@@ -171,10 +171,6 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} takes computers, a list of memberships, with allow`)
   if (method === 'netEngine.account.acceptShared' && typeof fields.on !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs on`)
-  if (method === 'netEngine.account.setLevel' && !accessFields(fields.access))
-    throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields`)
-  if (method === 'netEngine.account.autoAllow' && fields.access !== null && !accessFields(fields.access))
-    throw new DomainRpcError('bad_request', `${method} takes access as a preset's fields, or null`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
   // Letting a computer in always names its level: nothing is let in under a default the owner did not see.
@@ -376,6 +372,9 @@ export function registerNetEngineMethods(
               const { restarted } = await engine.setReach(p)
               return { restarted, status: engine.status() }
             }
+            case 'netEngine.routes.removeTunnel':
+              await engine.removeHostTunnel(p.route)
+              return engine.status()
             case 'netEngine.routes.test':
               return engine.testRoute(p.route)
             case 'netEngine.cloudflare.connect':
@@ -451,17 +450,11 @@ export function registerNetEngineMethods(
             case 'netEngine.account.unblock':
               await engine.plus.account.unblock(p.id)
               return engine.status()
-            case 'netEngine.account.setLevel':
-              await engine.setAccountLevel(p.id, p.access)
-              return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)
               return engine.status()
             case 'netEngine.account.acceptShared':
               await engine.plus.account.setAcceptShared(p.on)
-              return engine.status()
-            case 'netEngine.account.autoAllow':
-              await engine.plus.account.setAutoAllow(p.access ?? null)
               return engine.status()
             case 'netEngine.accountPhoneNotice.claim':
               return engine.plus.account.claimNotice(p.id)
