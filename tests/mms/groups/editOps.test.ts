@@ -157,7 +157,11 @@ describe('Groups version 2 validation', () => {
       ['groups.join.preview', { locator: 'mousse:join/abc' }],
       ['groups.join', { operationId: 'j', locator: 'mousse:join/abc', displayName: 'Jo' }],
       ['groups.join.status', { operationId: 'j' }],
-      ['groups.join.cancel', { operationId: 'j' }]
+      ['groups.join.cancel', { operationId: 'j' }],
+      ['groups.transfer.offer', { ...edit, successorMemberId: memberId }],
+      ['groups.transfer.pending', { groupId }],
+      ['groups.transfer.accept', { ...edit, transferId: inviteId }],
+      ['groups.transfer.status', { groupId, opId: 'op:1' }]
     ]
     for (const [method, input] of good) {
       expect(validInput(method as never, input), method).toBe(true)
@@ -211,6 +215,58 @@ describe('Groups version 2 validation', () => {
     expect(validReply('groups.history', past, { groupId, channelId, head: '3', messages: [message('1'), message('2')] })).toBe(false)
     expect(validReply('groups.join.preview', { locator: 'L' }, { kind: 'standalone', host: 'spaces.example', fingerprint: 'ab', expires: 1 })).toBe(true)
     expect(validReply('groups.join.preview', { locator: 'L' }, { kind: 'managed', host: 'x', fingerprint: 'ab', expires: 1 })).toBe(false)
+    const offerIn = { ...edit, successorMemberId: memberId }
+    const offered = {
+      opId: edit.opId,
+      groupId,
+      transferId: inviteId,
+      successorMemberId: memberId,
+      expectedRevision: edit.expectedRevision,
+      expires: 99,
+      state: 'offered'
+    }
+    expect(validReply('groups.transfer.offer' as never, offerIn as never, offered)).toBe(true)
+    expect(validReply('groups.transfer.offer' as never, offerIn as never, { ...offered, opId: 'other' })).toBe(false)
+    expect(validReply('groups.transfer.offer' as never, offerIn as never, { ...offered, successorMemberId: channelId })).toBe(false)
+    expect(
+      validReply(
+        'groups.transfer.pending' as never,
+        { groupId } as never,
+        {
+          groupId,
+          offers: [{ transferId: inviteId, fromMemberId: memberId, expectedRevision: '4', expires: 99, state: 'pending' }]
+        }
+      )
+    ).toBe(true)
+    const acceptIn = { ...edit, transferId: inviteId }
+    expect(
+      validReply('groups.transfer.accept' as never, acceptIn as never, {
+        opId: edit.opId,
+        groupId,
+        transferId: inviteId,
+        expectedRevision: edit.expectedRevision,
+        expires: 99,
+        state: 'accepted'
+      })
+    ).toBe(true)
+    expect(
+      validReply('groups.transfer.status' as never, { groupId, opId: edit.opId } as never, {
+        opId: edit.opId,
+        groupId,
+        transferId: inviteId,
+        successorMemberId: memberId,
+        expectedRevision: edit.expectedRevision,
+        state: 'committed',
+        revision: '5'
+      })
+    ).toBe(true)
+    expect(
+      validReply(
+        'groups.commands.status',
+        { groupId, opId: 'a' },
+        { opId: 'a', state: 'committed', result: { revision: '5', successorMemberId: memberId } }
+      )
+    ).toBe(true)
   })
 })
 
