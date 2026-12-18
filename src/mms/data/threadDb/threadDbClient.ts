@@ -509,7 +509,6 @@ export class ThreadDbClient {
     }
   }
 
-  /** Work that grows with a thread or the profile, off the event loop. */
   /**
    * Work that grows with a thread or the profile, off the event loop. While the read worker backs off after crashing
    * (`WORKER_CRASH_BACKOFF`), reads run in-process instead, as they do without workers: slower for the loop, but a

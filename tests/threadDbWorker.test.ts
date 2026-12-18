@@ -185,7 +185,7 @@ describe('workers that are slow or die', () => {
       await client.closeIndex()
       // Answered, not cut off: a worker ended under a request rejects it with "stopped".
       expect(await sent).toMatch(/^slow:/)
-      expect(client.workerRoles()).toEqual(['write'])
+      expect(client.workerRoles()).toEqual(['write', 'read'])
       const next = await client.callIndex('info' as never) as unknown as string
       expect(next).toMatch(/^info:/)
       expect(next).not.toBe(first)
