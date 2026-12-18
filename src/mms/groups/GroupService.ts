@@ -8,7 +8,7 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { command, groupClientInstalled, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
@@ -644,7 +644,9 @@ export class GroupService {
         throw failure()
       }
       try {
-        return [...(await session.capabilities())]
+        const caps = [...(await session.capabilities())]
+        // Invitations need an address others can reach: the client refuses them for a loopback-only server.
+        return groupServerLocalOnly(this.home) ? caps.filter((cap) => cap !== 'groups.invite') : caps
       } catch (error) {
         if (attempt || !refusedHello(error) || this.version !== 2) throw error
         this.version = 1
