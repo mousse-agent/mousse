@@ -234,11 +234,20 @@ export type TransferPort = {
   accept(input: TransferAcceptInput): Promise<TransferAcceptResult>
   status(input: TransferStatusInput): Promise<TransferOfferResult>
 }
+// Cross-member bot registration and owner approval (issue #3287). Only attached when advertised.
+export const MEMBER_BOT_METHODS = [
+  'groups.bots.prepare',
+  'groups.bots.register',
+  'groups.bots.approve',
+  'groups.bots.pending',
+  'groups.bots.remove'
+] as const
+type MemberBotMethod = (typeof MEMBER_BOT_METHODS)[number]
 export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
 > &
-  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod>> & {
+  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod | MemberBotMethod>> & {
     chat: ProfileChat
     creation?: GroupCreationAdapter
     /** This member's devices in a Group on a private server, when the client offers them (D4). */
@@ -406,6 +415,9 @@ export function profileGroups(profile: string) {
         status: (input) => call('groups.transfer.status', input)
       }
     } else delete port.transfer
+    for (const method of MEMBER_BOT_METHODS)
+      if (has(method)) port[method] = ((input: never) => call(method, input)) as never
+      else delete port[method]
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
     if (!port.join) delete port.join
     servers = offersServers(capabilities)

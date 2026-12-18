@@ -1829,7 +1829,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: [
+      'groups.bots.prepare',
       'groups.bots.register',
+      'groups.bots.approve',
       'groups.bots.remove',
       'groups.bots.list',
       'groups.bots.pending',

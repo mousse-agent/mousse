@@ -155,8 +155,10 @@ export const GROUP_EDIT_METHODS = [
   'groups.leave',
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
-/** A bot a member registered for itself: the client made and keeps its key; MMS sees only the ID. */
+/** A bot a member registered: the owner's client made and keeps its private key; MMS sees only the ID. */
 export type RegisteredBot = Revision & { botId: string }
+/** A bot key prepared locally by its owner: only the 65-byte uncompressed SEC1 public key crosses IPC. */
+export type PreparedBotKey = Group & { name: string; publicKey: string }
 /** A person's mention of a bot this profile runs. Only people's mentions are listed, never a bot's. */
 export type BotMention = {
   cursor: string
@@ -177,7 +179,12 @@ export type BotReplyStatus =
  * the client: no call or reply carries one. A member registers only its own bots.
  */
 export type GroupBotCalls = {
-  'groups.bots.register': [Group & Operation & { expectedRevision: string; name: string }, RegisteredBot]
+  'groups.bots.prepare': [Group & Operation & { name: string }, PreparedBotKey]
+  'groups.bots.register': [
+    Group & Operation & { expectedRevision: string; name: string; ownerMemberId?: string; publicKey?: string },
+    RegisteredBot
+  ]
+  'groups.bots.approve': [Group & Operation & { expectedRevision: string; botId: string; publicKey: string }, Revision]
   'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
   'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
   'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
@@ -197,10 +204,19 @@ export type GroupBotCalls = {
   'groups.bots.reply.status': [Group & Operation & { botId: string }, BotReplyStatus]
 }
 export const GROUP_BOT_METHODS = [
+  'groups.bots.prepare',
   'groups.bots.register',
+  'groups.bots.approve',
   'groups.bots.remove',
   'groups.bots.list',
   'groups.bots.pending',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+] as const satisfies readonly (keyof GroupBotCalls)[]
+/** Bot runner ops kept strictly inside MMS's bot bridge; never offered to a window. */
+export const GROUP_BOT_RUNNER_METHODS = [
+  'groups.bots.list',
   'groups.bots.mentions',
   'groups.bots.reply',
   'groups.bots.reply.status'
@@ -359,6 +375,12 @@ export interface GroupsAdapter {
     GroupEditCalls['groups.commands.status'][0],
     GroupEditCalls['groups.commands.status'][1]
   >
+  // Cross-member bot prepare, register, approve, pending and remove. Optional: only when advertised.
+  'groups.bots.prepare'?: Method<GroupBotCalls['groups.bots.prepare'][0], GroupBotCalls['groups.bots.prepare'][1]>
+  'groups.bots.register'?: Method<GroupBotCalls['groups.bots.register'][0], GroupBotCalls['groups.bots.register'][1]>
+  'groups.bots.approve'?: Method<GroupBotCalls['groups.bots.approve'][0], GroupBotCalls['groups.bots.approve'][1]>
+  'groups.bots.pending'?: Method<GroupBotCalls['groups.bots.pending'][0], GroupBotCalls['groups.bots.pending'][1]>
+  'groups.bots.remove'?: Method<GroupBotCalls['groups.bots.remove'][0], GroupBotCalls['groups.bots.remove'][1]>
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<

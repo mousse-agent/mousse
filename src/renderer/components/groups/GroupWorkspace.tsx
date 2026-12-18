@@ -16,6 +16,7 @@ import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { GroupConversation } from './GroupConversation'
+import { GroupMemberBotApproval } from './GroupMemberBotApproval'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -294,6 +295,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
           />
         ))}
       </SettingsGroup>
+      {whole && <GroupMemberBotApproval view={view} />}
       <p>
         {whole
           ? 'Everyone in the Group joins #general.'

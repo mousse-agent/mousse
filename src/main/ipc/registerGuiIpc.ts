@@ -333,6 +333,12 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_SERVER_METHODS,
   ...GROUP_TRANSFER_METHODS,
   'groups.capabilities',
+  // Cross-member bots in Group info; MMS still checks what the child advertised (Rule 7).
+  'groups.bots.prepare',
+  'groups.bots.register',
+  'groups.bots.approve',
+  'groups.bots.pending',
+  'groups.bots.remove',
   'groups.watch',
   'groups.unwatch',
   ...HOSTED_GROUP_METHODS,

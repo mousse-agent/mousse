@@ -152,11 +152,15 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-// Bot ops (mousse-spaces #59, #60). Exact shapes: nothing else, so no key, ever crosses into MMS.
+// Bot ops (mousse-spaces #59, #60, #65). Exact shapes: nothing else, so no private key, ever crosses into MMS.
+const publicKey: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{130}$/.test(v)
 const registered = exact({ revision: count, botId: id })
 const ownBot = { ...group, botId: id }
 const botInputs = {
-  'groups.bots.register': exact({ ...edit, name }),
+  'groups.bots.prepare': exact({ ...group, ...op, name }),
+  'groups.bots.register': (v: unknown) =>
+    exact({ ...edit, name })(v) || exact({ ...edit, name, ownerMemberId: id, publicKey })(v),
+  'groups.bots.approve': exact({ ...edit, botId: id, publicKey }),
   'groups.bots.remove': exact({ ...edit, botId: id }),
   'groups.bots.list': exact(group),
   'groups.bots.pending': exact(group),
@@ -170,7 +174,9 @@ const mention = exact(
   { truncated: (v) => v === true }
 )
 const botOutputs = {
+  'groups.bots.prepare': exact({ ...group, name, publicKey }),
   'groups.bots.register': registered,
+  'groups.bots.approve': revision,
   'groups.bots.remove': revision,
   // The client's limits: at most 256 bots per Group (`MAX_BOTS`) and 256 bot keys per profile.
   'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', 256) }),
@@ -499,6 +505,7 @@ function validBot(method: keyof GroupBotCalls, input: unknown, value: unknown): 
   const i = input as Record<string, unknown>
   const r = value as Record<string, unknown>
   if ('groupId' in r && r.groupId !== i.groupId) return false
+  if (method === 'groups.bots.prepare') return r.name === i.name
   // A registration names its new bot; every other reply names the bot it was asked about.
   if ('botId' in r && 'botId' in i && r.botId !== i.botId) return false
   if (method !== 'groups.bots.mentions') return true
