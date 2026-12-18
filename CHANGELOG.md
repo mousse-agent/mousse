@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Jumping to a removed message in a bot chat now says it is no longer available.
+- Long bot replies stay expanded while you stay in the chat, and fold when you come back.
 - Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.

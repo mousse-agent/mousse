@@ -242,12 +242,15 @@ export function botMessageScroller(botId: string): (id: string, landing: Landing
 
 /**
  * Takes the reader to a message of the open chat (`jumpToMessage`): drawn first by `drawMessage`, scrolled to, then lit
- * while the rest of the chat dims. A gone one does nothing.
+ * while the rest of the chat dims. Tells the reader when the message is gone.
  */
 async function showMessage(botId: string, id: string): Promise<void> {
   const element = await drawMessage(botId, id)
   const lane = element?.closest<HTMLElement>('.chat-transcript')
-  if (!element || !lane) return
+  if (!element || !lane) {
+    showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' })
+    return
+  }
   await jumpToMessage(lane, element)
 }
 
@@ -1335,7 +1338,34 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     return next
   }), [])
   // Long messages expanded with "Show more", keyed by message id so the state survives re-renders, streaming and windowing.
+  // Bot replies arriving while this chat is open start expanded and fold only when you leave and come back.
   const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set())
+  const arrivalRef = useRef<{ botId: string; initialSeq: number | null; seen: Set<string> }>({ botId: bot.id, initialSeq: null, seen: new Set() })
+  useLayoutEffect(() => {
+    if (arrivalRef.current.botId !== bot.id) {
+      arrivalRef.current = { botId: bot.id, initialSeq: null, seen: new Set() }
+      setExpandedMessages((prev) => (prev.size ? new Set() : prev))
+    }
+    const state = arrivalRef.current
+    if (!chat) return
+    if (state.initialSeq === null) {
+      state.initialSeq = messages.at(-1)?.seq ?? -1
+      return
+    }
+    const arrived: string[] = []
+    for (const message of messages) {
+      if (message.author === 'bot' && message.seq > state.initialSeq && !state.seen.has(message.id)) {
+        state.seen.add(message.id)
+        arrived.push(message.id)
+      }
+    }
+    if (!arrived.length) return
+    setExpandedMessages((prev) => {
+      const next = new Set(prev)
+      for (const id of arrived) next.add(id)
+      return next
+    })
+  }, [bot.id, chat, messages])
   const setMessageExpanded = useCallback((id: string, open: boolean) => setExpandedMessages((prev) => {
     if (prev.has(id) === open) return prev
     const next = new Set(prev)
