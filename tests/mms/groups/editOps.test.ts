@@ -226,6 +226,32 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
   } as HandlerContext
 }
 
+describe('the retention floor', () => {
+  const page = (floor: string | undefined, sequences: string[]) => ({
+    groupId,
+    channelId,
+    head: '9',
+    messages: sequences.map((sequence) => ({ messageId: sequence.padStart(32, '0'), sequence, memberId, text: 'hi' })),
+    ...(floor === undefined ? {} : { floor })
+  })
+  it('accepts a floor up to the head, and only messages after it', () => {
+    const open = { groupId, channelId }
+    expect(validReply('groups.open', open, page('6', ['7', '8', '9']))).toBe(true)
+    expect(validReply('groups.open', open, page('9', []))).toBe(true)
+    expect(validReply('groups.open', open, page(undefined, ['8', '9']))).toBe(true)
+    expect(validReply('groups.open', open, page('10', []))).toBe(false)
+    expect(validReply('groups.open', open, page('7', ['7', '8', '9']))).toBe(false)
+    expect(validReply('groups.open', open, page('x', ['9']))).toBe(false)
+    // A cursor below the floor starts at the floor.
+    expect(validReply('groups.open', { ...open, after: '3' }, page('6', ['7', '8', '9']))).toBe(true)
+    expect(validReply('groups.open', { ...open, after: '3' }, page('9', []))).toBe(true)
+    expect(validReply('groups.open', { ...open, after: '3' }, page(undefined, ['7', '8', '9']))).toBe(false)
+    const older = { groupId, channelId, before: '9' }
+    expect(validReply('groups.history', older, page('5', ['6', '7', '8']))).toBe(true)
+    expect(validReply('groups.history', older, page('6', ['6', '7', '8']))).toBe(false)
+  })
+})
+
 describe('Groups version 2 dispatch', () => {
   it('forwards a new method only from a local window, and reports the advertised list', async () => {
     const domains = new DomainHandlerRegistry()

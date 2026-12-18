@@ -26,10 +26,15 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
       (page) => {
         if (!live) return
         head.current = page.head
-        if (page.messages.length || after === undefined)
-          setMessages((previous) =>
-            after === undefined ? page.messages : [...previous, ...page.messages].slice(-240)
-          )
+        // Retention removed everything up to the floor: drop those rows from what is shown too.
+        const floor = page.floor ? BigInt(page.floor) : 0n
+        const kept = (rows: GroupPage['messages']) =>
+          floor ? rows.filter((m) => BigInt(m.sequence) > floor) : rows
+        setMessages((previous) =>
+          after === undefined
+            ? kept(page.messages)
+            : kept([...previous, ...page.messages]).slice(-240)
+        )
         setStatus('ready')
       },
       (error) => {
