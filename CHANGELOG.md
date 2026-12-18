@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Groups on your own server can now set how long messages are kept, mute a channel for yourself, let only admins post in a channel, and leave or delete a Group. A channel says when older messages were removed.
 - Create a Group on your own server: connect it with its setup link and code, and see your devices in Group info.
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
