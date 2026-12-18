@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
@@ -32,7 +32,6 @@ import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
 import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck } from './providerRoute'
 import type { McpAttachment } from '../../../run/mcp/MousseMcpServer'
 import type { LoginSession } from '../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import {
   cliLaunch,
   requireExecutable,
@@ -305,14 +304,6 @@ type SavedThread = {
   instructionsHash?: string
 }
 type Settings = {
-  /**
-   * The launch settings and the sign-out flag as an older Mousse reads them: a mirror of the
-   * instance config, written only through `vendorMirror()` and never read for a launch.
-   */
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
-  disconnected?: boolean
   models?: LlmModelOption[]
   /** ISO time `models` was last listed by Codex. */
   modelsRefreshedAt?: string
@@ -1796,19 +1787,6 @@ export class CodexProviderService {
     return this.options.signedOut?.() === true
   }
 
-  /**
-   * The copy of `fields` in this service's `settings.json` for an older Mousse, read from and
-   * written to the settings loaded now and saved through `save()`, the file's one writer.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError ?? (this.settingsFrozen ? 'Another Codex service writes these settings now.' : undefined),
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath),
-      signedOutKey: 'disconnected'
-    })
-  }
 
   /** How to start Codex: the chosen or detected executable, with an npm shim resolved. */
   private launchTarget(): CliLaunch | undefined {
@@ -2923,7 +2901,7 @@ export class CodexProviderService {
 
   /**
    * Disconnects this profile in Mousse only; the terminal sign-in is never logged out. The gateway
-   * keeps the signed-out flag in the instance config (and mirrors it to `settings.json`).
+   * keeps the signed-out flag in the instance config.
    */
   async logout(): Promise<void> {
     this.scope += 1

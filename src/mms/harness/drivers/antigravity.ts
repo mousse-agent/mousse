@@ -8,7 +8,6 @@ import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ANTIGRAVITY_CAPABILITIES, ANTIGRAVITY_LABEL } from '../acp/presets/antigravity'
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver } from '../driver'
 import { cliNames } from '../env'
-import { LAUNCH_MIRROR_FIELDS } from '../vendorMirror'
 import { ACP_NATIVE_TOOLS } from '../acp/botApprovals'
 import { ANTIGRAVITY_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
@@ -113,7 +112,6 @@ export function antigravityDriver(options: {
     userMcp: 'native',
     // The agent's own `session/request_permission` flow decides (when it asks at all).
     relay: { approvals: 'runtime' },
-    mirrorsVendorFile: true,
     // Sign-in and sign-out run in Mousse, whichever executable runs.
     ownsSignIn: true,
     // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
@@ -147,9 +145,6 @@ export function antigravityDriver(options: {
         llmProvider: () => service.llmProvider(),
         models: () => service.models(),
         modelsRefreshedAt: () => service.modelsRefreshedAt(),
-        // Launch settings only: Antigravity's `signedIn` is its real sign-in, not a Mousse sign-out. An older Mousse
-        // knows only the first entry, so an added one keeps no copy.
-        ...(own ? {} : { vendorMirror: service.vendorMirror(LAUNCH_MIRROR_FIELDS) }),
         validateLaunch: (patch) => service.validateLaunch(patch),
         launchChanged: () => service.launchChanged(),
         // The sign-in the profile recorded. An explicit check (Add, Check again, after install) also

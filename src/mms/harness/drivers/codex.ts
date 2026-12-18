@@ -22,7 +22,6 @@ import { codexModelRouteView, ROUTE_METHOD_LABEL, routeAuthReading, routeLimitRe
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { recordHarnessSpawn, runHarness } from '../spawn'
-import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
 import { CODEX_NATIVE_TOOLS } from '../vendors/codex/botApprovals'
 import { codexBotSandboxSupport } from '../vendors/codex/botSandbox'
 import { CODEX_DIRECT_FACTS } from '../oneShot/routes'
@@ -391,7 +390,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     relay: { approvals: 'mousse' },
     // Codex passes MCP image content to the model; the ChatGPT models it runs read images.
     mcpImageResults: true,
-    mirrorsVendorFile: true,
     // Codex's analytics switch, a config override on the command line (the managed runtime's wire
     // test saw nothing sent with it). Never written to the home's config.toml.
     telemetryOff: () => ({ args: ['-c', 'analytics.enabled=false'] }),
@@ -425,8 +423,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       const service = options.builtIn()
       return {
         ...serviceRuntime(service),
-        // The user's own Codex mirrors its launch settings and sign-out to its settings.json for an older Mousse.
-        vendorMirror: service.vendorMirror(ALL_MIRROR_FIELDS),
         validateLaunch: (patch) => service.validateLaunch(patch),
         launchChanged: () => service.launchChanged(),
         auth: async ({ force }) => readAuth(service, await service.status({ force })),
@@ -691,8 +687,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       ...serviceRuntime(service),
       // A home that is a link is never used, so the account behind the link is never asked or run as.
       configured: () => !homeProblem() && service.configured(),
-      // An added entry mirrors only its sign-out to its settings.json for an older Mousse.
-      vendorMirror: service.vendorMirror(SIGN_OUT_MIRROR_FIELDS),
       validateLaunch: (patch) => service.validateLaunch(patch),
       launchChanged: () => service.launchChanged(),
       auth: async ({ force }) => {

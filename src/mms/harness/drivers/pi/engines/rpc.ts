@@ -11,8 +11,7 @@ import { piShellPath } from '../../../pi/settings'
 import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../instance'
 
 /**
- * Pi's agent as its own process (PR 2 §4): every `pi:*` instance, except the retired providers
- * (`../retired.ts`).
+ * Pi's agent runs in a separate process for each thread.
  *
  * - Containment and tool control are `weak`/`approval_only` (these caps) wherever the evidence suite
  *   has not passed for this platform and Pi version: Mousse sees and can refuse every call, but does

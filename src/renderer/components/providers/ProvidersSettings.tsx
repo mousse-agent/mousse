@@ -78,9 +78,9 @@ function apiMethodOf(snapshot: InstanceSnapshot, option: ProviderAddOption | und
 }
 
 /** What Remove does to the entry's credential, which pi-ai keeps for every profile on this device. */
-function apiRemoveHint(name: string, method: AddOptionMethod | undefined, retired: boolean): string {
+function apiRemoveHint(name: string, method: AddOptionMethod | undefined): string {
   if (method === 'ambient') return `Removes ${name}. Your cloud credentials stay as they are.`
-  if (method === 'oauth' || retired) return `Removes ${name} and signs it out. Other profiles on this device that use this sign-in lose it too.`
+  if (method === 'oauth') return `Removes ${name} and signs it out. Other profiles on this device that use this sign-in lose it too.`
   return `Removes ${name} and deletes its saved key. Other profiles on this device that use the key lose it too.`
 }
 
@@ -468,11 +468,10 @@ function ProvidersPage({
       const { instances } = api
       const option = addOptions.find((entry) => entry.instanceId === snapshot.instanceId)
       const method = apiMethodOf(snapshot, option)
-      const retired = snapshot.nextStep?.action === 'move'
       return (
         <ApiEditor
           snapshot={snapshot}
-          removeHint={apiRemoveHint(snapshot.displayName, method, retired)}
+          removeHint={apiRemoveHint(snapshot.displayName, method)}
           onSaveTelemetry={async (telemetry) => apply(await instances.configure(snapshot.instanceId, { telemetry }))}
           onRemove={async () => {
             await instances.remove(snapshot.instanceId)
@@ -487,7 +486,6 @@ function ProvidersPage({
               guidedKey={option?.guidedKey === true}
               ambientInstructions={option?.ambientInfo?.instructions}
               status={status}
-              retired={retired}
               local={isLocalEntry(snapshot)}
               onReplaceKey={async (apiKey) => {
                 if (apiKey) apply(await instances.setSecret(snapshot.instanceId, apiKey))
@@ -501,7 +499,6 @@ function ProvidersPage({
             />
           }
           // Moving an entry can copy a saved key, so it is done from a window of its own computer.
-          banner={remote ? undefined : <MoveNotice variant="banner" snapshot={snapshot} snapshots={sorted} onMoved={reload} />}
           move={remote ? undefined : <MoveNotice snapshot={snapshot} snapshots={sorted} onMoved={reload} />}
           onSaveModelPrefs={onSaveModelPrefs}
           onRefreshModels={refreshModels(snapshot)}

@@ -27,7 +27,7 @@ function entry(patch: Partial<AdmissionEntry> & { decision?: OneShotRouteDecisio
   const { decision: given, hidden = false, local = false, ...rest } = patch
   const decision = 'decision' in patch ? given : { route: { id: 'acp:generic' as const, facts: GENERIC_ACP_FACTS } }
   return {
-    instanceId: 'x', label: 'Agent', enabled: true, retired: false, stopped: false, signedOut: false, locked: false, checked: true,
+    instanceId: 'x', label: 'Agent', enabled: true, stopped: false, signedOut: false, locked: false, checked: true,
     route: () => decision,
     model: () => ({ hidden, local }),
     identity: () => ({ ...IDENTITY }),
@@ -44,7 +44,6 @@ describe('admit', () => {
   // and the operation (a thread's, a bot's).
   const rows: Array<[string, OneShotOp, OneShotBinding, AdmissionEntry | undefined, string | 'plan']> = [
     ['an entry that is gone', 'thread_title', MODEL, undefined, 'unknown_entry'],
-    ['a retired entry', 'thread_title', MODEL, entry({ retired: true }), 'retired'],
     ['a turned-off entry', 'thread_title', MODEL, entry({ enabled: false }), 'disabled'],
     ['an entry stopped while requests ran', 'thread_title', MODEL, entry({ stopped: true }), 'stopped'],
     ['a bot-only entry, for a thread', 'thread_title', MODEL, entry({ locked: true }), 'locked'],

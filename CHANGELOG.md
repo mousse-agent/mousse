@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.

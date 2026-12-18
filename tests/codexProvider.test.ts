@@ -496,16 +496,16 @@ describe('CodexProviderService', () => {
     const server = scriptedServer(() => chatgpt)
     const service = create(server, { threads: { t: { codexThreadId: 'thr', cwd: home, historyKey: 'k' } } })
     await service.status()
-    // The gateway sets the flag, then the service stops its work; the mirror records the flag.
+    // The gateway sets the flag, then the service stops its work.
     signedOut = true
     await service.logout()
-    service.vendorMirror(['signedOut']).write({ signedOut: true })
     expect(server.methods()).not.toContain('account/logout')
     expect(server.processes[0].signalCode).toBe('SIGTERM')
     expect(service.configured()).toBe(false)
     expect(await service.status()).toMatchObject({ state: 'disconnected' })
     const saved = JSON.parse(readFileSync(join(home, 'providers', 'codex', 'settings.json'), 'utf8')) as Record<string, unknown>
-    expect(saved).toMatchObject({ disconnected: true, threads: {} })
+    expect(saved.threads).toEqual({})
+    expect(saved).not.toHaveProperty('disconnected')
     // No new process was started to log out.
     expect(server.launches).toHaveLength(1)
   })
