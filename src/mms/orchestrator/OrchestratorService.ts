@@ -4790,8 +4790,8 @@ export class OrchestratorService extends EventEmitter {
    * Boot: the transcript of each thread whose turn a restart cut off says so, as a turn that a clean shutdown
    * interrupts does (`RESTART_INTERRUPTED_TEXT`), `uncertain` runs included (the restart note tells the model which
    * tools may have run). A reply left streaming is closed as incomplete. A send whose turn never started
-   * (`RunEngine.reconcileOnBoot` step 4) never reached the transcript: its message is added first, from the send its
-   * `turn.start` stored, so it is not lost (images are not stored). The thread's turn phase becomes `stopped`, as
+   * (`RunEngine.reconcileOnBoot` step 4) may not have reached the transcript: its new visible message is recovered
+   * from the send its `turn.start` stored (images are not stored). The thread's turn phase becomes `stopped`, as
    * after a Stop; for an `uncertain` run it names the tools that may have run (`TurnState.uncertain`), so Continue
    * asks first.
    *
@@ -4821,7 +4821,7 @@ export class OrchestratorService extends EventEmitter {
         const movedOn = engine.listRuns(threadId).some((run) => run.ordinal > lastRun.ordinal && run.startedAt)
         const unsent = runs.filter((run) => !run.startedAt).flatMap((run) => {
           const payload = engine.outbox.listForRun(run.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload as Partial<TurnStartPayload> | undefined
-          if (!payload?.input || payload.displayUserMessage === false) return []
+          if (!payload?.input || payload.displayUserMessage === false || payload.reuseLastUser) return []
           const request = normalizeSendRequest(payload.input)
           return request.content.trim() ? [{ run, request }] : []
         })
@@ -4843,11 +4843,6 @@ export class OrchestratorService extends EventEmitter {
             messages.some((message) => message.turnId === runId && message.role === role && (content === undefined || message.content === content))
           for (const { run, request } of unsent) {
             if (has(run.runId, 'user')) continue
-            // Taken in by a build that did not tag it: the kill came between the transcript write and the run's start.
-            const lastShown = [...messages].reverse().find((message) => !message.hidden)
-            if (!movedOn && lastShown?.role === 'user' && !lastShown.turnId && lastShown.content === request.content) continue
-            // The thread moved on since: such an untagged copy is somewhere after the run was asked for.
-            if (movedOn && messages.some((message) => message.role === 'user' && !message.hidden && !message.turnId && message.content === request.content && message.timestamp >= run.requestedAt)) continue
             // The durable request is the source for an interrupted first prompt, including before a context was saved.
             if (!movedOn && !llmContext && !hasConversationHistory(messages)) llmContext = createNativeContext()
             messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(movedOn ? { notSent: true } : {}) })
@@ -15592,6 +15587,8 @@ export class OrchestratorService extends EventEmitter {
     userContent: string,
     images: ChatImageAttachment[] | undefined,
     displayUserMessage: boolean,
+    /** The run this message opens: its `turnId` from the start, so a run started again after a restart finds it. */
+    runId: string | undefined,
     queueItemId?: string,
     mode?: ChatMode,
     workflowRun?: WorkflowChatRun,
@@ -15601,8 +15598,6 @@ export class OrchestratorService extends EventEmitter {
     approvalNote?: string,
     agent?: AgentOrigin,
     backgroundNotice?: BackgroundTaskNoticeItem[],
-    /** The run this message opens: its `turnId` from the start, so a run started again after a restart finds it. */
-    runId?: string,
     settleNotice?: SettleNoticeItem[]
   ): { claimAccepted: boolean } {
     const messagesBefore = this.messages.length
@@ -17406,7 +17401,7 @@ export class OrchestratorService extends EventEmitter {
       })
       if (!session.messages.some((message) => message.role === 'user' && message.workflowInvocationId === run.invocationId)) {
         this.touchUserActivityAndNotify(session.threadId)
-        this.acceptTurnUserInput(session, request.content, undefined, true, opts?.queueItemId, request.mode, run)
+        this.acceptTurnUserInput(session, request.content, undefined, true, opts?.runId, opts?.queueItemId, request.mode, run)
       }
       onAccepted()
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
@@ -17956,6 +17951,7 @@ export class OrchestratorService extends EventEmitter {
             userContent,
             images,
             displayUserMessage,
+            opts?.runId,
             queueItemId,
             mode,
             undefined,
@@ -17965,7 +17961,6 @@ export class OrchestratorService extends EventEmitter {
             approvalNote,
             opts?.agent ?? this.delegatedOrigin(opts?.source, opts?.runId, userContent),
             opts?.backgroundNotice,
-            opts?.runId,
             opts?.settleNotice
           )
           admission.accepted = true
