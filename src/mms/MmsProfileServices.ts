@@ -185,7 +185,6 @@ import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { engineGroupTurns } from './groups/bots/engineTurns'
-import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
@@ -1984,13 +1983,6 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
     this.startGroupBotBridge()
-    this.hostedGroups = new HostedGroups(
-      this.profileId,
-      join(this.homeDir, 'groups', 'hosted.json'),
-      new InstanceVault(join(this.homeDir, 'groups', 'hosted-keys.json')),
-      spacesTransport,
-      () => this.ownerAddress.name() ?? 'Owner'
-    )
     const managedHosted = new ManagedHosted(
       join(this.homeDir, 'groups', 'managed.json'),
       spacesTransport,
@@ -1999,7 +1991,13 @@ export class MmsProfileServices {
       () => readIssuers(spacesTransport)
     )
     this.platform.onDispose(() => managedHosted.dispose())
-    this.hostedGroups.useManaged(managedHosted)
+    // Hosted Groups are created only through the chat Group client (D3d).
+    this.hostedGroups = new HostedGroups(
+      this.profileId,
+      spacesTransport,
+      () => this.ownerAddress.name() ?? 'Owner',
+      managedHosted
+    )
     this.chatNetwork = new ChatNetworkBindingService({
       profileId: this.profileId,
       profileHome: this.homeDir,

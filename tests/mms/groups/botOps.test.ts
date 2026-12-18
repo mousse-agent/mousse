@@ -298,20 +298,12 @@ describe('Group bot ops: review fixes', () => {
     )
   })
 
-  it('refuses bot ops on legacy HTTPS hosted Groups, but forwards them for managed hosted Groups', async () => {
+  it('forwards bot ops for hosted Groups to the chat Group client like any other Group', async () => {
     const domains = new DomainHandlerRegistry()
     const groups = new GroupService('one', '', vi.fn(), () => undefined)
     const call = vi.spyOn(groups, 'call').mockResolvedValue({ groupId: 'f'.repeat(32), bots: [] })
     const managed = 'f'.repeat(32)
-    const hosted = {
-      owns: (id: string) => id === groupId,
-      hostedGroup: (id: string) => id === groupId || id === managed
-    }
-    registerGroupMethods(
-      domains,
-      async () => groups,
-      async () => hosted as never
-    )
+    registerGroupMethods(domains, async () => groups)
     const local = {
       connection: {
         id: 'w',
@@ -320,43 +312,11 @@ describe('Group bot ops: review fixes', () => {
         binding: { profileId: 'one', epoch: 1 }
       }
     }
-    // Legacy HTTPS-only hosted Groups still refuse bot ops without asking the client.
-    await expect(
-      domains.dispatch(local as never, 'groups.bots.list', { groupId })
-    ).rejects.toMatchObject({
-      code: 'unsupported'
-    })
-    expect(call).not.toHaveBeenCalled()
-    // Managed WSS hosted Groups forward bot ops to the chat Group client.
-    await expect(
-      domains.dispatch(local as never, 'groups.bots.list', { groupId: managed })
-    ).resolves.toEqual({
+    await expect(domains.dispatch(local as never, 'groups.bots.list', { groupId: managed })).resolves.toEqual({
       groupId: managed,
       bots: []
     })
     expect(call).toHaveBeenCalledWith('groups.bots.list', { groupId: managed }, undefined, true)
-    // A legacy hosted journal that can't be read refuses rather than guess.
-    call.mockClear()
-    const broken = {
-      owns: () => {
-        throw new Error('unreadable')
-      },
-      hostedGroup: () => {
-        throw new Error('unreadable')
-      }
-    }
-    const other = new DomainHandlerRegistry()
-    registerGroupMethods(
-      other,
-      async () => groups,
-      async () => broken as never
-    )
-    await expect(
-      other.dispatch(local as never, 'groups.bots.list', { groupId: 'd'.repeat(32) })
-    ).rejects.toMatchObject({
-      code: 'unavailable'
-    })
-    expect(call).not.toHaveBeenCalled()
   })
 
   it('offers bot management ops to windows while keeping runner-only ops out', async () => {

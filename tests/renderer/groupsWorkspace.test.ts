@@ -3122,3 +3122,16 @@ it('drops a live purge from the transcript and says older messages were removed'
   expect(document.body.textContent).toContain('Purged 4')
   expect(document.body.textContent).toContain('Older messages were removed.')
 })
+
+it.each([
+  ['hosted_unsupported', 'Mousse Plus Groups need a newer Mousse on this computer.'],
+  ['hosted_not_ready', 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.']
+])('says why a Mousse Plus Group cannot be created when the profile answers %s', async (code, message) => {
+  const port = await startCreation()
+  port['groups.prepare'] = async () => ({ state: 'failed', errorCode: code })
+  const create = vi.spyOn(port, 'groups.create')
+  await click('Create Group')
+  expect(document.body.textContent).toContain(message)
+  expect(create).not.toHaveBeenCalled()
+})
+

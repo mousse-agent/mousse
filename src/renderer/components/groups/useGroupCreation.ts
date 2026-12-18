@@ -11,7 +11,11 @@ const id = () => crypto.randomUUID().replaceAll('-', '')
 const failure = (code?: string) =>
   code === 'limit' || code === 'group_limit'
     ? 'Group limit reached'
-    : 'Could not create this Group. Try again.'
+    : code === 'hosted_unsupported'
+      ? 'Mousse Plus Groups need a newer Mousse on this computer.'
+      : code === 'hosted_not_ready'
+        ? 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
+        : 'Could not create this Group. Try again.'
 
 export function useGroupCreation(session: CreationSession, close: () => void) {
   const { port } = session

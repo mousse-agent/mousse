@@ -7,7 +7,7 @@ import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
 import { groupProfileHasIssuers, provisionHostedProfile } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
-import { SpacesTransportError, type SpacesReply, type SpacesTransport } from './HostedGroups'
+import { SpacesTransportError, type HostedAvailability, type SpacesReply, type SpacesTransport } from './HostedGroups'
 
 /** Helper features both needed before hosted Groups go through the chat Group client (issue #3287 D3). */
 export const MANAGED_FEATURES = ['plus-spaces-resolve', 'plus-spaces-issuers'] as const
@@ -150,9 +150,17 @@ export class ManagedHosted {
 
   /** On only when the helper can resolve passes and serve issuer keys, and the child has the managed operations. */
   async on(): Promise<boolean> {
+    return (await this.availability()) === 'ready'
+  }
+
+  /**
+   * Whether a new hosted create can run now. `hosted_unsupported`: the helper or the client lacks the operations.
+   * `hosted_not_ready`: the client has not acknowledged Plus's current issuer keys yet.
+   */
+  async availability(): Promise<HostedAvailability> {
     const features = this.transport.features?.() ?? []
-    if (!MANAGED_FEATURES.every((feature) => features.includes(feature))) return false
-    if (!(await this.transport.available().catch(() => false))) return false
+    if (!MANAGED_FEATURES.every((feature) => features.includes(feature))) return 'hosted_unsupported'
+    if (!(await this.transport.available().catch(() => false))) return 'hosted_unsupported'
     let current: PlusIssuers | undefined
     if (this.issuers) {
       try {
@@ -165,11 +173,11 @@ export class ManagedHosted {
       }
     }
     const capabilities = await this.child.listed()
-    if (!MANAGED_OPS.every((op) => capabilities.includes(op))) return false
+    if (!MANAGED_OPS.every((op) => capabilities.includes(op))) return 'hosted_unsupported'
     if (current && capabilities.includes('groups.issuers.set')) await this.pushIssuers(current)
-    // The client lists the managed operations even without issuer pins, then refuses them: stay on HTTPS until
-    // it has pins, before any opId is claimed here.
-    return this.issuersReady()
+    // The client lists the managed operations even without issuer pins, then refuses them: say so before any opId
+    // is claimed here.
+    return this.issuersReady() ? 'ready' : 'hosted_not_ready'
   }
 
   /**
