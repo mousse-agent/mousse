@@ -269,6 +269,17 @@
       "expiresAt": "2026-12-17T11:55:59.447Z"
     },
     {
+      "task": "mousse/transfer-group-ownership",
+      "session": "Aeonix-2423a2",
+      "machine": "Aeonix",
+      "branch": "mousse/transfer-group-ownership",
+      "paths": [
+        "src/shared/groups.ts"
+      ],
+      "claimedAt": "2026-12-18T03:54:19.291Z",
+      "expiresAt": "2026-12-18T05:54:19.291Z"
+    },
+    {
       "task": "reduce-core-memory",
       "session": "agibook-7d92fa",
       "machine": "agibook",
