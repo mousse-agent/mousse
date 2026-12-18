@@ -27,8 +27,8 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const CARD: NetEngineAccountApproval = {
   kind: 'account',
   request: 'account-aa-bb',
-  identity: 'aa',
-  device: 'a1b2c3d4e5f6',
+  identity: '04' + 'aa'.repeat(64),
+  device: 'a1b2c3d4e5f67890',
   name: 'Mousse app',
   platform: 'android',
   endpoint: 'bb',
@@ -104,6 +104,7 @@ describe('the card for a phone on the account', () => {
   it('Allow sends the level picked', async () => {
     current = status({ approvals: [CARD] })
     await mount(createElement(AccountAllowHost))
+    expect(text()).toMatch(/Identity fingerprint\s*A1B2C3/)
     await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent?.includes('Full control')))
     await click(button('Allow'))
     expect(calls).toEqual([

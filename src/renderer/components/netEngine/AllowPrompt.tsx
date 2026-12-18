@@ -146,7 +146,7 @@ export function AllowPrompt({
   onBlock,
   children
 }: {
-  approval: Pick<NetEngineApproval, 'name'> & { device?: string; identity?: string }
+  approval: Pick<NetEngineApproval, 'name' | 'kind'> & { device?: string; identity?: string }
   busy: boolean
   onAnswer: (yes: boolean, access?: AccessPresetFields) => void
   /** One line under the question (a paired computer: how it connects). */
@@ -167,7 +167,10 @@ export function AllowPrompt({
   const fields = held ?? own
   const setFields = onFields ?? setOwn
   const name = approval.name || 'This device'
-  const fingerprint = /^[0-9a-f]{64}$/i.test(approval.identity ?? '') ? approval.identity?.slice(0, 6).toUpperCase() : undefined
+  // For account phones the helper supplies a short id derived from the key fingerprint.
+  const keyId = approval.kind === 'account' ? approval.device : approval.identity
+  const keyIdFormat = approval.kind === 'account' ? /^[0-9a-f]{16}$/i : /^[0-9a-f]{64}$/i
+  const fingerprint = keyId && keyIdFormat.test(keyId) ? keyId.slice(0, 6).toUpperCase() : undefined
   return (
     <div className="engine-allow" role="group" aria-label="Pairing request" data-mousse-decision="">
       <p className="engine-allow-title">{question ?? `Let ${name} use this computer?`}</p>
