@@ -19,7 +19,8 @@ import { observeHarnessSpawns, type HarnessSpawn } from '../../src/mms/harness/s
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { configInstanceStore, ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 
 const dirs: string[] = []
 const stops: Array<() => void> = []
@@ -227,11 +228,17 @@ function world(options: WorldOptions = {}) {
     runAuth: runAuth('claude'),
     query: query('claude') as never
   })
-  let stored: unknown = options.stored?.(binary) ?? {
-    claude: { driver: 'claude', enabled: true },
-    [WORK]: privateEntry('Work', binary)
+  const config = MousseConfigStore.loadProfile(profileHome)
+  if (options.stored || !config.getProvidersSection().instances) {
+    config.updateProvidersSection({
+      instances: options.stored?.(binary) ?? {
+        claude: { driver: 'claude', enabled: true },
+        [WORK]: privateEntry('Work', binary)
+      },
+      instancesSeedVersion: 1
+    })
   }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: configInstanceStore(config) })
   const harness = createHarnessGateway({
     profileHome,
     installationHome: profileHome,
@@ -260,7 +267,7 @@ function world(options: WorldOptions = {}) {
   }
   stops.push(stop)
   const homeOf = (instanceId: string) => join(instanceStateDir(profileHome, instanceId), 'home')
-  return { profileHome, binary, harness, builtIn, terminals: terminal.terminals, statusCalls, turnEnvs, spawns, homeOf, stop, stored: () => stored }
+  return { profileHome, binary, harness, builtIn, terminals: terminal.terminals, statusCalls, turnEnvs, spawns, homeOf, stop }
 }
 
 type World = ReturnType<typeof world>
@@ -424,13 +431,13 @@ describe('sign in from the app', () => {
     expect(existsSync(join(first.homeOf(WORK), '.claude.json'))).toBe(false)
     first.stop()
 
-    // The disconnect is on disk (`settings.json`): the rebuilt service still starts signed out, and signs in again.
-    expect(JSON.parse(readFileSync(join(instanceStateDir(profileHome, WORK), 'settings.json'), 'utf8')).cliDisconnected).toBe(true)
-    const second = world({ profileHome, stored: () => first.stored() as Record<string, unknown> })
+    const savedEntry = () => MousseConfigStore.loadProfile(profileHome).getProvidersSection().instances?.[WORK]
+    expect(savedEntry()).toMatchObject({ config: { signedOutInMousse: true } })
+    const second = world({ profileHome })
     expect((await second.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
     await signIn(second, 'acct-2')
     expect((await second.harness.instances.recheck(WORK)).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
-    expect(JSON.parse(readFileSync(join(instanceStateDir(profileHome, WORK), 'settings.json'), 'utf8')).cliDisconnected).toBeUndefined()
+    expect(savedEntry()).toMatchObject({ config: { signedOutInMousse: false } })
   })
 
   it('the user\'s own Claude signs in from the app too: `claude auth login` in their own home, started in a folder Mousse owns', async () => {
@@ -836,7 +843,6 @@ describe('signing out', () => {
     writeSignIn(w.homeOf(WORK), 'acct-work')
     return w
   }
-  const settings = (w: World) => JSON.parse(readFileSync(join(instanceStateDir(w.profileHome, WORK), 'settings.json'), 'utf8'))
 
   it('a logout that fails while the account is still signed in is an error the user sees', async () => {
     const w = signedInWorld({ FAKE_LOGOUT: 'fail' })
