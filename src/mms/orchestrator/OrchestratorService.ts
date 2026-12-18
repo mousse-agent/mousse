@@ -8734,6 +8734,13 @@ export class OrchestratorService extends EventEmitter {
     return promise
   }
 
+  /** A turn returned before it starts leaves its notices with the original queue item. */
+  private returnQueuedNotices(payload: TurnStartPayload, effectId: string): void {
+    if (payload.queueItemId && payload.inboxIds?.length) {
+      this.runEngine.inbox.redirectDelivery(payload.inboxIds, queueOwner(payload.queueItemId), effectId)
+    }
+  }
+
   private async executeTurnStartEffect(effect: EffectRecord, signal: AbortSignal): Promise<void> {
     // A thread whose expiry passed is being archived: nothing queued or recovered starts in it.
     if (this.isExpired(effect.threadId)) {
@@ -8798,6 +8805,7 @@ export class OrchestratorService extends EventEmitter {
           localSender: payload.localSender,
           queueItemId: payload.queueItemId,
           claimOwnerToken: payload.claimOwnerToken,
+          returnQueuedNotices: () => this.returnQueuedNotices(payload, effect.effectId),
           suppressAutoQueueDrain: payload.suppressAutoQueueDrain,
           runId: payload.runId,
           admissionHeld: payload.admissionHeld,
@@ -8937,7 +8945,13 @@ export class OrchestratorService extends EventEmitter {
     this.turnResults.delete(runId)
     const { payload } = entry
     try {
-      if (entry.effectId) this.runEngine.outbox.cancel(entry.effectId, new Date().toISOString(), 'shutdown')
+      if (entry.effectId) {
+        const effectId = entry.effectId
+        this.runEngine.store.db.transaction(() => {
+          this.returnQueuedNotices(payload, effectId)
+          this.runEngine.outbox.cancel(effectId, new Date().toISOString(), 'shutdown')
+        })
+      }
     } catch (error) {
       console.warn('turn.start effect could not be cancelled', { runId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -17119,6 +17133,7 @@ export class OrchestratorService extends EventEmitter {
       source?: string
       queueItemId?: string
       claimOwnerToken?: string
+      returnQueuedNotices?: () => void
       /** When true, executeTurn must not chain ordinary post-turn queue drains. */
       suppressAutoQueueDrain?: boolean
       externalSignal?: AbortSignal
@@ -17575,6 +17590,7 @@ export class OrchestratorService extends EventEmitter {
       source?: string
       queueItemId?: string
       claimOwnerToken?: string
+      returnQueuedNotices?: () => void
       suppressAutoQueueDrain?: boolean
       externalSignal?: AbortSignal
       externalDrainSteer?: () => string | SteerEntry[] | undefined
@@ -17655,6 +17671,7 @@ export class OrchestratorService extends EventEmitter {
         throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
       }
       if (queueItemId) {
+        opts?.returnQueuedNotices?.()
         const released = this.releaseSessionClaim(session, queueItemId, claimOwnerToken)
         if (released && behindLease) this.markWaitingForLease(session, released.id)
         return { message: '', actions: [], queued: true, queueItem: released ?? undefined }

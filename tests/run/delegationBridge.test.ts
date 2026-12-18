@@ -71,7 +71,7 @@ async function waitFor(cond: () => boolean, label: string, timeoutMs = 10_000): 
 function daemon(home: string, script: Script, pid: number) {
   const projects = new ProjectManager()
   const store = new ThreadDataStore(projects)
-  const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, llmProvider: 'openai', model: 'gpt-replay' } }
+  const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-replay' } }
   const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), pid })
   const orch = new OrchestratorService(
     engine,

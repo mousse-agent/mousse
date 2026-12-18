@@ -35,7 +35,7 @@ function createOrchestrator(home: string, store: ThreadDataStore, engine: RunEng
     new WorktreeManager(home),
     new PtyManager(),
     // The profile's default model is a pi instance; a turn with no selection runs it.
-    { get: () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, llmProvider: 'openai', model: 'gpt-x' } }) } as never,
+    { get: () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-x' } }) } as never,
     {} as never
   )
   orch.setThreadStore(store)
