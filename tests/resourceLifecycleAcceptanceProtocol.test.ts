@@ -84,8 +84,9 @@ describe('lifecycle public protocol acceptance', () => {
         entered(); await hold
         return 'durable result after refused deletion'
       })] }))
+      await f.services.start()
       pending = f.rpc.request('orchestrator.send', { threadId: thread.id, content: 'wait in provider seam' })
-      await started
+      await Promise.race([started, pending.then(() => { throw new Error('Turn completed before reaching the held provider') })])
       // This case assumes a provider that ignores Stop, so the turn outlives the delete's Stop and the delete is refused.
       // (The delete stops a turn and waits for it to end; with a provider that honours Stop it then succeeds, as
       // tests/threadDeleteRunning.test.ts shows.) The wait is cut short here.

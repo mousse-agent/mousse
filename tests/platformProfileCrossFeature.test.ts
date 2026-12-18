@@ -75,6 +75,7 @@ describe('profile cross-feature production composition', () => {
     const b = host.manager.create({ displayName: 'Profile B', slug: 'profile-b' })
     const aServices = await main.getProfileServices(a.id)
     const bServices = await main.getProfileServices(b.id)
+    await main.start()
     const aThread = aServices.threads.createThread('A active thread')
     const bThread = bServices.threads.createThread('B thread')
     const bundle = approvalWorkflow()
@@ -115,7 +116,7 @@ describe('profile cross-feature production composition', () => {
       client.onEvent((event) => events.push(event))
       await client.subscribe(0)
       const pendingChat = client.request<{ message: string }>('orchestrator.send', { threadId: aThread.id, content: 'hold A active' })
-      await entered
+      await Promise.race([entered, pendingChat.then(() => { throw new Error('Chat completed before reaching the held provider') })])
       // A real profile switch drains the window-owned raw browser session before
       // rebinding its connection; unregister is the host's explicit close proof.
       await aServices.platform.browser.sessions.close(browserContext(a.id, aThread.id), opened.ok ? opened.value.session!.id : '')

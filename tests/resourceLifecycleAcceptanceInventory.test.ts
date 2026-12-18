@@ -70,8 +70,6 @@ describe('public inventory and request identity', () => {
       const signedIn = vi.spyOn(f.services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
       const getAuth = vi.spyOn(f.services.providerAuth.models, 'getAuth').mockResolvedValue({ apiKey: 'fixture' } as never)
       const stream = vi.spyOn(f.services.providerAuth.models, 'streamSimple').mockImplementation(() => streamOf(providerResponse([{ type: 'text', text: '{"summary":"shared workflow result"}' }], 'stop')) as never)
-      // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-      f.services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
       // A workflow instruction runs only on a runtime that enforces its tool limits. The profile's first provider
       // is not one, so the instruction was refused before it ran; the exact stand-in runs the turn, and the
       // model's reply still comes from the stream mocked above.
@@ -81,6 +79,7 @@ describe('public inventory and request identity', () => {
         return await reply.result()
       } })
       f.services.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
+      await f.services.start()
       const id = randomUUID()
       const draft = await f.rpc.request<{ id: string; semanticHash: string }>('workflows.create', { profileId: f.alice.id, bundle: {
         assets: [], manifest: { schemaVersion: 1, id, name: 'Shared lifecycle instruction', slug: `lifecycle-${id.slice(0, 8)}`,
