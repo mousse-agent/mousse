@@ -866,9 +866,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     unlock && (
       <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
     ),
-    v1?.computerIdentity === 'missing' && (
-      <SettingsRow key="identity-missing" title="This computer’s identity file is missing" />
-    ),
     ...(status?.computerConflicts ?? []).map((conflict) => (
       <SettingsRow key={`conflict-${conflict.refused}`} title={`Two computers say they are ${conflict.name}`} />
     )),
