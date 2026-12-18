@@ -32,19 +32,6 @@
       "expiresAt": "2026-12-17T21:56:08.172Z"
     },
     {
-      "task": "bot-chat-wall-stays-open-on-message",
-      "session": "animatrix-k-315c6b",
-      "machine": "animatrix-k",
-      "branch": "bot-chat-wall-stays-open-on-message",
-      "paths": [
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-12-16T20:46:11.004Z",
-      "expiresAt": "2026-12-17T01:42:25.503Z"
-    },
-    {
       "task": "browser-engine-bench",
       "session": "animatrix-k-9d999a",
       "machine": "animatrix-k",
@@ -295,7 +282,7 @@
         "tests/guiWindowStartup.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T16:37:59.598Z"
+      "expiresAt": "2026-12-18T06:41:52.597Z"
     }
   ]
 }
