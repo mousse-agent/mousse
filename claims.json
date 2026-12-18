@@ -141,6 +141,20 @@
       "expiresAt": "2026-12-18T05:54:19.291Z"
     },
     {
+      "task": "remove-provider-compatibility",
+      "session": "animatrix-k-167a12",
+      "machine": "animatrix-k",
+      "branch": "remove-provider-compatibility",
+      "paths": [
+        "src/mms/harness",
+        "src/mms/providers",
+        "src/shared/providerInstances.ts",
+        "src/renderer/components/providers"
+      ],
+      "claimedAt": "2026-12-18T18:58:00.216Z",
+      "expiresAt": "2026-12-18T20:58:00.216Z"
+    },
+    {
       "task": "spaces-on-by-default",
       "session": "animatrix-k-ff6034",
       "machine": "animatrix-k",
