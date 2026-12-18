@@ -1,10 +1,9 @@
-import type { ModelPick } from '../../shared/modelSelection'
 import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
 import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
 import type { PermissionLimits } from '../../shared/permissionMode'
-import { legacyProviderForInstance, listingKey } from '../../shared/providerInstances'
+import { legacyProviderForInstance, listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorLine } from './errorText'
@@ -826,18 +825,12 @@ export function pickerIdFor(selection: { instanceId?: string; llmProvider: strin
   return selection.instanceId ? selection.llmProvider || selection.instanceId : ''
 }
 
-/** A model the composer can start on, in the shape `threads.setModel` takes. */
-export interface PickerSelection extends ModelPick {
-  instanceId: string
-  llmProvider: string
-}
-
 /**
  * The model a composer starts on when no usable default was chosen: the first provider in picker
  * order that is ready (else the first offered at all), on its first listed model, which a provider
  * lists as its default. Undefined while the picker offers nothing.
  */
-export function fallbackModel(providers: readonly PickerProvider[]): PickerSelection | undefined {
+export function fallbackModel(providers: readonly PickerProvider[]): ModelOverride | undefined {
   const offered = providers.filter((provider) => provider.models.length > 0)
   const provider = offered.find((entry) => entry.status?.tone === 'ready') ?? offered[0]
   if (!provider) return undefined
@@ -871,9 +864,9 @@ export function pickerListsModel(selection: { instanceId?: string; llmProvider: 
 export function composerAutoModel(input: {
   remote: boolean
   threadModel: unknown
-  profileDefault: PickerSelection | undefined
+  profileDefault: ModelOverride | undefined
   providers: readonly PickerProvider[]
-}): PickerSelection | undefined {
+}): ModelOverride | undefined {
   if (input.remote || input.threadModel || !input.profileDefault) return undefined
   return pickerOffers(input.profileDefault, input.providers) ? undefined : fallbackModel(input.providers)
 }
@@ -883,22 +876,22 @@ export function composerAutoModel(input: {
  * one it starts on by itself, else the profile default. Undefined when there is none yet (no default,
  * providers still loading): the composer keeps the model it shows rather than reading "Select model".
  */
-export function composerSelection<T extends PickerSelection>(input: {
-  threadModel: T | undefined
-  profileDefault: T
+export function composerSelection(input: {
+  threadModel: ModelOverride | undefined
+  profileDefault: ModelOverride
   providers: readonly PickerProvider[]
-}): T | PickerSelection | undefined {
+}): ModelOverride | undefined {
   if (input.threadModel?.model) return input.threadModel
   const auto = composerAutoModel({ remote: false, threadModel: undefined, profileDefault: input.profileDefault, providers: input.providers })
   return auto ?? (input.profileDefault.model ? input.profileDefault : undefined)
 }
 
 /** Another computer's thread model, or the default its own picker offers. */
-export function remoteComposerSelection<T extends PickerSelection>(
-  threadModel: T | undefined,
+export function remoteComposerSelection(
+  threadModel: ModelOverride | undefined,
   remoteDefault: { instanceId?: string; llmProvider?: string; model: string; effort?: string } | null | undefined,
   providers: readonly PickerProvider[]
-): T | PickerSelection | undefined {
+): ModelOverride | undefined {
   if (threadModel) return threadModel
   const known = remoteDefault?.instanceId ? { ...remoteDefault, instanceId: remoteDefault.instanceId, llmProvider: remoteDefault.llmProvider ?? '' } : undefined
   return known && pickerOffers(known, providers) ? known : fallbackModel(providers)

@@ -128,7 +128,7 @@ import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
@@ -158,6 +158,7 @@ import { extractChatReferences, type ChatReference } from '../../shared/chatRefe
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
 import { threadRefusal } from '../lib/threadReference'
 import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
+import type { ModelOverride } from '../../shared/providerInstances'
 import { pickedSelection, type ModelPick } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
 import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
@@ -536,7 +537,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const selectedProviderId = pickerIdFor({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider }, providers)
   const [selectedModel, setSelectedModel] = useState<ModelPick>(() => activeThreadModelOverride ?? { model: '' })
   // The profile's default model, once settings are read; undefined until then.
-  const [profileDefault, setProfileDefault] = useState<PickerSelection | undefined>(undefined)
+  const [profileDefault, setProfileDefault] = useState<ModelOverride | undefined>(undefined)
   // The model the composer shows as the chat's own: the thread's, or for a chat whose thread is still to be made,
   // the one picked for it, else its project's remembered model while the picker lists that model (its instance is on
   // for the project and the model is not hidden; unknown until the provider snapshots arrive). Without one the

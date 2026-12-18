@@ -14,25 +14,23 @@ export interface SessionThread {
   name?: string
 }
 
-export type SessionModel = ModelOverride
-
 export interface InteractiveSessionState {
   threadId: string | null
-  modelOverride?: SessionModel
+  modelOverride?: ModelOverride
 }
 
 export interface InteractiveCommandContext {
   state: InteractiveSessionState
   listThreads: () => SessionThread[]
   listModels: () => LlmProviderOption[]
-  getGlobalModel: () => SessionModel
-  setGlobalModel: (model: SessionModel) => void
+  getGlobalModel: () => ModelOverride
+  setGlobalModel: (model: ModelOverride) => void
   getContextUsage: () => ContextUsageSnapshot | null
   isTurnActive: () => boolean
   abortTurn: () => boolean
   steerTurn: (text: string) => boolean
   bindThread: (threadId: string) => void
-  setModelOverride: (override: SessionModel | undefined) => void
+  setModelOverride: (override: ModelOverride | undefined) => void
 }
 
 export interface InteractiveCommandResult {
@@ -262,11 +260,11 @@ function formatModelList(ctx: InteractiveCommandContext): string {
 }
 
 /** The current model by name, then the id `/models` takes: "Claude Opus 5.5 · High (claude/opus)". */
-function currentModelLine(current: SessionModel, providers: LlmProviderOption[]): string {
+function currentModelLine(current: ModelOverride, providers: LlmProviderOption[]): string {
   const listing = providers.find((provider) => listingServes(provider, current))
   const listed = listing && findListedModel(listing.models, current.model)
   const name = modelLabel(modelChoiceOf({ ...current, provider: current.llmProvider }, listed?.label))
-  return `${name} (${listing ? listingKey(listing) : current.instanceId ?? current.llmProvider}/${current.model})`
+  return `${name} (${current.instanceId}/${current.model})`
 }
 
 /** `<instance>/<model>`: how a model of one instance is named when another lists it too. */
@@ -283,7 +281,7 @@ function findModel(
   providers: LlmProviderOption[],
   query: string,
   ctx: InteractiveCommandContext
-): { match: SessionModel } | { choices: string[] } | undefined {
+): { match: ModelOverride } | { choices: string[] } | undefined {
   const q = query.trim()
   if (!q) return undefined
   const current = ctx.state.modelOverride ?? ctx.getGlobalModel()
