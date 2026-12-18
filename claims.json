@@ -68,6 +68,18 @@
       "expiresAt": "2026-12-17T20:01:21.291Z"
     },
     {
+      "task": "groups-hosted-create-stall",
+      "session": "animatrix-k-daac6e",
+      "machine": "animatrix-k",
+      "branch": "groups-hosted-create-stall",
+      "paths": [
+        "src/mms/groups/hosted/ManagedHosted.ts",
+        "src/renderer/components/groups/useGroupCreation.ts"
+      ],
+      "claimedAt": "2026-12-18T14:59:15.031Z",
+      "expiresAt": "2026-12-18T16:59:15.031Z"
+    },
+    {
       "task": "helper-takes-parent-tab",
       "session": "animatrix-k-a08d8a",
       "machine": "animatrix-k",
