@@ -96,7 +96,17 @@ Mousse is used all day to build Mousse, so a broken screen or a wrong label is s
 - **Real external programs and platforms:** what git, gh and the agent CLIs really produce, Windows, macOS and Linux differences, input methods.
 - **Repository rules** with nothing to observe at runtime: import boundaries, privacy bans, the no-GPU audit, the test-selection table.
 
-Do not add tests that only check what a component renders or a simple interaction with it, wording, stylesheets or source text, small pure helpers, shapes and constants TypeScript already checks, which mocks were called, timers and fixed waits, or something another test already covers. Check those in the real app.
+Do not add tests that only check what a component renders or a simple interaction with it, wording, stylesheets or source text, small pure helpers, shapes and constants TypeScript already checks, which mocks were called, timers and fixed waits, or something another test already covers. Check those in the real app. A list where each row is its own policy, such as dangerous commands, secret patterns or refused paths, is not repetition. Keep every row, with each expected verdict written from the policy.
+
+## Cutting or speeding up tests
+
+A PR that deletes, merges or speeds up tests shows the suite still catches what it caught before.
+
+- When removing or merging tests, find the bugs those tests caught from the fixes that added them or their rows (`git log --follow` on the file). Where practical, put a representative bug back in the code and see a remaining test fail. Name in the PR any caught bug that no remaining test is shown to catch.
+- A speedup that changes only fixtures or setup, with the same cases and assertions, needs no bug replay. Show the same tests still run and pass.
+- Keep the files in "What must stay" and every row of a policy list.
+- Report time and count separately in the PR, for the files touched. Time is wall time from the same command on the same machine, before and after. Repeat the runs when they vary, and give the spread or say the gain is within noise. Count is files and cases. A drop in one is not a claim about the other.
+- Folding many cases into one looping test, or moving cost where the measurement does not see it, is not a reduction. A skip, a raised timeout or a looser assertion is not a speedup.
 
 ## Adding tests for a feature
 
@@ -107,5 +117,5 @@ Follow the [test-the-claim skill](../moostack/skills/test-the-claim/SKILL.md) fi
 - For a test above the deciding module, answer: which incorrect change would fail this test while every lower test still passed? If there is no specific answer, the test belongs lower or not at all.
 - If the test spawns built output or reads a data file, add a rule to `tests/test-dependencies.json` and run `npm run test:plan` to see it selected. A test that reads a renderer source or stylesheet from disk counts: list it in the renderer rule, and `tests/testSelect.test.ts` fails until you do.
 - Keep gates visible: `it.skipIf` or `it.runIf` with the reason, never an early `return` inside the test.
-- No real time: wait for the event, the file or a deferred promise, never a sleep, a fixed wait or a poll that ends at a timeout. A test that has to prove nothing happens checks the state the rule decides from, not a quiet period.
+- No real time: wait for the event, the file or a deferred promise, never a sleep, a fixed wait or a poll that ends at a timeout. A rule about expiry, retry or presence takes the time as an argument and is tested with timestamps. One short real test shows the service uses it. A test that has to prove nothing happens checks the state the rule decides from, not a quiet period.
 - A new test file is for a behaviour no file covers yet. Otherwise add rows or a case to the file that does.
