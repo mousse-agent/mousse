@@ -2,6 +2,7 @@ import { NetError } from '../../shared/net'
 import type {
   NetEngineAccount,
   NetEnginePlus,
+  NetEngineLinkState,
   NetEngineRelayClass,
   NetEngineRemoval,
   NetEngineRemovalAsk,
@@ -24,6 +25,8 @@ const PLUS_TEXT: Record<string, string> = {
   not_linked: 'Sign in to Mousse ID first.',
   unreachable: "Mousse ID can't be reached. Try again later.",
   not_plus: 'No active Plus plan.',
+  unauthorized: 'Mousse ID could not verify this computer. Try signing in again.',
+  unlinked: 'Mousse ID removed this computer. Sign in to link it again.',
   rate_limited: 'Too many tries. Wait a moment.',
   // `plus.link.code` (sign-in through the browser, design A.3 "Return links").
   bad_code: "That isn't a sign-in code. Copy it from the Mousse ID page and try again.",
@@ -112,11 +115,13 @@ function relayClass(value: unknown): NetEngineRelayClass | undefined {
   const c = obj(value)
   const state = str(c?.state)
   if (!c || (state !== 'funded' && state !== 'paused' && state !== 'unfunded')) return undefined
+  const error = str(c.refill_error)
+  const refillError = error === 'unauthorized' ? 'policy_denied' : error === 'unlinked' ? 'revoked' : error
   return {
     state,
     bytesLeft: num(c.bytes_left) ?? 0,
     ...(num(c.lasts_secs) !== undefined ? { lastsSecs: num(c.lasts_secs) } : {}),
-    ...(str(c.refill_error) ? { refillError: str(c.refill_error) } : {})
+    ...(refillError ? { refillError } : {})
   }
 }
 
@@ -160,7 +165,7 @@ function plusError(error: unknown): NetError {
   if (!code) return error instanceof NetError ? error : new NetError('internal', PLUS_FAILED)
   const local = localCode(error)
   const text = (local && PLUS_LOCAL_TEXT[local]) || PLUS_TEXT[code]
-  const kind = code === 'unreachable' ? 'route_unreachable' : text && !local ? 'forbidden' : 'internal'
+  const kind = code === 'unreachable' ? 'route_unreachable' : code === 'unlinked' ? 'revoked' : text && !local ? 'forbidden' : 'internal'
   return new NetError(kind, text ?? PLUS_FAILED, { details: { reason: code, ...(local ? { local } : {}) } })
 }
 
@@ -171,6 +176,9 @@ function plusError(error: unknown): NetError {
  */
 export class EnginePlus {
   private plus?: NetEnginePlus
+  private revoked = false
+  private statusRevision = 0
+  private signingOut = false
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
   /** The ids (hex) of the hosted relays the helper's relay events named since it said hello: Mousse's relays. */
@@ -209,6 +217,8 @@ export class EnginePlus {
     this.off?.()
     this.helper = helper
     this.plus = undefined
+    this.revoked = false
+    this.statusRevision++
     this.relay = undefined
     this.hosted.clear()
     this.origin = undefined
@@ -217,7 +227,10 @@ export class EnginePlus {
     this.asks = []
     this.account.attach(helper)
     this.off = helper.onEvent((event) => this.event(event))
-    if (enginePlusOn()) void this.read(helper, 'plus.status', (reply) => this.status(reply))
+    const revision = this.statusRevision
+    if (enginePlusOn()) void this.read(helper, 'plus.status', (reply) => {
+      if (this.statusRevision === revision) this.status(reply)
+    })
     void this.read(helper, 'removal.list', (reply) => this.list(reply))
   }
 
@@ -263,19 +276,32 @@ export class EnginePlus {
   }
 
   private status(reply: Json): void {
-    const account = obj(reply.account)
-    const usage = obj(reply.usage)
+    ++this.statusRevision
     const link = obj(reply.link)
+    const reported = reply.link_state
+    const linkState: NetEngineLinkState =
+      reported === 'revoked' || reported === 'Revoked' ? 'Revoked'
+      : reported === 'linked' || reported === 'Linked' ? 'Linked'
+      : reported === 'linking' || reported === 'Linking' ? 'Linking'
+      : reported === 'signed_out' || reported === 'SignedOut' ? 'SignedOut'
+      : reply.linked === true ? 'Linked'
+      : link ? 'Linking'
+      : this.revoked ? 'Revoked' : 'SignedOut'
+    this.revoked = linkState === 'Revoked'
+    const linked = linkState === 'Linked'
+    const account = linked ? obj(reply.account) : undefined
+    const usage = linked ? obj(reply.usage) : undefined
     const relay = this.relay
     const wasLinked = this.plus?.linked
     this.origin = originOf(str(reply.url)) ?? this.origin
     this.plus = {
       configured: reply.configured !== false,
-      linked: reply.linked === true,
+      linked,
+      linkState,
       // A sign-in page off the Plus address is not shown.
-      ...(link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
+      ...(linkState === 'Linking' && link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
       ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
-      ...(str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
+      ...(linked && str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
       ...(str(account?.plan_id) ? { planId: str(account?.plan_id) } : {}),
@@ -284,7 +310,7 @@ export class EnginePlus {
       ...(pool(usage?.interactive) ? { interactive: pool(usage?.interactive) } : {}),
       ...(num(usage?.period_ends_at) ? { usageResetsAt: num(usage?.period_ends_at) } : {}),
       ...(num(reply.unreachable_since) ? { unreachableSince: num(reply.unreachable_since) } : {}),
-      ...(relay ? { relay } : {})
+      ...(linked && relay ? { relay } : {})
     }
     if (wasLinked !== undefined && wasLinked !== this.plus.linked) this.account.plusLinkChanged()
     this.changed()
@@ -306,6 +332,11 @@ export class EnginePlus {
       case 'plus.status':
         return this.status(event)
       case 'plus.link':
+        this.statusRevision++
+        if (event.state === 'unlinked') {
+          this.revoked = !this.signingOut && event.already_unlinked === true
+          this.status({ configured: this.plus?.configured })
+        }
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
         // signed out. Either way, read the whole state again.
         this.codeRejected = event.state === 'code_rejected'
@@ -379,7 +410,7 @@ export class EnginePlus {
   /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
   private setRelay(relay: NonNullable<NetEnginePlus['relay']>): void {
     this.relay = relay
-    if (this.plus) this.plus = { ...this.plus, relay }
+    if (this.plus?.linked) this.plus = { ...this.plus, relay }
     this.changed()
   }
 
@@ -416,7 +447,10 @@ export class EnginePlus {
   private async refreshStatus(): Promise<void> {
     if (!enginePlusOn()) return
     try {
-      this.status(await this.require().request('plus.status'))
+      const helper = this.require()
+      const revision = this.statusRevision
+      const status = await helper.request('plus.status')
+      if (this.helper === helper && this.statusRevision === revision) this.status(status)
     } catch {
       // Read again on the next event.
     }
@@ -470,12 +504,20 @@ export class EnginePlus {
   }
 
   async refresh(): Promise<void> {
-    this.status(await this.call('plus.refresh'))
+    const revision = this.statusRevision
+    const reply = await this.call('plus.refresh')
+    if (this.statusRevision === revision) this.status(reply)
   }
 
   async signOut(): Promise<void> {
-    await this.call('plus.unlink')
-    await this.refreshStatus()
+    this.signingOut = true
+    try {
+      await this.call('plus.unlink')
+      this.revoked = false
+    } finally {
+      this.signingOut = false
+      await this.refreshStatus()
+    }
   }
 
   /** For each host where this computer is an owner: the grant its last list named for `identity`. */

@@ -716,7 +716,10 @@ export interface NetEnginePlusPool {
 }
 
 /** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
+export type NetEngineLinkState = 'SignedOut' | 'Linking' | 'Linked' | 'Revoked'
+
 export interface NetEnginePlus {
+  linkState?: NetEngineLinkState
   /** This build has a Plus address. */
   configured: boolean
   /** This computer is signed in to Plus. */

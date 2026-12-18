@@ -345,7 +345,9 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
-  const result = linkResultText(expired ? 'expired' : plus.linkResult)
+  const result = plus.linkState === 'Revoked'
+    ? 'Mousse ID removed this computer. Sign in to link it again.'
+    : linkResultText(expired ? 'expired' : plus.linkResult)
   return (
     <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
       <div className="plus-signin-hero">
