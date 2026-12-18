@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { filterActionsForMode } from '../src/shared/chatMode'
+import { isToolAllowedForMode } from '../src/shared/modes'
 import { findMentionQueryAtCaret, findThreadTagQueryAtCaret, isImeComposing, mentionItemReference, pickerKeyAction } from '../src/shared/composerCommands'
 import { parseChatReference } from '../src/shared/chatReferences'
 import { parseActions, stripActionBlocks, filterActionsForChatMode } from '../src/mms/orchestrator/actions'
 import { ProjectGitTools } from '../src/mms/workflows/tools/ProjectGitTools'
 import { FileService } from '../src/mms/files/FileService'
 import { GitService } from '../src/mms/git/GitService'
-import { mkdtemp, writeFile, rm } from 'fs/promises'
+import { ModeRegistry } from '../src/mms/modes/ModeRegistry'
+import { mkdir, mkdtemp, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -26,6 +28,24 @@ describe('chat mode helpers', () => {
 })
 
 describe('mode-aware prompts and plan output', () => {
+  it('applies a mode’s YAML permissions and refuses tools when its rules cannot be read', async () => {
+    const projectPath = await mkdtemp(join(tmpdir(), 'mousse-modes-'))
+    try {
+      const root = join(projectPath, '.mousse', 'modes')
+      await mkdir(root, { recursive: true })
+      await writeFile(join(root, 'review.md'), '---\npermission: { read: allow, edit: deny }\n---\n\nReview the changes.')
+      await writeFile(join(root, 'malformed.md'), '---\npermission: { edit: deny\n---\nReview the changes.')
+      const modes = new ModeRegistry({ includeExternalCliConfigs: false })
+      const review = modes.getModeSync('review', { projectPath })
+      expect(review?.prompt).toBe('Review the changes.')
+      expect(isToolAllowedForMode(review, 'read')).toBe(true)
+      expect(isToolAllowedForMode(review, 'write')).toBe(false)
+      expect(isToolAllowedForMode(modes.getModeSync('malformed', { projectPath }), 'write')).toBe(false)
+    } finally {
+      await rm(projectPath, { recursive: true, force: true })
+    }
+  })
+
   it('trims edge whitespace so raw stream snapshots dedupe against display text', () => {
     // OrchestratorService folds a completed stream into the final message by
     // comparing stripped-to-stripped; a raw trailing newline must not append
