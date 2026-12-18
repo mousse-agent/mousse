@@ -4563,7 +4563,7 @@ export class NetService {
         // Not authenticated yet.
       }
     }
-    const standing = versionStanding(row && { ...row, legacy: row.legacy && this.canRead() }, current)
+    const standing = versionStanding(row, current)
     const link = open ? (this.sessionLinks.get(open) ?? row?.link) : undefined,
       error = open ? undefined : this.supervisors.get(node)?.lastError(),
       lastSeenAt = open ? this.clock.now() : row?.lastSeenAt
@@ -4584,8 +4584,6 @@ export class NetService {
       ...(error ? { error } : {}),
       ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
       ...(row?.update ? { update: row.update } : {}),
-      // A build with no version has nothing to compare with, so it never calls a peer old. A
-      // "too old to answer" verdict only counts for a device this one is allowed to ask.
       olderThanThis: standing === 'behind',
       newerThanThis: standing === 'newer',
       ...(standing === 'channel' ? { otherChannel: true } : {})
@@ -4608,11 +4606,7 @@ export class NetService {
           // The service is shutting down.
         }
       })
-      // A refused `read` also answers `forbidden`, which would look like an older daemon.
-      if (!this.canRead()) {
-        this.presences().clearLegacy(peer.node)
-        return
-      }
+      if (!this.canRead()) return
       // A phone is a browser client with no daemon behind it, on any carrier: it answers no
       // requests, and ends a session that sends it one. Only a computer sends a routes record.
       if (!this.publishesRoutes(peer.node)) return
@@ -4764,23 +4758,8 @@ export class NetService {
       )
       if (info) this.presences().info(node, info)
       return info
-    } catch (error) {
-      // Unknown method: an older daemon. Any other failure (a closed session, a timeout) leaves
-      // what was known before. A phone reached over the relay answers the same way, but it
-      // never publishes routes, so only a device that does can be an older daemon.
-      // A refusal that names its reason (the device has not connected this one) comes from a current daemon.
-      if (
-        error instanceof NetError &&
-        error.code === 'forbidden' &&
-        forbiddenReason(error.details) === undefined &&
-        this.publishesRoutes(node)
-      ) {
-        try {
-          this.presences().legacy(node)
-        } catch {
-          // The service is shutting down.
-        }
-      }
+    } catch {
+      // Presence changes only on a valid report. Refusals and lost sessions leave the last report intact.
       return undefined
     }
   }
