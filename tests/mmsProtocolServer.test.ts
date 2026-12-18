@@ -18,7 +18,7 @@ import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */
 function mockLlm(mms: MousseMainService, chatImpl?: () => Promise<string>): void {
-  mms.settings.set({ provider: { llmProvider: 'openai', model: 'test' } })
+  mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
   scriptTurns(mms, async () => {
     if (chatImpl) return chatImpl()
     await new Promise((r) => setTimeout(r, 20))

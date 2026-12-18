@@ -159,7 +159,7 @@ export interface HarnessGateway {
    * off and signed out ones included, each model admitted (held or best-effort) or unavailable with its reason, and
    * the saved choice with its own reason.
    */
-  titleListing?(saved?: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>): TitleListing
+  titleListing?(saved?: ProviderSelection): TitleListing
   /** The driver's runtime masks secret values in its tool results before keeping them (`HarnessDriver.masksToolResults`). */
   masksToolResults(driver: HarnessDriverKind | undefined): boolean
   /**
@@ -186,7 +186,7 @@ export interface HarnessGateway {
    * selection (no instance, no provider) fails with `no_model_selected`: callers pass the profile's
    * default when nothing is chosen, so blank means there is no default either.
    */
-  resolveStored(selection: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>, options: ResolveStoredOptions): ResolvedTurnSelection
+  resolveStored(selection: ProviderSelection, options: ResolveStoredOptions): ResolvedTurnSelection
   /**
    * The immutable binding of one attempt, from a resolved selection and the current counters. A
    * runtime with native sessions has its account read first (bounded; concurrent reads share one),
@@ -246,7 +246,7 @@ export interface HarnessGateway {
    */
   check(resolved: ResolvedTurnSelection, policy: RunPolicy): Enforceability
   /** The selection a binding runs: a retry or recovery of a run executes its binding, never the current selection. */
-  selectionOf(binding: ExecutionBinding): Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>
+  selectionOf(binding: ExecutionBinding): ModelOverride
   /** The model's name as Mousse shows it: the instance's listing (an instance id, or a provider name), else a name it listed before, else one made from the id. */
   modelName(instanceId: string, model: string): string
   /**
@@ -319,7 +319,7 @@ export interface HarnessGateway {
   /** Drops the turns of its own a thread's live process holds (only `id`, when given). */
   discardContinuations(threadId: string, id?: string): void
   /** `llmProvider` names of enabled vendor instances that are signed in (default-model fallback). */
-  configuredProviderIds(): string[]
+  isConfigured(instanceId: string): boolean
   /**
    * The model pickers' listing (`settings.getOptions().llmProviders`): one entry per enabled,
    * non-removed instance that lists models, with its model prefs applied. The first read after
@@ -410,7 +410,7 @@ export type ResolvePurpose =
 /** `HarnessGateway.oneShot`. */
 export interface OneShotRequest {
   /** A stored selection (the title setting), with its reasoning level. */
-  selection: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>
+  selection: ProviderSelection
   scope?: ProviderScope
   purpose: 'title'
   system: string
@@ -1160,19 +1160,18 @@ export class Harness implements HarnessGateway {
   resolve(selection: ProviderSelection, scope: ProviderScope, purpose: ResolvePurpose): ResolvedSelection {
     let resolved: ResolvedTurnSelection
     try {
-      resolved = this.resolveStored({ instanceId: selection.instanceId, llmProvider: '', model: selection.model, ...(selection.effort ? { effort: selection.effort } : {}) }, { purpose, scope })
+      resolved = this.resolveStored(selection, { purpose, scope })
     } catch (error) {
       throw asHarnessError(error, selection.instanceId)
     }
     return { selection: { ...selection, instanceId: resolved.instanceId }, driver: resolved.driver, caps: resolved.caps }
   }
 
-  resolveStored(stored: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>, options: ResolveStoredOptions): ResolvedTurnSelection {
+  resolveStored(stored: ProviderSelection, options: ResolveStoredOptions): ResolvedTurnSelection {
     // A selection stored before #490 carries its reasoning level in the model.
     const selection = upgradeSelection(stored)
-    const blank = !selection.instanceId?.trim() && !selection.llmProvider?.trim()
-    if (blank || onRetiredBareRoute(selection.instanceId)) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
-    const named = this.instanceMap.instanceIdOf(selection)
+    const named = selection.instanceId?.trim()
+    if (!named || onRetiredBareRoute(named)) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
     const target = this.movedTarget(named)
     const resolved = this.instanceMap.resolve(target ?? named, { allowDisabled: options.allowDisabled })
     const driver = this.drivers.get(resolved.entry.driver)
@@ -1440,7 +1439,7 @@ export class Harness implements HarnessGateway {
     }
   }
 
-  selectionOf(binding: ExecutionBinding): Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'> {
+  selectionOf(binding: ExecutionBinding): ModelOverride {
     const entry = this.instanceMap.list()[binding.instanceId]
     // A binding recorded before #490 carries its reasoning level in the model.
     const { model, effort } = upgradeSelection({ model: binding.model, ...(binding.effort ? { effort: binding.effort } : {}) })
@@ -1517,19 +1516,13 @@ export class Harness implements HarnessGateway {
     return state
   }
 
-  configuredProviderIds(): string[] {
-    const ids: string[] = []
-    for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
-      if (entry.driver === 'pi' || !entry.enabled) continue
-      try {
-        const record = this.record(instanceId)
-        const llmProvider = legacyProviderForInstance(instanceId, entry)
-        if (llmProvider && !this.isSignedOut(record) && record.runtime.configured() && !ids.includes(llmProvider)) ids.push(llmProvider)
-      } catch {
-        // An instance whose driver is missing offers nothing.
-      }
+  isConfigured(instanceId: string): boolean {
+    const record = this.listedRecord(instanceId)
+    try {
+      return record?.entry.enabled === true && record.runtime.configured()
+    } catch {
+      return false
     }
-    return ids
   }
 
   // -- Turns ------------------------------------------------------------------------------------
@@ -1813,7 +1806,7 @@ export class Harness implements HarnessGateway {
     return { state: admitted.label, route: admitted.route.id, ...(facts.length ? { facts } : {}), ...(admitted.runsAs ? { runsAs: admitted.runsAs } : {}) }
   }
 
-  titleListing(saved?: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>): TitleListing {
+  titleListing(saved?: ProviderSelection): TitleListing {
     const entries: TitleListingEntry[] = []
     for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
       const driver = this.drivers.get(entry.driver)
@@ -1835,9 +1828,9 @@ export class Harness implements HarnessGateway {
   }
 
   /** The saved title choice as a row of its own, with its exact reason, whatever the live listing has. */
-  private savedTitleChoice(saved: Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'>): TitleListingSaved | undefined {
-    if (!saved.model?.trim() || (!saved.instanceId?.trim() && !saved.llmProvider?.trim())) return undefined
-    let instanceId = saved.instanceId?.trim() || saved.llmProvider
+  private savedTitleChoice(saved: ProviderSelection): TitleListingSaved | undefined {
+    if (!saved.model?.trim() || !saved.instanceId?.trim()) return undefined
+    let instanceId = saved.instanceId.trim()
     let model = saved.model
     try {
       const resolved = this.resolveStored(saved, { purpose: 'title' })
@@ -2531,14 +2524,10 @@ export class Harness implements HarnessGateway {
     return this.record(binding.instanceId, { allowDisabled: true })
   }
 
-  /**
-   * The runtime a provider ref belongs to; undefined for a ref made on the retired bare route, or
-   * one naming no instance and no provider: nothing of it can still be running.
-   */
+  /** The runtime that owns the provider session. */
   private refRecord(ref: ProviderRef): InstanceRecord | undefined {
-    if (onRetiredBareRoute(ref.instanceId) || (!ref.instanceId?.trim() && !ref.provider?.trim())) return undefined
-    const resolved = this.resolveStored({ instanceId: ref.instanceId, llmProvider: ref.provider, model: ref.model ?? '' }, { purpose: 'turn', allowDisabled: true })
-    return this.record(resolved.instanceId, { allowDisabled: true })
+    if (!ref.instanceId?.trim()) return undefined
+    return this.recordOrUndefined(ref.instanceId)
   }
 
   // -- Records ----------------------------------------------------------------------------------
@@ -2575,39 +2564,28 @@ export class Harness implements HarnessGateway {
    * included), else the one a custom model was given, else the last name a listing gave it, else
    * a name made from its id. Never the stored string with its level.
    */
-  modelName(named: string, model: string): string {
-    const instanceId = this.namedInstance(named)
+  modelName(instanceId: string, model: string): string {
     const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
     const { modelId } = modelChoiceOf({ provider: instanceId, model })
     const label = listed?.label?.trim() || findListedModel(this.prefs.get(instanceId).custom, model)?.label || this.names.get(instanceId)[modelId]
     return modelChoiceOf({ provider: instanceId, model }, label).name
   }
 
-  reasoningLevel(named: string, model: string, effort?: string): string | undefined {
-    const listed = findListedModel(this.recordOrUndefined(this.namedInstance(named))?.runtime.models() ?? [], model)
+  reasoningLevel(instanceId: string, model: string, effort?: string): string | undefined {
+    const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
     const levels = listed?.efforts ?? []
     if (effort && (effort === 'off' || !levels.length || levels.includes(effort))) return effort
     return listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined
   }
 
-  providerName(named: string): string {
-    const record = this.recordOrUndefined(this.namedInstance(named))
-    if (!record) return named
+  providerName(instanceId: string): string {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return instanceId
     if (record.entry.driver === 'pi') {
       const providerId = piProviderIdOf(record.instanceId) ?? record.instanceId
       return this.options.piDisplayName?.(providerId) ?? providerId
     }
-    return record.driver.label
-  }
-
-  /** The instance an instance id or a provider name means: callers holding only a provider name (older selections, a default set by provider) get its instance. */
-  private namedInstance(named: string): string {
-    try {
-      if (!this.instanceMap.get(named)) return this.instanceMap.instanceIdOf({ llmProvider: named }) || named
-    } catch {
-      // Unknown either way: the name is used as it is.
-    }
-    return named
+    return record.builtIn ? record.driver.label : this.displayName(record)
   }
 
   /** The names listings gave models the instance does not list now, for a selection that still names one. */

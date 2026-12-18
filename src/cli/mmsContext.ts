@@ -4,11 +4,12 @@
  * Daemon ownership is only via `cli/daemonOwner.ts` used by `service run`.
  */
 
+import { piProviderIdOf } from '../shared/providerInstances'
 import type { CliGlobals } from './parseArgs'
 import { resolveMousseHome } from './paths'
 import { exitWithError } from './output'
 import { connectDaemonClient, type DaemonClient } from './daemonClient'
-import { setProviderKey } from './providerSetup'
+import { deviceSnapshots, providerEntry, setProviderKey } from './providerSetup'
 
 export interface MmsContext {
   homeDir: string
@@ -37,17 +38,13 @@ export async function openMms(globals: CliGlobals): Promise<MmsContext> {
       }
     }
     if (globals.provider || globals.model) {
-      const partial: Record<string, unknown> = { provider: {} }
-      if (globals.provider) {
-        ;(partial.provider as Record<string, unknown>).llmProvider = globals.provider
-      }
-      if (globals.model) {
-        ;(partial.provider as Record<string, unknown>).model = globals.model
-      }
-      await client.request('settings.set', { partial })
+      const snapshots = globals.provider ? await deviceSnapshots(client) : []
+      const provider = globals.provider ? providerEntry(globals.provider, (id) => snapshots.find((entry) => entry.instanceId === id)) : undefined
+      const model = globals.model
+      await client.request('settings.set', { partial: { provider: { ...provider, ...(model ? { model } : {}) } } })
     }
     // Only an entry that is added takes the key; adding is `mousse config providers`.
-    if (globals.apiKey && globals.provider) await setProviderKey(client, globals.provider, globals.apiKey)
+    if (globals.apiKey && globals.provider) await setProviderKey(client, piProviderIdOf(globals.provider) ?? globals.provider, globals.apiKey)
     return { homeDir, client }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

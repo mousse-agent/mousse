@@ -615,11 +615,8 @@ export interface MousseSettings {
     effort?: string
     /** The model's name when it was chosen, for the CLI and devices that have no listing of it. */
     name?: string
-    /**
-     * Provider instance of the default selection. Authoritative when set; a later update that names
-     * only `llmProvider` clears it (see `SettingsStore.set`).
-     */
-    instanceId?: string
+    /** Provider instance of the default model. */
+    instanceId: string
     /** Provider instances (`providers.instances` in the profile config); owned by the daemon. */
     instances?: Record<string, unknown>
   }
@@ -631,8 +628,8 @@ export interface MousseSettings {
     llmProvider: LlmProviderId
     model: string
     effort?: string
-    /** Provider instance of the title model; absent on records from before instances (legacy mapping). */
-    instanceId?: string
+    /** Blank when naming is Automatic or First line only. */
+    instanceId: string
     /** The person's own instructions for the title model (`titleSystemPrompt`); absent or blank for none. */
     prompt?: string
     /**
@@ -648,7 +645,7 @@ export interface MousseSettings {
   botModel: {
     llmProvider: LlmProviderId
     model: string
-    instanceId?: string
+    instanceId: string
   }
   agents: {
     enabled: Record<AgentTypeId, boolean>
@@ -1096,14 +1093,17 @@ export function getDefaultSettings(): MousseSettings {
     branches: normalizeBranchNamingSettings(),
     errorReports: normalizeErrorReportSettings(),
     provider: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
     title: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
     botModel: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
@@ -1253,51 +1253,32 @@ export function resolveSkillModelSettings(
   skillId: string
 ): SkillModelSettings | undefined {
   const skillModel = settings.integrations.skills.model[skillId]
-  if (!skillModel?.llmProvider || !skillModel.model) return undefined
-  // The skill's own instance, so a second account of one provider runs the skill (legacy records
-  // name only `llmProvider` and map to its built-in instance when the turn resolves).
-  const instanceId = skillModel.instanceId?.trim()
-  return { ...(instanceId ? { instanceId } : {}), llmProvider: skillModel.llmProvider, model: skillModel.model, ...(skillModel.effort ? { effort: skillModel.effort } : {}) }
+  if (!skillModel?.instanceId?.trim() || !skillModel.model) return undefined
+  return skillModel
 }
 
 /** Last composer/chat model. Used as the default for newly created threads. */
 export function lastUsedChatModel(
   settings: Pick<MousseSettings, 'provider'>
 ): ModelOverride | undefined {
-  const llmProvider = settings.provider.llmProvider?.trim() ?? ''
-  const model = settings.provider.model?.trim() ?? ''
-  if (!llmProvider || !model) return undefined
-  const { instanceId: rawInstance, effort, name } = settings.provider
-  const instanceId = rawInstance?.trim()
-  return { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
+  const { instanceId, llmProvider, model, effort, name } = settings.provider
+  const id = instanceId?.trim()
+  const modelId = model?.trim()
+  if (!id || !modelId) return undefined
+  return { instanceId: id, llmProvider, model: modelId, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
 }
 
 export function resolveModelForMode(
   settings: MousseSettings,
   mode: ChatMode,
-  connectedProviderIds: Set<string> | string[] = []
+  isConfigured: (instanceId: string) => boolean = () => false
 ): ModelOverride {
-  const connected = connectedProviderIds instanceof Set
-    ? connectedProviderIds
-    : new Set(connectedProviderIds)
-
   const skillId = getSkillIdFromMode(mode)
   if (skillId) {
     const skillModel = resolveSkillModelSettings(settings, skillId)
-    if (skillModel && connected.has(skillModel.llmProvider)) {
-      return skillModel
-    }
+    if (skillModel && isConfigured(skillModel.instanceId)) return skillModel
   }
-
-  // The default keeps its provider instance so a turn resolves the instance that was picked.
-  const { llmProvider, model, effort, name } = settings.provider
-  const instanceId = settings.provider.instanceId?.trim()
-  const selection = { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
-  if (llmProvider && model && connected.has(llmProvider)) {
-    return selection
-  }
-
-  return selection
+  return lastUsedChatModel(settings) ?? { instanceId: '', llmProvider: '', model: '' }
 }
 
 /** A read aloud playback speed. */

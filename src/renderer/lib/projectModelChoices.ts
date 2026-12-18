@@ -48,7 +48,8 @@ function commonProjectModels(catalogues: readonly ModelCatalogue[]) {
   })
 
   const selectionFor = (targetId: string, providerId: string, pick: ModelPick, instanceId?: string): ModelOverride => {
-    const key = instanceId ?? providerId
+    if (!instanceId) throw new Error('Choose a provider entry for this model.')
+    const key = instanceId
     const offer = (choices.get(JSON.stringify([key, pickerModelId(pick)])) ??
       choices.get(JSON.stringify([key, pick.model])))?.get(targetId)
     if (!offer) throw new Error('This model is no longer available for the selected checkout.')

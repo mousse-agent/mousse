@@ -18,16 +18,16 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const catalog = (): LlmProviderOption[] => [
-  { id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }, { id: 'haiku', label: 'Haiku 5' }] }
+  { id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }, { id: 'haiku', label: 'Haiku 5' }] }
 ]
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'accept_edits' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
 
 const now = new Date().toISOString()
-const withModel = (model: string): Thread => ({ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { llmProvider: 'claude-subscription', model } }) as unknown as Thread
+const withModel = (model: string): Thread => ({ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model } }) as unknown as Thread
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
 const deferred = <T,>(): Deferred<T> => {
@@ -59,7 +59,7 @@ function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } 
     settings: section({
       get: () => {
         const held = settingsReads.shift()
-        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { llmProvider: '', model: '' } } : settings())
+        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { instanceId: '', llmProvider: '', model: '' } } : settings())
       },
       getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
       onChanged: (listener: (value: MousseSettings) => void) => {
@@ -305,7 +305,7 @@ describe('opening another thread shows that thread\'s model', () => {
     await open('node-attic:thread-r')
     expect(shownModel()).toBe('Model: Sonnet')
 
-    await act(async () => { options.resolve({ providers: catalog(), defaultModel: { llmProvider: 'claude-subscription', model: 'opus' } }) })
+    await act(async () => { options.resolve({ providers: catalog(), defaultModel: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } }) })
     await settle()
     expect(shownModel()).toBe('Model: Sonnet 5')
 

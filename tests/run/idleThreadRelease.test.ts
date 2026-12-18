@@ -22,7 +22,7 @@ import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 const MINUTE = 60_000
 
 /** A provider whose turns take steers while they run, and hold until released or interrupted. */

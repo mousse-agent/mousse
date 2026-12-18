@@ -237,7 +237,7 @@ describe('Git mutations through the daemon', () => {
     const oneShotOf = () => vi.spyOn((mms.orchestrator as unknown as { harness: Pick<HarnessGateway, 'oneShot'> }).harness, 'oneShot')
     /** A chosen title model whose answer is canned; returns the spy on the model call. */
     function withTitleModel(answer = 'Add the files.') {
-      mms.settings.set({ title: { llmProvider: 'openai', model: 'gpt-big' } })
+      mms.settings.set({ title: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-big' } })
       return oneShotOf().mockResolvedValue({ text: answer })
     }
     const promptOf = (ask: ReturnType<typeof withTitleModel>, call = 0) => ask.mock.calls[call]![0].prompt

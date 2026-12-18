@@ -103,7 +103,7 @@ describe('provider instance configuration', () => {
     expect(claude.auth).toMatchObject({ state: 'signed_out', message: 'Signed out in Mousse. Your Claude Code sign-in on this computer is unchanged.' })
     expect(next.claudeAuth).not.toHaveBeenCalled()
     expect(next.harness.listedLlmProviders({ kind: 'device' }).some((entry) => entry.instanceId === 'claude')).toBe(false)
-    expect(next.harness.configuredProviderIds()).not.toContain('claude-subscription')
+    expect(next.harness.isConfigured('claude')).toBe(false)
     await expect(bindTurn(next, 'claude', 'claude-subscription')).rejects.toMatchObject({ code: 'signed_out' })
   })
 

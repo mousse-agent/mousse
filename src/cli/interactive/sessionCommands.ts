@@ -5,7 +5,7 @@
 
 import { findListedModel, modelChoiceOf, modelLabel } from '../../shared/modelChoice'
 import { formatThreadList, resolveThreadSelection, shortThreadId } from '../../shared/threadSelection'
-import { listingKey, listingServes, selectionFromListing } from '../../shared/providerInstances'
+import { listingKey, listingServes, selectionFromListing, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmProviderOption } from '../../shared/settings'
 import type { ContextUsageSnapshot } from '../../shared/types'
 
@@ -14,16 +14,7 @@ export interface SessionThread {
   name?: string
 }
 
-export interface SessionModel {
-  /** The provider instance (two Claude instances share `llmProvider`); absent on older selections. */
-  instanceId?: string
-  llmProvider: string
-  /** The model as its agent lists it; the reasoning level is `effort`. */
-  model: string
-  effort?: string
-  /** The model's name, as the daemon stored it with the selection. */
-  name?: string
-}
+export type SessionModel = ModelOverride
 
 export interface InteractiveSessionState {
   threadId: string | null
@@ -302,6 +293,7 @@ function findModel(
   const hitsIn = (listings: LlmProviderOption[], name: string): Hit[] => {
     const hits: Hit[] = []
     for (const provider of listings) {
+      if (!provider.instanceId) continue
       for (const model of provider.models) {
         if (model.id === name) {
           hits.push({ provider, model: model.id, score: 0 })
@@ -323,12 +315,14 @@ function findModel(
     .sort((a, b) => b.key.length - a.key.length)[0]
   if (qualified) {
     const [hit] = hitsIn([qualified.provider], q.slice(qualified.key.length + 1).trim())
-    if (hit) return { match: selectionFromListing(hit.provider, hit.model) }
+    const match = hit && selectionFromListing(hit.provider, hit.model)
+    if (match) return { match }
   }
 
   const hits = hitsIn(providers, q)
   if (hits.length === 0) return undefined
   const chosen = hits.length === 1 ? hits[0] : hits.find((hit) => listingServes(hit.provider, current))
-  if (chosen) return { match: selectionFromListing(chosen.provider, chosen.model) }
+  const match = chosen && selectionFromListing(chosen.provider, chosen.model)
+  if (match) return { match }
   return { choices: hits.map((hit) => qualifiedName(hit.provider, hit.model)) }
 }

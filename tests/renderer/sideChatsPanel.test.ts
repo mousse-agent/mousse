@@ -297,7 +297,7 @@ describe('the Side chats panel of a thread on another computer', () => {
     expect(newSideChat).toHaveBeenCalledWith(PARENT)
     // It opens once that computer's list carries it.
     await act(async () => useAppStore.setState((state) => ({
-      threads: [...state.threads, there(SIDE, 'New chat', sideOf(PARENT), { modelOverride: { llmProvider: 'studio-pi', model: 'big' } })]
+      threads: [...state.threads, there(SIDE, 'New chat', sideOf(PARENT), { modelOverride: { instanceId: 'pi:studio-pi', llmProvider: 'studio-pi', model: 'big' } })]
     })))
     expect(host.querySelector('[data-side-chat]')).not.toBeNull()
     expect(focus).toHaveBeenCalledWith(SIDE, true)

@@ -532,15 +532,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }),
     [profileId, mentionThreadId, mentionProjectId]
   )
-  /**
-   * The selection a picker entry stores: its instance and the provider name that instance reports. Found by its
-   * instance first: another computer lists two accounts of one provider under one picker id.
-   */
-  const selectionFor = (pickerId: string, instanceId?: string): { instanceId?: string; llmProvider: string } => {
-    const provider = (instanceId ? providers.find((entry) => entry.instanceId === instanceId) : undefined) ??
-      providers.find((entry) => entry.id === pickerId)
-    return provider ? { ...(provider.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: provider.llmProvider } : { llmProvider: pickerId }
-  }
   // A thread with a model shows it from the first paint, before settings are read.
   const [selectedLlmProvider, setSelectedLlmProvider] = useState(() => activeThreadModelOverride?.llmProvider ?? '')
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | undefined>(() => activeThreadModelOverride?.instanceId)
@@ -2287,8 +2278,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     let autoModelRevision: number | undefined
     if (newChat && !retrySteer) {
       // What the composer shows at this click, read before anything below awaits.
-      const wanted = selectedProviderId && selectedModelId
-        ? { ...selectionFor(selectedProviderId, selectedInstanceId), ...pickedSelection(selectedModelId) }
+      const wanted = selectedInstanceId && selectedModelId
+        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, ...pickedSelection(selectedModelId) }
         : undefined
       const shownMode = shownPermissionMode
       const lastPickedModeShownAtClick = lastPickedModeShown
@@ -2414,8 +2405,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // A turn already under way (the first one still setting up its worktree, say) means this message is not the first:
     // it is sent unbound and queued, as any other.
     if (!bound && !newChat && !retrySteer && activeThreadId && activeThread && sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)) {
-      const shownModel = autoModel ?? (selectedProviderId && selectedModelId
-        ? { ...selectionFor(selectedProviderId, selectedInstanceId), ...pickedSelection(selectedModelId) }
+      const shownModel = autoModel ?? (selectedInstanceId && selectedModelId
+        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, ...pickedSelection(selectedModelId) }
         : undefined)
       const revision = autoModelRevision ?? activeThread.settingsRevision
       bound = {
@@ -2511,10 +2502,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }
 
   // The picker stays open on a model click; a level or speed in it closes it (`modelPickerRunSettings`).
-  const handleModelSelect = async (providerId: string, modelId: string, instanceId?: string) => {
+  const handleModelSelect = async (_providerId: string, modelId: string, instanceId?: string) => {
     // A read of the shown model that began before this pick must not put the previous model back.
     selectionRequestRef.current += 1
-    const instance = selectionFor(providerId, instanceId)
+    if (!instanceId) return
+    const provider = providers.find((entry) => entry.instanceId === instanceId)
+    if (!provider) return
+    const instance = { instanceId, llmProvider: provider.llmProvider }
     setSelectedLlmProvider(instance.llmProvider)
     setSelectedInstanceId(instance.instanceId)
     setSelectedModelId(modelId)

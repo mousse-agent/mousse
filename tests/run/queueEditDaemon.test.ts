@@ -130,7 +130,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     home = undefined
   })
 
-  const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+  const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
   const GO = 'Go'
 
   /**

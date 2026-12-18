@@ -22,7 +22,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   await main.start()
   try {
-    main.settings.set({ provider: { llmProvider: 'antigravity', model: 'account-model' } })
+    main.settings.set({ provider: { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'account-model' } })
     const inputs: Array<Parameters<AntigravityProviderService['chat']>[0]> = []
     const chat = vi.spyOn(main.antigravity, 'chat').mockImplementation(async (input) => {
       inputs.push(input)

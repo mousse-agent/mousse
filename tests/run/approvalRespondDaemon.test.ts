@@ -117,7 +117,7 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
     home = undefined
   })
 
-  const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+  const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
   /**
    * A daemon whose threads run on one scripted runtime that talks to the real MCP server. `agent` is the usual

@@ -38,7 +38,7 @@ Global options:
   -p, --print                 Print response and exit (non-interactive / automation)
   --mode <text|json>          Output format (default: text)
   --json                     JSON output (workflow progress uses one event per line)
-  --provider <id>             Override orchestrator LLM provider
+  --provider <id>             Select a provider entry, such as claude or pi:openai
   --model <id>                Override orchestrator model
   --api-key <key>             With --provider: replace the saved key of that added model provider
                               (shared by every profile on this device). Add one with config providers

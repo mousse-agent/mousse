@@ -74,7 +74,7 @@ export async function profile(input: { home?: string; profileId?: string; initia
   const createGroup = async () => {
     const registry = services.platform.agentDefinitions
     const settings = defaultAgentSettings({ name: 'Local agent', slug: 'local-agent', purpose: 'Local only' })
-    settings.primaryModel.ref = { providerId: model.provider, modelId: model.id }
+    settings.primaryModel.ref = { instanceId: `pi:${model.provider}`, providerId: model.provider, modelId: model.id }
     settings.memory.scope = 'off'; settings.recovery.retryCount = 0
     const draft = registry.createDraft({ settings, systemPrompt: 'LOCAL ONLY PROMPT' })
     registry.publish(draft.id, draft.draftHash, { integrationLookup: new StaticAgentIntegrationLookup({ builtinToolIds: ['read', 'write'] }) })

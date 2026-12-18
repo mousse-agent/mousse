@@ -8,12 +8,11 @@ const LONG_CONTEXT_TOKENS = 128_000
 
 /**
  * A definition's model ref, read through the harness gateway (PR 4 §6). The ref resolves like any
- * other selection first: the instance it names (a ref without one maps its `providerId` to the
- * built-in instance), with a disabled instance or a hidden model reported unavailable with the
+ * other selection first, with a disabled instance or a hidden model reported unavailable with the
  * gateway's error code. The model's facts come from the gateway's catalogue for that instance:
  * - its label, efforts and context window;
  * - `reasoning` when it has efforts, `vision` when it takes images, `long_context` from 128k tokens;
- * - `tools` when Mousse's tools reach the model there (`caps.mcp`, or the legacy loop).
+ * - `tools` when Mousse's tools reach the model there (`caps.mcp`).
  *
  * Catalogue presence is not an authentication check; the run acquires credentials when it starts.
  */
@@ -29,7 +28,7 @@ export class SharedAgentModelLookup implements AgentModelLookup {
     let resolved: ReturnType<HarnessGateway['resolveStored']>
     try {
       resolved = harness.resolveStored(
-        { instanceId: ref.instanceId, llmProvider: ref.providerId, model: ref.modelId, ...(ref.effort ? { effort: ref.effort } : {}) },
+        { instanceId: ref.instanceId ?? '', model: ref.modelId, ...(ref.effort ? { effort: ref.effort } : {}) },
         { purpose: 'definition' }
       )
     } catch (error) {

@@ -4,6 +4,8 @@
  * Tests may use MousseMainService.create directly.
  */
 
+import { piProviderIdOf } from '../shared/providerInstances'
+import { providerEntry } from './providerSetup'
 import type { CliGlobals } from './parseArgs'
 import { resolveMousseHome } from './paths'
 import {
@@ -43,21 +45,12 @@ export async function createDaemonOwner(
     const mms = await MousseMainService.create(createOpts)
     await startupPhase('create.providersAgain', () => mms.providerAuth.init())
 
-    const patch: Record<string, unknown> = {}
-    if (globals.provider) {
-      patch.provider = { llmProvider: globals.provider }
-    }
-    if (globals.model) {
-      patch.provider = {
-        ...(patch.provider as Record<string, unknown> | undefined),
-        model: globals.model
-      }
-    }
-    if (Object.keys(patch).length > 0) {
-      mms.settings.set(patch as Parameters<typeof mms.settings.set>[0])
-    }
     if (globals.apiKey && globals.provider) {
-      void mms.providerAuth.setApiKey(globals.provider, globals.apiKey)
+      await mms.providerAuth.setApiKey(piProviderIdOf(globals.provider) ?? globals.provider, globals.apiKey)
+    }
+    if (globals.provider || globals.model) {
+      const provider = globals.provider ? providerEntry(globals.provider, (id) => mms.providerInstances.get(id)) : undefined
+      mms.settings.set({ provider: { ...provider, ...(globals.model ? { model: globals.model } : {}) } })
     }
 
     if (opts?.start !== false) {

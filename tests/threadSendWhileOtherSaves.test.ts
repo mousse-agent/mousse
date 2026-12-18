@@ -50,7 +50,7 @@ beforeEach(async () => {
   vi.spyOn(mms.providerAuth, 'has').mockReturnValue(true)
   vi.spyOn(mms.providerAuth.models, 'getAuth').mockResolvedValue({ apiKey: 'synthetic' } as never)
   const settings = mms.settings.get()
-  mms.settings.set({ provider: { llmProvider: provider.id, model: model.id }, integrations: {
+  mms.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id }, integrations: {
     ...settings.integrations, tools: { enabled: false, enabledTools: [] },
     skills: { ...settings.integrations.skills, enabled: false }, mcp: { ...settings.integrations.mcp, enabled: false }
   } })

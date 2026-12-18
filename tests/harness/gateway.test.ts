@@ -131,10 +131,9 @@ it.each(['active', 'retired'])('reports a failing %s provider runtime stop durin
 })
 
 describe('harness gateway: resolution (absorbs AdapterRegistry)', () => {
-  it('routes older llmProvider selections through the legacy mapping', () => {
+  it('requires an instance and ignores the provider name for routing', () => {
     const { harness } = full()
-    expect(harness.resolveStored({ llmProvider: 'claude-subscription', model: 'm' }, { purpose: 'turn' }).instanceId).toBe('claude')
-    expect(harness.resolveStored({ llmProvider: 'openai', model: 'm' }, { purpose: 'turn' }).instanceId).toBe('pi:openai')
+    expect(codeOf(() => harness.resolveStored({ llmProvider: 'claude-subscription', model: 'm' } as never, { purpose: 'turn' }))).toBe('no_model_selected')
     expect(harness.resolveStored({ instanceId: 'claude', llmProvider: 'openai', model: 'm' }, { purpose: 'turn' }).driver).toBe('claude')
   })
 

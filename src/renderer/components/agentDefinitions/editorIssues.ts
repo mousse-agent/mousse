@@ -20,7 +20,7 @@ export function fieldIdForPointer(pointer: string): string {
  * Null when the ref names no model or its listing is gone.
  */
 export function runsOnLabel(catalogs: AgentEditorCatalogs, ref: AgentModelRef): string | null {
-  if (!ref.providerId || !ref.modelId) return null
+  if (!ref.instanceId || !ref.modelId) return null
   return catalogs.providers.find((entry) => listingServes(entry, { instanceId: ref.instanceId, llmProvider: ref.providerId }))?.label ?? null
 }
 
@@ -45,7 +45,7 @@ export function collectEditorIssues(input: {
 }): EditorFieldIssue[] {
   const issues: EditorFieldIssue[] = []
   const ref = input.settings.primaryModel.ref
-  if (!ref.providerId || !ref.modelId) {
+  if (!ref.instanceId || !ref.modelId) {
     issues.push({
       pointer: '/settings/primaryModel/ref',
       fieldId: fieldIdForPointer('/settings/primaryModel'),

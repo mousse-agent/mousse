@@ -14,7 +14,7 @@ let home: string
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mousse-new-thread-choice-')) })
 afterEach(() => { rmSync(home, { recursive: true, force: true }) })
 
-const OPUS: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-code', model: 'claude-opus-5-5', effort: 'high' }
+const OPUS: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'claude-opus-5-5', effort: 'high' }
 const LAST_USED = { instanceId: 'codex', llmProvider: 'codex', model: 'gpt-6.1' }
 
 /** A daemon context over a real project store and an in-memory thread store; `usable` decides which instances still work. */
@@ -50,10 +50,10 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
       prepareNewThreadWorkspace: vi.fn()
     },
     providerInstances: {
-      migrate: (model: ModelOverride) => model,
+      normalize: (model: ModelOverride) => model,
       overrideFor: (model: ModelOverride) => {
         if (!usable(model)) throw new Error(`Provider instance "${model.instanceId}" is turned off`)
-        return { instanceId: model.instanceId!, llmProvider: model.llmProvider, model: model.model, ...(model.effort ? { effort: model.effort } : {}) }
+        return { instanceId: model.instanceId!, llmProvider: model.instanceId === 'claude' ? 'claude-subscription' : model.instanceId, model: model.model, ...(model.effort ? { effort: model.effort } : {}) }
       }
     },
     settings: { get: () => ({ provider: LAST_USED }), set: vi.fn() }
@@ -135,7 +135,7 @@ describe('the permission default saved in Project settings', () => {
 })
 
 describe('a new thread made with the model and mode its creator names', () => {
-  const SONNET: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-code', model: 'claude-sonnet-5-5' }
+  const SONNET: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'claude-sonnet-5-5' }
 
   it('refuses a model it cannot use, or a mode above the device limit, before any thread is made', async () => {
     const { call, project, threads, ctx } = daemon({ usable: (model) => model.instanceId !== 'claude' })

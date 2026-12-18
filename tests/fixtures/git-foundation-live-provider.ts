@@ -53,7 +53,7 @@ try {
   evidence.deepSeekModels = available.filter((item) => /deepseek/i.test(item.id)).map((item) => ({ id: item.id, name: item.name }))
   if (!available.some((item) => item.id === modelId)) throw new Error('Requested live model not available in Mousse catalog')
   const settings = main.settings.get()
-  main.settings.set({ provider: { llmProvider: providerId, model: modelId }, integrations: {
+  main.settings.set({ provider: { instanceId: `pi:${providerId}`, llmProvider: providerId, model: modelId }, integrations: {
     ...settings.integrations, tools: { enabled: true, enabledTools: ['read', 'write'] },
     skills: { ...settings.integrations.skills, enabled: false }, mcp: { ...settings.integrations.mcp, enabled: false }
   } })

@@ -140,7 +140,7 @@ describe('ProfileMigrationService', () => {
     writeFileSync(join(home, 'settings.json'), JSON.stringify({
       profile: { username: 'legacy-user' },
       appearance: { theme: 'dark' },
-      provider: { llmProvider: 'fixture-provider', model: 'fixture-model' },
+      provider: { instanceId: 'pi:fixture-provider', llmProvider: 'fixture-provider', model: 'fixture-model' },
       agents: { enabled: { fixture: true } }
     }))
     mkdirSync(join(home, 'browser', 'Default', 'Cookies'), { recursive: true })

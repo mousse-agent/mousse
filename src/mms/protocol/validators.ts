@@ -880,14 +880,13 @@ export function asThreadEventInput(v: unknown): { threadId: string; events: Thre
 /** The provider instance and model a job runs on. The instance and model are checked against the profile later. */
 export function asJobSelection(v: unknown, name = 'selection'): ModelOverride {
   const o = asPlainObject(v, name)
-  const instanceId = asOptionalString(o.instanceId, 256)
+  const instanceId = asInstanceId(o.instanceId, `${name}.instanceId`)
   // An empty provider is the stored shape of a selection that names only its instance.
   const llmProvider = o.llmProvider === undefined || o.llmProvider === '' ? undefined : asString(o.llmProvider, `${name}.llmProvider`, 256)
   const model = asString(o.model, `${name}.model`, 512)
   const effort = asOptionalString(o.effort, 64)
-  if (!instanceId && !llmProvider) throw new Error(`${name}.instanceId or ${name}.llmProvider is required`)
   // A level packed into the model (an older client) is moved into its own field.
-  return upgradeSelection({ ...(instanceId ? { instanceId } : {}), llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) })
+  return upgradeSelection({ instanceId, llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) })
 }
 
 /**

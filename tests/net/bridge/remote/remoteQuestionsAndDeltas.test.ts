@@ -288,7 +288,7 @@ describe('remote approval requests (SPEC §17)', () => {
     // the process.
     const pi = piAdapter(() => 'ok')
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
-    p.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+    p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
     let settled = false
     void outcome.then(() => { settled = true })
     await b.rpc('orchestrator.send', { threadId: thread.id, content: 'no, skip it' }, rpc('phone-send'))

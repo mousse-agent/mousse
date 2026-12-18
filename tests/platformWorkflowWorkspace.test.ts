@@ -269,7 +269,7 @@ async function agentFixture() {
   const outputs: AssistantMessage[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
   const model = services.providerAuth.models.getModels(provider.id)[0]
-  const modelRef = { providerId: provider.id, modelId: model.id }
+  const modelRef = { instanceId: `pi:${provider.id}`, providerId: provider.id, modelId: model.id }
   vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
   // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
   vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
@@ -290,7 +290,7 @@ async function agentFixture() {
   } })
   const integrations = services.settings.get().integrations
   services.settings.set({
-    provider: { llmProvider: modelRef.providerId, model: modelRef.modelId },
+    provider: { instanceId: modelRef.instanceId, llmProvider: modelRef.providerId, model: modelRef.modelId },
     integrations: { ...integrations, tools: { enabled: true, enabledTools: ['read', 'write', 'question_ask', 'task_create'] } }
   })
   const repo = join(root, 'repo')
@@ -310,7 +310,7 @@ async function agentFixture() {
   }
 }
 
-function agentSettings(name: string, modelRef: { providerId: string; modelId: string }) {
+function agentSettings(name: string, modelRef: { instanceId: string; providerId: string; modelId: string }) {
   const value = defaultAgentSettings({ name, slug: name.toLowerCase().replaceAll(' ', '-') + '-' + randomUUID().slice(0, 8) })
   value.primaryModel.ref = modelRef
   value.context.includeProjectInstructions = false

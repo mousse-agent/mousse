@@ -33,7 +33,7 @@ describe('default model settings', () => {
     withSettings((home) => {
       writeFileSync(join(home, 'mousse.conf'), JSON.stringify({
         providers: { llmProvider: 'codex', instanceId: 'codex', model: 'gpt-6.1-sol:low' },
-        settings: { title: { llmProvider: 'anthropic', model: 'claude-haiku-5-5:minimal' } }
+        settings: { title: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-haiku-5-5:minimal' } }
       }))
       const settings = new SettingsStore(MousseConfigStore.load(home)).get()
       expect(settings.provider).toMatchObject({ instanceId: 'codex', model: 'gpt-6.1-sol', effort: 'low' })
@@ -45,20 +45,20 @@ describe('default model settings', () => {
     withSettings((home) => {
       const settings = new SettingsStore(MousseConfigStore.load(home))
       settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus', effort: 'high', name: 'Claude Opus 5.5' } })
-      settings.set({ title: { llmProvider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low' } })
-      settings.set({ integrations: { skills: { model: { review: { llmProvider: 'anthropic', model: 'claude-opus-5-5', effort: 'max' } } } } } as never)
+      settings.set({ title: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low' } })
+      settings.set({ integrations: { skills: { model: { review: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-5-5', effort: 'max' } } } } } as never)
       const reloaded = () => new SettingsStore(MousseConfigStore.load(home)).get()
       expect(reloaded().provider).toMatchObject({ model: 'opus', effort: 'high', name: 'Claude Opus 5.5' })
 
       settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' } })
-      settings.set({ title: { llmProvider: 'anthropic', model: 'claude-sonnet-5-5' } })
-      settings.set({ integrations: { skills: { model: { review: { llmProvider: 'anthropic', model: 'claude-sonnet-5-5' } } } } } as never)
+      settings.set({ title: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-sonnet-5-5' } })
+      settings.set({ integrations: { skills: { model: { review: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-sonnet-5-5' } } } } } as never)
       const after = reloaded()
       expect(after.provider.model).toBe('sonnet')
       expect(after.provider.effort).toBeUndefined()
       expect(after.provider.name).toBeUndefined()
-      expect(after.title).toEqual({ llmProvider: 'anthropic', model: 'claude-sonnet-5-5' })
-      expect(after.integrations.skills.model.review).toEqual({ llmProvider: 'anthropic', model: 'claude-sonnet-5-5' })
+      expect(after.title).toEqual({ instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-sonnet-5-5' })
+      expect(after.integrations.skills.model.review).toEqual({ instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-sonnet-5-5' })
     })
   })
 })

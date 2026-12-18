@@ -19,7 +19,7 @@ import { claudeAdapter, phase6Daemon } from '../run/phase6Fixture'
 const [mode, home, variant] = process.argv.slice(2) as ['first' | 'restart', string, 'before' | 'after' | undefined]
 process.env.MOUSSE_HOME = home
 process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {
   const start = Date.now()

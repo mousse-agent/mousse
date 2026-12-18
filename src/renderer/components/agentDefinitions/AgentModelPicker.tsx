@@ -69,9 +69,8 @@ export function AgentModelPicker({
             selectedModelId={pickerId}
             anchorRef={buttonRef}
             onSelect={(providerId, modelId, instanceId) => {
-              // The whole selection: a listing without an instance drops the earlier one.
+              if (!instanceId) return
               const next: AgentModelRef = { ...withPick(value, modelId), providerId, instanceId }
-              if (!instanceId) delete next.instanceId
               onChange(next)
               setOpen(false)
             }}

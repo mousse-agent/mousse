@@ -70,7 +70,7 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
     const projectDir = join(d.home, 'project')
     mkdirSync(projectDir)
     const parentId = d.store.createThread('Parent', d.projects.openProject(projectDir).id).id
-    d.orch.setThreadModelOverride(parentId, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(parentId, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     parents.add(parentId)
     await d.send('Delegate it', 'agent', parentId)
     await waitFor(() => childTurns.length === 1 || failures.length > 0, 'the child\'s first turn')

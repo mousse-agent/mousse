@@ -2054,8 +2054,8 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** The stored selection a definition's model ref names: its instance, else its provider's built-in one. */
-  private definitionSelection(ref: DefinitionCheck['ref']): Pick<ModelOverride, 'instanceId' | 'llmProvider' | 'model' | 'effort'> {
-    return upgradeSelection({ ...(ref.instanceId ? { instanceId: ref.instanceId } : {}), llmProvider: ref.providerId, model: ref.modelId, ...(ref.effort ? { effort: ref.effort } : {}) })
+  private definitionSelection(ref: DefinitionCheck['ref']): Pick<ModelOverride, 'instanceId' | 'model' | 'effort'> {
+    return upgradeSelection({ instanceId: ref.instanceId ?? '', model: ref.modelId, ...(ref.effort ? { effort: ref.effort } : {}) })
   }
 
   /**
@@ -2921,13 +2921,6 @@ export class OrchestratorService extends EventEmitter {
       notice: (threadId, text) => this.noteProviderNotice(threadId, text),
       taskEnded: (threadId, info) => this.noteProviderTaskEnded(threadId, info)
     })
-  }
-  /**
-   * Migrate-on-read for a stored model selection: adds the instance id an older `llmProvider`
-   * maps to. Never throws; an unmappable selection fails when a turn resolves it.
-   */
-  migrateModelOverride<T extends ModelOverride>(override: T | undefined): T | undefined {
-    return this.harness.instanceMap.migrate(override)
   }
   private readonly questions: UserQuestionService
   private readonly modeRegistry: ModeRegistry
@@ -4947,7 +4940,7 @@ export class OrchestratorService extends EventEmitter {
       : messages.findIndex((message, at) => at >= admittedFrom && own(message))
     if (index < 0 && reused) index = lastIndex(own)
     if (index < 0) return undefined
-    return modelChangeNote(messages, index, (provider) => this.harness.providerName(provider))
+    return modelChangeNote(messages, index, (provider, instanceId) => instanceId ? this.harness.providerName(instanceId) : provider)
   }
 
   /** The conversation branch a thread is on now, as its workspace record says; `main` when it has none. */
@@ -7133,8 +7126,8 @@ export class OrchestratorService extends EventEmitter {
       let target = input.instanceId
       if (!target) {
         try {
-          const inherited = bot ? undefined : this.harness.instanceMap.migrate(this.getOrCreateSession(options.actor.threadId).modelOverride ?? this.threadStore.getThread(options.actor.threadId)?.modelOverride)
-          target = this.harness.instanceMap.instanceIdOf(inherited ?? this.defaultAgentModel())
+          const inherited = bot ? undefined : this.harness.instanceMap.normalize(this.getOrCreateSession(options.actor.threadId).modelOverride ?? this.threadStore.getThread(options.actor.threadId)?.modelOverride)
+          target = (inherited ?? this.defaultAgentModel()).instanceId
         } catch {
           // Planning will report why the caller's model could not be resolved.
         }
@@ -7262,7 +7255,7 @@ export class OrchestratorService extends EventEmitter {
       }
     }
     const callerThread = this.threadStore?.getThread(callerThreadId)
-    const inherited = bot ? undefined : this.harness.instanceMap.migrate(this.getOrCreateSession(callerThreadId).modelOverride ?? callerThread?.modelOverride)
+    const inherited = bot ? undefined : this.harness.instanceMap.normalize(this.getOrCreateSession(callerThreadId).modelOverride ?? callerThread?.modelOverride)
     if (!input.model) {
       if (!inherited) return null
       try {
@@ -7272,7 +7265,7 @@ export class OrchestratorService extends EventEmitter {
       }
       return structuredClone(inherited)
     }
-    const instanceId = input.instanceId ?? this.harness.instanceMap.instanceIdOf(inherited ?? this.defaultAgentModel())
+    const instanceId = input.instanceId ?? (inherited ?? this.defaultAgentModel()).instanceId
     // An unknown or disabled instance, a hidden model and an instance the project turned off are refused here.
     const override = this.harness.instanceMap.overrideFor({ instanceId, model: input.model, ...(input.effort ? { effort: input.effort } : {}) })
     this.harness.resolveStored(override, { purpose: 'composer', scope })
@@ -7379,7 +7372,7 @@ export class OrchestratorService extends EventEmitter {
       // What actually happens: a Git project's editing turn gets a worktree of its own, whichever workspace was asked for;
       // any other project's thread works in the project folder, and a No project thread in a folder of its own.
       runsIn: intent.request.projectId === null ? 'own_folder' : intent.gitBacked ? 'own_worktree' : 'project_folder',
-      model: override ? { instanceId: override.instanceId ?? this.harness.instanceMap.instanceIdOf(override), model: override.model, ...(override.effort ? { effort: override.effort } : {}) } : null,
+      model: override ? { instanceId: override.instanceId, model: override.model, ...(override.effort ? { effort: override.effort } : {}) } : null,
       permissionMode: intent.permissionMode,
       ...(firstMessage ? { firstMessage } : {}),
       replayed
@@ -9835,10 +9828,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private defaultAgentModel(): ModelOverride {
-    return this.harness.instanceMap.migrate(resolveModelForMode(this.settingsStore.get(), 'agent', [
-      ...(this.providerAuth.credentials?.listProviderIds() ?? []),
-      ...this.harness.configuredProviderIds()
-    ]))
+    return this.harness.instanceMap.normalize(resolveModelForMode(this.settingsStore.get(), 'agent'))
   }
 
   /** The scope a thread's selection resolves in: its project's overrides, else the device. */
@@ -10023,7 +10013,7 @@ export class OrchestratorService extends EventEmitter {
       })
       return { threadId: child.id }
     }
-    const inherited = this.harness.instanceMap.migrate(parent.modelOverride ?? undefined)
+    const inherited = this.harness.instanceMap.normalize(parent.modelOverride ?? undefined)
     const base = (): ModelOverride => inherited ?? this.defaultAgentModel()
     // The requested instance (already resolved by `delegateTask`) or the parent's. Resolved before the
     // thread exists, so an unknown instance fails loudly without leaving an orphaned thread.
@@ -10037,7 +10027,7 @@ export class OrchestratorService extends EventEmitter {
     // What the child runs on is fixed now: with no explicit selection it would otherwise follow the
     // global default (or the parent's session) at every later turn.
     const effective = override ?? this.defaultAgentModel()
-    const model = effective.model?.trim() && (effective.instanceId?.trim() || effective.llmProvider?.trim()) ? structuredClone(effective) : undefined
+    const model = effective.model?.trim() && effective.instanceId?.trim() ? structuredClone(effective) : undefined
     const parentFolder = request.workspace === 'shared' ? this.sharedWorkspaceOf(request.parentThreadId) : null
     // A `shared` child works in the parent's folder with every tool the parent has, unless it was asked read-only.
     const shared: SharedWorkspace | null = parentFolder ? { ...parentFolder, access: request.readOnly ? 'read-only' : 'write' } : null
@@ -10168,7 +10158,7 @@ export class OrchestratorService extends EventEmitter {
     let target: ResolvedTurnSelection
     try {
       target = instanceId
-        ? this.harness.resolveStored({ instanceId, llmProvider: '', model: '' }, { purpose: 'delegate_task' })
+        ? this.harness.resolveStored({ instanceId, model: '' }, { purpose: 'delegate_task' })
         : this.resolvedForThread(parentThreadId)
     } catch {
       // An unresolvable target fails loudly when the child is created, as before.
@@ -10286,7 +10276,7 @@ export class OrchestratorService extends EventEmitter {
     const sideChat = creation.sideChat === true
     const sideFolder = sideChat ? this.threadCheckoutOf(sourceThread.id) : undefined
     const title = sideChat ? 'New chat' : creation.title?.trim() || `Fork of ${sourceThread.name}`.slice(0, 120)
-    const override = this.harness.instanceMap.migrate(source.modelOverride ?? sourceThread.modelOverride)
+    const override = this.harness.instanceMap.normalize(source.modelOverride ?? sourceThread.modelOverride)
     // A fork carries the source's mode narrowed by its lineage's ceiling. If neither is set it follows the profile default.
     const ceiling = this.permissionCeilingFor(creation.sourceThreadId)
     const permissionMode = sourceThread.permissionMode || ceiling !== 'full' ? this.requestedPermissionMode(creation.sourceThreadId) : undefined
@@ -10432,7 +10422,6 @@ export class OrchestratorService extends EventEmitter {
     session: ThreadSession
     runId: string | undefined
     resolved: ResolvedTurnSelection
-    selection: { llmProvider: string; model: string }
     previousModel: { provider: string; model: string } | undefined
     content: string
     images: ChatImageAttachment[] | undefined
@@ -10448,7 +10437,7 @@ export class OrchestratorService extends EventEmitter {
     const runId = input.runId
     if (!engine || !runId) return null
     const threadId = input.session.threadId
-    const to: ProviderRef = { provider: input.selection.llmProvider, model: input.selection.model }
+    const to: ProviderRef = { instanceId: input.resolved.instanceId, provider: input.resolved.llmProvider, model: input.resolved.model }
     const caps = input.resolved.caps
     const current = { text: input.content, ...(input.images?.length ? { attachments: { images: input.images.length } } : {}) }
     const planned: PlannedHandoff[] = []
@@ -10468,7 +10457,7 @@ export class OrchestratorService extends EventEmitter {
         // own thread holds (docs/plans/owner-answer-relay.md); the adapters branch the whole session, so any such answer
         // makes the fork portable.
         const relayed = this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
-        if (!relayed && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.provider === to.provider) {
+        if (!relayed && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.instanceId === to.instanceId) {
           try {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true
@@ -10487,9 +10476,10 @@ export class OrchestratorService extends EventEmitter {
                 sourceThreadId: fork.sourceThreadId, strategy: 'full_summary', throughOrdinal: fork.sourceRunOrdinal
               })
             })
-      } else if (input.previousModel && input.previousModel.provider !== to.provider) {
-        const from = this.previousProviderRef(threadId, runId) ?? { provider: input.previousModel.provider, model: input.previousModel.model }
-        planned.push({ kind: 'switch', plan: engine.handoffs.plan({ threadId, targetRunId: runId, from, to, caps, current, modelWindow }) })
+      } else if (input.previousModel) {
+        const from: ProviderRef = this.previousProviderRef(threadId, runId) ?? input.previousModel
+        if (from.instanceId ? from.instanceId !== to.instanceId : from.provider !== to.provider)
+          planned.push({ kind: 'switch', plan: engine.handoffs.plan({ threadId, targetRunId: runId, from, to, caps, current, modelWindow }) })
       }
       const merge = pendingTransfer(engine.pendingMergeBack(threadId))
       if (merge) {
@@ -10876,12 +10866,11 @@ export class OrchestratorService extends EventEmitter {
     const ownWorktree = askedShared && input.workspace === 'isolated'
     const role = input.role?.trim() || undefined
     if (input.computer !== undefined) return this.delegateRemoteTask(parentThreadId, parentRunId, input, call, { accessLevel, role })
-    // SPEC §13.8: the child names an instance; an older `provider` name is mapped to one. An unknown
-    // or disabled instance fails the tool call here, before any thread is created.
-    const requested = input.instanceId?.trim() || input.provider?.trim()
+    // Resolve the selected instance before creating a thread.
+    const requested = input.instanceId?.trim()
     const resolved = requested
       ? this.harness.resolveStored(
-          { instanceId: input.instanceId?.trim() || this.harness.instanceMap.instanceIdForLegacyProvider(requested), llmProvider: '', model: input.model?.trim() ?? '' },
+          { instanceId: requested, model: input.model?.trim() ?? '' },
           { purpose: 'delegate_task', scope: this.threadScope(parentThreadId) }
         )
       : undefined
@@ -10984,14 +10973,14 @@ export class OrchestratorService extends EventEmitter {
       // That computer decides, by the access level it gives this one and its agent reach.
       const unreached = await this.remoteFirstRead(computer.node)
       if (unreached) return refuse(unreached.code, unreached.message)
-      if (Boolean(input.model?.trim()) !== Boolean(input.instanceId?.trim() || input.provider?.trim()))
+      if (Boolean(input.model?.trim()) !== Boolean(input.instanceId?.trim()))
         return refuse('selection_incomplete', `On another computer an agent is named with its model: pass both instanceId and model, or leave both out to use ${computer.name}'s default.`)
       // The model is one that computer offers on an entry that can run there now. A listing that cannot be read
       // leaves the check to that computer, which refuses a model it does not have when the thread is set up.
       if (input.model?.trim()) {
         const listed = await this.remoteModelEntries(computer)
         const choice = listed.ok
-          ? agentModelRefusal(listed.entries, { instanceId: (input.instanceId?.trim() || input.provider?.trim())!, model: input.model.trim(), ...(input.effort ? { effort: input.effort } : {}) }, computer.name, { unlisted: 'refuse' })
+          ? agentModelRefusal(listed.entries, { instanceId: (input.instanceId?.trim())!, model: input.model.trim(), ...(input.effort ? { effort: input.effort } : {}) }, computer.name, { unlisted: 'refuse' })
           : undefined
         if (choice) return refuse(choice.code, choice.message)
       }
@@ -11030,7 +11019,7 @@ export class OrchestratorService extends EventEmitter {
         parentRunId,
         clientRequestId: requestKey,
         prompt: input.prompt,
-        instanceId: input.instanceId?.trim() || input.provider?.trim() || undefined,
+        instanceId: input.instanceId?.trim() || undefined,
         model: remoteModel,
         role: policy.role,
         workspace: input.workspace,
@@ -11047,7 +11036,7 @@ export class OrchestratorService extends EventEmitter {
           worktree: !input.readOnly,
           ...(input.readOnly ? { readOnly: true } : {}),
           projectId: farProjectId,
-          instanceId: input.instanceId?.trim() || input.provider?.trim() || null,
+          instanceId: input.instanceId?.trim() || null,
           model: remoteModel ?? null,
           deadlineAt: remoteDeadlineAt(input.maxMinutes),
           // That computer counts it as running time where it takes a limit; `deadlineAt` is the stop for an older one.
@@ -12734,7 +12723,7 @@ export class OrchestratorService extends EventEmitter {
         data.messageQueue,
         data.agents,
         data.tasks,
-        this.harness.instanceMap.migrate(this.threadStore.getThread(threadId)?.modelOverride)
+        this.harness.instanceMap.normalize(this.threadStore.getThread(threadId)?.modelOverride)
       )
       this.closeStaleActivity(session, snapshot)
       if (this.projectManager) {
@@ -12772,8 +12761,8 @@ export class OrchestratorService extends EventEmitter {
     const session = this.getOrCreateSession(threadId)
     // Stored in the instance shape (SPEC §13.8); callers that still pass an `llmProvider` are mapped,
     // and the model carries its name for screens and devices that have no listing of it.
-    const migrated = this.harness.instanceMap.migrate(override)
-    const next = migrated && { ...migrated, name: this.harness.modelName(migrated.instanceId ?? migrated.llmProvider, migrated.model) }
+    const migrated = this.harness.instanceMap.normalize(override)
+    const next = migrated && { ...migrated, name: this.harness.modelName(migrated.instanceId, migrated.model) }
     const previous = session.modelOverride ?? this.defaultAgentModel()
     const target = next ?? this.defaultAgentModel()
     const busy = session.isTurnRunning() || session.turnAdmitted
@@ -12782,8 +12771,8 @@ export class OrchestratorService extends EventEmitter {
     const backgroundBinding = !busy && background && engine ? engine.listRuns(threadId)
       .map((run) => engine.bindingForRun(run.runId))
       .find((binding) => binding != null) : undefined
-    const previousInstance = backgroundBinding?.instanceId ?? previous.instanceId ?? previous.llmProvider
-    const switched = previousInstance !== (target.instanceId ?? target.llmProvider)
+    const previousInstance = backgroundBinding?.instanceId ?? previous.instanceId
+    const switched = previousInstance !== target.instanceId
     const modelChanged = switched || (backgroundBinding?.model ?? upgradeSelection(previous).model) !== upgradeSelection(target).model
     // SPEC §16.1: one provider switch at a time. A pending handoff belongs to the turn that is delivering it, which
     // is still running: the switch waits for that turn like any other (below), and the turn after it plans its own
@@ -12882,7 +12871,7 @@ export class OrchestratorService extends EventEmitter {
         queue ?? (this.threadStore ? this.threadStore.loadMessageQueue(threadId) : []),
         undefined,
         undefined,
-        this.harness.instanceMap.migrate(this.threadStore?.getThread(threadId)?.modelOverride)
+        this.harness.instanceMap.normalize(this.threadStore?.getThread(threadId)?.modelOverride)
       )
       this.closeStaleActivity(this.boundSession)
     }
@@ -14548,7 +14537,7 @@ export class OrchestratorService extends EventEmitter {
   /** Whether the person chose a title model (Settings → Agents → Thread titles). Pull request drafts and commit messages use only that one. */
   private hasExplicitTitleModel(): boolean {
     const titleSettings = this.settingsStore.get().title
-    return Boolean(titleSettings.llmProvider?.trim() && titleSettings.model?.trim())
+    return Boolean(titleSettings.instanceId?.trim() && titleSettings.model?.trim())
   }
 
   /**
@@ -14770,7 +14759,7 @@ export class OrchestratorService extends EventEmitter {
     // A local thread's text stays on its own server, whatever title model is chosen.
     const local = options.threadId ? this.localTitleModel(options.threadId) : undefined
     if (local) return this.localTitleText(local, system, prompt, options)
-    const explicit = Boolean(selection.llmProvider?.trim() && selection.model?.trim())
+    const explicit = Boolean(selection.instanceId?.trim() && selection.model?.trim())
     if (!explicit && (options.task === 'title' || options.task === 'branch_name')) return this.automaticTitleText(system, prompt, options)
     const requestSelection = explicit && !selection.effort && (options.task === 'title' || options.task === 'branch_name')
       ? this.withDefaultTitleEffort(selection, options.scope ?? DEVICE_SCOPE)
@@ -14869,7 +14858,7 @@ export class OrchestratorService extends EventEmitter {
         const passImages = options.images?.length && (!supports || supports(candidate.instanceId, candidate.model, options.images))
         try {
           const call = this.harness.oneShot({
-            selection: { instanceId: candidate.instanceId, llmProvider: '', model: candidate.model, ...(candidate.effort ? { effort: candidate.effort } : {}) },
+            selection: { instanceId: candidate.instanceId, model: candidate.model, ...(candidate.effort ? { effort: candidate.effort } : {}) },
             ...(options.scope ? { scope: options.scope } : {}),
             purpose: 'title',
             system,
@@ -14932,10 +14921,7 @@ export class OrchestratorService extends EventEmitter {
       // The model the thread's next turn runs: its own choice, else the default (a cleared override included).
       const session = this.boundSession?.threadId === threadId ? this.boundSession : this.sessions?.get(threadId)
       const explicit = this.namingBindings().get(threadId) ?? session?.modelOverride ?? this.threadStore?.getThread(threadId)?.modelOverride
-      selection = this.harness.instanceMap.migrate(explicit ?? resolveModelForMode(this.settingsStore.get(), 'agent', [
-        ...(this.providerAuth.credentials?.listProviderIds() ?? []),
-        ...(this.harness.configuredProviderIds?.() ?? [])
-      ])) ?? undefined
+      selection = this.harness.instanceMap.normalize(explicit ?? resolveModelForMode(this.settingsStore.get(), 'agent')) ?? undefined
     } catch {
       return undefined
     }
@@ -14964,7 +14950,7 @@ export class OrchestratorService extends EventEmitter {
     const localImages = options.images?.length && this.providerAuth.local.facts(local.providerId, local.model)?.images === true ? options.images : undefined
     // Admission refuses the binding too when its entry is no longer a local one, before anything is sent.
     const { text } = await this.harness.oneShot({
-      selection: { instanceId: local.instanceId, llmProvider: '', model: local.model },
+      selection: { instanceId: local.instanceId, model: local.model },
       localThread: { resident },
       ...(options.scope ? { scope: options.scope } : {}),
       purpose: 'title',
@@ -15034,7 +15020,7 @@ export class OrchestratorService extends EventEmitter {
     }
     const heuristic = { ...heuristicPullRequestDraft(inputs), source: 'heuristic' as const }
     const titleSettings = this.settingsStore.get().title
-    const hasExplicitTitleModel = Boolean(titleSettings.llmProvider?.trim() && titleSettings.model?.trim())
+    const hasExplicitTitleModel = Boolean(titleSettings.instanceId?.trim() && titleSettings.model?.trim())
     if (!hasExplicitTitleModel || (!inputs.commits.length && !inputs.patch && !conversation)) return heuristic
     try {
       const prompt = buildPullRequestDraftPrompt(inputs)
@@ -15073,7 +15059,7 @@ export class OrchestratorService extends EventEmitter {
     describe?: () => Promise<CommitInput>
   }): Promise<{ message: string; truncated: boolean }> {
     const titleSettings = this.settingsStore.get().title
-    if (!titleSettings.llmProvider?.trim() || !titleSettings.model?.trim()) throw commitSuggestionErrors.create('git_suggest_no_model')
+    if (!titleSettings.instanceId?.trim() || !titleSettings.model?.trim()) throw commitSuggestionErrors.create('git_suggest_no_model')
     const input = params.describe ? await params.describe() : await this.gitService?.describeCommitInput(params.root, { all: params.all })
     if (!input || input.files.length === 0) throw commitSuggestionErrors.create('git_suggest_empty')
     try {
@@ -15465,12 +15451,9 @@ export class OrchestratorService extends EventEmitter {
     const run = async (): Promise<ContextUsageSnapshot> => {
       const request = normalizeContextUsageRequest(input)
       const modelOverride = this.session.modelOverride
-      const selectedModel = modelOverride ?? resolveModelForMode(this.settingsStore.get(), request.mode, [
-        ...(this.providerAuth.credentials?.listProviderIds() ?? []),
-        ...this.harness.configuredProviderIds()
-      ])
+      const selectedModel = modelOverride ?? resolveModelForMode(this.settingsStore.get(), request.mode, (instanceId) => this.harness.isConfigured(instanceId))
       // Nothing to measure against before a model is chosen (a fresh profile): an empty gauge.
-      if (!selectedModel.model?.trim() || !(selectedModel.instanceId?.trim() || selectedModel.llmProvider?.trim()))
+      if (!selectedModel.model?.trim() || !selectedModel.instanceId?.trim())
         return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model ?? '', source: 'estimated', categories: [] }
       // The gauge never fails: a selection that cannot be resolved shows no measurement.
       let caps: HarnessCaps | undefined
@@ -15589,7 +15572,7 @@ export class OrchestratorService extends EventEmitter {
     if (cached?.threadId === threadId && cached.version === version) return cached.session
     const session = new ThreadSession(threadId)
     if (store && thread) {
-      const modelOverride = this.harness.instanceMap.migrate(thread.modelOverride)
+      const modelOverride = this.harness.instanceMap.normalize(thread.modelOverride)
       const gauge = await store.readGaugeData(threadId)
       if (gauge) {
         session.load(gauge.messages, gauge.llmContext, [], undefined, undefined, modelOverride)
@@ -16832,10 +16815,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** The model a new turn of the session runs: the given or thread override, else the mode's default. */
   private turnSelection(session: ThreadSession, mode: ChatMode, override?: ModelOverride): ModelOverride {
-    return this.harness.instanceMap.migrate(override ?? session.modelOverride ?? resolveModelForMode(this.settingsStore.get(), mode, [
-      ...(this.providerAuth.credentials?.listProviderIds() ?? []),
-      ...this.harness.configuredProviderIds()
-    ]))
+    return this.harness.instanceMap.normalize(override ?? session.modelOverride ?? resolveModelForMode(this.settingsStore.get(), mode, (instanceId) => this.harness.isConfigured(instanceId)))
   }
 
   /**
@@ -18563,10 +18543,11 @@ export class OrchestratorService extends EventEmitter {
     const selectedModel = runBinding ? this.harness.selectionOf(runBinding) : this.turnSelection(session, mode, opts?.modelOverride)
     if (displayUserMessage && !reuseLastUser) {
       const selection: MessageModelSelection = {
+        instanceId: selectedModel.instanceId,
         provider: selectedModel.llmProvider,
         model: selectedModel.model,
         ...(selectedModel.effort ? { effort: selectedModel.effort } : {}),
-        name: this.harness.modelName(selectedModel.instanceId ?? selectedModel.llmProvider, selectedModel.model)
+        name: this.harness.modelName(selectedModel.instanceId, selectedModel.model)
       }
       const admittedUser = session.messages.slice(turnPresentationStart).find(message => message.role === 'user' && !message.hidden)
       if (admittedUser) {
@@ -18576,7 +18557,7 @@ export class OrchestratorService extends EventEmitter {
         this.emitMessageUpdated(admittedUser)
         // One marker where the turn runs differently from the one before: another model, another reasoning level, or both.
         const handoff = turnMarker(previousModel, selection, previousLevelKnown
-          ? (picked) => this.harness.reasoningLevel(picked.provider, picked.model, picked.effort)
+          ? (picked) => picked.instanceId ? this.harness.reasoningLevel(picked.instanceId, picked.model, picked.effort) : picked.effort
           : undefined)
         if (handoff) {
           const marker: ChatMessage = { id: uuidv4(), role: 'assistant', kind: 'context_handoff',
@@ -18689,7 +18670,7 @@ export class OrchestratorService extends EventEmitter {
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
       handoffs = await this.planTurnHandoffs({
-        session, runId: engineRunId, resolved: instance, selection: selectedModel, previousModel,
+        session, runId: engineRunId, resolved: instance, previousModel,
         content: userContent, images, mode, modelOverride, planning
       })
       if (handoffs) this.recordHandoffMarkers(session, handoffs, switchMarker, turnId, selectedModel)

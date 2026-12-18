@@ -62,7 +62,7 @@ describe('the title prompt row', () => {
 
   it('keeps the prompt when the title model changes or goes back to Automatic', () => {
     store.set({ title: { prompt: 'Always in English' } })
-    store.set({ title: { llmProvider: '', model: '' } })
+    store.set({ title: { instanceId: '', llmProvider: '', model: '' } })
     expect(saved()).toBe('Always in English')
     store.set({ title: { llmProvider: 'claude-subscription', model: 'haiku', instanceId: 'claude' } })
     expect(saved()).toBe('Always in English')

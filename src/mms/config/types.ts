@@ -13,6 +13,7 @@ export interface MmsConfigSection {
 }
 
 export interface MousseProvidersConfig {
+  instanceId: string
   llmProvider: string
   model: string
   /**

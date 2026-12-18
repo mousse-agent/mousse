@@ -46,7 +46,7 @@ const [mode, home, scenario] = process.argv.slice(2) as ['first' | 'restart', st
 const twoDrains = scenario === 'steer-two-drains' || scenario === 'steer-two-drains-ack'
 process.env.MOUSSE_HOME = home
 process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 const marker = (name: string): string => join(home, name)
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {

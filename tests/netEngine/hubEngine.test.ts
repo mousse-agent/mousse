@@ -134,7 +134,7 @@ describe('the Hub over an engine pairing', () => {
     const send = vi.spyOn(pair.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
     try {
       // The owner answers each one (an answer or its own refusal): the call reached its routed row.
-      await codeOf(hub('setModel', { ref, model: { llmProvider: 'pi', model: 'not-a-model' } }))
+      await codeOf(hub('setModel', { ref, model: { instanceId: 'pi:pi', llmProvider: 'pi', model: 'not-a-model' } }))
       await hub('send', { ref, content: 'hello over the engine' })
       expect(send).toHaveBeenCalledWith('hello over the engine', false, expect.objectContaining({ threadId }))
       await codeOf(hub('steer', { ref, run: newId('rpc'), text: 'and this' }))

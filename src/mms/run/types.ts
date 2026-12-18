@@ -145,9 +145,7 @@ export interface ProviderRef {
   /** `llmProvider` name of the turn (derived from the instance; see `TurnInput.llmProvider`). */
   provider: string
   /**
-   * Provider instance that owns the session (SPEC §13.8). A session is only resumed, interrupted
-   * or forked through this instance; refs recorded before instances existed lack it and are mapped
-   * from `provider`.
+   * The provider instance that owns the session. Refs used only to describe handoff history may omit it.
    */
   instanceId?: string
   model?: string

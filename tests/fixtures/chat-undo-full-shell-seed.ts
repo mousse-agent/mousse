@@ -25,7 +25,7 @@ export async function seedChatUndoFullShell(toolsEnabled = false) {
     vi.spyOn(main.providerAuth, 'has').mockReturnValue(true)
     vi.spyOn(main.providerAuth.models, 'getAuth').mockResolvedValue({ apiKey: 'synthetic' } as never)
     const settings = main.settings.get()
-    main.settings.set({ provider: { llmProvider: provider.id, model: model.id }, integrations: {
+    main.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id }, integrations: {
       ...settings.integrations, tools: { enabled: toolsEnabled, enabledTools: toolsEnabled ? settings.integrations.tools.enabledTools : [] },
       skills: { ...settings.integrations.skills, enabled: false }, mcp: { ...settings.integrations.mcp, enabled: false }
     } })

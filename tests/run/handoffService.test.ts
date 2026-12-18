@@ -46,7 +46,7 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
     { runOrdinal: 1, role: 'user', text: 'u1' }, { runOrdinal: 1, role: 'assistant', text: 'a1' },
     { runOrdinal: 2, role: 'user', text: 'u2' }, { runOrdinal: 2, role: 'assistant', text: 'a2' }
   ]
-  const to: ProviderRef = { provider: 'claude-subscription', model: 'sonnet' }
+  const to: ProviderRef = { instanceId: 'claude', provider: 'claude-subscription', model: 'sonnet' }
 
   it('reads the thread owner\'s transcript before its write transaction opens (M2)', async () => {
     fx = delegationFixture()
@@ -60,6 +60,19 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
     const plan = fx.engine.handoffs.plan({ threadId: 't', targetRunId: run.runId, from: { provider: 'openai' }, to, caps: CLAUDE_SUBSCRIPTION_CAPABILITIES })
     expect(inTransaction).toEqual([false])
     expect(plan.record.status).toBe('pending')
+  })
+
+  it.each([
+    ['claude', 'native_resume'],
+    ['claude:work', 'full_summary'],
+    [undefined, 'full_summary']
+  ])('chooses the handoff strategy from the saved instance %s', async (instanceId, strategy) => {
+    fx = delegationFixture()
+    await ranOn('t', 'openai')
+    const run = await target('t')
+    transcript(items)
+    const from = { instanceId, provider: 'claude-subscription', sessionId: 'previous', model: 'sonnet' }
+    expect(fx.engine.handoffs.plan({ threadId: 't', targetRunId: run.runId, from, to, caps: CLAUDE_SUBSCRIPTION_CAPABILITIES }).strategy).toBe(strategy)
   })
 
   it('a pending handoff whose turn already ended is failed instead of blocking', async () => {
