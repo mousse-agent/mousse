@@ -2497,8 +2497,6 @@ export interface GitHeadsRequest {
 }
 
 export interface GitHeadsResult {
-  /** The connected service needs Git reads to answer this batch. Skip background polling on such services. */
-  legacy?: true
   projects: Record<string, GitFolderHead>
   threads: Record<string, GitThreadHead>
 }

@@ -36,7 +36,7 @@ export const GUI_REQUIRED_METHODS = [
   'files.grep',
   // The Files and Git panels look a thread's or project's folder up in the daemon; main reads no folder itself.
   'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.writeDirect',
-  'git.status', 'git.log', 'git.branches', 'git.diffStats', 'git.lastCommitMessage',
+  'git.heads', 'git.status', 'git.log', 'git.branches', 'git.diffStats', 'git.lastCommitMessage',
   // The Changes tab reads hunks, includes or leaves them out, reverts and restores, and undoes the last commit.
   'git.changes', 'git.include', 'git.undoLastCommit', 'git.revert', 'git.restoreReverted', 'git.revertedList',
   // The Bots section (Bot UI): personal bots, profile-bound; an older service lacks them.
@@ -44,17 +44,6 @@ export const GUI_REQUIRED_METHODS = [
   // The Automations page's one list; an older service lacks it.
   ...AUTOMATIONS_METHODS
 ] as const
-
-/** The methods each connected service said it has (`capabilities`), for the ones this app uses only when there. */
-const supported = new WeakMap<LocalMmsClient, ReadonlySet<string>>()
-
-/**
- * Whether the service `client` is connected to has `method`: false for one from before it, or not checked yet. For a
- * method the app can do without (`git.heads`, which an older service lacks), so the app works with that service too.
- */
-export function daemonSupports(client: LocalMmsClient, method: string): boolean {
-  return supported.get(client)?.has(method) ?? false
-}
 
 function recoveryText(homeDir: string): string {
   return `The running Mousse service is incompatible with this app or its API support could not be verified. Let active tasks finish, then run mousse-cli service stop --home ${JSON.stringify(homeDir)} (or, from a source checkout, node out/cli/index.js service stop --home ${JSON.stringify(homeDir)}), then reopen Mousse. The service has not been stopped automatically.`
@@ -86,7 +75,6 @@ export async function assertGuiDaemonCompatible(client: LocalMmsClient, hello: P
     throw new Error(`${recovery} The service returned an invalid API capability description.`)
   }
   const methods = new Set(result.methods)
-  supported.set(client, methods)
   const missing = GUI_REQUIRED_METHODS.filter(method => !methods.has(method))
   if (missing.length) throw new Error(`${recovery} Missing APIs: ${missing.join(', ')}.`)
 }
@@ -109,12 +97,10 @@ function remoteThreadOf(params: Record<string, unknown>): string | undefined {
 export async function readThreadEditorFile(client: EditorClient, params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
   const remote = remoteThreadOf(params)
   if (remote) return { content: (await client.request<{ content: string }>('files.read', { threadId: remote, path: params.path })).content }
-  const bindRoot = supportsFileWorkspaceBinding(client.hello)
-  if (expectedRoot && !bindRoot) throw new Error('The workspace for this file could not be verified.')
+  if (!supportsFileWorkspaceBinding(client.hello)) throw new Error('The workspace for this file could not be verified.')
   const file = await client.request<{ content: string; canonicalPath?: string; workspaceRoot?: string }>('files.read', {
-    ...params, ...(bindRoot ? { bindRoot: true, expectedRoot } : {})
+    ...params, bindRoot: true, expectedRoot
   })
-  if (!bindRoot) return { content: file.content }
   if (!file.workspaceRoot) throw new Error('The workspace for this file could not be verified.')
   return file
 }
