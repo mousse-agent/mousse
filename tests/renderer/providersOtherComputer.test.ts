@@ -161,6 +161,8 @@ describe('Settings → Providers of another computer', () => {
       [MAC, 'providers.instances.respondSignIn', { operationId: 'op-mac-1', response: { promptId: 'p1', kind: 'redirect_url', value: 'http://localhost:1455/auth/callback?code=c' } }]
     ])
     expect(local.respondSignIn).not.toHaveBeenCalled()
+    // A second paste must not go to the same prompt while the provider checks the first one.
+    expect(document.body.querySelector('#provider-signin-redirect')).toBeNull()
   })
 
   it('never opens here a link that returns to that computer with nothing to paste back; it says to finish there and keeps Copy link', async () => {
