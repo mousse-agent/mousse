@@ -171,6 +171,28 @@ export function publishExclusive(path: string, data: string, write: WriteFn = wr
   }
 }
 
+/**
+ * Whether this profile's own server is at a loopback or link-local address. Nobody else can reach it there, so the
+ * client cannot make an invitation for it. Reads only the public `address` from `groups/profile.json`.
+ */
+export function groupServerLocalOnly(home: string): boolean {
+  let address: unknown
+  try {
+    address = (JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8')) as { address?: unknown })?.address
+  } catch {
+    return false
+  }
+  if (typeof address !== 'string') return false
+  // The URL parser writes any IPv4 or IPv6 spelling in one canonical form (`[0:0:0:0:0:0:0:1]` becomes `[::1]`).
+  let host: string
+  try {
+    host = new URL(`https://${address}`).hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+  } catch {
+    return false
+  }
+  return /^127\./u.test(host) || /^169\.254\./u.test(host) || host === '::1' || /^fe[89ab][0-9a-f]:/u.test(host)
+}
+
 // Provisioning owns the directory and its contents. MMS never reads the keys.
 export function spawnGroupClient(home: string): GroupChild | undefined {
   const path = findClient()

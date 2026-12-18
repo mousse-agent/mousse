@@ -59,7 +59,10 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       const capabilities = await groups.capabilities()
       // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
-        [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS, ...GROUP_SERVER_METHODS, 'groups.watch'].sort()
+        [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS, ...GROUP_SERVER_METHODS, 'groups.watch']
+          // The smoke server is at 127.0.0.1: invitations need an address others can reach.
+          .filter((op) => op !== 'groups.invite')
+          .sort()
       )
       // The full version 2 list: what a window gets, plus hosted Groups and `groups.unwatch`, which MMS uses itself
       // (they stay out of the window's list).
@@ -69,6 +72,7 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       expect(unforwarded).toEqual(
         [
           'groups.create.status',
+          'groups.invite',
           'groups.issuers.set',
           'groups.pass.supply',
           'groups.unwatch'
