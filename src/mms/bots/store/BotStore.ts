@@ -672,6 +672,8 @@ ALTER TABLE bot_reminders ADD COLUMN exchange INTEGER NOT NULL DEFAULT 0;
 `
   },
   {
+    // The request ids of deleted bot messages (`deletedSend`), so the retry of a send whose outcome was unknown is
+    // refused as `message_deleted` instead of sending again. Filled by the trigger on every delete from bot_messages.
     version: 24,
     sql: `
 CREATE TABLE bot_send_tombstones(
