@@ -435,6 +435,8 @@ interface GroupsState {
   chat: ProfileChat | null
   // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
   edits: ReadonlySet<string> | null
+  /** The chat Group client offers a member's own bots (Rule 7). */
+  botOps: boolean
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -471,6 +473,7 @@ const initial = {
   pendingCreation: null,
   chat: null,
   edits: null,
+  botOps: false,
   connected: false,
   online: false,
   groups: [],
@@ -991,6 +994,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         memberBots,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
+        botOps: !!(port && 'chat' in port && port.botOps),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
