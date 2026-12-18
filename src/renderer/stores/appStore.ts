@@ -553,6 +553,8 @@ export interface AppState {
    */
   threadsSidebarView: SidebarTab
   setThreadsSidebarView: (view: SidebarTab) => void
+  /** Switches the sidebar to a thread list temporarily without overwriting `lastThreadListView`. */
+  revealThreadsSidebarView: (view: ThreadListTab) => void
   /** Projects or Threads, whichever the sidebar showed last: where it goes when a thread opens from the Chats workspace. */
   lastThreadListView: ThreadListTab
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
@@ -1403,6 +1405,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
   threadsSidebarView: 'projects',
   setThreadsSidebarView: (threadsSidebarView) => set({ threadsSidebarView }),
+  revealThreadsSidebarView: (threadsSidebarView) => set((state) => ({ threadsSidebarView, lastThreadListView: state.lastThreadListView })),
   lastThreadListView: 'projects',
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),

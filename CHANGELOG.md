@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A temporary sidebar reveal (project path, bot "See all", or bot step link) no longer overwrites your saved list view.
 - Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
 - In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.
 - Read Aloud starts playing right away, pauses smoothly, and reads markdown, links, dates, numbers, and nested brackets naturally without speaking punctuation or paths.
