@@ -1842,7 +1842,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         pullRequest: pullRequestOf(isRecordValue(thread.pullRequest) ? (thread.pullRequest as unknown as ThreadPullRequestLink) : null),
         messages: count.total,
         updatedAt: typeof thread.updatedAt === 'string' ? thread.updatedAt : null,
-        ...listedFlags({ archivedAt: thread.archivedAt ?? null, hidden: thread.hidden === true }),
+        ...listedFlags({ archivedAt: typeof thread.archivedAt === 'string' ? thread.archivedAt : null, hidden: thread.hidden === true }),
         hint: SUMMARY_NEXT
       })
     }
