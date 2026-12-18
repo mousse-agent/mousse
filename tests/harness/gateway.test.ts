@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
+import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -16,7 +16,6 @@ import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '..
 import { instanceStateDir } from '../../src/mms/harness/instances'
 import { LatestVersionCache } from '../../src/mms/harness/latest'
 import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
-import { asInstanceConfigPatch } from '../../src/mms/protocol/validators'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 
 const pi = (): PiStubAdapter => new PiStubAdapter()
@@ -704,12 +703,5 @@ describe('harness gateway: a driver whose home depends on its setup (managed Cod
     await harness.instances.remove(instanceId)
     expect(order).toEqual(['delete:true', 'delete:true', 'deleted'])
     await waitFor(() => !existsSync(instanceStateDir(profileHome, instanceId)))
-  })
-})
-
-describe('harness gateway: the removed Pi engine setting', () => {
-  it('takes an engine key from an older client over the protocol, and drops it', () => {
-    expect(asInstanceConfigPatch({ engine: 'legacy' })).toEqual({})
-    expect(asInstanceConfigPatch({ engine: 'fast', displayName: 'Router' })).toEqual({ displayName: 'Router' })
   })
 })
