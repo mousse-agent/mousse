@@ -106,18 +106,6 @@
       "expiresAt": "2026-12-18T05:47:11.008Z"
     },
     {
-      "task": "mousse/mousse-composer-picker-follows-opened-thread",
-      "session": "animatrix-k-ab50c0",
-      "machine": "animatrix-k",
-      "branch": "mousse/mousse-composer-picker-follows-opened-thread",
-      "paths": [
-        "src/renderer/components/OrchestratorChat.tsx",
-        "tests/renderer/composerModelSwitch.test.ts"
-      ],
-      "claimedAt": "2026-12-17T17:25:22.002Z",
-      "expiresAt": "2026-12-17T19:25:22.002Z"
-    },
-    {
       "task": "mousse/pw-redact-agent-reads",
       "session": "animatrix-k-c8120e",
       "machine": "animatrix-k",
@@ -146,13 +134,15 @@
       "machine": "animatrix-k",
       "branch": "remove-provider-compatibility",
       "paths": [
-        "src/mms/harness",
-        "src/mms/providers",
-        "src/shared/providerInstances.ts",
-        "src/renderer/components/providers"
+        "src/shared/modelSelection.ts",
+        "src/shared/modelChoice.ts",
+        "src/mms/harness/gateway.ts",
+        "src/mms/orchestrator",
+        "src/mms/run/db/migrations.ts",
+        "src/renderer/components/OrchestratorChat.tsx"
       ],
       "claimedAt": "2026-12-18T18:58:00.216Z",
-      "expiresAt": "2026-12-18T20:58:00.216Z"
+      "expiresAt": "2026-12-18T21:31:40.729Z"
     },
     {
       "task": "spaces-on-by-default",
