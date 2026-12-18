@@ -271,32 +271,29 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
   })
 
-  it('an older helper without plus-spaces-issuers keeps the HTTPS hosted client', async () => {
+  it('an older helper without plus-spaces-issuers fails the create at once: no HTTPS fallback', async () => {
     const { dir, child, plus, groups } = setup(creationChild(), { features: ['plus-spaces-resolve'] })
     const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups)
     expect(await managed.on()).toBe(false)
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
-    await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
-    expect(plus.posted.map((p) => p.route)).toEqual(['group'])
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'failed',
+      errorCode: 'hosted_unsupported'
+    })
+    expect(plus.posted).toEqual([])
     expect(child.ops()).not.toContain('groups.create')
   })
 
   it('with both features and the managed ops, a new hosted create goes to the child', async () => {
     const { dir, child, plus, managed } = setup(creationChild())
     expect(await managed.on()).toBe(true)
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
     expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
       state: 'created',
       groupId: GROUP,
       channelId: CHANNEL
     })
-    expect(plus.posted.map((p) => p.route)).not.toContain('group')
     expect(child.ops()).toContain('groups.create')
-    expect(vault.size).toBe(0)
   })
 
   it('writes a hosted-only chat profile once, with only the issuer keys', () => {
@@ -557,15 +554,16 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
   })
 
-  it('a private profile with no Plus issuer pins keeps new hosted creates on HTTPS, before claiming the opId', async () => {
+  it('a private profile with no Plus issuer pins fails a new hosted create as not ready, before claiming the opId', async () => {
     const { dir, child, plus, managed } = setup(creationChild())
     pinned(dir) // a private-server profile: no plusIssuers
     expect(await managed.on()).toBe(false)
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
-    await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
-    expect(plus.posted.map((p) => p.route)).toEqual(['group'])
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'failed',
+      errorCode: 'hosted_not_ready'
+    })
+    expect(plus.posted).toEqual([])
     expect(child.ops()).not.toContain('groups.create')
     expect(managed.owns(OP)).toBe(false)
   })
@@ -573,13 +571,10 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   it('an opId the child path already holds stays there even when the pins go away (Rule 4)', async () => {
     const { dir, plus, managed } = setup(creationChild())
     const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
     expect(await legacy.create(request)).toMatchObject({ state: 'created' })
     pinned(dir)
     expect(await legacy.create(request)).toMatchObject({ state: 'created' })
-    expect(plus.posted.map((p) => p.route)).not.toContain('group')
   })
 
   const issuersReply = (entries: CborValue[], generation: CborValue = 2) => ({
