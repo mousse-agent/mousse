@@ -207,7 +207,6 @@ describe('profile start order (H4)', () => {
       threadWakes: { start: () => undefined },
       startMcpServer: async () => undefined,
       threadRuntimes: { restoreOnStartup: () => undefined },
-      questions: { markInterruptedByDaemonRestart: () => undefined },
       platform: { workflowRuns: { startRecovery: async () => undefined } },
       undoRetention: { start: () => undefined },
       lifecycle: { cleanup: { start: () => undefined } },

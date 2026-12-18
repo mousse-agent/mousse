@@ -4012,8 +4012,6 @@ export class MmsProfileServices {
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
     this.requests.assertAccepting()
-    // Clear callbacks left by the old daemon before any recovered turn can ask a fresh question.
-    startupPhase('start.questions', () => this.questions.markInterruptedByDaemonRestart())
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.
     startupPhase('start.threadWakes', () => this.threadWakes.start())

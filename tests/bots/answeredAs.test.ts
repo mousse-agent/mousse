@@ -44,6 +44,16 @@ describe('threads answered as a bot', () => {
   let reply: () => string | Promise<string>
   let previousHome: string | undefined
 
+  const startWithVendor = async () => {
+    vendor = new VendorAdapter(() => reply())
+    const harness = testHarness({ adapters: [vendor], profileHome: home })
+    mms.harness = harness
+    mms.orchestrator.setHarness(harness)
+    vi.spyOn(mms.botModels, 'resolve').mockImplementation(async ({ pick }) =>
+      pick?.instanceId === TALK.instanceId && pick.model === TALK.model ? { selection: TALK } : { problem: 'no_provider' })
+    await mms.start()
+  }
+
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-answered-as-'))
     previousHome = process.env.MOUSSE_HOME
@@ -53,13 +63,7 @@ describe('threads answered as a bot', () => {
     memory = new BotMemoryStore({ db: bots.db })
     mms.personalBots!.createBot(bot)
     reply = () => 'Ordinary reply.'
-    vendor = new VendorAdapter(() => reply())
-    const harness = testHarness({ adapters: [vendor], profileHome: home })
-    mms.harness = harness
-    mms.orchestrator.setHarness(harness)
-    vi.spyOn(mms.botModels, 'resolve').mockImplementation(async ({ pick }) =>
-      pick?.instanceId === TALK.instanceId && pick.model === TALK.model ? { selection: TALK } : { problem: 'no_provider' })
-    await mms.start()
+    await startWithVendor()
   })
 
   afterEach(async () => {
@@ -177,8 +181,10 @@ describe('threads answered as a bot', () => {
       approval: { action: 'command', permissionKey: 'claude:command', options: [{ id: 'allow', decision: 'allow', scope: 'once' }] }
     }).catch(() => undefined)
     const requestId = mms.questions.listPendingForThread(thread.id)[0]!.requestId
-    mms.orchestrator.recoverRunEngineOnBoot()
-    mms.questions.markInterruptedByDaemonRestart()
+    await mms.stop()
+    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    await startWithVendor()
+    expect(mms.questions.getPending(requestId)?.approval).toMatchObject({ answerPath: 'continue' })
 
     const lease = tryAcquireExecutionLease(mms.threads.getThreadDir(thread.id), { source: 'git-operation' })!
     try {

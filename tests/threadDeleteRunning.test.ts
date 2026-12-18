@@ -17,7 +17,7 @@ import { readDurableQueue } from '../src/mms/queue/durableQueue'
 import { sharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
-import { waitFor } from './run/phase6Fixture'
+import { PI, piAdapter, waitFor } from './run/phase6Fixture'
 import { PI_TEST_CAPABILITIES } from './support/piStub'
 import { archived } from './support/archived'
 import { readThreadWorkspaceRecord, ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
@@ -120,25 +120,84 @@ function holdMcpStartup(services: MmsProfileServices) {
   return { reached: reachedMcp.promise, release: releaseMcp.resolve }
 }
 
-it('waits for a secondary profile to start its worker before exposing its services', async () => {
+it('holds concurrent profile bindings until the secondary profile starts its worker', async () => {
   const f = await lifecycleHarness()
+  const peer = await f.connect()
   const host = f.main.getInstallationHost()!
   const mcp = holdMcpStartup(f.services)
-  // A profile created after daemon readiness can be looked up while its start is still in flight.
+  const bothLookedUp = Promise.withResolvers<void>()
+  const getServices = host.getProfileServices.bind(host)
+  let pendingLookups = 0
+  let finishedLookups = 0
+  vi.spyOn(host, 'getProfileServices').mockImplementation(async (...args) => {
+    if (++pendingLookups === 2) bothLookedUp.resolve()
+    const services = await getServices(...args)
+    finishedLookups++
+    return services
+  })
+  // Both clients can try to bind while a newly active profile is starting.
   host.startAfterReadyWork()
   const starting = f.services.start()
-  let opened: MmsProfileServices | undefined
+  let binding: Promise<Array<{ profile: { id: string } }>> | undefined
   try {
     await mcp.reached
-    const lookup = host.getProfileServices(f.alice.id).then((services) => { opened = services })
+    binding = Promise.all([f.rpc, peer].map((client) =>
+      client.request<{ profile: { id: string } }>('profiles.bind', { profile: f.alice.id })))
+    void binding.catch(() => undefined)
+    await Promise.race([bothLookedUp.promise, binding])
     await new Promise<void>((resolve) => setImmediate(resolve))
-    expect(opened).toBeUndefined()
+    expect(finishedLookups).toBe(0)
     mcp.release()
-    await lookup
-    expect(opened?.effectWorker?.signal).toBeDefined()
+    expect((await binding).map(({ profile }) => profile.id)).toEqual([f.alice.id, f.alice.id])
+    expect(f.services.effectWorker?.signal).toBeDefined()
   } finally {
     mcp.release()
-    try { await starting } finally { await f.close() }
+    try { await Promise.allSettled([starting, binding]) } finally { await f.close() }
+  }
+})
+
+it('keeps a question from a turn that starts while the profile is activating', async () => {
+  const f = await lifecycleHarness()
+  const { services } = f
+  const thread = services.threads.createThread('Question during activation')
+  const asked = Promise.withResolvers<void>()
+  const adapter = piAdapter(async (input) => {
+    const answer = services.questions.requestAnswers(
+      [{ id: 'layout', prompt: 'Which layout?', options: [{ id: 'table', label: 'Table' }] }],
+      input.threadId,
+      { signal: input.signal }
+    )
+    asked.resolve()
+    return `Layout: ${(await answer).layout}`
+  })
+  services.settings.set({ provider: PI })
+  services.orchestrator.setHarness(testHarness({ profileHome: services.getProfileHomeDir(), adapters: [adapter] }))
+  const netStarting = Promise.withResolvers<void>()
+  const releaseNet = Promise.withResolvers<void>()
+  const startNet = services.net.start.bind(services.net)
+  vi.spyOn(services.net, 'start').mockImplementationOnce(async () => {
+    netStarting.resolve()
+    await releaseNet.promise
+    await startNet()
+  })
+  const starting = services.start()
+  let sending: ReturnType<typeof services.orchestrator.send> | undefined
+  try {
+    await Promise.race([netStarting.promise, starting])
+    sending = services.orchestrator.send('Pick a layout', false, { threadId: thread.id })
+    void sending.catch(() => undefined)
+    await Promise.race([asked.promise, sending])
+    releaseNet.resolve()
+    await starting
+    const { pending } = await f.rpc.request<{ pending: Array<{ requestId: string }> }>('orchestrator.pendingQuestions', { threadId: thread.id })
+    expect(pending).toHaveLength(1)
+    await expect(f.rpc.request('orchestrator.answerQuestions', { requestId: pending[0].requestId, answers: { layout: 'table' } })).resolves.toEqual({ ok: true })
+    await expect(sending).resolves.toMatchObject({ message: 'Layout: table' })
+  } finally {
+    releaseNet.resolve()
+    await starting.catch(() => undefined)
+    await f.close()
+    await sending?.catch(() => undefined)
   }
 })
 

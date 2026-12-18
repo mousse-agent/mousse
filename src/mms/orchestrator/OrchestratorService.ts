@@ -454,7 +454,7 @@ import {
 import { ThreadSession, isReadOnlyShared, steerImages, type ActiveTurnControl, type SharedWorkspace, type SteerEntry } from './ThreadSession'
 import { SteerHold, steerCutNote, type PendingSteerFacts } from './steerHold'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
-import { userQuestionService as defaultUserQuestionService, UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
+import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
 import { ResourceLifecycleError } from '../lifecycle/ResourceLifecycleStore'
 import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError, type AppErrorShape } from '../../shared/errors'
@@ -3709,6 +3709,7 @@ export class OrchestratorService extends EventEmitter {
     runtime?: { questions?: UserQuestionService; modeRegistry?: ModeRegistry; threadStore?: ThreadDataStore }
   ) {
     super()
+    this.questions = runtime?.questions ?? new UserQuestionService()
     // Until `setHarness` binds the profile's gateway: the pi loop only, over a per-process scratch
     // home (nothing is written there unless a caller changes instance state).
     const unboundHome = join(tmpdir(), `mousse-unbound-harness-${process.pid}`)
@@ -3717,10 +3718,9 @@ export class OrchestratorService extends EventEmitter {
       installationHome: unboundHome,
       instanceMap: new ProviderInstanceService({ providerAuth }),
       drivers: [piDriver({ credentials: () => this.providerAuth })],
-      questions: runtime?.questions ?? defaultUserQuestionService,
+      questions: this.questions,
       shellPath: async () => ({ entries: [], source: 'failed' })
     })
-    this.questions = runtime?.questions ?? defaultUserQuestionService
     this.modeRegistry = runtime?.modeRegistry ?? defaultModeRegistry
     // Seed unbound session registries (tests / legacy inject shared instances).
     this.boundSession.agents = agents
