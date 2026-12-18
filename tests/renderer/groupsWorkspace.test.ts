@@ -2854,3 +2854,16 @@ it('an agent picked before choosing your own server does not block creating ther
   expect(create).toHaveBeenCalledWith(expect.not.objectContaining({ agentIds: expect.anything() }))
 })
 
+
+it('drops messages the server purged when a refresh returns a floor', async () => {
+  const { open } = profileClient()
+  const row = (sequence: string) => ({ messageId: 'm' + sequence, memberId: 'jo', sequence, text: 'Purged ' + sequence })
+  open.mockImplementationOnce(async (input) => ({ ...input, head: '3', messages: [row('1'), row('2'), row('3')] }))
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(document.body.textContent).toContain('Purged 3')
+  open.mockImplementationOnce(async (input) => ({ ...input, head: '3', floor: '3', messages: [] }))
+  await click('Refresh messages')
+  expect(document.body.textContent).not.toContain('Purged')
+})
