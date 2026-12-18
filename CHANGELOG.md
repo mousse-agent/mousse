@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Finished background helpers no longer show as working again when a new turn starts.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
