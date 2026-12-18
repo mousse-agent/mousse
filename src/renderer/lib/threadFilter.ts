@@ -6,8 +6,9 @@ import { qualifyId } from '../../shared/threadRef'
  *
  * - `show`: My threads (not kept out of the sidebar by the agent or bot that started them, `Thread.hidden`), Bot threads
  *   (those one of the owner's bots started, hidden or not), or All (hidden threads too).
- * - `botId`: only the threads that bot started, hidden or not, whatever `show` says, and those answered as it
- *   (`Thread.answeredAs`: a Quick chat, Meeting notes). These are the owner's own threads, so Bot threads leaves them out.
+ * - `botIds`: only the threads those bots started, hidden or not, whatever `show` says, and those answered as one of them
+ *   (`Thread.answeredAs`: a Quick chat, Meeting notes); empty keeps all. These are the owner's own threads, so Bot
+ *   threads leaves them out.
  * - `projectId`: only the threads of that project group (`groupProjects`).
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
  * - `archived`: the list holds archived threads instead of the others.
@@ -24,7 +25,7 @@ export interface ThreadFilter {
   query: string
   show: ThreadShow
   projectId: string | null
-  botId: string | null
+  botIds: string[]
   computerIds: string[]
   archived: boolean
 }
@@ -83,8 +84,8 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   const answered = thread.answeredAs
   const botId = startedBotIdHere(thread, context.self)
   const answeredBotId = answeredBotIdHere(thread, context.self)
-  if (filter.botId !== null) {
-    if (botId !== filter.botId && answeredBotId !== filter.botId) return false
+  if (filter.botIds.length > 0) {
+    if (!(botId && filter.botIds.includes(botId)) && !(answeredBotId && filter.botIds.includes(answeredBotId))) return false
   } else if (filter.show === 'mine') {
     // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived.
     if (thread.hidden && !thread.archivedAt) return false
@@ -110,7 +111,7 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
 
 /** Whether anything narrows the list beyond the default (My threads, nothing typed). */
 export function filterNarrows(filter: ThreadFilter): boolean {
-  return filter.show !== 'mine' || filter.botId !== null || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
+  return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
 }
 
 export interface FilterOption {
@@ -168,7 +169,7 @@ export function filterSuggestions(
       .map((option): FilterSuggestion => ({ kind, id: option.id, name: option.name }))
   return [
     ...pick('project', projects, new Set(filter.projectId ? [filter.projectId] : [])),
-    ...pick('bot', bots, new Set(filter.botId ? [filter.botId] : [])),
+    ...pick('bot', bots, new Set(filter.botIds)),
     ...pick('computer', computers, new Set(filter.computerIds))
   ]
 }
