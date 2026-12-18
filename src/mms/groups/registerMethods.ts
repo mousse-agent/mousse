@@ -88,15 +88,16 @@ export function registerGroupMethods(
         if (groups.profileId !== binding.profileId)
           throw new DomainRpcError('profile_mismatch', 'Group profile changed')
         const hosted = await hostedOf(binding.profileId)
-        // Bots run only in Groups on the profile's own private server: never in a hosted one, whoever hosts it.
+        // Legacy HTTPS-only hosted Groups do not run through the chat Group client and cannot run bots.
+        // Managed WSS hosted Groups forward bot ops to the chat Group client like private-server Groups.
         if (hosted && (GROUP_BOT_METHODS as readonly string[]).includes(method)) {
-          let isHosted: boolean
+          let isLegacyHosted: boolean
           try {
-            isHosted = hosted.hostedGroup((params as { groupId: string }).groupId)
+            isLegacyHosted = hosted.owns((params as { groupId: string }).groupId)
           } catch {
             throw new DomainRpcError('unavailable', 'Group profile unavailable')
           }
-          if (isHosted) throw new DomainRpcError('unsupported', 'Bots are not available in hosted Groups')
+          if (isLegacyHosted) throw new DomainRpcError('unsupported', 'Bots are not available in hosted Groups')
         }
         let result: unknown
         if (hosted && ownsHosted(hosted, method, params)) result = await hostedCall(hosted, method, params)
