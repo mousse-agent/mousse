@@ -74,8 +74,8 @@ export class MmsProfilePlatform {
     this.workflowDefinitions = new WorkflowRegistry({ profileId, profileRoot })
     this.integrations = new IntegrationCatalog(
       services.skillsRegistry, services.mcpRegistry, services.mcpManager, services.settings,
-      new SkillLifecycleService(services.skillsRegistry, services.integrationContext),
-      new McpLifecycleService(services.mcpRegistry, services.mcpManager, services.integrationContext)
+      new SkillLifecycleService(services.skillsRegistry),
+      new McpLifecycleService(services.mcpRegistry, services.mcpManager)
     )
     this.models = new SharedAgentModelLookup(() => services.harness)
     this.chats = new AgentChatService({ services, registry: this.agentDefinitions,

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../../run/db/ProfileDatabase'
-import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn, BotSchedule } from '../../../shared/bots/personal/definition'
+import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole } from '../../../shared/bots/personal/authority'
@@ -181,24 +181,14 @@ CREATE TABLE bot_contexts(
 `
   },
   {
-    // 6d: when each schedule of a bot runs next (the schedule as it was read, so an edit restarts
-    // it), and `reply_status`, which only the removed Channels feature used.
+    // Used by the Channels feature.
     version: 3,
     sql: `
-CREATE TABLE bot_schedule_state(
-  bot_id TEXT NOT NULL,
-  schedule_id TEXT NOT NULL,
-  spec_json TEXT NOT NULL,
-  next_run_at TEXT,
-  last_skip_at TEXT,
-  last_skip_reason TEXT,
-  PRIMARY KEY(bot_id, schedule_id)
-) STRICT;
 ALTER TABLE bot_activations ADD COLUMN reply_status TEXT;
 `
   },
   {
-    // Bot Phase 1 (§5.1.2): the chat, schedules owned by bots.db, pause and failures on the
+    // Bot Phase 1 (§5.1.2): the chat, pause and failures on the
     // registry, lanes and model overrides on activations, and asks that never expire (one open ask
     // per permission). Open escalations of the form editor are withdrawn. The memory tables
     // (bot-context.md §3) are created by the same migration, so the journal starts with the chat.
@@ -221,17 +211,6 @@ CREATE TABLE bot_messages(
 ) STRICT;
 CREATE INDEX bot_messages_bot ON bot_messages(bot_id, seq);
 CREATE INDEX bot_messages_ask ON bot_messages(ask_id);
-CREATE TABLE bot_schedules(
-  id TEXT NOT NULL,
-  bot_id TEXT NOT NULL,
-  when_json TEXT NOT NULL,
-  prompt TEXT NOT NULL,
-  label TEXT NOT NULL,
-  created_by TEXT NOT NULL CHECK(created_by IN ('owner','bot')),
-  created_at TEXT NOT NULL,
-  removed_at TEXT,
-  PRIMARY KEY(bot_id, id)
-) STRICT;
 ALTER TABLE bot_registry ADD COLUMN paused_reason TEXT;
 ALTER TABLE bot_registry ADD COLUMN paused_until TEXT;
 ALTER TABLE bot_registry ADD COLUMN failure_streak INTEGER NOT NULL DEFAULT 0;
@@ -278,16 +257,6 @@ CREATE UNIQUE INDEX bot_escalations_open ON bot_escalations(bot_id, fingerprint)
 -- An activation that waited on a withdrawn wall would wait forever: it ends with the upgrade.
 UPDATE bot_activations SET status = 'cancelled', end_reason = 'bots_upgraded', ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'waiting_grant';
 ${BOT_MEMORY_SCHEMA_SQL}
-`
-  },
-  {
-    // Path step 3 ("One scheduler"): a bot's schedules move to the shared scheduled-job store. Each row is copied
-    // there once and marked here with the job it became; nothing is deleted, so an older build's copy
-    // (`bots.db.pre-v5`) and `unmigrateBotSchedules` can undo the move.
-    version: 5,
-    sql: `
-ALTER TABLE bot_schedules ADD COLUMN migrated_at TEXT;
-ALTER TABLE bot_schedules ADD COLUMN migrated_job_id TEXT;
 `
   },
   {
@@ -1035,36 +1004,6 @@ function cardsOf(value: unknown): BotCard[] | undefined {
   if (!Array.isArray(kept)) return undefined
   const cards = kept.map(keptCardOf).filter((card): card is BotCard => card !== undefined)
   return cards.length ? cards : undefined
-}
-
-/** One of a bot's schedules (`bot_schedules`), the only place schedules live. */
-export interface BotScheduleRow {
-  id: string
-  botId: string
-  when: BotSchedule['when']
-  prompt: string
-  label: string
-  createdBy: 'owner' | 'bot'
-  createdAt: string
-  removedAt: string | null
-  /** When it was copied to the shared scheduled-job store, and the job it became (v5). */
-  migratedAt: string | null
-  migratedJobId: string | null
-}
-
-function scheduleOf(row: Row): BotScheduleRow {
-  return {
-    id: row.id as string,
-    botId: row.bot_id as string,
-    when: JSON.parse(row.when_json as string) as BotSchedule['when'],
-    prompt: row.prompt as string,
-    label: row.label as string,
-    createdBy: row.created_by as BotScheduleRow['createdBy'],
-    createdAt: row.created_at as string,
-    removedAt: str(row.removed_at),
-    migratedAt: str(row.migrated_at),
-    migratedJobId: str(row.migrated_job_id)
-  }
 }
 
 export interface BotGrantRow {
@@ -2859,19 +2798,6 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_activations WHERE status IN (${marks}) ORDER BY created_at, id`, ...statuses).map((row) => this.activationOf(row))
   }
 
-  // -- Schedules (6d; moved to the shared store in v5) ---------------------------------------------
-
-  /** When each schedule ran next, as the old bot scheduler kept it: the move keeps these times. */
-  scheduleStates(botId: string): Array<{ scheduleId: string; spec: string; nextRunAt: string | null; lastSkipAt: string | null; lastSkipReason: string | null }> {
-    return this.all('SELECT * FROM bot_schedule_state WHERE bot_id = ? ORDER BY schedule_id', botId).map((row) => ({
-      scheduleId: row.schedule_id as string,
-      spec: row.spec_json as string,
-      nextRunAt: str(row.next_run_at),
-      lastSkipAt: str(row.last_skip_at),
-      lastSkipReason: str(row.last_skip_reason)
-    }))
-  }
-
   /**
    * Inserts an activation unless its idempotency key exists already; true when it was inserted.
    * A repeated schedule occurrence only finds the activation it made before.
@@ -3626,51 +3552,6 @@ export class BotStore {
       this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'cursor:telling-legacy:*'", botId)
       this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
     })
-  }
-
-  // -- Schedules (bot_schedules: where earlier builds kept them; the shared store holds them now) -------
-
-  /** A bot's schedules that are not removed, oldest first, moved or not. */
-  schedules(botId: string): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE bot_id = ? AND removed_at IS NULL ORDER BY created_at, id', botId).map(scheduleOf)
-  }
-
-  /** Every bot's schedules that are not removed and not moved to the shared store yet, oldest first. */
-  unmigratedSchedules(): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE removed_at IS NULL AND migrated_at IS NULL ORDER BY bot_id, created_at, id').map(scheduleOf)
-  }
-
-  /** Every schedule removed, moved or not: one an older build removed after its move goes from the shared store too. */
-  removedSchedules(): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE removed_at IS NOT NULL ORDER BY bot_id, created_at, id').map(scheduleOf)
-  }
-
-  /** Every schedule moved to the shared store, for `unmigrateBotSchedules`. */
-  migratedSchedules(): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE migrated_at IS NOT NULL ORDER BY bot_id, created_at, id').map(scheduleOf)
-  }
-
-  /** Marks a schedule moved to the shared store, as `jobId`; the row itself stays. */
-  markScheduleMigrated(botId: string, id: string, jobId: string, at: string): boolean {
-    return this.run('UPDATE bot_schedules SET migrated_at = ?, migrated_job_id = ? WHERE bot_id = ? AND id = ? AND migrated_at IS NULL', at, jobId, botId, id) > 0
-  }
-
-  /** Undoes the mark (`unmigrateBotSchedules`): the row is a schedule of its bot again for a build that reads it. */
-  clearScheduleMigrated(botId: string, id: string): boolean {
-    return this.run('UPDATE bot_schedules SET migrated_at = NULL, migrated_job_id = NULL WHERE bot_id = ? AND id = ?', botId, id) > 0
-  }
-
-  /** Adds a schedule; false when its id exists already (a schedule moved by the v4 upgrade included). */
-  putSchedule(row: Omit<BotScheduleRow, 'removedAt' | 'migratedAt' | 'migratedJobId'>): boolean {
-    return this.run(
-      'INSERT INTO bot_schedules(id, bot_id, when_json, prompt, label, created_by, created_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      row.id, row.botId, JSON.stringify(row.when), row.prompt, row.label, row.createdBy, row.createdAt
-    ) > 0
-  }
-
-  deleteSchedules(botId: string): void {
-    this.run('DELETE FROM bot_schedules WHERE bot_id = ?', botId)
-    this.run('DELETE FROM bot_schedule_state WHERE bot_id = ?', botId)
   }
 
   /** The bot's threads, for the delete and the purge. */

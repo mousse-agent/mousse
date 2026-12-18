@@ -11,7 +11,7 @@ describe('I02 managed skill lifecycle', () => {
     const { root, context } = await makeTempProfile()
     try {
       const registry = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(registry, context)
+      const lifecycle = new SkillLifecycleService(registry)
       const created = await lifecycle.create({
         name: 'review-notes',
         description: 'Capture review notes when inspecting a diff.',
@@ -34,7 +34,7 @@ describe('I02 managed skill lifecycle', () => {
     const { root, context } = await makeTempProfile()
     try {
       const registry = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(registry, context)
+      const lifecycle = new SkillLifecycleService(registry)
       const file = join(root, 'upload-SKILL.md')
       await writeFile(
         file,
@@ -90,7 +90,7 @@ Zip body.
     const { root, context } = await makeTempProfile()
     try {
       const registry = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(registry, context)
+      const lifecycle = new SkillLifecycleService(registry)
       const created = await lifecycle.create({
         name: 'pinned-skill',
         description: 'Revision pinning fixture for in-flight runs.',
@@ -133,7 +133,7 @@ Folder body.
       )
       await writeFile(join(folder, 'references', 'notes.md'), '# notes\n', 'utf-8')
       const registry = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(registry, context)
+      const lifecycle = new SkillLifecycleService(registry)
       const imported = await lifecycle.importPackage({ scope: 'global', sourcePath: folder })
       expect(imported.skill.hasReferences).toBe(true)
       await lifecycle.archive(imported.installationId)
@@ -150,7 +150,7 @@ Folder body.
       const outside = join(root, 'outside-skills')
       await mkdir(outside, { recursive: true })
       await symlink(outside, join(project, '.mousse'), process.platform === 'win32' ? 'junction' : 'dir')
-      const lifecycle = new SkillLifecycleService(new SkillsRegistry(context), context)
+      const lifecycle = new SkillLifecycleService(new SkillsRegistry(context))
       await expect(lifecycle.create({
         name: 'escaped-skill',
         description: 'This package must remain inside its owning project.',

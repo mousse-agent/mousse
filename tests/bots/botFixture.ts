@@ -226,7 +226,6 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
       if (fixture.oneShot.fail) throw new Error('model failed')
       return fixture.oneShot.answer ?? 'Inbox Helper'
     },
-    scheduleLabel: (when) => (when.kind === 'cron' && when.expr === '0 9 * * 1-5' ? 'every weekday · 09:00' : when.kind === 'interval' ? `every ${when.minutes} minutes` : when.expr),
     providerLabel: (instanceId) => (instanceId.startsWith('claude') ? 'Claude' : 'OpenAI')
   }
   // The one scheduler: bots' schedules are jobs in the shared store, handed to the engine's run lane.

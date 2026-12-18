@@ -5,6 +5,7 @@
  * of a running turn while the grant and its digest stay as they were.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -547,7 +548,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
       value.integrations.mcp.enabledServers = ['inst-echo', EXT_SERVER]
     })
     const configs = [testServerConfig(), testServerConfig({ id: EXT_SERVER, installationId: EXT_SERVER, name: 'render' })]
-    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory: injectedFactory() })
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) }, settings as never, async () => {}, { clientFactory: injectedFactory() })
     const actors: unknown[] = []
     const base = userMcpProxy(manager)
     const proxy = { ...base, call: (...args: Parameters<typeof base.call>) => { actors.push(args[4]); return base.call(...args) } }
@@ -610,7 +611,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
         }
       }
     }
-    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory })
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) }, settings as never, async () => {}, { clientFactory })
     const turns = new AppToolTurns()
     const registry = new ToolRegistry({
       activeRunId: (threadId: string) => (threadId === 'own' ? 'r-own' : undefined),
