@@ -121,6 +121,8 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.runs.getRun(childRun!)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
     const stopped = f.store.subagentRun(job.id, childRun!)!
     expect(stopped).toMatchObject({ usedMs: used, chargedAt: expect.any(String), outcome: 'stopped' })
+    const mainCharge = f.store.dispatch(job.id, job.payload.dispatchN)!.usedMs ?? 0
+    expect(f.store.counters(job.id).activeMs).toBe(mainCharge + used)
 
     const continuation = f.store.lastMainDispatch(job.id)!
     expect(continuation).toMatchObject({ kind: 'continue' })
