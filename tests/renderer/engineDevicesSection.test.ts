@@ -2338,17 +2338,14 @@ describe('Settings → Devices, this computer’s id', () => {
     expect(row!.querySelector('button')).toBeNull()
   })
 
-  it('says when this computer’s identity file is missing, with no action', async () => {
+  it('shows no row for an identity file that failed to open: the key is read again at the next start, or replaced when lost', async () => {
     daemon({}, {
       'net.status': () => ({ enabled: false, computer: ID, computerIdentity: 'missing' }),
       // The old networking's add-ons, read with its status: none.
       'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
     })
     await mount()
-    const row = [...host.querySelectorAll<HTMLElement>('.settings-item')].find((item) => item.textContent?.includes('This computer’s identity file is missing'))
-    expect(row).toBeTruthy()
-    expect(row!.textContent?.trim()).toBe('This computer’s identity file is missing')
-    expect(row!.querySelector('button')).toBeNull()
+    expect(host.textContent).not.toMatch(/identity file/i)
   })
 
   it('offers no new computer anywhere in Devices, Advanced included: pairing again is the usual pairing', async () => {

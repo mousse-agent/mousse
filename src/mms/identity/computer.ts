@@ -11,8 +11,11 @@ import type { ComputerId } from '../../shared/ref'
 /**
  * This computer's own key and id (`docs/plans/computer-ids.md`, "Three things, each with one owner"). The Ed25519 key
  * pair lives in the profile beside the threads it names, not in the keyring: losing the keyring replaces the helper's
- * endpoint and keeps this id. The id is also recorded in the net database, so a key file that goes missing is reported
- * instead of being replaced by a new key without anyone noticing. The key loads at profile startup, whether or not
+ * endpoint and keeps this id. The id is also recorded in the net database. A key file that is gone, can't be read as a
+ * key, or holds another key than the recorded id is lost (`missing`, `lost`): loading never replaces it. The engine's
+ * start replaces it (`recover`), together with the network endpoint, while the helper is stopped
+ * (`NetEngineService.rotateIdentity`): the other devices meet an id and an endpoint they don't know, and pair again. A
+ * file that only failed to open is read again, and never replaced. The key loads at profile startup, whether or not
  * networking is on: links and references need this id with networking off too.
  */
 
@@ -71,10 +74,12 @@ export function computerIdOf(publicKey: Uint8Array): ComputerId {
 export type ComputerIdentityState =
   | { state: 'ready'; computer: ComputerId }
   /**
-   * The key can't be used and none was made. `recorded`: the id the net database holds, if any. `absent`: no file;
-   * `unreadable`: a file that can't be read as a key; `mismatch`: a valid key whose id is not the recorded one.
+   * The key can't be used now and none was made. `recorded`: the id the net database holds, if any. `absent`: no file
+   * while an id is recorded; `unreadable`: a file that opens but holds no valid key; `mismatch`: a valid key whose id is
+   * not the recorded one; each of those is lost, and the engine's next start replaces it (`recover`). `failed`: the file
+   * did not open (nothing is known about the key: it is never replaced on that).
    */
-  | { state: 'missing'; recorded: ComputerId | null; reason: 'absent' | 'unreadable' | 'mismatch' }
+  | { state: 'missing'; recorded: ComputerId | null; reason: 'absent' | 'unreadable' | 'mismatch' | 'failed' }
 
 /**
  * A reset whose new id is recorded (its commit) but whose key did not move into place: the next load, or a retry,
@@ -102,7 +107,24 @@ interface StoredIdentity {
   privateKey: string
 }
 
-type Loaded = { kind: 'ok'; publicKey: Buffer; privateKey: KeyObject } | { kind: 'absent' } | { kind: 'unreadable' }
+/**
+ * A key file read. `unreadable`: it opened, but holds no valid key (lost). `failed`: it did not open (permissions, a
+ * busy or slow disk): nothing is known about the key, so it is never replaced on that.
+ */
+type Loaded =
+  | { kind: 'ok'; publicKey: Buffer; privateKey: KeyObject }
+  | { kind: 'absent' }
+  | { kind: 'unreadable' }
+  | { kind: 'failed' }
+
+/** How often a key file that fails to read is read again, and how long apart, before the load gives its answer. */
+const READ_ATTEMPTS = 3
+const READ_PAUSE_MS = 50
+
+/** Blocks this thread for `ms` (the load is synchronous, and runs once per profile start). */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
 
 export class ComputerIdentity {
   private readonly directory: string
@@ -114,11 +136,19 @@ export class ComputerIdentity {
   /** The key behind a ready state. The private half never leaves this object: `sign` uses it. */
   private key?: { publicKey: Buffer; privateKey: KeyObject }
 
-  constructor(options: { profileDir: string; record?: ComputerRecord }) {
+  private readonly readFile: (file: string) => string
+
+  constructor(options: {
+    profileDir: string
+    record?: ComputerRecord
+    /** Reads a key file (tests stand in a disk that fails for a moment). */
+    readFile?: (file: string) => string
+  }) {
     this.directory = join(options.profileDir, COMPUTER_IDENTITY_DIRECTORY)
     this.file = join(options.profileDir, COMPUTER_IDENTITY_FILE)
     this.staged = join(options.profileDir, COMPUTER_IDENTITY_STAGED_FILE)
     this.record = options.record ?? netComputerRecord(options.profileDir)
+    this.readFile = options.readFile ?? ((file) => readFileSync(file, 'utf8'))
   }
 
   /**
@@ -131,25 +161,28 @@ export class ComputerIdentity {
     if (state.state === 'ready' && this.record.read() === null) this.record.write(state.computer)
   }
 
-  /** Loads the key, or makes one when neither a key file nor a recorded id exists. Never replaces an existing key. */
+  /**
+   * Loads the key, or makes one when neither a key file nor a recorded id exists. It never replaces a key: a lost one
+   * (gone while an id is recorded, not a key, or another key than the recorded one) is `missing`, and only the
+   * engine's start replaces it (`recover`). A file that fails to open, or reads as no key, is read again first.
+   */
   load(): ComputerIdentityState {
     if (this.current) return this.current
     const recorded = this.record.read()
     this.settleStaged(recorded)
-    let loaded = this.read(this.file)
+    let loaded = this.readSteady(this.file, !!recorded)
     if (loaded.kind === 'absent') {
       if (recorded) return (this.current = { state: 'missing', recorded, reason: 'absent' })
       const made = this.make()
       if (made) return made
       // Another start made the key first: its key is this computer's.
-      loaded = this.read(this.file)
-      if (loaded.kind === 'absent') loaded = { kind: 'unreadable' }
+      loaded = this.readSteady(this.file)
+      if (loaded.kind === 'absent') loaded = { kind: 'failed' }
     }
-    if (loaded.kind === 'unreadable')
-      return (this.current = { state: 'missing', recorded, reason: 'unreadable' })
+    if (loaded.kind === 'failed') return (this.current = { state: 'missing', recorded, reason: 'failed' })
+    if (loaded.kind === 'unreadable') return (this.current = { state: 'missing', recorded, reason: 'unreadable' })
     const computer = computerIdOf(loaded.publicKey)
-    if (recorded && recorded !== computer)
-      return (this.current = { state: 'missing', recorded, reason: 'mismatch' })
+    if (recorded && recorded !== computer) return (this.current = { state: 'missing', recorded, reason: 'mismatch' })
     // A net database set aside (Start over, a lost keyring) comes back without the record: write it again.
     if (!recorded) this.record.write(computer)
     this.key = { publicKey: loaded.publicKey, privateKey: loaded.privateKey }
@@ -179,7 +212,7 @@ export class ComputerIdentity {
    * step leaves either the old key with the old id, or a staged key whose recorded id the next load finishes with.
    * A record that fails leaves the old key and id as they were. Listeners hear the new id (live sessions start again).
    */
-  reset(): ComputerIdentityState & { state: 'ready' } {
+  reset(why: 'lost' | 'replaced' = 'replaced'): ComputerIdentityState & { state: 'ready' } {
     // A reset cut short after its record committed is finished, not replaced: retrying never makes a third key.
     const pending = this.read(this.staged)
     let raw: Buffer, privateKey: KeyObject
@@ -202,8 +235,7 @@ export class ComputerIdentity {
     }
     const computer = computerIdOf(raw)
     try {
-      renameSync(this.staged, this.file)
-      fsyncDirectorySync(this.directory)
+      this.place(why)
     } catch (error) {
       // The new id is committed: the next load (or a retry) finishes the move; until then this computer has no key.
       this.current = undefined
@@ -223,6 +255,49 @@ export class ComputerIdentity {
     return ready
   }
 
+  /**
+   * Whether the key is lost (`missing`, but for a file that only failed to open), read afresh: the engine's start asks
+   * before it launches the helper, so a key that came back since (a backup restored) is found and kept.
+   */
+  lost(): boolean {
+    if (this.current?.state === 'missing') this.current = undefined
+    const state = this.load()
+    return state.state === 'missing' && state.reason !== 'failed'
+  }
+
+  /**
+   * Replaces a lost key: a new key and id, recorded (`reset`). Called only by the engine's one path that changes the id
+   * and the endpoint together, while the helper is stopped (`NetEngineService.rotateIdentity`). Read again first: a
+   * valid key with the recorded id that came back meanwhile is kept, and nothing changes. A file still there is moved
+   * aside (`key.lost-<time>.json`), never written over.
+   */
+  recover(): ComputerIdentityState & { state: 'ready' } {
+    this.current = undefined
+    const recorded = this.record.read()
+    const loaded = this.readSteady(this.file, true)
+    if (loaded.kind === 'ok' && (!recorded || computerIdOf(loaded.publicKey) === recorded)) {
+      const state = this.load()
+      if (state.state === 'ready') return state
+    }
+    if (loaded.kind === 'failed') throw new Error('The identity key file did not open: it is kept as it is.')
+    return this.reset('lost')
+  }
+
+  /**
+   * A key file read again, up to `READ_ATTEMPTS` times in all, while it fails to open or reads as no key (or, with
+   * `absentToo`, is not there: a file moved away for a moment, as a backup restore does): a file being written by
+   * another start, or a disk busy for a moment, is not taken for a lost key.
+   */
+  private readSteady(file: string, absentToo = false): Loaded {
+    let loaded = this.read(file)
+    const again = (kind: Loaded['kind']) => kind === 'unreadable' || kind === 'failed' || (absentToo && kind === 'absent')
+    for (let attempt = 1; attempt < READ_ATTEMPTS && again(loaded.kind); attempt++) {
+      pause(READ_PAUSE_MS)
+      loaded = this.read(file)
+    }
+    return loaded
+  }
+
   /** Hears each reset's new id; answers the way to stop hearing. */
   onReset(listener: (computer: ComputerId) => void): () => void {
     this.resetListeners.add(listener)
@@ -235,11 +310,29 @@ export class ComputerIdentity {
    */
   private settleStaged(recorded: ComputerId | null): void {
     const staged = this.read(this.staged)
-    if (staged.kind === 'absent') return
-    if (staged.kind === 'ok' && recorded === computerIdOf(staged.publicKey)) {
-      renameSync(this.staged, this.file)
-      fsyncDirectorySync(this.directory)
-    } else rmSync(this.staged, { force: true })
+    // Absent, or it did not open now: left for a later load.
+    if (staged.kind === 'absent' || staged.kind === 'failed') return
+    if (staged.kind === 'ok' && recorded === computerIdOf(staged.publicKey)) this.place('replaced')
+    else rmSync(this.staged, { force: true })
+  }
+
+  /**
+   * Moves the staged key into place without ever writing over a key file: one there (the key replaced, a lost file, or
+   * one put back meanwhile) goes aside as `key.<why>-<time>.json` first, kept, and the staged key is linked in only
+   * where no file is (twice at most, for a file that appears between the two steps).
+   */
+  private place(why: 'lost' | 'replaced'): void {
+    for (let attempt = 0; ; attempt++) {
+      if (existsSync(this.file)) renameSync(this.file, join(this.directory, `key.${why}-${Date.now()}-${attempt}.json`))
+      try {
+        linkSync(this.staged, this.file)
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 1) throw error
+      }
+    }
+    unlinkSync(this.staged)
+    fsyncDirectorySync(this.directory)
   }
 
   /**
@@ -263,10 +356,10 @@ export class ComputerIdentity {
   private read(file: string): Loaded {
     let text: string
     try {
-      text = readFileSync(file, 'utf8')
+      text = this.readFile(file)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' }
-      return { kind: 'unreadable' }
+      return { kind: 'failed' }
     }
     try {
       const stored = JSON.parse(text) as Partial<StoredIdentity>
