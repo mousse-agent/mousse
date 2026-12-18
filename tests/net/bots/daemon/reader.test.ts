@@ -482,17 +482,6 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
       const beforeCounter = sender.report().counters.find((row: any) => row.bot === bot).counter,
         killedAt = qa.now()
       await kill(executor.child)
-      const old = await command(sender.home, [
-          'spaces',
-          'post',
-          space.channel,
-          'Expired original Host receipt',
-          '--mentions',
-          bot
-        ]),
-        oldTail = await command(host.home, ['spaces', 'tail', space.channel])
-      const oldRecord = oldTail.records.find((row: any) => row.envelope.id === old.id)
-      expect(oldRecord).toBeDefined()
       // Presence age runs on the receiver's own monotonic clock from the last signed packet.
       await qa.advance(45000, [host.child, sender.child])
       await wait(
@@ -507,6 +496,17 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
         clockAdvanceMs: qa.clockAdvanceMs(),
         counter: sender.report().counters.find((row: any) => row.bot === bot).counter
       })
+      const old = await command(sender.home, [
+          'spaces',
+          'post',
+          space.channel,
+          'Expired original Host receipt',
+          '--mentions',
+          bot
+        ]),
+        oldTail = await command(host.home, ['spaces', 'tail', space.channel])
+      const oldRecord = oldTail.records.find((row: any) => row.envelope.id === old.id)
+      expect(oldRecord).toBeDefined()
       await qa.advance(45000, [host.child, sender.child])
       await wait(
         () => (currentPresence(sender, bot) === 'offline' ? true : undefined),
