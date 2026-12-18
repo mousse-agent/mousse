@@ -105,7 +105,7 @@ beforeEach(async () => {
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, pendingPromptSends: {}, turnStates: {}, threadActivity: { 'thread-a': 'processing' },
     activeThreadId: 'thread-a', openingComposerDraft: null, promotedComposerDraft: null,
-    composerDrafts: {}, composerWorkspaceDrafts: {}, projects: [], lastNewThreadProjectId: null, newThreadPicker: false, sidebarMode: 'projects',
+    composerDrafts: {}, composerWorkspaceDrafts: {}, projects: [], lastNewThreadProjectId: null, sidebarMode: 'projects',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,
     messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] as never
   })

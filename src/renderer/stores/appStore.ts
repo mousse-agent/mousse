@@ -639,10 +639,8 @@ export interface AppState {
   privateThreadExpiry: ExpiryPreset | 'never'
   /** Where a new thread in a project with no remembered checkout starts (`runs.newThreadWorktree`). */
   newThreadWorktree: boolean
-  /** Whether the title bar's New thread asks for the project first (`runs.newThreadPicker`, absent counts as on). */
-  newThreadPicker: boolean
   /** The new-chat defaults from Settings → Runs. */
-  setRunDefaults: (runs: Pick<RunSettings, 'privateThreadExpiry' | 'newThreadWorktree' | 'newThreadPicker'>) => void
+  setRunDefaults: (runs: Pick<RunSettings, 'privateThreadExpiry' | 'newThreadWorktree'>) => void
   setComposerWorkspaceDraft: (threadId: string | null, workspace?: ComposerWorkspace) => void
   /**
    * New threads or blank drafts whose workspace a send is preparing, keyed by
@@ -1421,8 +1419,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   rememberNewThreadPick: (node, pick) => set((state) => ({ newThreadPicks: withNewThreadPick(state.newThreadPicks, node, pick) })),
   privateThreadExpiry: 'never',
   newThreadWorktree: true,
-  newThreadPicker: true,
-  setRunDefaults: ({ privateThreadExpiry, newThreadWorktree, newThreadPicker }) => set({ privateThreadExpiry, newThreadWorktree, newThreadPicker: newThreadPicker !== false }),
+  setRunDefaults: ({ privateThreadExpiry, newThreadWorktree }) => set({ privateThreadExpiry, newThreadWorktree }),
   workspacePending: {},
   setWorkspacePending: (profileId, threadId, pending) => set((state) => {
     const key = workspacePendingKey(profileId, threadId)

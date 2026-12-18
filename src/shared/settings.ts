@@ -389,11 +389,6 @@ export interface RunSettings {
    * end, or Send now. Absent or `best_effort`: it goes in shortly after the tool. No UI sets it.
    */
   steerRelease?: Record<string, SteerRelease>
-  /**
-   * Whether the title bar's New thread asks for the project first, in a grid of projects, instead of opening a blank
-   * thread in the last project at once. Defaults to on.
-   */
-  newThreadPicker?: boolean
 }
 
 export type SteerRelease = 'best_effort' | 'strict'
@@ -408,7 +403,6 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
     : []
   return {
     ...(release.length ? { steerRelease: Object.fromEntries(release) } : {}),
-    newThreadPicker: raw?.newThreadPicker ?? true,
     resumeAfterUsageLimit: raw?.resumeAfterUsageLimit === true,
     usageLimitPauseCap:
       typeof cap === 'number' && Number.isInteger(cap) && cap >= 1 && cap <= MAX_USAGE_LIMIT_PAUSE_CAP
