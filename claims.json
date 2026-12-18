@@ -185,6 +185,21 @@
       "expiresAt": "2026-12-18T05:54:19.291Z"
     },
     {
+      "task": "spaces-on-by-default",
+      "session": "animatrix-k-ff6034",
+      "machine": "animatrix-k",
+      "branch": "spaces-on-by-default",
+      "paths": [
+        "src/renderer/components/chats/ChatsSidebar.tsx",
+        "src/renderer/components/groups",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/mms/netEngine/registerMethods.ts",
+        "src/mms/net/NetService.ts"
+      ],
+      "claimedAt": "2026-12-18T14:57:05.206Z",
+      "expiresAt": "2026-12-18T16:57:05.206Z"
+    },
+    {
       "task": "stage2/desktop-networking",
       "session": "animatrix-k-cf9b74",
       "machine": "animatrix-k",
