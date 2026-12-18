@@ -192,6 +192,21 @@
       "expiresAt": "2026-12-17T12:40:09.515Z"
     },
     {
+      "task": "mousse/mention-markers-live-updates",
+      "session": "Aeonix-65ec8e",
+      "machine": "Aeonix",
+      "branch": "mousse/mention-markers-live-updates",
+      "paths": [
+        "src/mms/groups/validation.ts",
+        "src/renderer/components/groups/GroupConversation.tsx",
+        "src/renderer/stores/profileGroups.ts",
+        "src/shared/groups.ts",
+        "native/spaces-client/SPACES_COMMIT"
+      ],
+      "claimedAt": "2026-12-18T03:47:11.008Z",
+      "expiresAt": "2026-12-18T05:47:11.008Z"
+    },
+    {
       "task": "mousse/mousse-composer-picker-follows-opened-thread",
       "session": "animatrix-k-ab50c0",
       "machine": "animatrix-k",
