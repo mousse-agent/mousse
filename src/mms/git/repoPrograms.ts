@@ -627,25 +627,6 @@ export function trustRepositoryPrograms(path: string): RepoTrustRecord | null {
 }
 
 /**
- * For projects added before trust was recorded: records each project's repository once, the first
- * time this profile starts with this version. A repository already recorded is left as it is.
- */
-export function trustExistingProjectsOnce(profileHome: string, projectPaths: readonly string[]): void {
-  const marker = join(profileHome, 'git-trust-recorded')
-  if (existsSync(marker)) return
-  for (const path of projectPaths) {
-    try {
-      const where = bareGit(resolve(path), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-      if (where.ok && where.stdout.trim() && !readRepoTrust(where.stdout.trim())) trustRepositoryPrograms(path)
-    } catch {
-      /* a project folder that is gone or unreadable is recorded when the user trusts it */
-    }
-  }
-  mkdirSync(profileHome, { recursive: true })
-  writeFileSync(marker, `${new Date().toISOString()}\n`)
-}
-
-/**
  * `args` with the `-c` arguments in front, for a `timeGitChild(() => spawn(gitFile(), …))` in `cwd`. `git config` runs no
  * program and must read the repository's values as they are (a `-c` would answer for them), so it
  * is left alone.

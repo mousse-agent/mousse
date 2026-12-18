@@ -1,7 +1,7 @@
 import { normalizeErrorReportSettings } from '../../shared/bugReports'
-import type { ContextSettings, MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
+import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { THEME_CSS_MAX_LENGTH, themeCssTooLong } from '../../shared/themes/cssSafety'
-import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
+import { REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
 import { normalizeShortcuts } from '../../shared/commands'
@@ -115,9 +115,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
   const skills = settings.integrations?.skills
   const { pill: rawPill, ...otherSettings } = settings
   const pill = parsePillSettings(rawPill, process.platform)
-  // The old random `username` stays in the file for older builds, and is read only by the one-time migration
-  // (`OwnerAddress`): no reader of settings sees it.
-  const { username: _legacyUsername, ...profile } = (settings.profile ?? {}) as MousseSettings['profile'] & { username?: unknown }
+  const profile = { ownerAddress: settings.profile?.ownerAddress ?? { name: null, invitation: null } }
   return {
     ...otherSettings,
     profile,
@@ -183,14 +181,6 @@ export class SettingsStore {
       settings.appearance?.threadProjectColors !== normalized.appearance.threadProjectColors
     if (needsAppearanceMigrate) {
       this.config.applySettingsPatch({ appearance: normalized.appearance })
-      this.shouldPersist = true
-    }
-    // Once: the stored 128k every install wrote as the old default becomes the model's maximum.
-    const storedContext = settings.context as (ContextSettings & Record<string, unknown>) | undefined
-    if (storedContext?.[CONTEXT_COMPACTION_DEFAULT_MARKER] !== true) {
-      const context = { ...normalized.context, [CONTEXT_COMPACTION_DEFAULT_MARKER]: true }
-      if (storedContext?.compactionTokens === 128000) context.compactionTokens = DEFAULT_CONTEXT_COMPACTION_TOKENS
-      this.config.applySettingsPatch({ context })
       this.shouldPersist = true
     }
     if (this.shouldPersist) {

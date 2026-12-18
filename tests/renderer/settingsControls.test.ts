@@ -40,7 +40,7 @@ describe('Settings > Appearance and General', () => {
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-general-settings-'))
-    store = new SettingsStore(MousseConfigStore.load(home))
+    store = new SettingsStore(MousseConfigStore.loadProfile(home))
   })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 

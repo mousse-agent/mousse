@@ -31,8 +31,8 @@ async function profile(options: { native?: boolean } = {}) {
   cleanup.push(() => rmSync(home, { recursive: true, force: true }))
   const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
   cleanup.push(() => auth.stop())
-  const services = new MmsProfileServices(MousseConfigStore.load(home), { homeDir: home, repoRoot: home, headless: true, requireOwnership: false }, null, home,
-    { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID(), allowLegacyProjectData: false })
+  const services = new MmsProfileServices(MousseConfigStore.loadProfile(home), { homeDir: home, repoRoot: home, headless: true, requireOwnership: false }, null, home,
+    { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID() })
   cleanup.push(() => services.stop())
   const contexts: Array<{ tools?: string[]; toolResults?: unknown[] }> = []
   const definition: NativeBotDefinition = { revision: 'central-v1', systemPrompt: 'Only the central bot compartment.', billing: { provider: 'central-fixture', model: 'fixture', api: 'anthropic-messages',

@@ -64,7 +64,7 @@ function fixture(outputs: Array<string | AssistantMessage> = ['done'], override?
     return draft.id
   }
   const alice = createAgent('alice'), bob = createAgent('bob')
-  const projects = new ProjectManager(root), threads = new ThreadDataStore(projects, root, { profileId, allowLegacyProjectData: false })
+  const projects = new ProjectManager(root), threads = new ThreadDataStore(projects, root, { profileId })
   projects.setThreadStore(threads)
   const questions = new UserQuestionService()
   const captured: Context[] = [], requests: AgentExecutionRequest[] = []

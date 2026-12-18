@@ -292,7 +292,6 @@ const DECLARED = {
   'storage.cleanup.plan': KEYS,
   'storage.cleanup.lastReport': KEYS,
   'storage.usage': KEYS,
-  'storage.exportThreadJson': KEYS,
   'files.list': AS_ROUTED,
   'files.read': AS_ROUTED,
   'files.write': AS_ROUTED,

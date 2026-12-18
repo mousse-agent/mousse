@@ -46,7 +46,7 @@ beforeEach(() => {
   mkdirSync(profile, { recursive: true })
   oldProfile()
   bots = new BotStore({ profileHome: profile })
-  jobs = new ScheduledJobStore(MousseConfigStore.load(join(base, 'home')))
+  jobs = new ScheduledJobStore(MousseConfigStore.loadProfile(join(base, 'home')))
 })
 
 afterEach(() => {

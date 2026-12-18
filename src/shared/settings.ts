@@ -268,7 +268,6 @@ export const DEFAULT_CONTEXT_COMPACTION_TOKENS: ContextCompactionTokens = 'model
  * Marker on the stored context section: the default above has been applied once. Every install wrote
  * the previous default (128k) to disk, so a stored 128k without this marker is that old default.
  */
-export const CONTEXT_COMPACTION_DEFAULT_MARKER = 'modelMaxDefault'
 
 export function normalizeContextSettings(raw?: Partial<ContextSettings> | null): ContextSettings {
   // A size from an older build or a hand-edited file that is out of range or not whole: the default.
@@ -402,8 +401,7 @@ export interface RunSettings {
   steerRelease?: Record<string, SteerRelease>
   /**
    * Whether the title bar's New thread asks for the project first, in a grid of projects, instead of opening a blank
-   * thread in the last project at once. A new profile starts with it on; a profile already in use when the picker came
-   * starts with it off (`settleNewThreadPickerDefault`). Absent counts as on.
+   * thread in the last project at once. Defaults to on.
    */
   newThreadPicker?: boolean
 }
@@ -420,7 +418,7 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
     : []
   return {
     ...(release.length ? { steerRelease: Object.fromEntries(release) } : {}),
-    ...(typeof raw?.newThreadPicker === 'boolean' ? { newThreadPicker: raw.newThreadPicker } : {}),
+    newThreadPicker: raw?.newThreadPicker ?? true,
     resumeAfterUsageLimit: raw?.resumeAfterUsageLimit === true,
     usageLimitPauseCap:
       typeof cap === 'number' && Number.isInteger(cap) && cap >= 1 && cap <= MAX_USAGE_LIMIT_PAUSE_CAP

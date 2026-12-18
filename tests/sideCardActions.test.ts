@@ -10,7 +10,7 @@ import type { QuickAction } from '../src/renderer/lib/quickActions'
 import { quickActionsMoved, saveQuickActions } from '../src/renderer/lib/quickActions'
 import { ProfileQuickActions } from '../src/mms/quickActions/ProfileQuickActions'
 import type { QuickActionChange } from '../src/shared/quickActions'
-import { migrateLegacyProfilePreferences, profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
+import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { startQuickActionsSync, useQuickActionsStore } from '../src/renderer/stores/quickActionsStore'
 
@@ -353,33 +353,6 @@ describe('moving a window’s own actions into the service', () => {
     // A list the service can never take is not sent again, and stays here.
     expect(quickActionsMoved('alice')).toBe(true)
     expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-lint'])
-  })
-
-  it('moves a list kept under the key from before profiles, before the profile menu copies it', async () => {
-    const service = fakeService()
-    // Only the key from before profiles: the person removed the built-in action and added their own.
-    storage.set('mousse.quickActions.v1', JSON.stringify([action('qa-lint', 'Lint')]))
-    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Lint'])
-    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).toEqual(['qa-lint'])
-    expect(quickActionsMoved('alice')).toBe(true)
-    expect(stored('alice')).toEqual([])
-    // The profile menu's copy later finds the profile's key there, and copies nothing over it.
-    migrateLegacyProfilePreferences({ id: 'alice', isDefault: true })
-    expect(stored('alice')).toEqual([])
-  })
-
-  it('marks nothing moved while it cannot tell whether that list is this profile’s, and leaves it to the default profile', async () => {
-    const service = fakeService()
-    storage.set('mousse.quickActions.v1', JSON.stringify([action('qa-lint', 'Lint')]))
-    service.listProfiles.mockRejectedValueOnce(new Error('The service is restarting'))
-    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
-    expect(quickActionsMoved('alice')).toBe(false)
-    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Lint'])
-    // Another profile is not the default: that list is not its, so it has nothing to move.
-    setProfile('bob')
-    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
-    expect(quickActionsMoved('bob')).toBe(true)
-    expect(service.storeOf('bob').snapshot().version).toBe(0)
   })
 
   it('keeps its copy when storage refuses the mark, so a later read never takes the emptied list for removals', async () => {

@@ -66,7 +66,6 @@ async function runtimeFixture(ignoresAbort = false) {
     projects = new ProjectManager(f.p.path),
     threads = new ThreadDataStore(projects, f.p.path, {
       profileId: 'profile-a',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   const materializer = new MmsBotMaterializer({

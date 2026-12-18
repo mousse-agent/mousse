@@ -50,7 +50,7 @@ const COMMANDS = new Set([
   'automation', 'schedule', 'agents', 'config', 'service',
   'workspace', 'publish', 'undo', 'revert-code', 'redo', 'fork', 'operation',
   'relay', 'net', 'net-engine', 'bridge', 'spaces', 'bots', 'login', 'control',
-  'connections', 'workflow', 'workflows', 'chat', 'browser', 'engine', 'approvals', 'storage',
+  'connections', 'workflow', 'workflows', 'chat', 'browser', 'engine', 'approvals',
   'diagnostics', 'update', 'threads'
 ])
 

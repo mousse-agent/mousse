@@ -12,7 +12,7 @@ const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
 
 function open(home: string) {
-  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'subagents', allowLegacyProjectData: false })
+  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'subagents' })
   const coordinator = new ResourceLifecycleCoordinator(threads.lifecycleStore, {
     assertCanTrash: (record) => settleThreadMutationOwnership(record.location),
     drain: async () => undefined,
@@ -72,7 +72,7 @@ describe('failed creation of a subagent', () => {
     const { threads } = fixture()
     const parent = threads.createThread('Parent')
     const sub = child(threads, parent.id)
-    writeFileSync(join(threads.getThreadDir(sub.id), 'messages.json'), JSON.stringify([{ id: 'm', role: 'user', content: 'hi' }]))
+    threads.mutateThreadData(sub.id, () => ({ messages: [{ id: 'm', role: 'user', content: 'hi', timestamp: '2026-01-01T00:00:00Z' }] }))
     expect(() => threads.discardUnusedThread(sub.id)).toThrow(/has messages/)
     expect(threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
   })
@@ -154,7 +154,10 @@ describe('failed creation of a subagent', () => {
       const sub = child(f.threads, parent.id)
       // The registration and the directory exist; nothing was written into it.
       const dir = f.threads.getThreadDir(sub.id)
-      for (const entry of ['meta.json', 'messages.json', 'agents.json', 'tasks.json']) rmSync(join(dir, entry))
+      f.threads.quiesceThreadStorage(dir)
+      rmSync(join(dir, 'meta.json'))
+      rmSync(join(dir, 'thread.db'))
+      rmSync(join(dir, 'terminals'), { recursive: true })
       const index = join(f.home, 'threads-index.json')
       writeFileSync(index, JSON.stringify(JSON.parse(readFileSync(index, 'utf8')).filter((entry: { id: string }) => entry.id !== sub.id)))
       expect(f.threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
@@ -210,7 +213,7 @@ describe('failed creation of a subagent', () => {
       const f = fixture()
       const parent = f.threads.createThread('Parent')
       const sub = child(f.threads, parent.id)
-      writeFileSync(join(f.threads.getThreadDir(sub.id), 'messages.json'), JSON.stringify([{ id: 'm', role: 'user', content: 'hi' }]))
+      f.threads.mutateThreadData(sub.id, () => ({ messages: [{ id: 'm', role: 'user', content: 'hi', timestamp: '2026-01-01T00:00:00Z' }] }))
       expect(open(f.home).threads.discardOrphanedSubagents(() => false)).toEqual([])
       expect(f.threads.getThread(sub.id)).toBeDefined()
     })

@@ -62,7 +62,6 @@ import { ALL_MIRROR_FIELDS, LAUNCH_MIRROR_FIELDS } from './harness/vendorMirror'
 import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
-import { migrateWorktreeDefaultSetting, settleNewThreadPickerDefault } from './data/newThreadChoice'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
 import { backfillSubagentLineage } from './data/subagentLineage'
@@ -242,7 +241,6 @@ import type { AutomationIndex, ManagerTurn } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
 import { systemClock } from './net/clock'
-import { trustExistingProjectsOnce } from './git/repoPrograms'
 import { LimitPoller } from './usageHistory/limitPoller'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
@@ -675,7 +673,6 @@ export class MmsProfileServices {
       installationHome: string
       personal?: boolean
       profileId?: string
-      allowLegacyProjectData?: boolean
       /** The profile's integration secrets may fall back to the daemon's environment (the Default profile only). */
       inheritProcessEnvironment?: boolean
       includeExternalCliConfigs?: boolean
@@ -699,10 +696,8 @@ export class MmsProfileServices {
     })
     this.events = new MmsEventBus()
     this.settings = new SettingsStore(config)
-    // Before any bot reads it: a profile without the record gets it once, from its old username as the file holds it.
     // A bot's turn taking or spending the chat ask shows in every window at once (their setup fields hide).
     this.ownerAddress = new OwnerAddress(config, undefined, () => this.ownerAddressChanged())
-    this.ownerAddress.migrate()
     // Before anything reads or moves a worktree: the folders this profile chose for them are Mousse's (`worktreeLayout`).
     setWorktreeFolders(homeDir, this.settings.get().storage)
     this.providerAuth = shared.providerAuth
@@ -812,22 +807,9 @@ export class MmsProfileServices {
     this.ptyManager.setSendSink(terminalSink)
 
     this.projects = new ProjectManager(homeDir)
-    // "Start new threads in a worktree" is gone; turned off, it becomes the default checkout of projects with no choice.
-    try { migrateWorktreeDefaultSetting(config) } catch (error) { console.warn('the worktree setting could not be moved to the new checkout default', error instanceof Error ? error.message : String(error)) }
-    // Projects added before Mousse recorded their repositories' own Git filters: recorded once, now.
-    trustExistingProjectsOnce(homeDir, this.projects.listProjects().map((project) => project.path))
     this.threads = new ThreadDataStore(this.projects, homeDir, {
-      profileId: this.profileId,
-      allowLegacyProjectData: shared.allowLegacyProjectData ?? !shared.personal
+      profileId: this.profileId
     })
-    // The feature turns the store on; when it is off, MOUSSE_SQLITE_THREAD_STORE still can (development and tests).
-    if (this.config.get().features.sqliteThreadStore) this.threads.setSqliteStoreEnabled(true)
-    // The New thread picker: on for a new profile, off for one already in use (decided once).
-    try {
-      settleNewThreadPickerDefault(config, () => this.projects.listProjects().length > 0 || this.threads.listThreads().length > 0)
-    } catch (error) {
-      console.warn('the New thread picker default could not be saved', error instanceof Error ? error.message : String(error))
-    }
     this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id))
     this.meetings = new MeetingStore(homeDir, active => {
       this.events.emit({ channel: 'protocol:event', data: { type: 'meetings.activeChanged', data: { active } } })
@@ -1564,7 +1546,6 @@ export class MmsProfileServices {
     // The bots' side of a work's subagents: without it none starts, runs or is delivered.
     this.runEngine.setBotPort(personalBots ?? null)
     this.orchestrator.setWorkflowChatExecutor(this.platform.workflowChat)
-    this.orchestrator.setFeatureFlags(this.config.get().features)
     this.threadRuntimes = new ThreadRuntimeManager()
     // A thread whose work ended shows Done only once nothing started again for a few seconds (a notice often follows).
     this.threadRuntimes.setDoneDelay(THREAD_DONE_DELAY_MS)
@@ -2299,7 +2280,6 @@ export class MmsProfileServices {
         finish: async (only) => {
           // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
           await this.startupLifecycleDone
-          this.threads.assertLifecycleMutationAvailable()
           return timedDelete(only ? 'purge of a delete' : 'purge of the deletes left', () => this.threads.lifecycleStore.withListReading(() => this.threadDeletes.finishPending({ only })))
         },
         returned: (threadId, reason) => this.deleteGivenUp(threadId, reason)
@@ -2673,7 +2653,6 @@ export class MmsProfileServices {
     keepWork?: boolean,
     chatOnly?: boolean
   ): Promise<TaskLifecycleRecord> {
-    this.threads.assertLifecycleMutationAvailable()
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
     // A trashed thread is not listed and cannot be written to, so its watch ends now, while its folder still resolves, and a
     // restore does not bring it back with a backlog.
@@ -2694,7 +2673,6 @@ export class MmsProfileServices {
    * delete (`internal`), and only a person in the app may discard unpublished work.
    */
   async deleteThreadForGood(taskId: string, options: DeleteOptions): Promise<TaskLifecycleRecord> {
-    this.threads.assertLifecycleMutationAvailable()
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
     const record = await this.threadDeletes.delete(taskId, options)
@@ -2716,7 +2694,6 @@ export class MmsProfileServices {
 
   /** `threads.delete` before its admission: see `ThreadDeleter.stopBeforeDelete`. */
   async stopThreadBeforeDelete(threadId: string, options: { human: boolean; discard: boolean }): Promise<void> {
-    this.threads.assertLifecycleMutationAvailable()
     await this.startupLifecycleDone
     try {
       await this.threadDeletes.stopBeforeDelete(threadId, options)
@@ -2939,7 +2916,6 @@ export class MmsProfileServices {
     operationId?: string,
     expectedGeneration?: number
   ): Promise<TaskLifecycleRecord> {
-    this.threads.assertLifecycleMutationAvailable()
     const record = await this.lifecycle.restore({
       taskId,
       operationId: this.resolveLifecycleOperationId(taskId, 'restore', operationId),
@@ -4116,12 +4092,9 @@ export class MmsProfileServices {
     // Threads kept in thread.db are searched through the profile's index; it is caught up now and every minute. The
     // daemon's first sweep waits for the lifecycle pass after ready; a search waits for that sweep.
     startupPhase('start.searchIndex', () => this.threads.startSearchIndexSweep(undefined, this.deferStartupWork ? { after: this.startupLifecycleDone } : {}))
-    // Idle threads leave memory and reload from disk when next needed; the feature flag is the kill switch.
-    this.orchestrator.residency?.setEnabled(() => this.config.get().features.releaseIdleThreads !== false)
+    // Idle threads leave memory and reload from disk when next needed.
     startupPhase('start.residency', () => this.orchestrator.residency?.start())
     this.orchestrator.startPreparedWorkspaceCleanup()
-    // Threads still on JSON files move to thread.db in the background, one at a time.
-    startupPhase('start.threadImport', () => this.threads.startBackgroundImport())
     // Wallpaper images no theme has used for a week go, in the background.
     void this.wallpapers.collect(this.usedWallpaperIds()).catch(() => 0)
     // Questions are memory-only — new process has none; document interrupted semantics.

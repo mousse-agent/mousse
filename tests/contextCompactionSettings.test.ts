@@ -18,10 +18,10 @@ function writeStoredContext(home: string, context: Record<string, unknown>): voi
 describe('context compaction configuration', () => {
   it('moves the old stored 128k default to the model maximum once', () => withHome((home) => {
     writeStoredContext(home, { compactionEnabled: false, compactionTokens: 128000 })
-    const settings = new SettingsStore(MousseConfigStore.load(home))
+    const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     expect(settings.get().context).toEqual({ compactionEnabled: false, compactionTokens: 'model-max', idleCompaction: 'suggest' })
     // 128k chosen after the move stays chosen.
     settings.set({ context: { compactionEnabled: true, compactionTokens: 128000 } })
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().context.compactionTokens).toBe(128000)
+    expect(new SettingsStore(MousseConfigStore.loadProfile(home)).get().context.compactionTokens).toBe(128000)
   }))
 })

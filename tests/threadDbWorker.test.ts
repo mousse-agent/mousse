@@ -132,27 +132,6 @@ describe('thread database workers', () => {
     expect(rows(background)).toEqual(rows(waited))
     expect(new ThreadDbStore(client).load(background).messages).toEqual(new ThreadDbStore(client).load(waited).messages)
   })
-
-  it('answers a page while a large import is being built', async () => {
-    const { mkdirSync, writeFileSync } = await import('node:fs')
-    const { legacyFingerprint } = await import('../src/mms/data/legacyThreadData')
-    const source = join(out, 'big-json-thread')
-    mkdirSync(source)
-    const big = Array.from({ length: 4_000 }, (_, i) => ({ id: `b${i}`, role: 'user', content: `${i} `.repeat(2_000), timestamp: 't' }))
-    writeFileSync(join(source, 'messages.json'), JSON.stringify(big))
-    const importing = client.callImport('build', source, { tmpName: 'thread.db.import-test', fingerprint: legacyFingerprint(source) })
-    // Let the import start before asking for the page.
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const started = performance.now()
-    let pageAt = 0
-    const page = client.call('page', dir, { limit: 5, maxBytes: 1_000_000 }).then((value) => { pageAt = performance.now(); return value })
-    const [built] = await Promise.all([importing.then((value) => ({ value, at: performance.now() })), page])
-    expect(built.value).toMatchObject({ ok: true })
-    expect((await page).messages).toHaveLength(5)
-    // The page came back before the import finished: they run in different workers.
-    expect(pageAt).toBeLessThan(built.at)
-    expect(pageAt - started).toBeLessThan(500)
-  }, 60_000)
 })
 
 describe('workers that are slow or die', () => {

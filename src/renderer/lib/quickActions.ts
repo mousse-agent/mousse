@@ -109,21 +109,6 @@ function contentHash(text: string): string {
 }
 
 /** Where an installation from before profiles kept this list; the profile menu copies it to the default profile. */
-const PRE_PROFILE_KEY = 'mousse.quickActions.v1'
-
-/**
- * Whether the list may still sit under the key from before profiles, not yet copied to this profile's key: the
- * profile has no list of its own, and that key holds one.
- */
-export function preProfileQuickActionsWaiting(profileId: string): boolean {
-  try {
-    return localStorage.getItem(profilePreferenceKey(profileId, 'quickActions.v1')) === null && localStorage.getItem(PRE_PROFILE_KEY) !== null
-  } catch {
-    return false
-  }
-}
-
-/** Whether this window has handed its own list to the service for the profile; then it keeps only older project entries. */
 export function quickActionsMoved(profileId: string): boolean {
   try {
     return localStorage.getItem(profilePreferenceKey(profileId, 'quickActions.movedToService')) === '1'

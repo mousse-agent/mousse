@@ -375,8 +375,6 @@ import { CodeRevertService } from '../actions/CodeRevertService'
 import { PublishService } from '../actions/PublishService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { ConversationBranchService } from '../actions/ConversationBranchService'
-import type { MousseFeatureFlags } from '../../shared/featureFlags'
-import { DEFAULT_FEATURE_FLAGS } from '../../shared/featureFlags'
 import { ThreadActionService, UNCAPTURED_START_FILE, UNRECORDED_END_FILE, type TurnStartCheck } from '../actions/ThreadActionService'
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
@@ -3244,7 +3242,6 @@ export class OrchestratorService extends EventEmitter {
   private startupDrainTimer: ReturnType<typeof setTimeout> | null = null
   private startupDrainPending: string[] = []
   private startupDrainScheduled = new Set<string>()
-  private featureFlags: MousseFeatureFlags = { ...DEFAULT_FEATURE_FLAGS }
   private turnStates = new Map<string, TurnState>()
   /** Latest provider window per recent thread. Samples belong to live turns and stay in memory. */
   private readonly providerContexts = new Map<string, { instanceId: string; model: string; turnId: string; used: number; size: number }>()
@@ -12313,10 +12310,6 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  setFeatureFlags(flags: MousseFeatureFlags): void {
-    this.featureFlags = { ...DEFAULT_FEATURE_FLAGS, ...flags }
-  }
-
   setRuntimeManager(
     manager: import('../runtime/ThreadRuntimeManager').ThreadRuntimeManager | null
   ): void {
@@ -13120,8 +13113,7 @@ export class OrchestratorService extends EventEmitter {
     for (const result of this.turnResults.values()) if (result.payload.threadId === threadId) return 'turn result pending'
     for (const continuation of this.pendingContinuations.values()) if (continuation.threadId === threadId) return 'continuation pending'
     try {
-      // Kept in thread.db, so a reload reads exactly what is saved; threads still on JSON files stay.
-      if (!store.getThread(threadId) || !store.usesThreadDb(threadId)) return 'not in thread.db'
+      if (!store.getThread(threadId)) return 'thread unavailable'
       // Archive, delete, expiry and retention close the thread's admission while they run.
       if (store.lifecycleStore?.get(threadId)) store.assertThreadAdmission(threadId)
       // Empty queue on disk, steer items and claims included, and no unfinished agent queue command.
@@ -13145,7 +13137,6 @@ export class OrchestratorService extends EventEmitter {
    * after it. Returns true when released; a failed save leaves the thread loaded.
    */
   releaseIfIdle(threadId: string): boolean {
-    if (!this.residency.isEnabled()) return false
     if (this.releaseHoldReason(threadId) !== undefined) return false
     const session = this.sessions.get(threadId)!
     const store = this.threadStore!

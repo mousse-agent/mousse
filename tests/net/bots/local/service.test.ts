@@ -18,7 +18,6 @@ async function fixture() {
     projects = new ProjectManager(f.p.path),
     threads = new ThreadDataStore(projects, f.p.path, {
       profileId: 'profile-a',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   const privateKeys = new SqlPrivateStreamKeys({

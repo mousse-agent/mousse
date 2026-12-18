@@ -13,7 +13,6 @@ import {
 import {
   createQuickAction,
   markQuickActionsMoved,
-  preProfileQuickActionsWaiting,
   quickActionsMoved,
   readStoredQuickActions,
   sanitizeQuickAction,
@@ -22,7 +21,6 @@ import {
   type QuickActionKind
 } from '../lib/quickActions'
 import { executeQuickAction } from '../lib/executeQuickAction'
-import { migrateLegacyProfilePreferences } from '../lib/profilePreferences'
 import { createRunController, type RunController, type RunFeedback } from '../components/sideCard/actionsRunLogic'
 import { useAppStore } from './appStore'
 
@@ -127,20 +125,6 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
     const running = moves.get(profileId)
     if (running) return running
     const moving = (async () => {
-      // An installation from before profiles kept the list under one key, which the profile menu copies to the
-      // default profile's, perhaps only after this runs: copied here first, so it is never taken for no list. Until
-      // that is done (the service could not say which profile is the default, or storage refused the copy), nothing is
-      // marked and the move is tried again on the next read.
-      if (preProfileQuickActionsWaiting(profileId)) {
-        const profile = await Promise.resolve().then(() => window.mousse.profiles.list())
-          .then((listed) => listed.profiles.find((entry) => entry.id === profileId))
-          .catch(() => undefined)
-        if (!profile) return
-        if (profile.isDefault) {
-          migrateLegacyProfilePreferences(profile, ['quickActions.v1'])
-          if (preProfileQuickActionsWaiting(profileId)) return
-        }
-      }
       const stored = readStoredQuickActions(profileId)
       if (!stored) {
         markQuickActionsMoved(profileId)

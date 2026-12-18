@@ -10,7 +10,7 @@ import { DEFAULT_PILL_SETTINGS } from '../src/shared/pill'
 describe('pill settings on an existing profile', () => {
   let home: string
   let confPath: string
-  const open = () => new SettingsStore(MousseConfigStore.load(home))
+  const open = () => new SettingsStore(MousseConfigStore.loadProfile(home))
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-pill-settings-'))
@@ -69,9 +69,9 @@ describe('pill settings on an existing profile', () => {
     await dispatchMethod(ctx, 'settings.set', { partial: { pill: { shortcuts: desktop }, shortcuts: inApp } })
 
     // Before the pill, an unrelated save replaces the app map with only the older build's known commands.
-    const config = MousseConfigStore.load(home)
+    const config = MousseConfigStore.loadProfile(home)
     config.applySettingsPatch({ profile: { username: 'Downgraded' }, shortcuts: inApp })
-    const persisted = MousseConfigStore.load(home).getSettingsSection()
+    const persisted = MousseConfigStore.loadProfile(home).getSettingsSection()
     expect(persisted.shortcuts).toEqual(inApp)
     expect(persisted.pill?.shortcuts).toEqual(desktop)
 
@@ -79,7 +79,7 @@ describe('pill settings on an existing profile', () => {
     expect(reopened.get().pill?.shortcuts).toEqual(desktop)
     reopened.set({ pill: { shortcuts: { 'pill.meetingNotes': null } } })
     expect(open().get().pill?.shortcuts).toEqual({ 'pill.quickChat': null })
-    const reset = MousseConfigStore.load(home).getSettingsSection()
+    const reset = MousseConfigStore.loadProfile(home).getSettingsSection()
     expect(reset.shortcuts).toEqual(inApp)
     expect(reset.pill?.shortcuts).toEqual({ 'pill.quickChat': null })
   })

@@ -102,7 +102,6 @@ async function fixture(runtimeOverride?: DispatchRuntime['run'], clock?: Clock) 
   const projects = new ProjectManager(profile),
     threads = new ThreadDataStore(projects, profile, {
       profileId: 'test',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   let effects = 0,

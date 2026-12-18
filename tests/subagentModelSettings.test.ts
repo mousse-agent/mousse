@@ -15,7 +15,7 @@ describe('Mousse subagent model settings', () => {
   it('persists the selected provider and model in mousse.conf', async () => {
     const home = await mkdtemp(join(tmpdir(), 'mousse-subagent-settings-'))
     homes.push(home)
-    const store = MousseConfigStore.load(home)
+    const store = MousseConfigStore.loadProfile(home)
 
     store.applySettingsPatch({
       agents: {
@@ -24,7 +24,7 @@ describe('Mousse subagent model settings', () => {
       } as never
     })
 
-    const reloaded = MousseConfigStore.load(home).assembleSettings()
+    const reloaded = MousseConfigStore.loadProfile(home).assembleSettings()
     expect(reloaded.agents.llmProvider.mousse).toBe('provider-a')
     expect(reloaded.agents.model.mousse).toBe('model-a')
 

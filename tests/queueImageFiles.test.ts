@@ -25,7 +25,7 @@ function fixture() {
   roots.push(root)
   process.env.MOUSSE_HOME = root
   const projects = new ProjectManager(root)
-  const store = new ThreadDataStore(projects, root, { profileId: randomUUID(), allowLegacyProjectData: false })
+  const store = new ThreadDataStore(projects, root, { profileId: randomUUID() })
   projects.setThreadStore(store)
   const thread = store.createThread('Queued images')
   const dir = store.getThreadDir(thread.id)

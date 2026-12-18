@@ -35,7 +35,7 @@ describe('default model settings', () => {
         providers: { llmProvider: 'codex', instanceId: 'codex', model: 'gpt-6.1-sol:low' },
         settings: { title: { llmProvider: 'anthropic', model: 'claude-haiku-5-5:minimal' } }
       }))
-      const settings = new SettingsStore(MousseConfigStore.load(home)).get()
+      const settings = new SettingsStore(MousseConfigStore.loadProfile(home)).get()
       expect(settings.provider).toMatchObject({ instanceId: 'codex', model: 'gpt-6.1-sol', effort: 'low' })
       expect(settings.title).toMatchObject({ model: 'claude-haiku-5-5', effort: 'minimal' })
     })
@@ -43,11 +43,11 @@ describe('default model settings', () => {
 
   it('drop the level and name of an earlier model when another is chosen, on disk too', () => {
     withSettings((home) => {
-      const settings = new SettingsStore(MousseConfigStore.load(home))
+      const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
       settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus', effort: 'high', name: 'Claude Opus 5.5' } })
       settings.set({ title: { llmProvider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low' } })
       settings.set({ integrations: { skills: { model: { review: { llmProvider: 'anthropic', model: 'claude-opus-5-5', effort: 'max' } } } } } as never)
-      const reloaded = () => new SettingsStore(MousseConfigStore.load(home)).get()
+      const reloaded = () => new SettingsStore(MousseConfigStore.loadProfile(home)).get()
       expect(reloaded().provider).toMatchObject({ model: 'opus', effort: 'high', name: 'Claude Opus 5.5' })
 
       settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' } })

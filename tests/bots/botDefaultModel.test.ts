@@ -20,17 +20,17 @@ describe('the bot model setting', () => {
 
   it('is Automatic by default, keeps the instance, drops any level, and is saved in mousse.conf', () => {
     expect(getDefaultSettings().botModel).toEqual({ llmProvider: '', model: '' })
-    const store = new SettingsStore(MousseConfigStore.load(home))
+    const store = new SettingsStore(MousseConfigStore.loadProfile(home))
     expect(store.get().botModel).toEqual({ llmProvider: '', model: '' })
     store.set({ botModel: { llmProvider: 'claude-subscription', model: 'sonnet', instanceId: 'claude', effort: 'high' } as never })
-    const saved = new SettingsStore(MousseConfigStore.load(home)).get().botModel
+    const saved = new SettingsStore(MousseConfigStore.loadProfile(home)).get().botModel
     expect(saved).toEqual({ llmProvider: 'claude-subscription', model: 'sonnet', instanceId: 'claude' })
     // A choice by provider name alone does not keep the instance of the earlier one.
     store.set({ botModel: { llmProvider: 'openai', model: 'gpt-5.1' } })
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().botModel).toEqual({ llmProvider: 'openai', model: 'gpt-5.1' })
+    expect(new SettingsStore(MousseConfigStore.loadProfile(home)).get().botModel).toEqual({ llmProvider: 'openai', model: 'gpt-5.1' })
     // Back to Automatic.
     store.set({ botModel: { llmProvider: '', model: '', instanceId: '' } })
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().botModel).toEqual({ llmProvider: '', model: '' })
+    expect(new SettingsStore(MousseConfigStore.loadProfile(home)).get().botModel).toEqual({ llmProvider: '', model: '' })
   })
 })
 
