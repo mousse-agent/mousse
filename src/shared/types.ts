@@ -2830,13 +2830,6 @@ export interface EditorInfo {
   iconDataUrl?: string
 }
 
-export interface BrowserBounds {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
 export interface BrowserElementAttachment {
   id: string
   url: string

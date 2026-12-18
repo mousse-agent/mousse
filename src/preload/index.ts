@@ -10,6 +10,7 @@ import { readStartupAppearanceArgument } from '../shared/startupAppearance'
 import { readHomeFolderArgument } from '../shared/homeFolderArgument'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
+import type { BrowserBounds } from '../shared/browser/types'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
@@ -60,7 +61,6 @@ import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   ThreadFreshness,
-  BrowserBounds,
   BrowserState,
   ChatMessage,
   ThreadMessagesSnapshot,

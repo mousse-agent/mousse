@@ -30,6 +30,7 @@ import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
+import type { BrowserBounds } from '../../shared/browser/types'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
@@ -176,7 +177,6 @@ import { playThreadCompletionSound } from '../notifications/completionSound'
 import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
-  BrowserBounds,
   CreateScheduledJobInput,
   FileAsset,
   FileEntry,

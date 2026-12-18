@@ -33,12 +33,6 @@ export interface ProviderInstanceConfig {
 /** Per-profile instance map, keyed by instance id (`providers.instances` in the profile config). */
 export type ProviderInstanceMap = Record<string, ProviderInstanceConfig>
 
-/** What a caller picks to run an agent. */
-export interface ProviderSelection {
-  instanceId: string
-  model: string
-}
-
 /**
  * A stored model selection (a thread's `modelOverride`). `instanceId` is
  * authoritative; `llmProvider` is derived from the instance and kept so the current GUI and older

@@ -28,16 +28,6 @@ export type ThemeId =
   | 'github-dark'
   | 'high-contrast'
 
-/** @deprecated Legacy theme ids persisted before acrylic was decoupled. */
-export type LegacyThemeId = 'dark-acrylic' | 'light-acrylic' | 'system-acrylic'
-
-/** Removed themes, mapped to the closest one that remains. */
-export const REMOVED_THEME_IDS: Readonly<Record<string, ThemeId>> = {
-  'dark-modern': 'dark',
-  'one-dark': 'github-dark',
-  monokai: 'dark'
-}
-
 export type ThemeScheme = 'dark' | 'light' | 'system'
 
 export type LlmProviderId = string
@@ -1154,46 +1144,17 @@ export function getDefaultSettings(): MousseSettings {
   }
 }
 
-/**
- * Normalize appearance from disk / partial updates.
- * Migrates legacy theme ids (`*-acrylic`) into theme + acrylic boolean.
- */
-export function normalizeAppearance(
-  raw: (Omit<Partial<AppearanceSettings>, 'threadProjectColors'> & { threadProjectColors?: ThreadProjectColorStyle | boolean; theme?: string }) | null | undefined
-): AppearanceSettings {
+/** Normalize appearance from disk or partial updates. */
+export function normalizeAppearance(raw?: Partial<AppearanceSettings> | null): AppearanceSettings {
   const defaults = getDefaultSettings().appearance
   if (!raw || typeof raw !== 'object') {
     return { ...defaults }
   }
 
-  let theme: string = typeof raw.theme === 'string' ? raw.theme : defaults.theme
-  let acrylic = typeof raw.acrylic === 'boolean' ? raw.acrylic : undefined
-
-  if (theme === 'dark-acrylic') {
-    theme = 'dark'
-    if (acrylic === undefined) acrylic = true
-  } else if (theme === 'light-acrylic') {
-    theme = 'light'
-    if (acrylic === undefined) acrylic = true
-  } else if (theme === 'system-acrylic') {
-    theme = 'system'
-    if (acrylic === undefined) acrylic = true
-  }
-
-  theme = REMOVED_THEME_IDS[theme] ?? theme
-
-  if (!VALID_THEME_IDS.has(theme)) {
-    theme = defaults.theme
-  }
-
-  if (acrylic === undefined) {
-    acrylic = defaults.acrylic
-  }
-
   // A user theme in use sets the built-in theme to its base, so everything that reads `theme` sees the right one.
   const userThemes = normalizeUserThemes(raw.userThemes)
   const active = typeof raw.userTheme === 'string' ? userThemes.find((entry) => entry.id === raw.userTheme) : undefined
-  if (active) theme = active.base
+  const theme = active?.base ?? (raw.theme && VALID_THEME_IDS.has(raw.theme) ? raw.theme : defaults.theme)
 
   const accentColor =
     typeof raw.accentColor === 'string' && raw.accentColor.trim()
@@ -1201,11 +1162,11 @@ export function normalizeAppearance(
       : defaults.accentColor
 
   return {
-    theme: theme as ThemeId,
+    theme,
     userThemes,
     userTheme: active?.id ?? '',
     accentColor,
-    acrylic,
+    acrylic: typeof raw.acrylic === 'boolean' ? raw.acrylic : defaults.acrylic,
     acrylicIntensity: clampAcrylicIntensity(
       raw.acrylicIntensity !== undefined ? raw.acrylicIntensity : defaults.acrylicIntensity
     ),
@@ -1216,10 +1177,8 @@ export function normalizeAppearance(
     interfaceFont: normalizeFontChoice(raw.interfaceFont),
     codeFont: normalizeFontChoice(raw.codeFont),
     threadProjectColors:
-      raw.threadProjectColors === false ? 'off'
-        : raw.threadProjectColors === true ? 'fill'
-          : raw.threadProjectColors === 'off' || raw.threadProjectColors === 'outline' || raw.threadProjectColors === 'fill' || raw.threadProjectColors === 'gradient'
-            ? raw.threadProjectColors : defaults.threadProjectColors,
+      raw.threadProjectColors === 'off' || raw.threadProjectColors === 'outline' || raw.threadProjectColors === 'fill' || raw.threadProjectColors === 'gradient'
+        ? raw.threadProjectColors : defaults.threadProjectColors,
     replyPreviews: typeof raw.replyPreviews === 'boolean' ? raw.replyPreviews : defaults.replyPreviews,
     threadPathInTitleBar:
       typeof raw.threadPathInTitleBar === 'boolean' ? raw.threadPathInTitleBar : defaults.threadPathInTitleBar,
@@ -1241,11 +1200,6 @@ export function normalizeAppearance(
 
 export function appearanceUsesAcrylic(appearance: Pick<AppearanceSettings, 'acrylic'>): boolean {
   return Boolean(appearance.acrylic)
-}
-
-/** @deprecated Use appearanceUsesAcrylic — kept for any stray imports during transition. */
-export function themeUsesAcrylic(theme: string): boolean {
-  return theme.endsWith('-acrylic') || theme === 'system-acrylic'
 }
 
 export function resolveSkillModelSettings(

@@ -18,8 +18,7 @@ export type {
   AgentExecutionResult,
   AgentRuntimeInput,
   AgentRuntimeResult,
-  AgentRuntimePort,
-  NativeAgentRuntimePort
+  AgentRuntimePort
 } from '../../shared/agents/execution'
 export {
   BUILTIN_CLI_ENGINE_IDS,
