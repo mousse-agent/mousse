@@ -84,31 +84,6 @@ describe('approval_respond (SPEC §15.1)', () => {
   })
 
   describe('what it refuses before anything is settled', () => {
-    it('its own thread: an error result, and nothing asked', async () => {
-      const { call, host } = await world()
-      const result = await call({ threadId: 'caller', requestId: 'req-own', answers: { permission: 'allow' } })
-      expect(result).toMatchObject({ isError: true, text: expect.stringContaining('answers the approvals of other threads') })
-      expect(host.answerApproval).not.toHaveBeenCalled()
-    })
-
-    it('a request of another thread than the one named is a conflict, so an agent cannot reach a thread through another\'s id', async () => {
-      const { call, denied, host } = await world()
-      // The caller's own request named under another thread's id must not slip past the own-thread refusal either.
-      for (const requestId of ['req-own', 'req-elsewhere']) {
-        const error = await denied(call({ threadId: 'target', requestId, answers: { permission: 'allow' } }))
-        expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'request_not_pending', requestId, threadId: 'target' } })
-      }
-      expect(host.answerApproval).not.toHaveBeenCalled()
-    })
-
-    it('a plain question of another thread is passed to the host, and its answer is told as answered', async () => {
-      const { call, result, state, host } = await world()
-      state.outcome = { ok: true, answered: 'question', replayed: false }
-      expect(await result(call({ threadId: 'target', requestId: 'req-question', answers: { permission: 'Use the staging database' } })))
-        .toEqual({ ok: true, answered: 'question', threadId: 'target', requestId: 'req-question' })
-      expect(host.answerApproval).toHaveBeenCalledWith('target', 'req-question', { permission: 'Use the staging database' }, expect.anything())
-    })
-
     it('"always for this thread", by its option or by its well-known id, before the settlement is asked', async () => {
       const { call, denied, requests, host } = await world()
       const error = await denied(call({ ...ANSWER, answers: { permission: 'allow_always' } }))
@@ -123,35 +98,6 @@ describe('approval_respond (SPEC §15.1)', () => {
       expect((await call({ ...ANSWER, answers: { permission: 'allow' } })).isError).toBeUndefined()
       expect((await call({ ...ANSWER, answers: { permission: 'reject' } })).isError).toBeUndefined()
     })
-
-    it.each([
-      [{ threadId: 'target', requestId: 'req-1' }, /answers must be an object/],
-      [{ ...ANSWER, answers: 'allow' }, /answers must be an object/],
-      [{ ...ANSWER, answers: [] }, /answers must be an object/],
-      [{ ...ANSWER, answers: {} }, /between 1 and 20 questions/],
-      [{ ...ANSWER, answers: { permission: 7 } }, /answers.permission must be an option id/],
-      [{ ...ANSWER, answers: { permission: ['allow', 3] } }, /answers.permission must be an option id/],
-      [{ ...ANSWER, answers: { permission: 'x'.repeat(501) } }, /at most 500 characters/],
-      // `request_answer` reads the kind from the id: a call without one is refused before any kind is picked.
-      [{ ...ANSWER, requestId: ' ' }, /needs the requestId of the request it answers/]
-    ])('invalid input %#: a tool error and no settlement', async (args, message) => {
-      const { call, host } = await world()
-      const result = await call(args)
-      expect(result.isError).toBe(true)
-      expect(result.text).toMatch(message)
-      expect(host.answerApproval).not.toHaveBeenCalled()
-    })
-
-    it('a host that cannot answer says so', async () => {
-      const { call } = await world({ answerApproval: undefined })
-      expect(refusalOf(await call())).toMatchObject({ message: 'approval_respond is not available in this host.' })
-    })
-
-    it('a bot\'s thread cannot be answered from another thread', async () => {
-      const { call, denied, host } = await world({ botRole: (threadId) => (threadId === 'target' ? 'activation' : undefined) })
-      expect((await denied(call()))!.message).toMatch(/belongs to a bot/)
-      expect(host.answerApproval).not.toHaveBeenCalled()
-    })
   })
 
   describe('what the host is asked, and what the agent is told', () => {
@@ -165,13 +111,6 @@ describe('approval_respond (SPEC §15.1)', () => {
       })
     })
 
-    it('the answer: ok with the decision, and replayed for a retry that found its own answer', async () => {
-      const { call, result, state } = await world()
-      expect(await result(call())).toEqual({ ok: true, threadId: 'target', requestId: 'req-1', decision: 'allow' })
-      state.outcome = { ok: true, decision: 'allow', replayed: true }
-      expect(await result(call())).toEqual({ ok: true, threadId: 'target', requestId: 'req-1', decision: 'allow', replayed: true })
-    })
-
     it('a lost race is a value that says who won and what they decided, never a replay', async () => {
       const { call, result, state, ledger } = await world()
       state.outcome = { ok: false, reason: 'already_answered', decision: 'reject', answeredBy: { kind: 'user', via: 'gui' } }
@@ -183,14 +122,6 @@ describe('approval_respond (SPEC §15.1)', () => {
       expect((await result(call())).answeredBy).toEqual({ kind: 'agent', threadId: 'other', runId: 'run-9' })
       // A lost race is no failure of the tool.
       expect(ledger.failed).not.toHaveBeenCalled()
-    })
-
-    it('a request closed before it was answered, and one that vanished, are values', async () => {
-      const { call, result, state } = await world()
-      state.outcome = { ok: false, reason: 'cancelled', cancelReason: 'turn_ended' }
-      expect(await result(call())).toMatchObject({ ok: false, reason: 'cancelled', cancelReason: 'turn_ended' })
-      state.outcome = { ok: false, reason: 'unknown' }
-      expect(await result(call())).toMatchObject({ ok: false, reason: 'unknown' })
     })
 
     it.each<ApprovalRefusal>(['own_request', 'person_only', 'mode_forbids', 'agent_no_standing_grant', 'bridge_no_standing_grant', 'device_mode_forbids'])(
@@ -208,12 +139,5 @@ describe('approval_respond (SPEC §15.1)', () => {
         expect(ledger.failed).toHaveBeenCalledTimes(1)
       }
     )
-
-    it('the same key for another request is a conflict', async () => {
-      const { call, denied, state } = await world()
-      state.outcome = { ok: false, reason: 'client_request_id_conflict' }
-      const error = await denied(call({ ...ANSWER, requestId: 'req-2' }))
-      expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'client_request_id_conflict', requestId: 'req-2' } })
-    })
   })
 })

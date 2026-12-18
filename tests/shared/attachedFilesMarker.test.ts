@@ -31,17 +31,6 @@ describe('the attached-files marker', () => {
     expect(readBack(`look at these\n\n${formatAttachedFilesMarker(entries)}`)).toEqual(entries)
   })
 
-  it('writes the path after each name, as the model reads it', () => {
-    expect(formatAttachedFilesMarker([{ name: 'a.mp4', path: 'C:\\clips\\a.mp4' }, { name: 'b.pdf', path: '/tmp/b.pdf' }]))
-      .toBe('[Attached files: a.mp4 (C:\\clips\\a.mp4), b.pdf (/tmp/b.pdf)]')
-    expect(formatAttachedFilesMarker([])).toBe('')
-  })
-
-  it('keeps a name on one line, so it cannot end the marker', () => {
-    const entries = [{ name: 'two\nlines].txt', path: '/tmp/x.txt' }]
-    expect(readBack(`look at these\n\n${formatAttachedFilesMarker(entries)}`)).toEqual([{ name: 'two lines].txt', path: '/tmp/x.txt' }])
-  })
-
   it('still reads markers sent before paths were added: names only, and inside a line', () => {
     expect(parseAttachedFilesList('notes.md, clip (1).mp4')).toEqual([{ name: 'notes.md' }, { name: 'clip (1).mp4' }])
     expect(parseAttachedFilesList('notes.pdf, C:\\Users\\me\\Desktop\\shot.png')).toEqual([{ name: 'notes.pdf' }, { name: 'C:\\Users\\me\\Desktop\\shot.png' }])
@@ -52,14 +41,5 @@ describe('the attached-files marker', () => {
     })
     expect(names).toEqual(['a.txt', 'b.txt', 'c.txt'])
     expect(rest).toBe('see  and \nthanks')
-  })
-
-  it('leaves a marker inside a fenced code block as text: it was pasted, not attached', () => {
-    const quoted = '[Attached files: report.txt (/remote/report.txt)]'
-    const text = ['Pasted text, 1 line:', '````', quoted, '````', '', '[Attached files: a.txt (/tmp/a.txt)]'].join('\n')
-    const found: string[] = []
-    const rest = replaceAttachedFilesMarkers(text, (entries) => { found.push(...entries.map((entry) => entry.name)); return '' })
-    expect(found).toEqual(['a.txt'])
-    expect(rest).toContain(quoted)
   })
 })

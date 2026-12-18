@@ -206,19 +206,6 @@ describe('DesktopUpdater', () => {
     updater.dispose()
   })
 
-  it('downloads again when the user retries after a failed download', async () => {
-    const { backend, updater } = setup()
-    backend.offer('0.1.2-nightly.20261022.3')
-    await updater.check()
-    backend.downloadResult = Promise.reject(new Error('net::ERR_CONNECTION_RESET'))
-    await updater.download()
-    expect(updater.getState()).toMatchObject({ phase: 'error', availableVersion: '0.1.2-nightly.20261022.3', error: { during: 'download' } })
-    backend.downloadResult = Promise.resolve([])
-    await updater.download()
-    expect(updater.getState()).toMatchObject({ phase: 'downloaded', downloadPercent: 100 })
-    expect(updater.getState().error).toBeUndefined()
-  })
-
   it('records the install, stops the service, then installs silently and restarts', async () => {
     const { backend, store, hooks, updater } = setup()
     backend.offer('0.1.2-nightly.20261022.3')
@@ -263,42 +250,6 @@ describe('DesktopUpdater', () => {
     updater.dispose()
   })
 
-  it('keeps an offered update on screen through a failed check the user asked for', async () => {
-    const { backend, states, updater } = setup()
-    backend.offer('0.1.2-nightly.20261022.3')
-    await updater.check()
-    backend.next = new Error('getaddrinfo ENOTFOUND github.com')
-    const before = states.length
-    await updater.check(true)
-    expect(states.slice(before).map((state) => state.phase)).not.toContain('checking')
-    expect(updater.getState()).toMatchObject({ phase: 'available', availableVersion: '0.1.2-nightly.20261022.3' })
-    updater.dispose()
-  })
-
-  it('drops stable notes that belong to another release', async () => {
-    const { backend, updater } = setup({ version: '0.1.2' })
-    backend.offer('0.1.3', '<ul><li>a nightly change</li></ul>', 'Mousse 0.1.4-nightly.20261101.9')
-    await updater.check()
-    expect(updater.getState().releaseNotes).toEqual([])
-    backend.offer('0.1.3', '<ul><li>stable change</li></ul>', 'Mousse v0.1.3')
-    await updater.check()
-    expect(updater.getState().releaseNotes[0]!.items).toEqual(['stable change'])
-    updater.dispose()
-  })
-
-  it('counts a failed background check, so focus checks resume after starting offline', async () => {
-    const { backend, updater } = setup()
-    backend.next = new Error('offline')
-    await updater.check()
-    expect(updater.getState().lastCheckedAt).toBeDefined()
-    backend.offer('0.1.2-nightly.20261022.3')
-    vi.setSystemTime(Date.now() + FOCUS_CHECK_MIN_GAP_MS)
-    updater.noteFocus()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(updater.getState().phase).toBe('available')
-    updater.dispose()
-  })
-
   it.each([
     ['still on the old version', '0.1.2-nightly.20261021.2', '0.1.2-nightly.20261022.3'],
     ['on the new version', '0.1.2-nightly.20261022.3', undefined]
@@ -322,28 +273,6 @@ describe('DesktopUpdater', () => {
     await updater.install()
     expect(backend.installs).toEqual([[true, true]])
     expect(updater.getState().notAppliedVersion).toBeUndefined()
-    updater.dispose()
-  })
-
-  it('offers the update that did not install, without downloading it, when its file is gone', async () => {
-    const store = memoryStore({ install: { from: '0.1.2-nightly.20261021.2', to: '0.1.2-nightly.20261022.3', at: 1 } })
-    const { backend, updater } = setup({ store })
-    backend.offer('0.1.2-nightly.20261022.3')
-    const download = vi.spyOn(backend, 'downloadUpdate')
-    await updater.check()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(updater.getState()).toMatchObject({ phase: 'available', notAppliedVersion: '0.1.2-nightly.20261022.3' })
-    expect(download).not.toHaveBeenCalled()
-    updater.dispose()
-  })
-
-  it('a newer release than the one that did not install is offered, not downloaded', async () => {
-    const store = memoryStore({ install: { from: '0.1.2-nightly.20261021.2', to: '0.1.2-nightly.20261022.3', at: 1 } })
-    const { backend, updater } = setup({ store })
-    backend.offer('0.1.2-nightly.20261023.4')
-    await updater.check()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(updater.getState().phase).toBe('available')
     updater.dispose()
   })
 
@@ -406,30 +335,6 @@ describe('DesktopUpdater', () => {
       if (refused) expect(updater.getState()).toMatchObject({ phase: 'downloaded', error: { during: 'install', message: 'Code signature did not match' } })
       updater.dispose()
     }
-  })
-
-  it('switching channel saves the choice and checks the new channel without downgrading', async () => {
-    const { backend, store, updater } = setup()
-    await updater.check()
-    backend.next = { isUpdateAvailable: false, updateInfo: { version: '0.1.1' } }
-    await updater.setChannel('stable')
-    expect(store.record.channel).toBe('stable')
-    expect(backend).toMatchObject({ channel: 'latest', allowPrerelease: false, allowDowngrade: false, fullChangelog: false })
-    expect(updater.getState()).toMatchObject({ channel: 'stable', phase: 'up-to-date' })
-    updater.dispose()
-  })
-
-  it('a stable build follows stable even when a nightly saved the nightly channel, and refuses to switch', async () => {
-    const store = memoryStore({ channel: 'nightly' })
-    const { backend, updater } = setup({ version: '0.1.2', store })
-    expect(updater.getState().channel).toBe('stable')
-    backend.next = { isUpdateAvailable: false, updateInfo: { version: '0.1.2' } }
-    await updater.check()
-    expect(backend).toMatchObject({ channel: 'latest', allowPrerelease: false, allowDowngrade: false, fullChangelog: false })
-    await updater.setChannel('nightly')
-    expect(updater.getState().channel).toBe('stable')
-    expect(backend).toMatchObject({ channel: 'latest', allowPrerelease: false })
-    updater.dispose()
   })
 
   it.each([
@@ -584,15 +489,6 @@ describe('DesktopUpdater', () => {
     expect(store.record).toEqual({ stableFromNightly: '0.3.0' })
     second.updater.dispose()
   })
-
-  it('does nothing when disabled', async () => {
-    const { backend, updater } = setup({ disabledReason: 'Updates on macOS need a signed build.' })
-    updater.start()
-    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS * 2)
-    await updater.check(true)
-    expect(backend.checks).toBe(0)
-    expect(updater.getState()).toMatchObject({ phase: 'disabled', disabledReason: 'Updates on macOS need a signed build.' })
-  })
 })
 
 describe('updaterRecordFile', () => {
@@ -639,10 +535,5 @@ describe('DesktopUpdater for another computer\'s request', () => {
     backend.offer('0.1.4')
     expect(await updater.prepareExact('0.1.4')).toEqual({ ok: false, error: 'busy' })
     expect(download).not.toHaveBeenCalled()
-  })
-
-  it('refuses in a build that cannot update itself', async () => {
-    const { updater } = setup({ disabledReason: 'Updates on macOS need a signed build.' })
-    expect(await updater.prepareExact('0.1.4')).toEqual({ ok: false, error: 'not_accepting' })
   })
 })

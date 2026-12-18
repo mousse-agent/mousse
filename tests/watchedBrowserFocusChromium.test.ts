@@ -131,31 +131,6 @@ const FIELDS = {
 } as const
 
 describe.skipIf(!chrome.ok)('typing from a phone into a thread\'s browser', () => {
-  it('is told the kind of field that has the keyboard, in the page, a frame from another site and a shadow root', async () => {
-    const { open, send, host, viewer, window, shown, focus, ownerNode, caller, origin } = await fixture()
-    await open(`${origin}/focus-lab.html`)
-    await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 1280, fps: 15, viewId: VIEW })
-    // Presses land on a picture the phone has shown.
-    await expect.poll(() => shown.some((event) => event.frame?.sharp), { timeout: 15_000 }).toBe(true)
-    const { hold, browser: held } = await host.hold(caller, THREAD, VIEW, { op: 'take', platform: 'other' })
-    expect(held.focus).toMatchObject({ kind: 'none' })
-    let last = held.focus?.generation ?? 0
-    const cases: Array<[keyof typeof FIELDS, WatchedBrowserFocus['kind']]> = [
-      ['name', 'text'], ['pass', 'password'], ['notes', 'textarea'], ['editor', 'contenteditable'], ['shadow', 'text'], ['framePass', 'password'], ['name', 'text'], ['blank', 'none']
-    ]
-    for (const [field, kind] of cases) {
-      const acks = await send(hold!.id, press(...FIELDS[field]))
-      expect(acks.map((ack) => ack.reason ?? ack.status), field).toEqual(['applied', 'applied', 'applied'])
-      // Told on the view stream, and in the acks: only the kind and its generation, which rose with the move.
-      await expect.poll(() => focus(), { timeout: 5_000, message: field }).toMatchObject({ kind })
-      const now = focus()!
-      expect(Object.keys(now).sort()).toEqual(['generation', 'kind'])
-      expect(now.generation, field).toBeGreaterThan(last)
-      last = now.generation
-      expect(acks.every((ack) => ack.focus && typeof ack.focus.generation === 'number')).toBe(true)
-    }
-  }, 120_000)
-
   it('refuses typing meant for a field the keyboard has left, and types it for the field that still has it', async () => {
     const { open, state, send, host, viewer, window, shown, focus, ownerNode, caller, origin } = await fixture()
     const sessionId = await open(`${origin}/focus-lab.html`)

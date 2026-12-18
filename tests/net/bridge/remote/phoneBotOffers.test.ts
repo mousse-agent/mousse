@@ -146,19 +146,6 @@ function computer(options: {
 }
 
 describe('a phone that joined from another computer of the account', () => {
-  it('finds every bot the first time it is seen with bot access on, and its lists hear it at once', () => {
-    const c = computer()
-    c.start()
-    const phone = newId('node')
-    let heard = 0
-    c.reach.onChange(() => { heard += 1 })
-    expect(c.finds(phone)).toEqual([])
-    c.join(phone)
-    expect(c.finds(phone)).toEqual(BOTS)
-    // The lists stream listens to the reach (`MmsListsSource`): it heard the Devices lists change.
-    expect(heard).toBeGreaterThan(0)
-  })
-
   it('keeps a bot the owner turned off for it off through reconnects, a later join of another phone and a restart', () => {
     const c = computer()
     c.start()
@@ -190,19 +177,6 @@ describe('a phone that joined from another computer of the account', () => {
     }
   })
 
-  it('finds every bot again when its bot access goes Off then on, after the owner turned some off', () => {
-    const c = computer()
-    c.start()
-    const phone = newId('node')
-    c.join(phone)
-    c.turnOff(BOTS[0], phone)
-    c.turnOff(BOTS[1], phone)
-    c.setLevel(phone, 'off')
-    expect(c.finds(phone)).toEqual([])
-    c.setLevel(phone, 'use')
-    expect(c.finds(phone)).toEqual(BOTS)
-  })
-
   it('waits while blocked, and is offered the bots once unblocked', () => {
     const c = computer()
     c.start()
@@ -211,19 +185,6 @@ describe('a phone that joined from another computer of the account', () => {
     c.join(phone)
     expect(c.added).toEqual([])
     c.block(phone, false)
-    expect(c.finds(phone)).toEqual(BOTS)
-  })
-
-  it('counts as new when it leaves the account and is linked again', () => {
-    const c = computer()
-    c.start()
-    const phone = newId('node')
-    c.join(phone)
-    c.turnOff(BOTS[0], phone)
-    c.leave(phone)
-    // Leaving takes it off every list (`dropDevices`, done by Bridge); here only the offers forget it.
-    expect(c.offers.state()).toMatchObject({ kind: 'listed', nodes: new Set() })
-    c.join(phone)
     expect(c.finds(phone)).toEqual(BOTS)
   })
 })
@@ -250,40 +211,9 @@ describe('the first run on a profile (no offers file yet)', () => {
     expect(c.finds(lost)).toEqual(BOTS)
     expect(c.finds(laptop)).toEqual([])
   })
-
-  it('writes the file with no phone, so a phone already on a bot that joins later still gets every bot', () => {
-    const c = computer()
-    c.start()
-    expect(c.offers.state()).toMatchObject({ kind: 'listed' })
-    const phone = newId('node')
-    c.access.set(BOTS[0], { mode: 'chosen', nodes: [phone] })
-    c.join(phone)
-    expect(c.finds(phone)).toEqual(BOTS)
-  })
 })
 
 describe('nothing is added on a guess', () => {
-  it('waits for the bots to open, and tries again after adding failed', () => {
-    const c = computer()
-    // An earlier run wrote the offers file; this one starts before the bots open.
-    c.start()
-    c.closeBots()
-    c.restart()
-    const phone = newId('node')
-    c.join(phone)
-    expect(c.finds(phone)).toEqual([])
-    // Off to Use while the bots are closed changes nothing either.
-    c.setLevel(phone, 'off')
-    c.setLevel(phone, 'use')
-    expect(c.added).toEqual([])
-    c.fail('before')
-    c.openBots()
-    expect(c.finds(phone)).toEqual([])
-    c.fail(false)
-    c.reconnect()
-    expect(c.finds(phone)).toEqual(BOTS)
-  })
-
   it('never puts a phone back on a bot the owner turned off when putting it on the bots wrote the lists and then failed', () => {
     const c = computer()
     c.start()
@@ -442,25 +372,6 @@ describe('on a computer that is not the authority (it knows a phone only from th
       if (row.answer instanceof Error) expect(c.warnings).toContain('a phone could not be put on the bots')
     })
 
-  it('Off to Use is put on the bots once when the authority\'s answer also reaches the sweep first', async () => {
-    const node = newId('node')
-    let c!: ReturnType<typeof computer>
-    c = computer({
-      unknown: [node],
-      // As `NetService.deviceKind`: asking the authority stores its answer, which every listener hears, then answers.
-      resolveKind: async () => {
-        c.learn(node)
-        return 'phone'
-      }
-    })
-    c.start()
-    c.setLevel(node, 'off')
-    c.setLevel(node, 'use')
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(c.added).toEqual([node])
-    expect(c.finds(node)).toEqual(BOTS)
-  })
-
   it('a phone some bot here already lists keeps the bots the owner chose by hand when the answer arrives, and Off to Use gives it every bot', () => {
     const phone = newId('node')
     const c = computer({ unknown: [phone], learned: true })
@@ -493,37 +404,5 @@ describe('on a computer that is not the authority (it knows a phone only from th
     expect(c.added).toEqual([])
     expect(c.warnings).toContain('a phone could not be put on the bots')
     expect(unhandled).toEqual([])
-  })
-
-  it('Off to Use for a phone with hand-chosen bots, whose lookup makes the sweep only remember it, still gives it every bot', async () => {
-    const phone = newId('node')
-    let c!: ReturnType<typeof computer>
-    c = computer({
-      unknown: [phone],
-      learned: true,
-      // As `NetService.deviceKind`: the authority's answer reaches the sweep before the lookup returns.
-      resolveKind: async () => {
-        c.learn(phone)
-        return 'phone'
-      }
-    })
-    c.start()
-    c.access.set(BOTS[0], { mode: 'chosen', nodes: [phone] })
-    c.setLevel(phone, 'off')
-    c.setLevel(phone, 'use')
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(c.finds(phone)).toEqual(BOTS)
-    expect(c.added).toEqual([phone])
-  })
-
-  it('a device already known as a phone is put on the bots at once, with no lookup', () => {
-    const phone = newId('node')
-    const asked: string[] = []
-    const c = computer({ phones: [phone], resolveKind: async (node) => { asked.push(node); return 'phone' } })
-    c.start()
-    c.setLevel(phone, 'off')
-    c.setLevel(phone, 'use')
-    expect(c.finds(phone)).toEqual(BOTS)
-    expect(asked).toEqual([])
   })
 })

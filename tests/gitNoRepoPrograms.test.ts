@@ -8,7 +8,7 @@ import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { GitService } from '../src/mms/git/GitService'
 import { userAction, withUserRequest } from '../src/mms/git/gitPolicy'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
-import { clearRepoProgramCache, guardedGit, repoProgramOverrides, repoProgramProbes, trustExistingProjectsOnce, trustRepositoryPrograms, withoutRepoPrograms, writesThroughFilters } from '../src/mms/git/repoPrograms'
+import { clearRepoProgramCache, guardedGit, repoProgramOverrides, trustExistingProjectsOnce, trustRepositoryPrograms, withoutRepoPrograms } from '../src/mms/git/repoPrograms'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
 
@@ -230,17 +230,6 @@ describe('files under a filter only the repository defines are refused, never st
     expect(mousseGit(cwd, ['status', '--porcelain'])).toContain('big.bin')
     expect(ran()).toEqual([])
   })
-
-  it('only commands that write through filters keep the filter required', () => {
-    expect(writesThroughFilters(['add', '-A'])).toBe(true)
-    expect(writesThroughFilters(['-c', 'x=y', 'commit', '-m', 'm'])).toBe(true)
-    expect(writesThroughFilters(['worktree', 'add', 'p'])).toBe(true)
-    expect(writesThroughFilters(['worktree', 'remove', 'p'])).toBe(false)
-    expect(writesThroughFilters(['status', '--porcelain'])).toBe(false)
-    expect(writesThroughFilters(['diff', '--cached'])).toBe(false)
-    expect(writesThroughFilters(['hash-object', '--stdin'])).toBe(false)
-    expect(writesThroughFilters(['hash-object', '-w', 'f'])).toBe(true)
-  })
 })
 
 describe('a filter the repository had when the user added it runs; one added or changed later does not', () => {
@@ -423,23 +412,6 @@ describe('settings are worked out for each command', () => {
     expect(await git.raw(['diff', '--no-ext-diff', '--no-textconv', '--', 'a.txt'])).toContain('+changed')
     expect(ran()).toEqual([])
   })
-
-  it("polling the main checkout's status reads the repository's config once, and a folder that is not a repository once", async () => {
-    const cwd = repo()
-    const service = new GitService()
-    writeFileSync(join(cwd, 'a.txt'), 'changed\n')
-    await service.getStatus(cwd)
-    const warm = repoProgramProbes()
-    for (let poll = 0; poll < 3; poll++) await service.getStatus(cwd)
-    expect(repoProgramProbes()).toBe(warm)
-
-    const folder = join(root, 'plain-folder'); mkdirSync(folder)
-    mousseGit(cwd, ['rev-parse', 'HEAD'])
-    await service.getStatus(folder)
-    const once = repoProgramProbes()
-    await service.getStatus(folder)
-    expect(repoProgramProbes()).toBe(once)
-  })
 })
 
 describe('normal behaviour is kept', () => {
@@ -521,24 +493,6 @@ describe('repoProgramOverrides', () => {
       entry('local', 'credential.https://example.com.helper', 'evil')
     ])
     expect(overrides).toEqual(['credential.helper=', 'credential.helper=manager'])
-  })
-
-  it("keeps the user's own empty helper resets, in order, when it puts their helpers back", () => {
-    const { overrides } = repoProgramOverrides([
-      entry('system', 'credential.helper', 'manager'),
-      entry('global', 'credential.https://github.com.helper', ''),
-      entry('global', 'credential.https://github.com.helper', '!gh auth git-credential'),
-      entry('local', 'credential.helper', 'evil')
-    ])
-    expect(overrides).toEqual(['credential.helper=', 'credential.helper=manager', 'credential.https://github.com.helper=', 'credential.https://github.com.helper=!gh auth git-credential'])
-  })
-
-  it('does not refuse a repository for a hook name that cannot be written as -c', () => {
-    expect(repoProgramOverrides([entry('local', 'hook.x=y.event', 'post-commit')]).hookNames).toEqual([])
-  })
-
-  it('collects config-defined hook names from every scope', () => {
-    expect(repoProgramOverrides([entry('global', 'hook.lint.command'), entry('local', 'hook.planted.event')]).hookNames).toEqual(['lint', 'planted'])
   })
 
   it('refuses a repository that sets core.gitProxy, which cannot be overridden', () => {

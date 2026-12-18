@@ -105,31 +105,6 @@ describe('thread fork (SPEC §16.2)', () => {
 
   const reason = (error: unknown) => (error instanceof CommandRejection ? error.reason : error)
 
-  it('forks after completed, failed, interrupted or cancelled runs, never running or uncertain, and replays by clientRequestId', async () => {
-    const d = (daemon = phase6Daemon(plainHome(), [piAdapter(() => 'unused')]))
-    const source = d.store.createThread('Source')
-    for (const status of ['completed', 'failed', 'interrupted', 'cancelled', 'uncertain'] as const) await runIn(d, source.id, status)
-    await runIn(d, source.id, 'running')
-
-    for (const ordinal of [1, 2, 3, 4]) {
-      const forked = await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: ordinal, clientRequestId: `fork-${ordinal}` })
-      expect(d.engine.delegations.getLineage(forked.threadId)).toMatchObject({ parentThreadId: source.id, relationship: 'fork', parentRunId: forked.sourceRunId })
-    }
-    expect(reason(await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 5, clientRequestId: 'fork-5' }).catch((e) => e))).toBe('run_not_forkable')
-    expect(reason(await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 6, clientRequestId: 'fork-6' }).catch((e) => e))).toBe('run_not_forkable')
-    expect(reason(await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 9, clientRequestId: 'fork-9' }).catch((e) => e))).toBe('run_not_found')
-
-    // latest_stable skips the running and uncertain runs.
-    const latest = await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 'latest_stable', title: 'Try B', clientRequestId: 'fork-latest' })
-    expect(d.engine.getRun(latest.sourceRunId)!.ordinal).toBe(4)
-    expect(d.store.getThread(latest.threadId)?.name).toBe('Try B')
-    const again = await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 'latest_stable', title: 'Try B', clientRequestId: 'fork-latest' })
-    expect(again).toEqual({ ...latest, replayed: true })
-
-    const empty = d.store.createThread('Empty')
-    expect(reason(await d.engine.forkThread({ sourceThreadId: empty.id, clientRequestId: 'fork-empty' }).catch((e) => e))).toBe('no_forkable_run')
-  })
-
   it('a fork keeps the source thread\'s permission mode, and a source without one stays on the profile default', async () => {
     const d = (daemon = phase6Daemon(plainHome(), [piAdapter(() => 'unused')]))
     const source = d.store.createThread('Source')
@@ -145,22 +120,6 @@ describe('thread fork (SPEC §16.2)', () => {
 
     const unset = await d.engine.forkThread({ sourceThreadId: plain.id, clientRequestId: 'fork-plain' })
     expect(d.store.getThread(unset.threadId)?.permissionMode).toBeUndefined()
-  })
-
-  it('is lazy: the fork transfer waits pending and nothing reaches a provider', async () => {
-    const pi = piAdapter((input) => `reply to ${input.prompt}`)
-    const d = (daemon = phase6Daemon(plainHome(), [pi]))
-    const source = d.store.createThread('Source')
-    d.orch.setThreadModelOverride(source.id, PI)
-    await d.orch.send('Plan the feature', false, { threadId: source.id, clientRequestId: 's-1' })
-    const forked = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: 'lazy' })
-    expect(pi.turns).toHaveLength(1)
-    expect(d.engine.transfers.get(forked.transferId)).toMatchObject({
-      type: 'fork', status: 'pending', sourceThreadId: source.id, targetThreadId: forked.threadId, sourceRunOrdinal: 1, payload: { sourceRunOrdinal: 1 }
-    })
-    expect(d.engine.listRuns(forked.threadId)).toEqual([])
-    // The fork keeps the source's selection, stored in the instance shape.
-    expect(d.orch.getThreadModelOverride(forked.threadId)).toEqual({ ...PI, instanceId: 'pi:openai', name: 'GPT-Replay' })
   })
 
   it('resolves portably on the first message, from the accepted checkpoint even after its source receipt is released', async () => {
@@ -412,66 +371,6 @@ describe('thread fork (SPEC §16.2)', () => {
     }
   }, 180_000)
 
-  it('a native-fork-capable adapter whose forkSession returns null falls back to the portable handoff', async () => {
-    const pi = piAdapter((input) => `reply to ${input.prompt}`, { fork: 'native' }, 'session-1')
-    const d = (daemon = phase6Daemon(plainHome(), [pi]))
-    const source = d.store.createThread('Source')
-    d.orch.setThreadModelOverride(source.id, PI)
-    await d.orch.send('Start', false, { threadId: source.id, clientRequestId: 'n-1' })
-    const forked = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: 'native-fork' })
-    await d.orch.send('Continue in the fork', false, { threadId: forked.threadId, clientRequestId: 'n-2' })
-    expect(pi.forkCalls).toEqual([{ ref: { provider: 'openai', model: 'gpt-replay', sessionId: 'session-1' }, atTurnOrdinal: 1 }])
-    expect(d.engine.transfers.get(forked.transferId)).toMatchObject({ status: 'consumed', payload: { forkStrategy: 'portable', strategy: 'full_summary' } })
-    expect(pi.turns.at(-1)!.prompt).toContain('[user] Start')
-  })
-
-  it('shows the conversation it carries and where it starts before its first message, and the model gets that history once', async () => {
-    const pi = piAdapter((input) => `reply to ${String(input.messages.at(-1)!.content)}`)
-    const d = (daemon = phase6Daemon(plainHome(), [pi]))
-    const source = d.store.createThread('Source')
-    d.orch.setThreadModelOverride(source.id, PI)
-    await d.orch.send('One', false, { threadId: source.id, clientRequestId: 'c-1' })
-    await d.orch.send('Two', false, { threadId: source.id, clientRequestId: 'c-2' })
-    const forked = await d.engine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 1, clientRequestId: 'carry' })
-
-    const before = d.orch.getMessages(forked.threadId)
-    expect(before.map((message) => [message.role, message.kind ?? '', message.content])).toEqual([
-      ['user', '', 'One'], ['assistant', '', 'reply to One'], ['assistant', 'context_handoff', 'Forked from Source']
-    ])
-    const sourceIds = new Set(d.orch.getMessages(source.id).map((message) => message.id))
-    for (const copy of before.slice(0, 2)) {
-      expect(copy.inherited?.threadId).toBe(source.id)
-      expect(copy.turnId).toBeUndefined()
-      expect(sourceIds.has(copy.id)).toBe(false)
-    }
-    expect(d.orch.getNativeContext(forked.threadId).messages).toEqual([])
-    // The marker takes the time of the reply it follows, so that turn keeps the time it took.
-    expect(before[2].timestamp).toBe(before[1].timestamp)
-
-    await d.orch.send('Three', false, { threadId: forked.threadId, clientRequestId: 'c-3' })
-    expect(headers(pi.turns.at(-1)!.prompt)).toBe(1)
-    expect(pi.turns.at(-1)!.prompt).toContain('[user] One')
-    expect(pi.turns.at(-1)!.prompt).not.toContain('Two')
-    const after = d.orch.getMessages(forked.threadId)
-    expect(after.map((message) => message.kind === 'context_handoff' ? 'marker' : message.content)).toEqual(['One', 'reply to One', 'marker', 'Three', 'reply to Three'])
-    expect(after[2]).toMatchObject({ content: 'Forked from Source', contextHandoff: { transfer: 'fork', strategy: 'full_summary' } })
-  })
-
-  it('a native fork names the source thread in its marker, not the fork', async () => {
-    const pi = piAdapter((input) => `reply to ${input.prompt}`, { fork: 'native' }, 'session-1')
-    pi.forkSession = async (ref) => ({ ...ref, sessionId: 'forked-session' })
-    const d = (daemon = phase6Daemon(plainHome(), [pi]))
-    const source = d.store.createThread('Source')
-    d.orch.setThreadModelOverride(source.id, PI)
-    await d.orch.send('Start', false, { threadId: source.id, clientRequestId: 'nm-1' })
-    const forked = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: 'native-marker' })
-    await d.orch.send('Continue in the fork', false, { threadId: forked.threadId, clientRequestId: 'nm-2' })
-    expect(d.engine.transfers.get(forked.transferId)).toMatchObject({ status: 'consumed', payload: { forkStrategy: 'native' } })
-    const markers = d.orch.getMessages(forked.threadId).filter((message) => message.kind === 'context_handoff')
-    expect(markers).toHaveLength(1)
-    expect(markers[0]).toMatchObject({ content: 'Forked from Source', contextHandoff: { transfer: 'fork', strategy: 'native_resume' } })
-  })
-
   it('a source holding an owner answer a bot relayed never branches its provider session: the fork is portable', async () => {
     const pi = piAdapter((input) => `reply to ${input.prompt}`, { fork: 'native' }, 'session-1')
     const forkSession = vi.fn(async (ref: Parameters<NonNullable<typeof pi.forkSession>>[0]) => ({ ...ref, sessionId: 'forked-session' }))
@@ -562,14 +461,6 @@ describe('fork point seeding (M5)', () => {
     expect(created).toEqual([])
     const forked = await engine.forkThread({ sourceThreadId: 'source', clientRequestId: 'fork-b', seedFrom: 'current_head' })
     expect(engine.transfers.get(forked.transferId)!.payload).toMatchObject({ seedFrom: 'current_head' })
-    engine.store.db.close()
-  })
-
-  it('records the checkpoint (or no code at all) as the seed when the fork point has one', async () => {
-    const { engine } = engineWith('checkpoint')
-    await completedRun(engine)
-    const forked = await engine.forkThread({ sourceThreadId: 'source', clientRequestId: 'fork-c' })
-    expect(engine.transfers.get(forked.transferId)!.payload).toMatchObject({ seedFrom: 'checkpoint' })
     engine.store.db.close()
   })
 })

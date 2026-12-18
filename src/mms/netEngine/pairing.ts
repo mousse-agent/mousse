@@ -250,6 +250,9 @@ export class EnginePairing {
   /** The join each `join.direct` request (by its id on the app channel) runs. */
   private readonly directRequests = new Map<number, string>()
   private nextDirectJoin = 1
+  /** The reconciliation `reconcileSoon` runs, while it runs; and whether one more was asked for meanwhile. */
+  private reconciling: Promise<void> | undefined
+  private reconcileAgain = false
   /** Stopped at a test's crash point: nothing more is written in this run. */
   private crashed = false
   private stopped = false
@@ -1901,8 +1904,29 @@ export class EnginePairing {
   }
 
   /**
+   * `reconcileGrants` now, or once more after the one already running: a grant the helper made while that one ran
+   * (an account phone's new grant) is read by the next. Never fails; a failed run is tried again at the next ask.
+   */
+  reconcileSoon(): Promise<void> {
+    if (this.reconciling) {
+      this.reconcileAgain = true
+      return this.reconciling
+    }
+    const run = async (): Promise<void> => {
+      do {
+        this.reconcileAgain = false
+        await this.reconcileGrants().catch(() => undefined)
+      } while (this.reconcileAgain && !this.crashed && !this.stopped)
+    }
+    this.reconciling = run().finally(() => (this.reconciling = undefined))
+    return this.reconciling
+  }
+
+  /**
    * Rows the host owes (§5.1 recovery: the app stopped between `enrolled` and its write): every live grant with no
-   * row gets one, whatever its role (a device let in below Full control holds one that is not `owner`).
+   * row gets one, whatever its role (a device let in below Full control holds one that is not `owner`). A phone on
+   * the Plus account gets a new grant whenever the helper lets it in again (a helper start, a fresh account list):
+   * its row takes it here, as it only serves the grant it holds.
    */
   async reconcileGrants(): Promise<void> {
     const answer = await this.helper().request('grants.list')
@@ -2263,6 +2287,11 @@ export class EnginePairing {
           this.port.changed()
           return
         }
+        case 'account':
+          // The helper installed the account's list: a phone it let in again holds a new grant, which its row takes
+          // before the phone calls on it.
+          void this.reconcileSoon()
+          return
         case 'grant.closed': {
           // A grant this computer issued is gone (its removal saved): whatever the pairing runs here ends.
           const grant = String(event.grant)

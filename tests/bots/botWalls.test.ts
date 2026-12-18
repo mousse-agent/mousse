@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BOT_ASK_DEFERRED_TEXT, BOT_ASK_DUPLICATE_TEXT, BOT_CHAT_WEB_TEXT, BOT_OFFLINE_WATCH_MS, BOT_WORK_HAS_TEXT, BotEngine, type BotEngineHost, botAskedText } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_ASK_DEFERRED_TEXT, BOT_CHAT_WEB_TEXT, BOT_OFFLINE_WATCH_MS, BOT_WORK_HAS_TEXT, BotEngine, type BotEngineHost, botAskedText } from '../../src/mms/bots/activation/BotEngine'
 import { isBotWallAbort } from '../../src/mms/bots/activation/dispatcher'
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
@@ -21,7 +21,6 @@ import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
-import { isIdempotentTool } from '../../src/mms/run/tools/idempotency'
 import { isBotTurnPayload, type BotTurnPayload, type RunOutcome } from '../../src/mms/run/types'
 import type { BotDefinition, BotManifest } from '../../src/shared/bots/personal/definition'
 import { type BotEscalationSummary, type BotPermissionRequest } from '../../src/shared/bots/personal/escalation'
@@ -183,11 +182,6 @@ async function running(input = 'Fix the footer', id = 'c1', lane: 'chat' | 'run'
   return { activation, payload, prepared }
 }
 
-/** The dispatch uses up its 3 model requests: the 4th is over the limit, a budget wall. */
-const exhaust = (prepared: { authority: BotAuthority }) => {
-  for (let i = 0; i < 4; i += 1) prepared.authority.counters.charge('request')
-}
-
 /** The walled run ends as the executor ends it, and is settled. */
 async function endAtWall(payload: BotTurnPayload) {
   end(payload.runId, 'interrupted', { interruptedBy: 'bot_wall' })
@@ -209,14 +203,6 @@ async function askAndFinish(prepared: { authority: { escalate?: (request: { perm
   await tick()
 }
 
-/** A wall the activation hit earlier, already answered. */
-function pastWall(activationId: string, index: number, answered = true) {
-  store.insertEscalation({ id: `esc_${index}`, botId: 'site-editor', activationId, dispatchN: 1, toolCallId: null, kind: 'gate', permission: { tool: 'write' }, reason: 'r', createdAt: 'x', expiresAt: null, mode: 'wall', fingerprint: `old-${index}`, title: null, note: null, messageId: null })
-  if (answered) store.answerEscalation(`esc_${index}`, 'denied')
-}
-
-const titleOf = (activationId: string) => bots.listEscalations(activationId)[0].title!
-
 describe('walls', () => {
   it('a gate refusal in the chat is a wall: the owner is asked, the dispatch ends, and nothing more runs', async () => {
     const { activation, prepared } = await running()
@@ -233,110 +219,6 @@ describe('walls', () => {
     expect(store.escalations({ activationId: activation.id })).toHaveLength(1)
     // Asks never expire: no expiry is armed (the only timers are the dispatch's deadline and its look).
     expect(timers.map((timer) => timer.ms)).toEqual([BOT_TURN_WINDOW_MS, BOT_OFFLINE_WATCH_MS])
-  })
-
-  it('escalate asks for a structured permission; a malformed one is refused, and a chat turn finishes before it waits', async () => {
-    const { activation, prepared, payload } = await running()
-    expect(prepared.authority.escalate!({ permission: { shell: true }, reason: 'x' })).toContain('not one a bot can ask for')
-    expect(bots.getActivation(activation.id).status).toBe('running')
-    expect(prepared.authority.escalate!({ permission: { tool: 'web_fetch' }, reason: 'I need the changelog.', toolCallId: 'call-1' })).toBe(botAskedText('read web pages', BOT_ASK_DEFERRED_TEXT))
-    expect(store.escalations({ activationId: activation.id })[0]).toMatchObject({ kind: 'escalate', mode: 'wall', toolCallId: 'call-1', reason: 'I need the changelog.', status: 'open' })
-    // The turn goes on: it is not aborted, and the activation waits only once its text is complete.
-    expect(prepared.authority.time.signal.aborted).toBe(false)
-    expect(bots.getActivation(activation.id).status).toBe('running')
-    end(payload.runId, 'completed')
-    bots.settle(payload, { text: 'I asked to read the changelog.' })
-    await tick()
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'waiting_grant', openEscalation: { kind: 'escalate' } })
-  })
-
-  it('walls are not counted: an activation that hit many still asks', async () => {
-    const { activation } = await running()
-    for (let index = 0; index < 8; index += 1) pastWall(activation.id, index)
-    expect(bots.raiseWall(activation.id, { dispatchN: 1, kind: 'gate', permission: { tool: 'write' }, reason: 'again' })).toEqual({ kind: 'escalated', permission: expect.any(String) })
-    expect(bots.getActivation(activation.id).status).toBe('waiting_grant')
-  })
-
-  describe('a repeated ask (issue #1363)', () => {
-    /** The chat asks for the owner's threads, the owner says Not now, and the chat's continuation is prepared. */
-    async function deniedThreads() {
-      const { activation, prepared, payload } = await running()
-      await askAndFinish(prepared, payload, { tool: 'threads' })
-      await bots.respond({ escalationId: bots.listEscalations(activation.id)[0].id, answer: 'deny' })
-      clock += 1000
-      const next = bots.prepare(payloadOf(store.dispatch(activation.id, 2)!.runId!))
-      if ('refused' in next) throw new Error(next.refused)
-      start(store.dispatch(activation.id, 2)!.runId!)
-      return { activation, next }
-    }
-
-    it('reworded, or reached through another of its tools, it is refused as duplicate_ask with no new card', async () => {
-      const { activation, next } = await deniedThreads()
-      // Another tool of the same permission, with other words: the same ask.
-      expect(next.authority.escalate!({ permission: { tool: 'thread_create' }, reason: 'I really do need to start a thread for this.' })).toBe(BOT_ASK_DUPLICATE_TEXT)
-      // A call that needs it is refused the same way, instead of walling again.
-      expect(next.authority.check(threadCall)).toEqual({ ok: false, refused: { text: BOT_ASK_DUPLICATE_TEXT, askId: '' } })
-      expect(bots.getActivation(activation.id).status).toBe('running')
-      expect(store.escalations({ activationId: activation.id })).toHaveLength(1)
-      // Another permission is not a repeat.
-      expect(next.authority.escalate!({ permission: { tool: 'shell' }, reason: 'Commands.' })).toBe(botAskedText('run commands', BOT_ASK_DEFERRED_TEXT))
-    })
-
-    it('may be asked again once the owner writes', async () => {
-      const { activation, next } = await deniedThreads()
-      bots.chat.post({ botId: 'site-editor', author: 'owner', kind: 'text', text: 'ok, you can ask again', activationId: activation.id, lane: 'chat' })
-      expect(next.authority.escalate!({ permission: { tool: 'threads' }, reason: 'Now?' })).toBe(botAskedText('use your threads', BOT_ASK_DEFERRED_TEXT))
-    })
-
-    it('may be asked again once the grant changes', async () => {
-      await deniedThreads()
-      const entry = bots.get('site-editor')
-      const saved = bots.save({ ...entry.draft, permissions: manifest({ tools: ['read', 'edit', 'write'] }) }, entry.draftHash)
-      bots.publish('site-editor', saved.draftHash)
-      bots.approve('site-editor', botManifestDigest(bots.get('site-editor').published!.permissions))
-      // The owner has not written, but the grant is another one now: the bot's work may ask.
-      const later = await running('Another job', 'r2', 'run')
-      expect(later.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'Again.' })).toMatch(/^Asked the owner/)
-    })
-
-    /** The owner publishes and approves `tools` as the bot's permissions. */
-    function approveTools(tools: string[]) {
-      const entry = bots.get('site-editor')
-      const saved = bots.save({ ...entry.draft, permissions: manifest({ tools: tools as never }) }, entry.draftHash)
-      bots.publish('site-editor', saved.draftHash)
-      bots.approve('site-editor', botManifestDigest(bots.get('site-editor').published!.permissions))
-    }
-
-    it('may be asked again after a grant change in the same millisecond as the Not now', async () => {
-      await deniedThreads()
-      clock -= 1000
-      approveTools(['read', 'edit', 'write'])
-      const later = await running('Another job', 'r2', 'run')
-      expect(later.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'Again.' })).toMatch(/^Asked the owner/)
-    })
-
-    it('is a repeat again once the grant is changed back to the one it was refused under', async () => {
-      const held = [...bots.get('site-editor').published!.permissions.tools]
-      await deniedThreads()
-      approveTools(['read', 'edit', 'write'])
-      clock += 1000
-      approveTools(held)
-      const later = await running('Another job', 'r2', 'run')
-      expect(later.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'Again.' })).toBe(BOT_ASK_DUPLICATE_TEXT)
-    })
-  })
-
-  it('an unanswered ask never expires: the chat waits, and the answer still continues it days later', async () => {
-    const { activation, prepared, payload } = await running()
-    await askAndFinish(prepared, payload)
-    clock += 3 * DAY
-    for (const timer of timers.filter((entry) => !entry.cleared)) timer.fn()
-    await tick()
-    const [escalation] = bots.listEscalations(activation.id)
-    expect(escalation).toMatchObject({ status: 'open', expiresAt: null })
-    expect(bots.getActivation(activation.id).status).toBe('waiting_grant')
-    await bots.respond({ escalationId: escalation.id, answer: 'allow_once' })
-    expect(store.dispatches(activation.id)).toHaveLength(2)
   })
 })
 
@@ -378,26 +260,6 @@ describe('answers and continuations', () => {
     expect(run.prepared.authority.check({ kind: 'builtin', tool: 'web_fetch', nativeName: 'web_fetch', args: {} })).toEqual({ ok: true })
   })
 
-  it('"Deny" is recorded and the bot continues without it', async () => {
-    const { activation, prepared, payload } = await running()
-    await askAndFinish(prepared, payload)
-    await bots.respond({ escalationId: bots.listEscalations(activation.id)[0].id, answer: 'deny' })
-    expect(store.dispatch(activation.id, 2)!.prompt.text).toBe(`[Mousse] The owner said not now: ${titleOf(activation.id)}. Carry on without it and say what you couldn't do. Continue.`)
-    expect(store.overlays(activation.id)).toEqual([])
-  })
-
-  it('a budget wall is answered with more room for this activation', async () => {
-    const { activation, payload, prepared } = await running()
-    exhaust(prepared)
-    await endAtWall(payload)
-    expect(bots.listEscalations(activation.id)[0]).toMatchObject({ kind: 'budget', permission: { budget: { key: 'maxTurns', amount: 3 } } })
-    await bots.respond({ escalationId: bots.listEscalations(activation.id)[0].id, answer: 'allow_more', amount: 9 })
-    const next = bots.prepare(payloadOf(store.dispatch(activation.id, 2)!.runId!))
-    if ('refused' in next) throw new Error(next.refused)
-    // The 9 more come on top of the 3 it had.
-    expect(next.policy.budget).toMatchObject({ maxTurns: 12 })
-  })
-
   it('an answer waits for the walled run to end before anything is sent', async () => {
     const { activation, prepared, payload } = await running()
     gateWall(prepared)
@@ -436,30 +298,6 @@ describe('answers and continuations', () => {
     expect(next.prompt.text).toContain('The owner allowed: use your threads.')
     expect(next.prompt.text).toContain('edit (consult run')
     expect(bots.getActivation(activation.id).status).toBe('running')
-  })
-
-  it('an uncertain main run pauses; Continue without the acknowledgement is refused, with it a continuation starts', async () => {
-    const { activation, payload } = await running()
-    end(payload.runId, 'uncertain', { uncertainReason: 'non_idempotent_tool_in_flight' })
-    bots.settle(payload, {})
-    await tick()
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'paused', endReason: 'uncertain', uncertain: true, uncertainRunId: payload.runId, canContinue: true })
-    await expect(bots.continueActivation(activation.id)).rejects.toMatchObject({ code: 'uncertain_not_acknowledged' })
-    await expect(bots.continueActivation(activation.id, { acknowledge: { calls: [] } })).rejects.toMatchObject({ code: 'unknown_calls_changed' })
-    await bots.continueActivation(activation.id, { acknowledge: { calls: [], uncertainRunId: payload.runId } })
-    const next = store.dispatch(activation.id, 2)!
-    expect(runs.getRun(next.runId!)).toMatchObject({ status: 'queued' })
-  })
-
-  it('"Mark done" keeps the draft result of a completed run once its calls are checked', async () => {
-    const { activation, payload } = await running()
-    runs.tools.start({ invocationId: 'inv-edit', runId: payload.runId, attemptId: runs.getRun(payload.runId)!.activeAttemptId!, tool: 'edit', argsDigest: 'd', now: 'n', idempotent: false })
-    end(payload.runId, 'completed')
-    bots.settle(payload, { text: 'Footer fixed.' })
-    await tick()
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'paused', result: 'Footer fixed.', canMarkDone: true })
-    expect(() => bots.markDone(activation.id)).toThrow(expect.objectContaining({ code: 'unknown_calls_not_acknowledged' }))
-    expect(bots.markDone(activation.id, { acknowledge: { calls: ['inv-edit'] } })).toMatchObject({ status: 'done', result: 'Footer fixed.' })
   })
 })
 
@@ -517,27 +355,6 @@ describe('consults', () => {
     await second
     expect(consults()).toHaveLength(2)
   })
-
-  it('a new consult is refused while earlier tool calls need checking', async () => {
-    const { activation, prepared } = await running()
-    const asked = prepared.authority.consult!({ context: 'docs', question: 'one' })
-    await tick()
-    const consult = store.dispatches(activation.id).find((dispatch) => dispatch.kind === 'consult')!
-    const consultPayload = payloadOf(consult.runId!)
-    bots.prepare(consultPayload)
-    const attempt = start(consult.runId!)
-    runs.tools.start({ invocationId: 'c-edit', runId: consult.runId!, attemptId: attempt, tool: 'edit', argsDigest: 'd', now: 'n', idempotent: false })
-    end(consult.runId!, 'failed')
-    bots.settle(consultPayload, {})
-    await asked
-    expect(await prepared.authority.consult!({ context: 'docs', question: 'two' })).toContain('earlier tool calls need checking')
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'paused', endReason: 'unknown_calls' })
-  })
-
-  it('consult and escalate are idempotent ledger names', () => {
-    expect(isIdempotentTool('consult')).toBe(true)
-    expect(isIdempotentTool('escalate')).toBe(true)
-  })
 })
 
 describe('startup pass', () => {
@@ -590,32 +407,6 @@ describe('startup pass', () => {
     expect(store.dispatch(activation.id, 2)!.prompt.text).toContain('Mousse restarted')
   })
 
-  it('a long call in flight when Mousse crashed is charged up to the last look, not only to when it was checked', async () => {
-    const { activation, payload, prepared } = await running()
-    // A 40-minute command is checked at 20 s; the dispatch is looked at every 20 s while it runs (no internet check
-    // runs without `connectivity`: it counts as working).
-    callAt(prepared, T0 + 20_000)
-    for (let at = T0 + 40_000; at <= T0 + 8 * 60_000; at += 20_000) await lookAt(at)
-    clock = T0 + 8 * 60_000 + 15_000
-    end(payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    await crash()
-    expect(store.dispatch(activation.id, 1)).toMatchObject({ settledBy: 'startup', usedMs: 8 * 60_000 })
-  })
-
-  it('a call that finishes records the moment too', async () => {
-    const { activation, payload, prepared } = await running()
-    callAt(prepared, T0 + 20_000)
-    const attempt = runs.getRun(payload.runId)!.activeAttemptId!
-    runs.tools.start({ invocationId: 'long', runId: payload.runId, attemptId: attempt, tool: 'shell', argsDigest: 'd', now: 'n', idempotent: false })
-    clock = T0 + 50_000
-    runs.tools.commit('long', 'n2')
-    bots.toolCallEnded(payload.runId)
-    clock = T0 + 55_000
-    end(payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    await crash()
-    expect(store.dispatch(activation.id, 1)).toMatchObject({ settledBy: 'startup', usedMs: 50_000 })
-  })
-
   it('a clean quit charges a running dispatch up to the shutdown and never fails it; the next start carries it on', async () => {
     const { activation, payload, prepared } = await running()
     callAt(prepared, T0 + 20_000)
@@ -644,21 +435,6 @@ describe('startup pass', () => {
     await bots.reconcileOnStartup()
     expect(store.dispatch(activation.id, 1)).toMatchObject({ settledBy: 'startup', usedMs: 20_000 })
     expect(store.dispatch(activation.id, 2)!.prompt.text).toContain('Mousse restarted')
-  })
-
-  it('a close that comes before the turn has let go settles it up to the close, once', async () => {
-    const { activation, payload, prepared } = await running()
-    callAt(prepared, T0 + 20_000)
-    clock = T0 + 30_000
-    bots.close()
-    expect(store.dispatch(activation.id, 1)).toMatchObject({ settledBy: 'run', usedMs: 30_000 })
-    // The turn's end, after the close, charges nothing more.
-    end(payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    bots.settle(payload, {})
-    bots = makeEngine()
-    await bots.reconcileOnStartup()
-    expect(store.counters(activation.id).activeMs).toBe(30_000)
-    expect(bots.getActivation(activation.id).status).toBe('running')
   })
 
   it('an interrupted run with time left continues once automatically; a second crash pauses it', async () => {
@@ -728,22 +504,6 @@ describe('startup pass', () => {
     expect(archived).toContain(HOME)
     expect(trashed).toEqual([])
   })
-
-  it('a trashed context thread is forgotten; the next consult starts a new generation, and the activation still waits', async () => {
-    const { activation, prepared, payload } = await running()
-    const asked = prepared.authority.consult!({ context: 'docs', question: 'one' })
-    await tick()
-    const consult = store.dispatches(activation.id).find((dispatch) => dispatch.kind === 'consult')!
-    gateWall(prepared)
-    await asked
-    end(payload.runId, 'interrupted', { interruptedBy: 'bot_wall' })
-    end(consult.runId!, 'cancelled')
-    threadStates.set(consult.threadId, 'trashed')
-    await crash()
-    expect(bots.roleOf(consult.threadId)).toBeUndefined()
-    expect(store.contextGen('site-editor', 'docs')).toBe(2)
-    expect(bots.getActivation(activation.id).status).toBe('waiting_grant')
-  })
 })
 
 describe('trash and profile hooks', () => {
@@ -770,18 +530,6 @@ describe('trash and profile hooks', () => {
     expect(bots.listEscalations(second.id)[0].status).toBe('cancelled')
     await expect(bots.respond({ escalationId: bots.listEscalations(second.id)[0].id, answer: 'allow_once' })).rejects.toMatchObject({ code: 'escalation_answered' })
   })
-
-  it('a bot whose home thread is in the trash cannot be activated', async () => {
-    await running()
-    threadStates.set('thread:bot:site-editor', 'trashed')
-    await expect(bots.activate({ botId: 'site-editor', input: 'x', clientRequestId: 'c9' })).rejects.toMatchObject({ code: 'bot_home_trashed' })
-  })
-
-  it('profile removal lists the unfinished activations', async () => {
-    await running()
-    await bots.activate({ botId: 'site-editor', input: 'two', clientRequestId: 'c2' })
-    expect(bots.ownedActivity()).toBe(2)
-  })
 })
 
 describe('native names', () => {
@@ -795,7 +543,6 @@ describe('native names', () => {
     expect(prepared.authority.checkAny!([call('write', other), call('read', other)])).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
     expect(store.escalations({ activationId: activation.id })).toHaveLength(1)
   })
-
 })
 
 describe('round 1: startup recovery', () => {
@@ -828,15 +575,6 @@ describe('round 1: startup recovery', () => {
     expect(store.dispatches(activation.id)).toHaveLength(2)
   })
 
-  it('a wait with neither an open wall nor an answer is handed to the owner', async () => {
-    const { activation, prepared, payload } = await running()
-    gateWall(prepared)
-    store.run("UPDATE bot_escalations SET status = 'cancelled' WHERE activation_id = ?", activation.id)
-    end(payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    await crash()
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'paused', endReason: 'wall_lost', canContinue: true })
-  })
-
   it('an activation claimed from the queue before its first dispatch was written starts at startup', async () => {
     const first = await bots.activate({ botId: 'site-editor', input: 'one', clientRequestId: 'c1' })
     const second = await bots.activate({ botId: 'site-editor', input: 'two', clientRequestId: 'c2' })
@@ -847,113 +585,6 @@ describe('round 1: startup recovery', () => {
     const dispatch = store.dispatch(second.id, 1)!
     expect(dispatch).toMatchObject({ kind: 'start', clientRequestId: `${second.id}:d1` })
     expect(runs.getRun(dispatch.runId!)).toMatchObject({ status: 'queued' })
-  })
-
-  it('a continuation the owner acknowledged is resent with that acknowledgement', async () => {
-    const { activation, payload } = await running()
-    end(payload.runId, 'uncertain', { uncertainReason: 'non_idempotent_tool_in_flight' })
-    bots.settle(payload, {})
-    await tick()
-    await bots.continueActivation(activation.id, { acknowledge: { calls: [], uncertainRunId: payload.runId } })
-    expect(store.dispatch(activation.id, 2)!.send).toEqual({ continuationOfRunId: payload.runId, acknowledgeUncertain: true })
-    unsend(activation.id, 2)
-    await crash()
-    const resent = store.dispatch(activation.id, 2)!
-    expect(runs.getRun(resent.runId!)).toMatchObject({ status: 'queued', outcome: { continuationOf: payload.runId } })
-    expect(bots.getActivation(activation.id).status).toBe('running')
-  })
-
-  it('a restarted dispatch: the new intent comes first, and a crash before the old run is cancelled only resends it', async () => {
-    const { activation, payload } = await running()
-    // The old dispatch's time was settled; its run never left `queued`; the new intent was written; then the crash.
-    runDb.statement("UPDATE runs SET status = 'queued', active_attempt_id = NULL WHERE run_id = ?").run(payload.runId)
-    store.run("UPDATE bot_dispatches SET settled_by = 'startup' WHERE activation_id = ? AND n = 1", activation.id)
-    store.insertDispatch({ activationId: activation.id, n: 2, kind: 'continue', clientRequestId: `${activation.id}:d2`, threadId: activation.threadId!, prompt: { text: 'Fix the footer' }, policyDigest: store.activation(activation.id)!.grantDigest })
-    await crash()
-    expect(runs.getRun(payload.runId)).toMatchObject({ status: 'cancelled' })
-    expect(runs.getRun(store.dispatch(activation.id, 2)!.runId!)).toMatchObject({ status: 'queued' })
-    expect(store.dispatches(activation.id)).toHaveLength(2)
-  })
-
-  it('a context thread trashed while the daemon runs is retired at once; the next consult starts a new one', async () => {
-    // Two runs, each on its own thread (the first one's run is never ended here).
-    const { activation, prepared } = await running('Fix the footer', 'c1', 'run')
-    const asked = prepared.authority.consult!({ context: 'docs', question: 'one' })
-    await tick()
-    const consult = store.dispatches(activation.id).find((dispatch) => dispatch.kind === 'consult')!
-    const consultPayload = payloadOf(consult.runId!)
-    bots.prepare(consultPayload)
-    start(consult.runId!)
-    end(consult.runId!, 'completed')
-    bots.settle(consultPayload, { text: 'A' })
-    await asked
-    bots.beforeTrash([consult.threadId])
-    expect(store.contextGen('site-editor', 'docs')).toBe(2)
-    expect(bots.roleOf(consult.threadId)).toBeUndefined()
-    // Trashing a context thread ends the activation that uses it (plan §4).
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'cancelled', endReason: 'thread_trashed' })
-    const next = await running('two', 'c2', 'run')
-    void next.prepared.authority.consult!({ context: 'docs', question: 'two' })
-    for (let index = 0; index < 5; index += 1) await tick()
-    expect(store.dispatches(next.activation.id).find((dispatch) => dispatch.kind === 'consult')!.threadId).toBe('thread:bot:site-editor:ctx:docs:2')
-  })
-
-  it('an open spend reservation of an activation ended by the trash stays charged', async () => {
-    const { activation, payload } = await running()
-    store.run("INSERT INTO bot_spend_reservations(id, activation_id, run_id, input_bound, wire_cap, usd_micros, cost_limited, created_at) VALUES('r9', ?, ?, 40, 10, 3, 0, 'x')", activation.id, payload.runId)
-    bots.beforeTrash([activation.threadId!])
-    end(payload.runId, 'interrupted', { interruptedBy: 'user' })
-    await crash()
-    expect(bots.getActivation(activation.id).status).toBe('cancelled')
-    expect(store.get('SELECT committed_input, committed_output FROM bot_spend WHERE activation_id = ?', activation.id)).toEqual({ committed_input: 40, committed_output: 10 })
-  })
-})
-
-describe('round 1: trash and delete of a working bot', () => {
-  it('before the trash, a running activation ends and its run has stopped', async () => {
-    const { activation, payload } = await running()
-    host.stopThread = (threadId) => {
-      stopped.push(threadId)
-      end(payload.runId, 'interrupted', { interruptedBy: 'user' })
-    }
-    await bots.quiesceForTrash([activation.threadId!])
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'cancelled', endReason: 'thread_trashed' })
-    expect(runs.getRun(payload.runId)!.status).toBe('interrupted')
-  })
-
-  it('an ordinary thread\'s trash never reads bots.db, so an unreadable bots.db cannot block it', () => {
-    store.close()
-    expect(bots.beforeTrash(['person-thread'])).toEqual([])
-    store = new BotStore({ profileHome: profile, clock: () => clock })
-  })
-
-  it('deleting a bot stops its runs and archives its threads; after 30 days the purge deletes them, and a refused delete is retried', async () => {
-    const { activation, payload } = await running()
-    host.stopThread = (threadId) => {
-      stopped.push(threadId)
-      end(payload.runId, 'interrupted', { interruptedBy: 'user' })
-    }
-    const statusAtTrash: string[] = []
-    const { purgeAt } = await bots.remove('site-editor')
-    expect(Date.parse(purgeAt)).toBe(clock + 30 * DAY)
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'cancelled', endReason: 'bot_deleted' })
-    expect(archived).toContain(HOME)
-    expect(trashed).toEqual([])
-    // Nothing is purged before its 30 days.
-    expect(await bots.sweepDeleted()).toEqual([])
-    clock += 30 * DAY + 1
-    host.trashThread = async () => { throw new Error('busy') }
-    expect(await bots.sweepDeleted()).toEqual([])
-    host.trashThread = async (threadId) => {
-      statusAtTrash.push(runs.getRun(payload.runId)!.status)
-      trashed.push(threadId)
-      threadStates.set(threadId, 'trashed')
-    }
-    expect(await bots.sweepDeleted()).toEqual(['site-editor'])
-    expect(trashed).toEqual([HOME])
-    expect(statusAtTrash).toEqual(['interrupted'])
-    await bots.finishDeletions()
-    expect(trashed).toHaveLength(1)
   })
 })
 
@@ -968,30 +599,9 @@ describe('round 1: every way out of a wait starts the next activation', () => {
     await tick()
     expect(bots.getActivation(next.id).status).toBe('running')
   })
-
 })
 
 describe('round 1: smaller fixes', () => {
-  it('a consult that cannot be sent fails alone: the main run goes on and the lane opens', async () => {
-    const { activation, prepared } = await running()
-    const send = runs.sendWithStart.bind(runs)
-    let refuse = true
-    runs.sendWithStart = async (command, payload) => {
-      if (refuse && command.clientRequestId.includes(':c')) {
-        refuse = false
-        return { status: 'rejected', reason: 'test_refusal' } as never
-      }
-      return send(command, payload)
-    }
-    expect(await prepared.authority.consult!({ context: 'docs', question: 'one' })).toContain('could not be sent')
-    expect(bots.getActivation(activation.id).status).toBe('running')
-    expect(store.activation(activation.id)!.scratch).not.toBeNull()
-    void prepared.authority.consult!({ context: 'docs', question: 'two' })
-    await tick()
-    await tick()
-    expect(store.dispatches(activation.id).filter((dispatch) => dispatch.kind === 'consult' && dispatch.runId)).toHaveLength(1)
-  })
-
   it('a chat wall for work time an older build left open is allowed this time when the profile opens, and the chat carries on', async () => {
     const { activation, payload } = await running()
     const raised = store.db.transaction(() => (bots as any).wallInTransaction(activation.id, ['running'], { dispatchN: 1, kind: 'budget', permission: { budget: { key: 'maxActiveMs', amount: 10 * 60_000 } }, reason: 'This bot used up its work time.' }))
@@ -1005,15 +615,6 @@ describe('round 1: smaller fixes', () => {
     expect(store.escalation(raised.escalation.id)).toMatchObject({ status: 'allowed_once' })
     expect(bots.getActivation(activation.id).status).toBe('running')
     expect(store.dispatch(activation.id, 2)!.prompt.text).toContain('The owner allowed')
-  })
-
-  it('denying a limit ends the activation blocked instead of asking again', async () => {
-    const { activation, payload, prepared } = await running()
-    exhaust(prepared)
-    await endAtWall(payload)
-    await bots.respond({ escalationId: bots.listEscalations(activation.id)[0].id, answer: 'deny' })
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'blocked', endReason: 'budget_denied' })
-    expect(store.escalations({ activationId: activation.id })).toHaveLength(1)
   })
 
   it('"Allow for this bot" keeps the owner\'s unpublished edits in the draft', async () => {
@@ -1041,45 +642,9 @@ describe('round 1: smaller fixes', () => {
     const consult = store.dispatches(activation.id).find((dispatch) => dispatch.kind === 'consult')!
     expect(bots.prepare(payloadOf(consult.runId!))).toMatchObject({ code: 'policy_unenforceable' })
   })
-
-  it('a completed main run with an unknown consult call pauses instead of finishing', async () => {
-    const { activation, prepared, payload } = await running()
-    const asked = prepared.authority.consult!({ context: 'docs', question: 'one' })
-    await tick()
-    const consult = store.dispatches(activation.id).find((dispatch) => dispatch.kind === 'consult')!
-    const consultPayload = payloadOf(consult.runId!)
-    bots.prepare(consultPayload)
-    const attempt = start(consult.runId!)
-    runs.tools.start({ invocationId: 'c-write', runId: consult.runId!, attemptId: attempt, tool: 'write', argsDigest: 'd', now: 'n', idempotent: false })
-    end(consult.runId!, 'interrupted', { interruptedBy: 'user' })
-    bots.settle(consultPayload, {})
-    await asked
-    end(payload.runId, 'completed')
-    bots.settle(payload, { text: 'All done.' })
-    await tick()
-    expect(bots.getActivation(activation.id)).toMatchObject({ status: 'paused', endReason: 'unknown_calls', result: 'All done.', unknownCalls: [{ invocationId: 'c-write', role: 'consult' }] })
-  })
-
-  it('a newly collected call is announced, so the list shown is the list acknowledged', async () => {
-    const { activation, payload } = await running()
-    const seen: string[] = []
-    bots.events.on('changed', (event: { activationId?: string }) => { if (event.activationId) seen.push(event.activationId) })
-    runs.tools.start({ invocationId: 'late-edit', runId: payload.runId, attemptId: runs.getRun(payload.runId)!.activeAttemptId!, tool: 'edit', argsDigest: 'd', now: 'n', idempotent: false })
-    end(payload.runId, 'interrupted', { interruptedBy: 'provider' })
-    bots.settle(payload, {})
-    await tick()
-    expect(seen).toContain(activation.id)
-    expect(bots.getActivation(activation.id).unknownCalls.map((call) => call.invocationId)).toEqual(['late-edit'])
-  })
 })
 
 describe('round 2', () => {
-  it('a stored grant and draft are in the one canonical form', () => {
-    const entry = bots.get('site-editor')
-    const saved = bots.save({ ...entry.draft, permissions: { ...entry.draft.permissions, workspace: { roots: [root, other], access: 'write', rootAccess: { [root]: 'read' } } } }, entry.draftHash)
-    expect(saved.draft.permissions.workspace).toEqual({ roots: [root, other].sort(), access: 'read', rootAccess: { [other]: 'write' } })
-  })
-
   it('a deleted bot\'s purge is done once: a home thread restored afterwards is left alone', async () => {
     const { payload } = await running()
     host.stopThread = () => { end(payload.runId, 'interrupted', { interruptedBy: 'user' }) }

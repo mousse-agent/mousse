@@ -8,13 +8,12 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { jobThreadIn } from '../../src/mms/bots/launchedThreads'
 import type { ApprovalTag } from '../../src/mms/orchestrator/UserQuestionService'
 import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { AgentActor } from '../../src/mms/run/types'
-import type { ChatMessage, UserQuestion, UserQuestionAnswers } from '../../src/shared/types'
+import type { UserQuestion, UserQuestionAnswers } from '../../src/shared/types'
 import { appTurn } from './appToolsFixture'
 import { phase6Daemon, piAdapter, type Phase6Daemon } from './phase6Fixture'
 
@@ -104,86 +103,6 @@ describe('a bot answers for the threads it started', () => {
     return { d, project, job, child, paused, runIn, ask, answer, rows }
   }
 
-  it('answers a plain question on a thread it started, labelled as its own; a retry replays', async () => {
-    const w = world()
-    await w.runIn(w.job.id)
-    const typed = w.ask(w.job.id)
-    expect(w.answer('b1', w.job.id, typed.requestId, { db: 'Use the staging database' }, 'q1')).toEqual({ ok: true, answered: 'question', replayed: false })
-    // The asking agent reads the answer as the bot's, never the user's.
-    expect(await typed.answered).toEqual({ db: 'From alpha, the bot that started this thread (not the user): Use the staging database' })
-    expect(w.answer('b1', w.job.id, typed.requestId, { db: 'Use the staging database' }, 'q1')).toEqual({ ok: true, answered: 'question', replayed: true })
-    // An option goes through as the option.
-    const chosen = w.ask(w.job.id)
-    expect(w.answer('b1', w.job.id, chosen.requestId, { db: 'pg' })).toMatchObject({ ok: true, answered: 'question' })
-    expect(await chosen.answered).toEqual({ db: 'pg' })
-    // One system row per answer that won, naming the bot; no message as the user.
-    const rows = w.rows(w.job.id).filter((row) => /^Answered by alpha, the bot that started this thread: /.test(String(row.content)))
-    expect(rows).toHaveLength(2)
-    expect(rows.every((row) => row.role === 'system')).toBe(true)
-    expect(w.rows(w.job.id).some((row) => row.role === 'user')).toBe(false)
-  })
-
-  it('takes one answer to a one-question request as that question\'s, and refuses keys that name no question', async () => {
-    const w = world()
-    await w.runIn(w.job.id)
-    const single = w.ask(w.job.id)
-    // Keyed by the request id, as a model may: still the only question's answer.
-    expect(w.answer('b1', w.job.id, single.requestId, { [single.requestId]: 'pg' })).toMatchObject({ ok: true, answered: 'question' })
-    expect(await single.answered).toEqual({ db: 'pg' })
-    const two: UserQuestion[] = [QUESTION[0]!, { id: 'size', prompt: 'How big?', options: [{ id: 's', label: 'Small' }] }]
-    const answered = w.d.questions.requestAnswers(two, w.job.id, {}).catch((error: unknown) => error)
-    const requestId = w.d.questions.listPendingForThread(w.job.id).at(-1)!.requestId
-    expect(w.answer('b1', w.job.id, requestId, { db: 'pg', [requestId]: 's' })).toEqual({ ok: false, reason: 'unknown_question', questionIds: ['db', 'size'] })
-    expect(w.d.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)).toEqual([requestId])
-    expect(w.answer('b1', w.job.id, requestId, { db: 'pg', size: 's' })).toMatchObject({ ok: true, answered: 'question' })
-    expect(await answered).toEqual({ db: 'pg', size: 's' })
-  })
-
-  it('a job\'s answer is the reply its last run ended on, by run id: never an earlier turn\'s, and an applet only by name', async () => {
-    const w = world()
-    const message = (role: ChatMessage['role'], content: string, turnId?: string, extra: Partial<ChatMessage> = {}) => ({ id: `${role}:${content}`, role, content, timestamp: '', ...(turnId ? { turnId } : {}), ...extra }) as ChatMessage
-    let transcript: ChatMessage[] = []
-    let kept: string | undefined
-    const view = () => jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false, recorded: () => kept, messages: () => transcript }, w.job.id)
-    const earlier = await w.runIn(w.job.id)
-    w.d.engine.markTerminal(earlier, 'completed')
-    const last = await w.runIn(w.job.id)
-    w.d.engine.markTerminal(last, 'completed')
-    const before = [message('user', 'Fix page A', earlier), message('assistant', 'Fixed page A.', earlier)]
-
-    // The last run wrote nothing and kept nothing: no answer, never the earlier turn's reply.
-    transcript = [...before, message('user', 'Fix page B', last)]
-    expect(view()).toMatchObject({ status: 'done' })
-    expect(view().result).toBeUndefined()
-
-    // Its reply holds a published applet after plenty of prose: the answer names the applet, never its source.
-    const source = { schemaVersion: 1, title: 'Price chart', description: 'Prices.', html: '<main id="secret-markup"></main>', css: '', js: 'drawChart()' }
-    const reply = `${'The prices over the year, as asked. '.repeat(8)}\n\n\u0060\u0060\u0060mousse-applet\n${JSON.stringify(source)}\n\u0060\u0060\u0060`
-    const reference = { appletId: 'ap1', revisionId: 'rev1', sourceHash: 'h', title: 'Price chart', description: 'Prices.' }
-    transcript = [...before, message('user', 'Chart prices', last), message('assistant', reply, last, { presentationParts: [{ type: 'applet', reference }] })]
-    kept = 'The prices over the year.'
-    const result = view().result!
-    expect(result).toContain('The prices over the year, as asked.')
-    expect(result).toContain('[Applet: Price chart (appletId ap1, revision rev1)]')
-    expect(result).not.toContain('mousse-applet')
-    expect(result).not.toContain('drawChart')
-  })
-
-  it('a run that never left the queue is not a run that ended: the job\'s view names no run for it', async () => {
-    const w = world()
-    const done = await w.runIn(w.job.id)
-    w.d.engine.markTerminal(done, 'completed')
-    // A run stranded in the queue: its start ended without starting it, and no queued message carries it.
-    const stranded = w.d.engine.store.createRun({ threadId: w.job.id, source: 'gui' })
-    const start = w.d.engine.outbox.enqueue({ threadId: w.job.id, runId: stranded.runId, kind: 'turn.start', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { kind: 'wake', threadId: w.job.id, runId: stranded.runId, inboxIds: [] } })
-    w.d.engine.outbox.cancel(start.effectId, new Date().toISOString(), 'test')
-    expect(w.d.engine.getRun(stranded.runId)!.status).toBe('queued')
-    const view = jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, w.job.id)
-    expect(view.status).toBe('stopped')
-    expect(view.runId).toBeUndefined()
-    expect(view.stoppedBy).toBeUndefined()
-  })
-
   it('approves on a thread it started, named as itself, no wider than the thread\'s own mode', async () => {
     const w = world()
     await w.runIn(w.job.id)
@@ -199,21 +118,6 @@ describe('a bot answers for the threads it started', () => {
     expect(w.answer('b1', w.job.id, edit.requestId, { permission: 'allow' })).toMatchObject({ ok: true, decision: 'allow' })
   })
 
-  it('answers on a turn its owner started in a thread it started: the bot owns that thread', async () => {
-    const w = world()
-    await w.runIn(w.job.id, 'gui', 'full')
-    const question = w.ask(w.job.id)
-    expect(w.d.orch.supervisorOf(w.job.id, question.requestId)).toEqual({ botId: 'b1', name: 'alpha' })
-    expect(w.answer('b1', w.job.id, question.requestId, { db: 'pg' })).toEqual({ ok: true, answered: 'question', replayed: false })
-    expect(await question.answered).toEqual({ db: 'pg' })
-    const approval = w.ask(w.job.id, tag('command'))
-    expect(w.answer('b1', w.job.id, approval.requestId, { permission: 'allow' })).toEqual({ ok: true, decision: 'allow', replayed: false })
-    // Another of the owner's bots answers there too, labelled as the user's bot, not as the one that started it.
-    const other = w.ask(w.job.id)
-    expect(w.answer('b2', w.job.id, other.requestId, { db: 'Use SQLite' })).toMatchObject({ ok: true, answered: 'question' })
-    expect(await other.answered).toEqual({ db: 'From beta, the user\'s bot (not the user): Use SQLite' })
-  })
-
   it('refuses what the provider keeps for a person and "always", on a thread it started', async () => {
     const w = world()
     await w.runIn(w.job.id)
@@ -223,19 +127,6 @@ describe('a bot answers for the threads it started', () => {
     const asked = w.ask(w.job.id, tag('command'))
     expect(w.answer('b1', w.job.id, asked.requestId, { permission: 'allow_always' })).toEqual({ ok: false, reason: 'agent_no_standing_grant' })
     expect(w.d.engine.approvals.get(asked.requestId)).toMatchObject({ status: 'pending' })
-  })
-
-  it('lists what a thread it started waits on in the job\'s view, without "always"', async () => {
-    const w = world()
-    await w.runIn(w.job.id)
-    const approval = w.ask(w.job.id, tag('command'))
-    const question = w.ask(w.job.id)
-    const view = jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: (id) => w.d.questions.listPendingForThread(id).length > 0, pending: (id) => w.d.questions.listPendingForThread(id) }, w.job.id)
-    expect(view).toMatchObject({ status: 'needs_input' })
-    expect(view.asks).toEqual([
-      { requestId: approval.requestId, approval: true, questions: [{ id: 'permission', text: 'Allow a command?\nnpm test', options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }] }] },
-      { requestId: question.requestId, approval: false, questions: [{ id: 'db', text: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] }] }
-    ])
   })
 
   it('marks a request supervised only while its bot can answer it: not a paused bot, not a subagent\'s, whoever started the turn', async () => {

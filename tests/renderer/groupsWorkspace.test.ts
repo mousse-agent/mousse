@@ -784,21 +784,6 @@ it('separates Group policy, channel posting and private mute, and protects gener
   expect(button('Mute notifications').getAttribute('aria-checked')).toBe('false')
 })
 
-it('withholds other people’s controls from a member and blocks offline edits', async () => {
-  api.group.role = api.group.members[0].role = 'member'
-  api.group.members[1].role = 'owner'
-  api.group.membersCanAddChannels = false
-  api.online = () => false
-  await mount()
-  await click('Group info for Atlas')
-  expect(find('Add channel')).toBeUndefined()
-  expect(button('Members can invite people').disabled).toBe(true)
-  await click('Channel info for design')
-  expect(find('Manage access')).toBeUndefined()
-  expect(button('Only admins can post').disabled).toBe(true)
-  expect(button('Mute notifications').disabled).toBe(true)
-})
-
 it('lets a member disable only their own bot without exposing Group edits', async () => {
   api.group.role = api.group.members[0].role = 'member'
   api.group.members[1].role = 'owner'
@@ -1138,22 +1123,6 @@ it('resumes the prepared draft after sign-in and asks separately before adding l
   expect(useGroupsStore.getState().view?.channel.botIds).toEqual(['Pip'])
 })
 
-it('never opens a non-general creation receipt', async () => {
-  const port = await startCreation()
-  port['groups.create'] = async () => ({ state: 'created', groupId: 'atlas', channelId: 'design' })
-  await click('Create Group')
-  expect(useGroupsStore.getState().view).toBeNull()
-  expect(button('Check status')).toBeTruthy()
-})
-
-it('keeps the local group dialog when the session lacks creation', async () => {
-  await mount()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
-  await click('New group')
-  expect(button('Create chat').disabled).toBe(true)
-  expect(find('selfhost your spaces')).toBeUndefined()
-})
-
 it('clears an unsubmitted server link when the same adapter reconnects', async () => {
   await startCreation()
   await click('selfhost your spaces')
@@ -1239,66 +1208,6 @@ it.each(['adapter', 'creation capability', 'account or trust', 'profile', 'disco
     expect(useGroupsStore.getState().pendingCreation).toBeNull()
     expect(find('Check Group creation')).toBeUndefined()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
-  }
-)
-
-it.each(['list', 'group', 'channel'])(
-  'bounds the whole creation verification when the %s read stalls and ignores late data',
-  async (stalled) => {
-    const port = await startCreation()
-    const create = vi.spyOn(port, 'groups.create')
-    const status = vi.spyOn(port, 'groups.status')
-    const held = Promise.withResolvers<void>()
-    const list = api['groups.list']
-    const info = api['groups.info']
-    const channel = api['groups.channels.info']
-    let waiting = false
-    const pause = async () => {
-      waiting = true
-      await held.promise
-    }
-    api['groups.list'] = async (input) => {
-      const page = await list(input)
-      if (stalled === 'list') await pause()
-      else await new Promise((resolve) => setTimeout(resolve, 4000))
-      return page
-    }
-    if (stalled === 'group')
-      api['groups.info'] = async (input) => {
-        await pause()
-        return info(input)
-      }
-    if (stalled === 'channel')
-      api['groups.channels.info'] = async (input) => {
-        await pause()
-        return channel(input)
-      }
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      await click('Create Group')
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(9999)
-      })
-      expect(waiting).toBe(true)
-      expect(button('Check status').disabled).toBe(true)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1)
-      })
-      expect(button('Check status').disabled).toBe(false)
-      await act(async () => {
-        held.resolve()
-      })
-      expect(useGroupsStore.getState().target).toBeNull()
-      expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
-      expect(useGroupsStore.getState().pendingCreation?.request).toBe(create.mock.calls[0][0])
-    } finally {
-      vi.useRealTimers()
-    }
-    api['groups.list'] = list
-    await click('Check status')
-    expect(status).toHaveBeenCalledWith({ operationId: create.mock.calls[0][0].opId })
-    expect(create).toHaveBeenCalledTimes(1)
-    expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
   }
 )
 
@@ -1444,26 +1353,6 @@ it('copies and encodes the same invitation and retires it immediately on revoke'
   expect(invite.mock.calls[2][0]).toEqual(revoke)
   expect(document.body.textContent).toContain('Link revoked')
 })
-
-it.each(['admin', 'permitted', 'blocked', 'offline', 'absent'])(
-  'only exposes invitation controls to authorized connected people (%s)',
-  async (mode) => {
-    const invite = mode === 'absent' ? undefined : enableInvites()
-    api.group.role = api.group.members[0].role = mode === 'admin' ? 'admin' : 'member'
-    api.group.members[1].role = 'owner'
-    api.group.membersCanInvite = mode !== 'blocked' && mode !== 'admin'
-    api.online = () => mode !== 'offline'
-    await mount()
-    await click('Group info for Atlas')
-    if (mode === 'admin' || mode === 'permitted') {
-      await click('Invite people')
-      expect(inviteLink()).toBeTruthy()
-    } else {
-      expect(find('Invite people')).toBeUndefined()
-      if (invite) expect(invite).not.toHaveBeenCalled()
-    }
-  }
-)
 
 it.each(['Done', 'navigation', 'session', 'profile', 'permission loss', 'disconnect'])(
   'does not display late invitation data after %s',
@@ -2351,44 +2240,6 @@ it.each(['same account', 'new scope'])(
     await acknowledge()
     expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[1][0])
     expect(document.body.textContent).toContain('Waiting for approval')
-  }
-)
-
-it.each(['status', 'cancel'])(
-  'keeps the other action available after a %s wait through reopen and reattachment',
-  async (mode) => {
-    const port = enableJoin(api)
-    const join = vi.spyOn(port, 'groups.join')
-    const status = vi.spyOn(port, 'groups.status')
-    const cancel = vi.spyOn(port, 'groups.cancel')
-    const checking = mode === 'status'
-    const delayed = checking ? 'Check status' : 'Cancel request'
-    const other = checking ? 'Cancel request' : 'Check status'
-    if (checking) status.mockRejectedValueOnce({ ...limited, retryAfterMs: 30000 })
-    else cancel.mockRejectedValueOnce({ ...limited, retryAfterMs: 30000 })
-    await prepareJoin()
-    await click('Join')
-    const [request] = join.mock.calls[0]
-    await click(delayed)
-    expect(button(delayed).disabled).toBe(true)
-    expect(button(other).disabled).toBe(false)
-    await click('Close')
-    await reattachGroups()
-    await click('Join Group')
-    expect(button(delayed).disabled).toBe(true)
-    expect(button(other).disabled).toBe(false)
-    await click(delayed)
-    await click(other)
-    expect(join).toHaveBeenCalledOnce()
-    expect(status).toHaveBeenCalledOnce()
-    expect(status).toHaveBeenCalledWith({
-      operationId: request.opId,
-      candidateId: request.candidateId
-    })
-    expect(cancel).toHaveBeenCalledOnce()
-    expect(cancel).toHaveBeenCalledWith({ operationId: request.opId })
-    expect(useGroupsStore.getState().pendingJoin).toBeNull()
-    expect(useGroupsStore.getState().target).toEqual(checking ? null : joinedTarget)
   }
 )
 

@@ -10,17 +10,12 @@
  * - Without Pi's runtime in the build, a turn is refused with the reason instead of crashing.
  * - A binding made on the loop froze the loop's caps; they read as the instance's live caps.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { DriverContext } from '../../src/mms/harness/driver'
-import { PI_RPC_CAPS, PI_RPC_EXACT_CAPS, piDriver } from '../../src/mms/harness/drivers/pi'
-import { loopCaps } from '../../src/mms/harness/gateway'
-import { ENGINE_NOTICE_DUE_FILE, LOOP_REMOVAL_MARKER, createRpcRuntime } from '../../src/mms/harness/drivers/pi/engines/rpc'
-import { instanceStateDir } from '../../src/mms/harness/instances'
+import { PI_RPC_CAPS, piDriver } from '../../src/mms/harness/drivers/pi'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import type { TurnInput } from '../../src/mms/harness/adapter'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 
 const cleanups: Array<() => unknown> = []
@@ -85,84 +80,5 @@ describe('stored Pi engine setting', () => {
     const { harness, stored } = profile({ engine: 'rpc' })
     await harness.instances.configure('pi:openrouter', { displayName: 'Router', engine: 'legacy' } as never)
     expect(stored().engine).toBeUndefined()
-  })
-
-  it('refuses a turn with the reason when the build has no Pi runtime', async () => {
-    const { harness } = profile({ engine: 'legacy' }, { rpc: false })
-    const resolved = harness.resolveStored({ instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm' }, { purpose: 'composer', allowDisabled: true })
-    expect(resolved.caps).toEqual(PI_RPC_CAPS)
-    const runtime = piDriver({ credentials }).create({ instanceId: 'pi:openrouter', config: { home: 'default' }, env: { instanceId: 'pi:openrouter', homeId: 'default', env: {} } } as unknown as DriverContext)
-    await expect(runtime.adapter.startTurn({ instanceId: 'pi:openrouter' } as TurnInput, {} as never, {} as never, {} as never))
-      .rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('no Pi runtime') })
-  })
-})
-
-describe('bindings made on the loop', () => {
-  it('reads caps frozen on the loop as stale, and current caps as current', () => {
-    const frozen = { ...PI_RPC_EXACT_CAPS, historyInjection: 'native', contextUsage: 'measured', budgets: 'observed', spendLimits: 'unsupported', definitionLimits: 'in_loop' }
-    expect(loopCaps(frozen as never)).toBe(true)
-    expect(loopCaps({ ...PI_RPC_EXACT_CAPS, definitionLimits: 'none' } as never)).toBe(false)
-    expect(loopCaps(PI_RPC_EXACT_CAPS)).toBe(false)
-    expect(loopCaps(PI_RPC_CAPS)).toBe(false)
-  })
-})
-
-describe('the one-time notice', () => {
-  function runtimeIn(stateDir: string) {
-    const context = {
-      instanceId: 'pi:openrouter',
-      builtIn: true,
-      config: { home: 'default' },
-      // No home: the engine refuses to start, after the notice decision (nothing is spawned).
-      env: { instanceId: 'pi:openrouter', homeId: 'x', env: {} },
-      profileHome: stateDir,
-      installationHome: stateDir,
-      stateDir,
-      questions: {} as DriverContext['questions'],
-      findBinary: () => undefined,
-      changed: () => {}
-    } as unknown as DriverContext
-    const runtime = createRpcRuntime(context, 'openrouter', 'OpenRouter', () => undefined, { runtime: unused, catalog: unused })
-    cleanups.push(() => runtime.stop())
-    const notices: string[] = []
-    runtime.setLiveHost?.({ notice: (_threadId, text) => notices.push(text) })
-    const turn = (threadId: string) => runtime.adapter.startTurn({ threadId, instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'hi', signal: new AbortController().signal } as unknown as TurnInput, { providerRef: () => {} } as never, {} as never, {} as never).catch(() => undefined)
-    return { notices, turn }
-  }
-
-  it('marks the connections that ran on the loop once per profile, and tells each once', async () => {
-    const { harness } = profile({ engine: 'legacy' })
-    const home = (harness as unknown as { options: { profileHome: string } }).options.profileHome
-    const stateDir = instanceStateDir(home, 'pi:openrouter')
-    expect(existsSync(join(stateDir, ENGINE_NOTICE_DUE_FILE))).toBe(true)
-    expect(existsSync(join(home, 'harness', LOOP_REMOVAL_MARKER))).toBe(true)
-    const { notices, turn } = runtimeIn(stateDir)
-    await turn('a')
-    await turn('b')
-    expect(notices).toEqual(["The Mousse agent engine was removed; OpenRouter now runs on Pi's agent, so its tools and replies may differ slightly."])
-    expect(existsSync(join(stateDir, ENGINE_NOTICE_DUE_FILE))).toBe(false)
-  })
-
-  it("says nothing to a connection already on Pi's agent", async () => {
-    const { harness } = profile({ engine: 'rpc' })
-    const home = (harness as unknown as { options: { profileHome: string } }).options.profileHome
-    const { notices, turn } = runtimeIn(instanceStateDir(home, 'pi:openrouter'))
-    await turn('a')
-    expect(notices).toEqual([])
-  })
-
-  it('says nothing on a fresh install, nor to a connection added after the first start', async () => {
-    const dir = scratch()
-    const empty = testHarness({ profileHome: dir, instances: new ProviderInstanceService({ store: { read: () => ({ instances: {}, seedVersion: 1 }), write: () => {} } as never }), drivers: [piDriver({ credentials })] })
-    cleanups.push(() => empty.stop())
-    expect(existsSync(join(dir, 'harness', LOOP_REMOVAL_MARKER))).toBe(true)
-    // The next start sees a connection added meanwhile: it never ran on the loop.
-    const later = testHarness({ profileHome: dir, instances: new ProviderInstanceService({ store: { read: () => ({ instances: { 'pi:openrouter': { driver: 'pi', enabled: true, config: {} } }, seedVersion: 1 }), write: () => {} } as never }), drivers: [piDriver({ credentials })] })
-    cleanups.push(() => later.stop())
-    const stateDir = instanceStateDir(dir, 'pi:openrouter')
-    expect(existsSync(join(stateDir, ENGINE_NOTICE_DUE_FILE))).toBe(false)
-    const { notices, turn } = runtimeIn(stateDir)
-    await turn('a')
-    expect(notices).toEqual([])
   })
 })

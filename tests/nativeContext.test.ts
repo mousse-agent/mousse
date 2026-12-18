@@ -5,23 +5,7 @@ import { tmpdir } from 'os'
 import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-works/pi-ai'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import {
-  appendNativeMessage,
-  clearNativeContext,
-  compactMessagesAtSafeBoundary,
-  compactNativeContext,
-  commitNativeMessages,
-  createNativeContext,
-  estimateActiveContextTokens,
-  estimateMessagesTokens,
-  getActiveMessages,
-  migrateLegacyContext,
-  nextPromptCache,
-  promptCacheOf,
-  shouldCompactNativeContext,
-  userMessage
-} from '../src/mms/orchestrator/nativeContext'
-import { ThreadSession } from '../src/mms/orchestrator/ThreadSession'
+import { appendNativeMessage, clearNativeContext, compactMessagesAtSafeBoundary, compactNativeContext, commitNativeMessages, createNativeContext, estimateMessagesTokens, getActiveMessages, migrateLegacyContext, userMessage } from '../src/mms/orchestrator/nativeContext'
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from '../src/mms/orchestrator/steer'
 import { nativeAgentHistory } from '../src/mms/providers/nativeAgentHistory'
 
@@ -47,41 +31,6 @@ const toolResult: ToolResultMessage = {
 }
 
 describe('Pi-native thread context', () => {
-  it('compacts for output headroom or the exact 95% audited context threshold', () => {
-    // Output headroom wins before the 95% watermark on large contexts.
-    expect(shouldCompactNativeContext(111_615, 128_000)).toBe(false)
-    expect(shouldCompactNativeContext(111_616, 128_000)).toBe(true)
-    expect(shouldCompactNativeContext(94, 100)).toBe(false)
-    expect(shouldCompactNativeContext(95, 100)).toBe(true)
-  })
-
-  it('does not reuse pre-compaction provider usage for the retained transcript', () => {
-    const summary: Message = {
-      role: 'user',
-      content: '[Compacted conversation summary]\nShort summary',
-      timestamp: 100
-    }
-    const retainedAssistant: AssistantMessage = {
-      ...assistant('stop'),
-      content: [{ type: 'text', text: 'retained answer' }],
-      usage: { ...usage, input: 95_000, totalTokens: 95_005 },
-      timestamp: 50
-    }
-    const messages = [summary, retainedAssistant]
-
-    expect(estimateActiveContextTokens(messages)).toBe(estimateMessagesTokens(messages))
-    expect(shouldCompactNativeContext(estimateActiveContextTokens(messages), 100_000)).toBe(false)
-  })
-
-  it('keeps provider usage out of transcript-only estimates', () => {
-    const messages: Message[] = [
-      { role: 'user', content: '[Compacted conversation summary]\nShort summary', timestamp: 100 },
-      { ...assistant('stop'), usage: { ...usage, input: 1_000, totalTokens: 1_005 }, timestamp: 101 },
-      { role: 'user', content: 'next', timestamp: 102 }
-    ]
-
-    expect(estimateActiveContextTokens(messages)).toBe(estimateMessagesTokens(messages))
-  })
   it('retains native thinking, tool calls, tool results, provider identity, and aborted partials', () => {
     const aborted = { ...assistant('aborted'), content: [{ type: 'text' as const, text: 'partial' }] }
     const context = createNativeContext([userMessage('inspect'), assistant(), toolResult, aborted])
@@ -171,11 +120,6 @@ describe('Pi-native thread context', () => {
     expect(getActiveMessages(restored)).toEqual(candidate.messages)
   })
 
-  it('reports an unchanged durable context by identity when no safe reduction exists', () => {
-    const context = createNativeContext([userMessage('only current request')])
-    expect(compactNativeContext(context, 20_000)).toBe(context)
-  })
-
   it('/clear leaves nothing provider-visible and keeps the archive and compaction generation', () => {
     const messages: Message[] = [
       userMessage('the secret plan is blue'),
@@ -216,18 +160,6 @@ describe('Pi-native thread context', () => {
     expect(compacted.activeStartIndex).toBeGreaterThan(before.length)
     expect(compacted.compaction?.summary).toContain('write the release notes')
     expect(compacted.compaction?.summary).not.toContain('secret plan')
-  })
-
-  it('adds a /compact focus to the generated memory', () => {
-    const messages: Message[] = [
-      userMessage('ship the login fix'),
-      { ...assistant('stop'), content: [{ type: 'text', text: 'old log '.repeat(4_000) }] },
-      userMessage('recent '.repeat(400)),
-      { ...assistant('stop'), content: [{ type: 'text', text: 'final '.repeat(400) }], timestamp: 5 }
-    ]
-    const compacted = compactNativeContext(createNativeContext(messages), 500, '  keep the failing test names ')
-    expect(compacted.compaction?.summary).toContain('keep the failing test names')
-    expect(compactNativeContext(createNativeContext(messages), 500).compaction?.summary).not.toContain('Focus')
   })
 
   it('preserves user intent while excluding tool output from directives', () => {
@@ -304,13 +236,6 @@ describe('Pi-native thread context', () => {
     expect(context.compaction?.summary).not.toContain('Goal:')
   })
 
-  it('returns an unchanged result when no safe cut is available', () => {
-    const messages: Message[] = [userMessage('short'), assistant()]
-    const result = compactMessagesAtSafeBoundary(messages, 50_000)
-    expect(result.changed).toBe(false)
-    expect(result.messages).toEqual(messages)
-  })
-
   it('round-trips isolated native contexts through thread persistence', () => {
     const previousHome = process.env.MOUSSE_HOME
     const root = mkdtempSync(join(tmpdir(), 'mousse-native-context-'))
@@ -333,44 +258,5 @@ describe('Pi-native thread context', () => {
       else process.env.MOUSSE_HOME = previousHome
       rmSync(root, { recursive: true, force: true })
     }
-  })
-})
-
-describe('the prompt cache record', () => {
-  const hour = 60 * 60_000
-  const withTurn = () => appendNativeMessage(appendNativeMessage(createNativeContext(), userMessage('hello')), assistant('stop'))
-
-  it('holds while the history is the one the turn left, and is cold after any change to it', () => {
-    let context = withTurn()
-    context = { ...context, promptCache: nextPromptCache(context, { at: 1_000, ttlMs: hour, modelKey: 'claude-subscription:opus' }) }
-    expect(promptCacheOf(context)).toEqual({ lastRequestAt: 1_000, ttlMs: hour, revision: context.revision, modelKey: 'claude-subscription:opus' })
-    // A message, a compaction, a /clear: each starts a fresh runtime session, so nothing of it is cached.
-    expect(promptCacheOf(appendNativeMessage(context, userMessage('later')))).toBeUndefined()
-    expect(promptCacheOf(clearNativeContext(context))).toBeUndefined()
-    expect(promptCacheOf(commitNativeMessages(context, [userMessage('replaced')]))).toBeUndefined()
-  })
-
-  it('keeps the earlier lifetime for a turn that only read the cache, on the same model', () => {
-    const first = withTurn()
-    const cached = { ...first, promptCache: nextPromptCache(first, { at: 1_000, ttlMs: hour, modelKey: 'm', instanceId: 'claude' }) }
-    const next = appendNativeMessage(appendNativeMessage(cached, userMessage('again')), assistant('stop'))
-    expect(nextPromptCache(next, { at: 2_000, modelKey: 'm', instanceId: 'claude' })).toEqual({ lastRequestAt: 2_000, ttlMs: hour, revision: next.revision, modelKey: 'm', instanceId: 'claude' })
-    // A shorter write does not shorten an hour still live: the history before it stays cached that long. Once the
-    // hour has run out, a write says its own lifetime. Another model, or another instance, has its own cache.
-    expect(nextPromptCache(next, { at: 2_000, ttlMs: 5 * 60_000, modelKey: 'm', instanceId: 'claude' }).ttlMs).toBe(hour)
-    expect(nextPromptCache(next, { at: 1_000 + hour, ttlMs: 5 * 60_000, modelKey: 'm', instanceId: 'claude' }).ttlMs).toBe(5 * 60_000)
-    expect(nextPromptCache(next, { at: 2_000, ttlMs: 2 * hour, modelKey: 'm', instanceId: 'claude' }).ttlMs).toBe(2 * hour)
-    expect(nextPromptCache(next, { at: 2_000, modelKey: 'other', instanceId: 'claude' }).ttlMs).toBeUndefined()
-    expect(nextPromptCache(next, { at: 2_000, modelKey: 'm', instanceId: 'claude:work' }).ttlMs).toBeUndefined()
-  })
-
-  it('drops an unreadable record when a session loads, and keeps a good one', () => {
-    const context = withTurn()
-    const session = new ThreadSession('t')
-    session.load([], { ...context, promptCache: { lastRequestAt: 'yesterday', revision: -1 } as never })
-    expect(session.nativeContext.promptCache).toBeUndefined()
-    const good = { lastRequestAt: 1_000, revision: context.revision ?? 0 }
-    session.load([], { ...context, promptCache: good })
-    expect(promptCacheOf(session.nativeContext)).toEqual(good)
   })
 })

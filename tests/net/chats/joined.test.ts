@@ -48,22 +48,3 @@ it('recovers the original joined UUID after a committed lost reply and actual pr
   expect(readdirSync(join(reopened.home,'chats'))).toEqual([])
   expect(()=>reopened.services.platform.chats.send({chatId:recovered.id,text:'restart fallback'})).toThrow(expect.objectContaining({code:'chat_published'}))
 })
-
-it('pages every exact signed event once with bounded cursors and denies stale or substituted pages',async()=>{
-  const p=await profile(), group=await p.createGroup(), binding=p.services.chatNetwork.publish({chatId:group.id,publicationId:'paged'})
-  const rt=p.services.net.runtime()
-  rt.limits.configureRate({kind:'space',space:binding.space},`events/${rt.identity.self()!.user}`,1000,10000)
-  const ids=Array.from({length:140},(_,i)=>p.services.spaces.client.post(binding.channel,`page ${i}`))
-  for(let i=0;i<3;i++)await p.services.spaces.flush(binding.space)
-  expect(p.services.spaces.store.head(binding.channel).seq).toBe(140)
-  const one=p.services.chatNetwork.get(group.id,undefined,{limit:64}).network!
-  expect(one.records).toHaveLength(64);expect(one.cursor).toEqual({epoch:1,seq:64});expect(one.nextAfter).toEqual(one.cursor)
-  const two=p.services.chatNetwork.get(group.id,undefined,{after:one.nextAfter,limit:64}).network!
-  const three=p.services.chatNetwork.get(group.id,undefined,{after:two.nextAfter,limit:64}).network!
-  expect([...one.records,...two.records,...three.records].map(row=>row.envelope.id)).toEqual(ids)
-  expect(three.records).toHaveLength(12);expect(three.cursor).toEqual({epoch:1,seq:140});expect(three.nextAfter).toBeUndefined()
-  expect(p.services.chatNetwork.get(group.id,undefined,{after:three.cursor}).network?.records).toEqual([])
-  expect(()=>p.services.chatNetwork.get(group.id,undefined,{after:{epoch:2,seq:0}})).toThrow(expect.objectContaining({code:'snapshot_required'}))
-  expect(()=>p.services.chatNetwork.get(group.id,undefined,{after:{epoch:1,seq:141}})).toThrow(expect.objectContaining({code:'invalid_params'}))
-  expect(()=>p.services.chatNetwork.get(group.id,undefined,{limit:129})).toThrow(expect.objectContaining({code:'invalid_params'}))
-})

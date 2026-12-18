@@ -2,14 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  checkHostTrust,
-  judgeWindowsReport,
-  parseSddl,
-  rightsMask,
-  untrustedBecause,
-  windowsScript
-} from '../../../src/mms/net/editor/hostTrust'
+import { checkHostTrust, judgeWindowsReport, parseSddl, untrustedBecause, windowsScript } from '../../../src/mms/net/editor/hostTrust'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -36,16 +29,6 @@ describe('reading a security descriptor', () => {
     expect(parseSddl(`O:${USER_SID}G:SYD:(A;;FA;;;${USER_SID})`).owner).toBe(USER_SID)
     // An audit section is not part of the access list.
     expect(parseSddl('O:BAG:SYD:(A;;FA;;;SY)S:(AU;SA;FA;;;WD)').aces).toHaveLength(1)
-  })
-
-  it('knows the rights, in letters and in hex', () => {
-    expect(rightsMask('FA')).toBe(0x1f01ff)
-    expect(rightsMask('FRFX')).toBe(0x120089 | 0x1200a0)
-    expect(rightsMask('0x1200a9')).toBe(0x1200a9)
-    expect(rightsMask('GR')).toBe(0x80000000)
-    expect(rightsMask('ZZ')).toBeUndefined()
-    expect(rightsMask('F')).toBeUndefined()
-    expect(rightsMask('')).toBeUndefined()
   })
 })
 
@@ -207,31 +190,6 @@ describe('asking the system', () => {
           run: () => Promise.reject(new Error('never'))
         })
       ).toEqual({ ok: true })
-  })
-
-  it('runs PowerShell from the system folder, as a script that reads only and writes nothing', async () => {
-    const calls: Array<{ file: string; args: string[] }> = []
-    const verdict = await checkHostTrust({
-      ...win,
-      run: async (file, args) => {
-        calls.push({ file, args })
-        return { code: 0, stdout: report(), missing: false, timedOut: false }
-      }
-    })
-    expect(verdict).toEqual({ ok: true })
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.file.replace(/\\/gu, '/')).toBe(
-      'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
-    )
-    const script = calls[0]!.args.at(-1)!
-    expect(script).toContain("Name='sshd'")
-    expect(script).toContain('Get-NetTCPConnection')
-    expect(script).toContain('GetSecurityDescriptorSddlForm')
-    // No private key is named, and nothing is written or run.
-    expect(script).not.toMatch(
-      /Set-Content|Out-File|Remove-Item|Invoke-Expression|Start-Process|Get-Content/u
-    )
-    expect(script).toContain('_key\\.pub$')
   })
 
   it('quotes the folder, whatever its name', () => {

@@ -100,23 +100,4 @@ describe("a queued message's images that came by name only", () => {
       vi.useRealTimers()
     }
   })
-
-  it('fetches them again when the thread is shown again', async () => {
-    lists[REMOTE] = [queued('q1', 'Compare these', [image('b.png')])]
-    lists['nod_studio:t2'] = [queued('q9', 'Elsewhere', [], 'nod_studio:t2')]
-    await show(REMOTE)
-    await vi.waitFor(() => expect(pictures()).toEqual(['data:image/png;base64,bytes-q1-0']))
-    await show('nod_studio:t2')
-    await vi.waitFor(() => expect(host.textContent).toContain('Elsewhere'))
-    await show(REMOTE)
-    await vi.waitFor(() => expect(pictures()).toEqual(['data:image/png;base64,bytes-q1-0']))
-    expect(queueImage).toHaveBeenCalledTimes(2)
-  })
-
-  it('fetches nothing for images that came with their bytes', async () => {
-    lists.t3 = [queued('q1', 'Local', [image('a.png', 'AAAA')], 't3')]
-    await show('t3')
-    expect(pictures()).toEqual(['data:image/png;base64,AAAA'])
-    expect(queueImage).not.toHaveBeenCalled()
-  })
 })

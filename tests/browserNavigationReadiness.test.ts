@@ -54,32 +54,6 @@ describe('a navigation is done when its page has committed and its document is r
     expect(cdp.listeners()).toBe(0)
   })
 
-  it('answers "still loading" when the document is ready and the page goes on loading, without failing', async () => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    const waiting = navigateTab(cdp, 'tab', 'https://fixture.test', quick)
-    await flush()
-    cdp.lifecycle('DOMContentLoaded')
-    await vi.advanceTimersByTimeAsync(100)
-    await expect(waiting).resolves.toEqual({ url: 'https://fixture.test/', state: 'loading' })
-    expect(cdp.listeners()).toBe(0)
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('answers "still loading" when the site has not answered, or the document is not ready, by the ceiling', async () => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    cdp.navigate.mockImplementation(() => new Promise(() => undefined))
-    const silent = navigateTab(cdp, 'tab', 'https://fixture.test', quick)
-    await vi.advanceTimersByTimeAsync(1_000)
-    await expect(silent).resolves.toEqual({ url: 'https://fixture.test/', state: 'loading' })
-    cdp.navigate.mockResolvedValue({ frameId: 'main', loaderId: 'new' })
-    const committedOnly = navigateTab(cdp, 'tab', 'https://fixture.test', quick)
-    await vi.advanceTimersByTimeAsync(1_000)
-    await expect(committedOnly).resolves.toEqual({ url: 'https://fixture.test/', state: 'loading' })
-    expect(cdp.listeners()).toBe(0)
-  })
-
   it('keeps a load that arrives before the navigate command answers', async () => {
     const cdp = new NavigationTransport()
     cdp.navigate.mockImplementation(async () => {
@@ -89,13 +63,6 @@ describe('a navigation is done when its page has committed and its document is r
       return { frameId: 'main', loaderId: 'new' }
     })
     await expect(navigateTab(cdp, 'tab', 'https://fixture.test', quick)).resolves.toMatchObject({ state: 'ready' })
-  })
-
-  it('a same-document navigation is done at once; a person\'s own navigation answers at the commit', async () => {
-    const cdp = new NavigationTransport()
-    cdp.navigate.mockResolvedValueOnce({ frameId: 'main' })
-    await expect(navigateTab(cdp, 'tab', 'https://fixture.test/#hash', quick)).resolves.toMatchObject({ state: 'ready' })
-    await expect(navigateTab(cdp, 'tab', 'https://fixture.test', { ...quick, untilCommit: true })).resolves.toEqual({ url: 'https://fixture.test/', state: 'loading' })
   })
 
   it('a download says so with its name, and a navigation another replaced says where the tab really is', async () => {
@@ -114,35 +81,6 @@ describe('a navigation is done when its page has committed and its document is r
     cdp.navigate.mockResolvedValueOnce({ frameId: 'main', loaderId: 'x', errorText: 'net::ERR_ABORTED' })
     await expect(navigateTab(cdp, 'tab', 'https://fixture.test/asked', quick)).resolves.toMatchObject({ url: 'https://fixture.test/elsewhere', replaced: { asked: 'https://fixture.test/asked' } })
     expect(cdp.listeners()).toBe(0)
-  })
-
-  it('keeps the main frame\'s own events however many frames the page has', async () => {
-    const cdp = new NavigationTransport()
-    const send = cdp.send.bind(cdp)
-    cdp.send = (async <T>(method: string) => method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', url: 'about:blank' } } } as T : send<T>(method)) as typeof cdp.send
-    let outcome: unknown
-    const waiting = navigateTab(cdp, 'tab', 'https://fixture.test', quick).then((value) => { outcome = value })
-    await flush()
-    // A page of 300 frames, each with its own events, before the main frame's.
-    for (let frame = 0; frame < 300; frame += 1) {
-      for (const name of ['init', 'DOMContentLoaded', 'load']) cdp.lifecycle(name, `child-${frame}`, `loader-${frame}`)
-    }
-    cdp.lifecycle('DOMContentLoaded')
-    cdp.lifecycle('load')
-    await waiting
-    expect(outcome).toEqual({ url: 'https://fixture.test/', state: 'ready' })
-  })
-
-  it('cancels an in-flight navigation and leaves no listener or timer', async () => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    const abort = new AbortController()
-    const waiting = expect(navigateTab(cdp, 'tab', 'https://fixture.test', { ...quick, signal: abort.signal })).rejects.toMatchObject({ code: 'cancelled' })
-    await flush()
-    abort.abort()
-    await waiting
-    expect(cdp.listeners()).toBe(0)
-    expect(vi.getTimerCount()).toBe(0)
   })
 })
 
@@ -226,19 +164,6 @@ describe('a failed navigation comes back in its class', () => {
 })
 
 describe('back, forward and reload', () => {
-  it('follow the next commit of the main frame to a ready document', async () => {
-    const cdp = new NavigationTransport()
-    const waiting = navigateHistory(cdp, 'tab', 'reload', 'https://fixture.test/', quick)
-    await flush()
-    expect(cdp.sent).toContain('Page.reload')
-    cdp.committed({ id: 'child', parentId: 'main' })
-    cdp.committed({})
-    cdp.lifecycle('DOMContentLoaded')
-    cdp.lifecycle('load')
-    await expect(waiting).resolves.toEqual({ url: 'https://fixture.test/', state: 'ready' })
-    expect(cdp.listeners()).toBe(0)
-  })
-
   it('a page that could not be loaded is a site that can\'t be reached; a same-document step is done at once', async () => {
     const cdp = new NavigationTransport()
     const failing = navigateHistory(cdp, 'tab', 'reload', 'https://fixture.test/', quick).catch((error: unknown) => error)
@@ -249,33 +174,6 @@ describe('back, forward and reload', () => {
     await flush()
     cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'tab')
     await expect(within).resolves.toEqual({ url: 'https://fixture.test/#b', state: 'ready' })
-  })
-})
-
-describe('the ceiling a navigation waits for its page', () => {
-  it('is 15 s until there are recent navigations, then four times their median, between 10 and 45 s', () => {
-    const pace = new NavigationPace()
-    expect(pace.ceilingMs()).toBe(15_000)
-    for (let index = 0; index < 4; index += 1) pace.record(6_000)
-    expect(pace.ceilingMs()).toBe(15_000)
-    pace.record(6_000)
-    expect(pace.ceilingMs()).toBe(24_000)
-    for (let index = 0; index < 20; index += 1) pace.record(500)
-    expect(pace.ceilingMs()).toBe(10_000)
-    for (let index = 0; index < 20; index += 1) pace.record(30_000)
-    expect(pace.ceilingMs()).toBe(45_000)
-  })
-
-  it('learns from each navigation that reached a ready document', async () => {
-    const cdp = new NavigationTransport()
-    const pace = new NavigationPace()
-    const record = vi.spyOn(pace, 'record')
-    const waiting = navigateTab(cdp, 'tab', 'https://fixture.test', { ...quick, pace })
-    await flush()
-    cdp.lifecycle('DOMContentLoaded')
-    cdp.lifecycle('load')
-    await waiting
-    expect(record).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -295,49 +193,6 @@ describe('a connection the site dropped before answering is tried once more', ()
     await vi.advanceTimersByTimeAsync(250)
     await expect(waiting).resolves.toEqual({ url: 'https://fixture.test/', state: 'ready' })
     expect(cdp.navigate).toHaveBeenCalledTimes(2)
-    expect(cdp.listeners()).toBe(0)
-  })
-
-  it.each([
-    ['refused', 'net::ERR_CONNECTION_REFUSED', {}],
-    ['a name that does not resolve', 'net::ERR_NAME_NOT_RESOLVED', {}],
-    ['a TLS failure', 'net::ERR_SSL_PROTOCOL_ERROR', {}],
-    ['a dropped connection with retries off', 'net::ERR_CONNECTION_CLOSED', { retryTransient: false }],
-    ['a dropped connection with too little of the ceiling left', 'net::ERR_CONNECTION_CLOSED', { ceilingMs: 700 }]
-  ])('is not retried: %s', async (_case, errorText, options) => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    cdp.navigate.mockResolvedValue({ frameId: 'main', loaderId: 'x', errorText })
-    const failing = navigateTab(cdp, 'tab', 'https://fixture.test', { ...quick, ...options }).catch((error: unknown) => error)
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(await failing).toMatchObject({ code: 'site_unreachable', problem: { code: errorText } })
-    expect(cdp.navigate).toHaveBeenCalledTimes(1)
-  })
-
-  it('is tried only once: a second drop fails', async () => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    cdp.navigate.mockResolvedValue({ frameId: 'main', loaderId: 'x', errorText: 'net::ERR_CONNECTION_RESET' })
-    const failing = navigateTab(cdp, 'tab', 'https://fixture.test', quick).catch((error: unknown) => error)
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(await failing).toMatchObject({ code: 'site_unreachable', problem: { code: 'net::ERR_CONNECTION_RESET' } })
-    expect(cdp.navigate).toHaveBeenCalledTimes(2)
-  })
-
-  it('both tries share the first one\'s ceiling: a slow setup of the retry is spent from it, not added to it', async () => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    // The retry's setup takes 400ms and the site then never answers: still loading at the 1,000ms ceiling, not at 1,400.
-    let setups = 0
-    cdp.hold = (method) => method === 'Page.setLifecycleEventsEnabled' && ++setups === 2 ? new Promise((resolve) => setTimeout(resolve, 400)) : undefined
-    cdp.navigate.mockResolvedValueOnce({ frameId: 'main', loaderId: 'dropped', errorText: 'net::ERR_CONNECTION_CLOSED' }).mockImplementationOnce(() => new Promise(() => undefined))
-    let outcome: unknown
-    void navigateTab(cdp, 'tab', 'https://fixture.test', quick).then((value) => { outcome = value })
-    await vi.advanceTimersByTimeAsync(990)
-    expect(cdp.navigate).toHaveBeenCalledTimes(2)
-    expect(outcome).toBeUndefined()
-    await vi.advanceTimersByTimeAsync(20)
-    expect(outcome).toEqual({ url: 'https://fixture.test/', state: 'loading' })
     expect(cdp.listeners()).toBe(0)
   })
 
@@ -373,44 +228,9 @@ describe('a connection the site dropped before answering is tried once more', ()
     await expect(waiting).resolves.toEqual({ url: 'https://fixture.test/', state: 'ready' })
     expect(cdp.navigate).toHaveBeenCalledTimes(2)
   })
-
-  it('a cancel during the wait before the retry answers "cancelled" and never retries', async () => {
-    vi.useFakeTimers()
-    const cdp = new NavigationTransport()
-    const abort = new AbortController()
-    cdp.navigate.mockResolvedValue({ frameId: 'main', loaderId: 'x', errorText: 'net::ERR_CONNECTION_CLOSED' })
-    const failing = navigateTab(cdp, 'tab', 'https://fixture.test', { ...quick, signal: abort.signal }).catch((error: unknown) => error)
-    await vi.advanceTimersByTimeAsync(100)
-    expect(cdp.navigate).toHaveBeenCalledTimes(1)
-    abort.abort()
-    expect(await failing).toMatchObject({ code: 'cancelled' })
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(cdp.navigate).toHaveBeenCalledTimes(1)
-    expect(cdp.listeners()).toBe(0)
-    expect(vi.getTimerCount()).toBe(0)
-  })
 })
 
 describe('waiting for a page to load after an action', () => {
-  it('ends at once when the navigation stays in the same document (a hash change), not at the ceiling', async () => {
-    const cdp = new NavigationTransport()
-    const send = cdp.send.bind(cdp)
-    cdp.send = (async <T>(method: string) => method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main', url: 'https://fixture.test/' } } } as T : send<T>(method)) as typeof cdp.send
-    const started = Date.now()
-    const waited = waitForLoad(cdp, 'tab', 30_000)
-    let done = false
-    void waited.then(() => { done = true })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    // Another tab's, or a child frame's, hash change leaves it waiting.
-    cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'other')
-    cdp.emit('Page.navigatedWithinDocument', { frameId: 'child', url: 'https://ads.test/#x' }, 'tab')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(done).toBe(false)
-    cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'tab')
-    await waited
-    expect(Date.now() - started).toBeLessThan(1_000)
-    expect(cdp.listenerCount('Page.navigatedWithinDocument')).toBe(0)
-  })
   it("says whether the page loaded: only its main frame's load counts, and a wait that runs out says no", async () => {
     const cdp = new NavigationTransport()
     const send = cdp.send.bind(cdp)

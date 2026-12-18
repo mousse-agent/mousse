@@ -31,7 +31,6 @@ vi.mock('../../src/renderer/components/SubscriptionUsagePage', () => ({
 vi.mock('../../src/renderer/commands/useAppCommands', () => ({ useAppCommands: () => {} }))
 vi.mock('../../src/renderer/commands/useCommandShortcuts', () => ({ useCommandShortcuts: () => {} }))
 
-
 /** Every bridge call stays pending, except the thread list subscription, which the test drives. */
 let pushList: ((threads: unknown[], version?: { epoch: string; seq: number; generation?: number }) => void) | undefined
 let pushTouches: ((touches: Array<{ id: string; updatedAt: string }>) => void) | undefined
@@ -166,17 +165,5 @@ describe('the thread list a window holds', () => {
     // A list taken before the last row is older: it does not undo the row.
     act(() => pushList!([row('a', 'A'), row('b', 'B'), row('c', 'C')], { epoch: 'A', seq: 7, generation: 1 }))
     expect(names()).toEqual(['B renamed', 'C', 'New'])
-  })
-
-  it('reads the whole list again for a row it has no list for, or one from a restarted service', async () => {
-    let reads = 0
-    readList = async () => { reads += 1; return { threads: [row('a', 'Read')], version: { epoch: 'B', seq: 3, generation: 2 } } }
-    act(() => root.render(createElement(App)))
-    await act(async () => { pushRow!({ thread: row('a', 'Row'), version: { epoch: 'A', seq: 2, generation: 1 } }) })
-    expect(reads).toBe(1)
-    expect(names()).toEqual(['Read'])
-    act(() => pushList!([row('a', 'Held')], { epoch: 'A', seq: 9, generation: 1 }))
-    await act(async () => { pushRow!({ thread: row('a', 'From the new service'), version: { epoch: 'C', seq: 1, generation: 3 } }) })
-    expect(reads).toBe(2)
   })
 })

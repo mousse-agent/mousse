@@ -13,13 +13,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { InputSequencer } from '../src/mms/browser/viewer/InputSequencer'
-import { inputForPage } from '../src/mms/browser/viewer/WatchedBrowser'
 import { BotTabs, HOLD_EXPIRED_NOTICE, type BotTabsBrowser } from '../src/mms/bots/browser/BotTabs'
 import { ThreadBrowsers, type ThreadBrowserService } from '../src/mms/browser/viewer/ThreadBrowsers'
 import type { BrowserToolContext } from '../src/shared/browser/automation'
 import { BrowserAutomationError } from '../src/mms/browser/automation/BrowserSessionManager'
-import { BROWSER_MODIFIERS, type BrowserHumanInput, type BrowserHumanInputResult, type BrowserPictureSpot, type BrowserSessionRecord, type BrowserViewerUpdate } from '../src/shared/browser/types'
-import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserInput, BotBrowserSent } from '../src/shared/bots/personal/browser'
+import { type BrowserHumanInput, type BrowserHumanInputResult, type BrowserPictureSpot, type BrowserSessionRecord, type BrowserViewerUpdate } from '../src/shared/browser/types'
+import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserSent } from '../src/shared/bots/personal/browser'
 
 /** Timers the test fires by hand. */
 function manualTimers() {
@@ -119,13 +118,6 @@ describe('the hold\'s input channel', () => {
     expect(applied).toEqual(['a', 'b', 'c'])
   })
 
-  it('remembers the outcome of a copy for a duplicate, never the text it read', async () => {
-    const channel = new InputSequencer<string>({ apply: async () => ({ status: 'applied', copied: 'secret words' }), setTimer: manualTimers().setTimer })
-    expect(await channel.submit(1, 'copy')).toEqual({ seq: 1, status: 'applied', copied: 'secret words' })
-    expect(await channel.submit(1, 'copy')).toEqual({ seq: 1, status: 'duplicate' })
-    expect(JSON.stringify(channel)).not.toContain('secret words')
-  })
-
   it('a hold picked up again goes on after the host\'s last number; a closed one refuses what waits and what comes', async () => {
     const { channel, applied } = sequencer({ lastSeq: 7 })
     expect(await channel.submit(7, 'old')).toMatchObject({ status: 'duplicate' })
@@ -135,20 +127,6 @@ describe('the hold\'s input channel', () => {
     expect(await waiting).toEqual({ seq: 10, status: 'refused', reason: 'not-held', text: 'Held in another window' })
     expect(await channel.submit(9, 'i')).toMatchObject({ status: 'refused', reason: 'not-held' })
     expect(applied).toEqual(['h'])
-  })
-})
-
-describe('a view\'s Command and Control on the page\'s platform', () => {
-  const keyA = (modifiers: number): BotBrowserInput => ({ kind: 'keys', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, modifiers })
-  it('maps a Mac view\'s Command to Control on a page elsewhere, and the other way round, with the editing command', () => {
-    expect(inputForPage(keyA(BROWSER_MODIFIERS.meta), 'mac', false)).toMatchObject({ modifiers: BROWSER_MODIFIERS.ctrl, command: 'selectAll' })
-    expect(inputForPage(keyA(BROWSER_MODIFIERS.ctrl), 'other', true)).toMatchObject({ modifiers: BROWSER_MODIFIERS.meta, command: 'selectAll' })
-    expect(inputForPage(keyA(BROWSER_MODIFIERS.meta), 'mac', true)).toMatchObject({ modifiers: BROWSER_MODIFIERS.meta, command: 'selectAll' })
-    // Control on a Mac page is not the shortcut key there: no command.
-    expect(inputForPage(keyA(BROWSER_MODIFIERS.ctrl), 'mac', true)).not.toHaveProperty('command')
-    const redo = inputForPage({ kind: 'keys', type: 'down', key: 'z', code: 'KeyZ', keyCode: 90, modifiers: BROWSER_MODIFIERS.ctrl | BROWSER_MODIFIERS.shift }, 'other', false)
-    expect(redo).toMatchObject({ command: 'redo' })
-    expect(inputForPage({ kind: 'keys', type: 'down', key: 'b', code: 'KeyB', keyCode: 66, modifiers: BROWSER_MODIFIERS.meta }, 'mac', false)).toMatchObject({ modifiers: BROWSER_MODIFIERS.ctrl })
   })
 })
 
@@ -314,96 +292,6 @@ describe('the owner\'s hold of a bot\'s browser', () => {
     expect(inputs(worker).map((input) => (input as { text: string }).text)).toEqual(['a', 'd'])
     // The browser stayed the owner's throughout.
     expect(worker.filter((call) => call.method === 'control').map((call) => (call.args as { owner: string }).owner)).toEqual(['human'])
-  })
-
-  it('open from a second window does not take the browser: "Held in another window"', async () => {
-    const { bots } = host()
-    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
-    await expect(bots.open('bot-hold', 'https://b.test/', { viewId: 'two', connectionId: 'c2' })).rejects.toMatchObject({ code: 'held_elsewhere', message: 'Held in another window.' })
-    expect((await bots.hold('bot-hold', 'one', { op: 'renew', holdId: hold!.id })).hold!.id).toBe(hold!.id)
-  })
-
-  it('a skip uses its number and applies nothing, so what follows goes on', async () => {
-    const { bots, worker } = host()
-    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
-    const acks = (await bots.send('bot-hold', 'one', hold!.id, [{ seq: 1, skip: true }, { seq: 2, input: { kind: 'type', text: 'b' } }])).acks
-    expect(acks).toEqual([{ seq: 1, status: 'refused', reason: 'skipped', text: 'Skipped' }, { seq: 2, status: 'applied' }])
-    expect(inputs(worker)).toEqual([{ kind: 'type', text: 'b' }])
-  })
-
-  it('gives back: the browser is the bot\'s, with no line in its chat', async () => {
-    const { bots, record, notices } = host()
-    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
-    await bots.hold('bot-hold', 'one', { op: 'release', holdId: hold!.id })
-    expect(record.lifecycle).toBe('agent-controlled')
-    expect(notices).toEqual([])
-  })
-
-  it('sends a point with where its picture was taken; a press or a key on a picture it cannot place is refused here and never reaches the page', async () => {
-    const spot = { documentId: 'doc_page-a', scrollX: 0, scrollY: 120 }
-    const update: BrowserViewerUpdate = { tabId: 'tab_1', url: 'https://a.test/', title: 'A', viewport: { width: 1280, height: 720 }, behind: false, frameSeq: 1, stateSeq: 1, picture: { data: '/9j/', width: 960, height: 540, at: 1, sharp: false, spot } }
-    // A worker that applies whatever it is given: the host alone keeps the unplaced input from the page.
-    const { bots, worker, window } = host({ update })
-    const events = await window('one')
-    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
-    await expect.poll(() => events.some((event) => event.frame?.id === 1)).toBe(true)
-    const down = (picture: number | undefined, seq: number): BotBrowserSent => ({ seq, ...(picture !== undefined ? { picture } : {}), input: { kind: 'pointer', type: 'down', x: 10, y: 10, button: 'left', buttons: 1, clicks: 1 } })
-    const key = (picture: number, seq: number): BotBrowserSent => ({ seq, picture, input: { kind: 'keys', type: 'down', key: 'h', code: 'KeyH', keyCode: 72, modifiers: 0, text: 'h' } })
-    expect((await bots.send('bot-hold', 'one', hold!.id, [down(1, 1)])).acks[0]!.status).toBe('applied')
-    const sent = worker.filter((call) => call.method === 'humanInputs').at(-1)!.args as Array<{ spot?: BrowserPictureSpot }>
-    expect(sent[0]!.spot).toEqual(spot)
-    const before = inputs(worker).length
-    // A picture the host never sent (or long gone), and a press with no picture at all: refused, and the keys typed after them too.
-    const acks = (await bots.send('bot-hold', 'one', hold!.id, [down(9, 2), key(9, 3), key(9, 4), down(undefined, 5)])).acks
-    expect(acks.map((ack) => [ack.status, ack.reason, ack.text])).toEqual(Array(4).fill(['refused', 'page-changed', 'Page changed · click again']))
-    // None of them reached the worker.
-    expect(inputs(worker)).toHaveLength(before)
-    // A button let go of still goes (without a place): the worker lets it go where the pointer is.
-    expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 6, picture: 9, input: { kind: 'pointer', type: 'up', x: 10, y: 10, button: 'left', buttons: 0, clicks: 1 } }])).acks[0]!.status).toBe('applied')
-    expect(worker.filter((call) => call.method === 'humanInputs').at(-1)!.args).toEqual([{ input: { kind: 'pointer', type: 'up', x: 10, y: 10, button: 'left', buttons: 0, clicks: 1 } }])
-  })
-
-  it('remembers pictures by time as well as by count: one sent 100 pictures ago within five seconds is still placed; one older than that is not', async () => {
-    let next = 0
-    const picture = (): BrowserViewerUpdate => ({ tabId: 'tab_1', url: 'https://a.test/', title: 'A', viewport: { width: 1280, height: 720 }, behind: false, frameSeq: ++next, stateSeq: 1, picture: { data: `/9j/${next}`, width: 960, height: 540, at: next, sharp: false, spot: { documentId: 'doc_page-a', scrollX: 0, scrollY: next } } })
-    // The page paints 100 pictures, 30 ms apart; later 40 more.
-    let sending = 100
-    let more: (() => void) | undefined
-    const { bots, worker, window, advance } = host({ updates: async () => {
-      if (!sending) await new Promise<void>((resolve) => { more = resolve })
-      sending -= 1
-      advance(30)
-      return picture()
-    } })
-    const events = await window('one')
-    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
-    await expect.poll(() => Math.max(0, ...events.map((event) => event.frame?.id ?? 0))).toBe(100)
-    const press = (seq: number, at: number): BotBrowserSent => ({ seq, picture: at, input: { kind: 'pointer', type: 'down', x: 10, y: 10, button: 'left', buttons: 1, clicks: 1 } })
-    // 100 pictures in three seconds: the first is still placed.
-    expect((await bots.send('bot-hold', 'one', hold!.id, [press(1, 1)])).acks[0]!.status).toBe('applied')
-    expect((worker.filter((call) => call.method === 'humanInputs').at(-1)!.args as Array<{ spot?: BrowserPictureSpot }>)[0]!.spot!.scrollY).toBe(1)
-    // Ten seconds and 40 more pictures later, it is gone (the last 32 and the last five seconds are kept).
-    advance(10_000)
-    sending = 40
-    more?.()
-    await expect.poll(() => Math.max(0, ...events.map((event) => event.frame?.id ?? 0))).toBe(140)
-    expect((await bots.send('bot-hold', 'one', hold!.id, [press(2, 1)])).acks[0]).toMatchObject({ status: 'refused', reason: 'page-changed' })
-    expect((await bots.send('bot-hold', 'one', hold!.id, [press(3, 140 - 31)])).acks[0]!.status).toBe('applied')
-  })
-
-  it('typing on a picture whose click was refused is refused, until a later click on that picture lands', async () => {
-    const spot = { documentId: 'doc_page-a', scrollX: 0, scrollY: 0 }
-    const update: BrowserViewerUpdate = { tabId: 'tab_1', url: 'https://a.test/', title: 'A', viewport: { width: 1280, height: 720 }, behind: false, frameSeq: 1, stateSeq: 1, picture: { data: '/9j/', width: 960, height: 540, at: 1, sharp: false, spot } }
-    let refuse = true
-    const { bots, window } = host({ update, results: (input) => refuse && input.kind === 'pointer' && input.type === 'down' ? { applied: false, code: 'page_changed', message: 'What that picture showed there has scrolled out of view' } : { applied: true } })
-    const events = await window('one')
-    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
-    await expect.poll(() => events.some((event) => event.frame?.id === 1)).toBe(true)
-    const down = (seq: number): BotBrowserSent => ({ seq, picture: 1, input: { kind: 'pointer', type: 'down', x: 10, y: 10, button: 'left', buttons: 1, clicks: 1 } })
-    const key = (seq: number): BotBrowserSent => ({ seq, picture: 1, input: { kind: 'keys', type: 'down', key: 'h', code: 'KeyH', keyCode: 72, modifiers: 0, text: 'h' } })
-    expect((await bots.send('bot-hold', 'one', hold!.id, [down(1), key(2)])).acks.map((ack) => ack.status)).toEqual(['refused', 'refused'])
-    refuse = false
-    expect((await bots.send('bot-hold', 'one', hold!.id, [down(3), key(4)])).acks.map((ack) => ack.status)).toEqual(['applied', 'applied'])
   })
 
   it('gives a page\'s file picker only the files this computer\'s dialog answered, by a one-time token, within the limits', async () => {

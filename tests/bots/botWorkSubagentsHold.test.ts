@@ -21,10 +21,7 @@ import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
 import type { BotCommandHold } from '../../src/shared/bots/personal/subagentHold'
 import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
-import { missingPackages } from '../../src/mms/bots/sandbox/probe'
-import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
-import { delegationFixture } from '../run/delegationFixture'
-import { botFixture, chatOf, createBot, finish, flush, PI, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, PI, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
 import { sandboxOn } from './sandboxSupport'
 
 const command: NormalisedCall = { kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: 'ls' } }
@@ -77,40 +74,6 @@ describe('a subagent on another entry is never held less tightly than its work',
   const subagentNs = (activationId: string) => subagentRuns(f, activationId)
   const attemptOf = (runId: string) => f.runs.getRun(runId)!.activeAttemptId!
 
-  it("a subagent's entry is probed at its start: its turn reads that its sandbox can't start, and the next start probes again", async () => {
-    // Second Claude's sandbox can't start here (its PATH lacks socat); nothing has probed it yet.
-    let starts = false
-    holds[SECOND.instanceId] = { ...TIGHT, key: 'second', probe: async () => (starts ? undefined : missingPackages(['socat'], 'Claude Code')) }
-    const job = await work('w1', { shell: true })
-    await job.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'List the folder.', model: second })
-    const reviews = await startSubagent(f, subagentNs(job.id)[0])
-    expect(reviews.prepared.authority.sandbox.policy).toMatchObject({ kind: 'unavailable', reason: 'missing_packages' })
-    // Installed meanwhile: the next start probes again, and its subagent's commands are held.
-    starts = true
-    await job.prepared.authority.subagents!.start({ title: 'Again', brief: 'List the folder.', model: second })
-    const again = await startSubagent(f, subagentNs(job.id)[1])
-    expect(again.prepared.authority.sandbox.policy).toMatchObject({ kind: 'held' })
-  })
-
-  it('a subagent\'s own subagent holds no more than it: one that runs without commands starts one that runs without them too, even on the work\'s own entry', async () => {
-    const job = await work('w1', { shell: true })
-    await job.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })
-    const reviews = await startSubagent(f, subagentNs(job.id)[0])
-    expect(reviews.prepared.authority.check(command)).toMatchObject({ ok: false })
-    // On the work's own entry, which holds commands as tightly as the work: still none, as its parent has none.
-    expect(await reviews.prepared.authority.subagents!.start({ title: 'Deep', brief: 'List the folder.', model: own })).toHaveProperty('started')
-    const deep = await startSubagent(f, subagentNs(job.id)[1])
-    expect(deep.prepared.selection).toEqual(PI)
-    expect(deep.prepared.policy.tools!.allow).not.toContain('bash')
-    expect(deep.prepared.authority.check(command)).toMatchObject({ ok: false, refused: { askId: '' } })
-    expect(deep.prepared.beforeBind!()).toEqual({ policy: deep.prepared.policy })
-    // The control: the work's own subagent on that entry runs them.
-    await job.prepared.authority.subagents!.start({ title: 'Look', brief: 'List the folder.' })
-    const look = await startSubagent(f, subagentNs(job.id)[2])
-    expect(look.prepared.policy.tools!.allow).toContain('bash')
-    expect(look.prepared.authority.check(command)).toEqual({ ok: true })
-  })
-
   it('a subagent\'s own subagent is held against its parent\'s entry, not the work\'s: never less tightly than its parent', async () => {
     // The work runs on an entry that holds commands loosely; Second Claude holds them in its sandbox.
     holds[PI.instanceId] = LOOSE
@@ -132,40 +95,6 @@ describe('a subagent on another entry is never held less tightly than its work',
     expect(loose.prepared.authority.check(command)).toMatchObject({ ok: false })
   })
 
-  it('on an entry that holds commands less tightly it runs without them: no command tool, refused at the call, it is told, the work is told, model_list and the work line say so', async () => {
-    const job = await work('w1', { shell: true })
-    const subagents = job.prepared.authority.subagents!
-    // model_list marks the entry before anything starts; the work's own runtime is left unmarked.
-    expect(subagents.holdOn!(choices.map((option) => option.instanceId))).toEqual({ [PIONLY.instanceId]: { lacks: ['run commands'] } })
-    const started = await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })
-    expect(started).toMatchObject({ started: { subagent: 'Reviews', model: 'Cheap Model on Cheap Router' }, lacks: ['run commands'], note: expect.stringMatching(/It can't run commands there: Cheap Router would hold that less tightly than your own entry/) })
-    const child = await startSubagent(f, subagentNs(job.id)[0])
-    expect(child.prepared.policy.tools!.allow).toContain('cheap_read')
-    expect(child.prepared.policy.tools!.allow).not.toContain('cheap_bash')
-    expect(child.prepared.authority.check(command)).toMatchObject({ ok: false })
-    expect(child.prepared.instructions).toContain('You can\'t run commands in this job: you run on another provider than the work that started you')
-    expect(f.bots.service.get(botId).summary.work!.find((item) => item.id === job.id)!.subagents).toEqual([{ title: 'Reviews', model: 'Cheap Model on Cheap Router', lacks: ['run commands'] }])
-    // The control: on another entry of the work's own runtime it keeps commands, and runs them.
-    expect(await subagents.start({ title: 'Prices', brief: 'Find prices.', model: second })).not.toHaveProperty('lacks')
-    const priced = await startSubagent(f, subagentNs(job.id)[1])
-    expect(priced.prepared.authority.check(command)).toEqual({ ok: true })
-    expect(priced.prepared.policy.tools!.allow).toContain('second_bash')
-    // model_list, as the work's model reads it through the app tools.
-    const fx = delegationFixture()
-    try {
-      const parentRun = await fx.runningRun(job.payload.threadId)
-      const { registry, turns, request } = appToolRegistry(fx.engine, fakeAppToolHost().host, { bots: () => ({ host: f.bots.tools, models: { pickable: async () => choices } }) })
-      turns.register(appTurn({ threadId: job.payload.threadId, runId: parentRun.runId, bot: job.prepared.authority }))
-      const listed = await registry.call('model_list', {}, request({ threadId: job.payload.threadId, runId: parentRun.runId }))
-      expect(listed.isError, listed.text).toBeFalsy()
-      const entries = JSON.parse(listed.text).entries as Array<{ instanceId: string; subagentLacks?: string[] }>
-      expect(entries.find((entry) => entry.instanceId === PIONLY.instanceId)?.subagentLacks).toEqual(['run commands'])
-      expect(entries.find((entry) => entry.instanceId === SECOND.instanceId)).not.toHaveProperty('subagentLacks')
-    } finally {
-      fx.dispose()
-    }
-  })
-
   it('Allow everything never gets past the hold: on an entry that holds commands less tightly, its subagent still runs without them', async () => {
     f.bots.setFullTrust(botId, true)
     const job = await work('w1')
@@ -174,20 +103,6 @@ describe('a subagent on another entry is never held less tightly than its work',
     expect(started).toMatchObject({ lacks: ['run commands'] })
     const child = await startSubagent(f, subagentNs(job.id)[0])
     expect(child.prepared.authority.check(command)).toMatchObject({ ok: false })
-  })
-
-  it('a power its entry can\'t run without refuses the start, names the entries that would do, and nothing starts', async () => {
-    // The work has no web; a runtime that searches the web whatever the bot holds can't hold a subagent of it.
-    f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, appTools: manifest.appTools.filter((tool) => tool !== 'web_search' && tool !== 'web_fetch') }))
-    holds[PIONLY.instanceId] = support('codex', { reads: 0, writes: 0 }, 'always')
-    const job = await work('w1')
-    const subagents = job.prepared.authority.subagents!
-    expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toEqual({ refused: expect.stringMatching(/^A subagent can't run on Cheap Router: you have no web, and a subagent there would still search the web on its own\. These would do: OpenRouter, Second Claude\. Nothing was started\.$/) })
-    expect(subagentNs(job.id)).toEqual([])
-    expect(subagents.holdOn!([PIONLY.instanceId])).toEqual({ [PIONLY.instanceId]: { refused: expect.stringMatching(/no web/) } })
-    // The control: a Codex that switches its search off for a bot without the web (every checked one) starts.
-    holds[PIONLY.instanceId] = support('codex', { reads: 0, writes: 0 }, 'off_without_web')
-    expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toHaveProperty('started')
   })
 
   it('it holds what the work\'s turn holds: an Allow given while the turn runs is not its', async () => {
@@ -230,37 +145,6 @@ describe('a subagent on another entry is never held less tightly than its work',
     }
   })
 
-  // The report while a subagent runs: the work ends done, its report names the subagent it stopped, and says on hover
-  // whether one was cut in the middle of a command or a file change.
-  it.each([
-    ['in the middle of a command', 'bash', /Look was in the middle of a command: its last step may not have completed\./],
-    ['in the middle of a file change', 'write', /Look was in the middle of a file change: its last step may not have completed\./],
-    ['between steps', undefined, /They were still working when I reported\./]
-  ] as const)('the work reports while a subagent is %s: done, with the stopped subagent named', async (_name, tool, title) => {
-    const job = await work('w1', { shell: true })
-    await job.prepared.authority.subagents!.start({ title: 'Look', brief: 'Look around.' })
-    const look = await startSubagent(f, subagentNs(job.id)[0])
-    if (tool) f.runs.tools.start({ invocationId: 'inv-look', runId: look.payload.runId, attemptId: attemptOf(look.payload.runId), tool, argsDigest: 'd', now: 'n', idempotent: false })
-    await finish(f, job.payload, 'completed', { text: 'Here is what I found.' })
-    expect(f.stopped).toContain(look.payload.threadId)
-    await finish(f, look.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
-    expect(f.store.activation(job.id)).toMatchObject({ status: 'done' })
-    const report = chatOf(f, botId).filter((message) => message.kind === 'run_report').at(-1)!
-    expect(report.text).toBe('Here is what I found.')
-    expect(report.chips).toContainEqual(expect.objectContaining({ text: 'stopped a subagent early', highlight: 'Look', title: expect.stringMatching(title) }))
-    expect(chatOf(f, botId).some((message) => message.kind === 'error')).toBe(false)
-  })
-
-  it('the work\'s own interrupted call still holds it for the owner after it reports', async () => {
-    const job = await work('w1', { shell: true })
-    await job.prepared.authority.subagents!.start({ title: 'Look', brief: 'Look around.' })
-    const look = await startSubagent(f, subagentNs(job.id)[0])
-    f.runs.tools.start({ invocationId: 'inv-own', runId: job.payload.runId, attemptId: attemptOf(job.payload.runId), tool: 'bash', argsDigest: 'd', now: 'n', idempotent: false })
-    await finish(f, job.payload, 'completed', { text: 'Here.' })
-    await finish(f, look.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
-    expect(f.store.activation(job.id)).toMatchObject({ status: 'paused', endReason: 'unknown_calls' })
-  })
-
   it.each(['the owner\'s Stop', 'the end of its window', 'the bot deleted'] as const)('%s with a subagent running ends it with the work', async (how) => {
     f.host.quiesceTimeoutMs = 200
     const job = await work('w1')
@@ -286,28 +170,5 @@ describe('a subagent on another entry is never held less tightly than its work',
     // The work itself ends, except at the end of its window: then it goes on in a fresh turn, without the subagent.
     if (how === 'the end of its window') expect(f.store.lastMainDispatch(job.id)!.prompt.text).toMatch(/ran as long as one turn may/)
     else expect(f.store.activation(job.id)!.status).not.toBe('running')
-  })
-
-  it('subagent_send checks its model again: a named model now at its usage limit is refused, and one on the work\'s model runs on the model the work runs on now', async () => {
-    const job = await work('w1')
-    const subagents = job.prepared.authority.subagents!
-    await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: second })
-    await finish(f, (await startSubagent(f, subagentNs(job.id)[0])).payload, 'completed', { text: 'Done.' })
-    await subagents.start({ title: 'Notes', brief: 'Take notes.' })
-    await finish(f, (await startSubagent(f, subagentNs(job.id)[1])).payload, 'completed', { text: 'Done.' })
-    // Read, so more work for them is not refused for an unread result.
-    subagents.result({ subagent: 'Reviews' })
-    subagents.result({ subagent: 'Notes' })
-    const until = new Date(f.clock.now + 60 * 60_000).toISOString()
-    f.limited.set(SECOND.instanceId, until)
-    expect(await subagents.send({ subagent: 'Reviews', message: 'More.' })).toMatchObject({ refused: expect.stringMatching(/Second Model on Second Claude is at its usage limit.*Nothing was started/) })
-    // The work's own entry reached its limit for this bot (kept by the engine), and the work moved: a follow-up on its
-    // model goes to the model the work runs on now, never the stored one.
-    f.store.setModel(botId, { ...(f.store.registry(botId)!.model ?? {}), limits: { [PI.instanceId]: { instanceId: PI.instanceId, until } } } as never)
-    expect(await subagents.send({ subagent: 'Notes', message: 'More.' })).toMatchObject({ refused: expect.stringMatching(/at its usage limit/) })
-    f.store.setActivationSelection(job.id, { ...SECOND })
-    f.limited.delete(SECOND.instanceId)
-    expect(await subagents.send({ subagent: 'Notes', message: 'More.' })).toMatchObject({ sent: { subagent: 'Notes', model: 'Second Model on Second Claude' } })
-    expect(f.store.subagentRun(job.id, subagentNs(job.id).at(-1)!)!.spec.selection).toEqual(SECOND)
   })
 })

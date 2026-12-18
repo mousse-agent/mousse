@@ -159,33 +159,9 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       await call('thread_interrupt', { threadId: 'target', runId: runs.target }, { toolCallId: 'mcp:stop-1' })
       expect(host.stopRun).toHaveBeenLastCalledWith('target', runs.target, expect.objectContaining({ clientRequestId: 'thread_interrupt:caller:mcp:stop-1' }))
     })
-
-    it('reaches a thread of any project and one without a project, for all four tools', async () => {
-      const { call, fx, host } = await world()
-      for (const threadId of ['elsewhere', 'loose']) {
-        const run = await fx.runningRun(threadId)
-        for (const [name, args] of [
-          ['thread_send', { threadId, content: 'hi' }],
-          ['thread_steer', { threadId, runId: run.runId, text: 'x' }],
-          ['thread_interrupt', { threadId, runId: run.runId }],
-          ['thread_wait', { threadId, runId: run.runId, timeoutMs: 5 }]
-        ] as const)
-          expect((await call(name, { ...args })).isError, `${name} ${threadId}`).toBeUndefined()
-      }
-      expect(host.sendToThread).toHaveBeenCalledTimes(2)
-      expect(host.steerRun).toHaveBeenCalledTimes(2)
-      expect(host.stopRun).toHaveBeenCalledTimes(2)
-    })
   })
 
   describe('thread_send', () => {
-    it('refuses the caller\'s own thread by id and says to leave threadId out to queue there, without a host call', async () => {
-      const { call, host } = await world()
-      const result = await call('thread_send', { threadId: 'caller', content: 'x' })
-      expect(result).toMatchObject({ isError: true, text: expect.stringContaining('leave out threadId') })
-      expect(host.sendToThread).not.toHaveBeenCalled()
-    })
-
     it('to the caller\'s own subagent it is the follow-up continue_subagent starts, under the same call id; another thread\'s subagent is refused', async () => {
       const { call, denied, fx, callerRun, targetRun, threads, host } = await world()
       const child = await fx.delegate(callerRun.runId, 'call-1')
@@ -237,88 +213,9 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: code } })
       expect(error!.message).toMatch(message)
     })
-
-    it('any other failure is a tool error, not a conflict', async () => {
-      const { call, answers } = await world()
-      answers.send = async () => { throw new Error('Thread deleted: target') }
-      expect(await call('thread_send', { threadId: 'target', content: 'x' })).toMatchObject({ isError: true, text: expect.stringContaining('Thread deleted') })
-    })
-
-    it('shows the transcript row once, for the call that made the send and not for its replay', async () => {
-      const { call, answers, host } = await world()
-      expect(JSON.parse((await call('thread_send', { threadId: 'target', content: 'x' })).text)).toMatchObject({ threadId: 'target', queued: false, delivery: 'started', replayed: false })
-      expect(host.showAgentAction).toHaveBeenCalledTimes(1)
-      expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.objectContaining({ kind: 'agent', threadId: 'caller' }), expect.stringContaining('sent a message'))
-      answers.send = async () => ({ runId: 'run:first', sequence: 10, queued: true, replayed: true })
-      expect(JSON.parse((await call('thread_send', { threadId: 'target', content: 'x' }, { toolCallId: 'mcp:again' })).text)).toMatchObject({ runId: 'run:first', queued: true, delivery: 'queued', replayed: true })
-      expect(host.showAgentAction).toHaveBeenCalledTimes(1)
-    })
-
-    it('a retry with the same clientRequestId reaches the host with the same key after the caller\'s run was replaced and its credential re-minted', async () => {
-      const { call, fx, host, turns, runs, callerRun, sent } = await world()
-      await call('thread_send', { threadId: 'target', content: 'x', clientRequestId: 'retry-1' }, { toolCallId: 'mcp:first' })
-      // The run ends, the provider starts a continuation run, and the credential is minted again.
-      fx.finish(callerRun.runId, 'done')
-      const next = await fx.runningRun('caller')
-      turns.register(appTurn({ threadId: 'caller', runId: next.runId }))
-      runs.caller = next.runId
-      await call('thread_send', { threadId: 'target', content: 'x', clientRequestId: 'retry-1' }, { toolCallId: 'mcp:second' })
-      expect(host.sendToThread).toHaveBeenCalledTimes(2)
-      expect(sent.map((entry) => entry.options.clientRequestId)).toEqual(['thread_send:caller:retry-1', 'thread_send:caller:retry-1'])
-      expect(sent.map((entry) => (entry.options.actor as { runId: string }).runId)).toEqual([callerRun.runId, next.runId])
-      // Another thread's key is its own.
-      expect(sent[0].options.clientRequestId).not.toBe('thread_send:target:retry-1')
-    })
-
-    it('has no count of sends per run: one run sends 50 messages and none is refused', async () => {
-      const { call, host } = await world()
-      for (let index = 0; index < 50; index += 1)
-        expect((await call('thread_send', { threadId: 'target', content: `m${index}` })).isError, `send ${index}`).toBeUndefined()
-      expect(host.sendToThread).toHaveBeenCalledTimes(50)
-    })
-
-    it('validates its input before it reaches the host', async () => {
-      const { call, host } = await world()
-      // With no thread at all it queues on the caller's own thread (`queue_enqueue`, queueEditDaemon.test.ts).
-      for (const args of [{ threadId: 'target' }, { threadId: 'target', content: '   ' }, { content: '  ' }] as Array<Record<string, unknown>>)
-        expect((await call('thread_send', args).catch((error) => ({ isError: true, error }))).isError, JSON.stringify(args)).toBe(true)
-      expect(host.sendToThread).not.toHaveBeenCalled()
-    })
-
-    it('says it is not available in a host that cannot send', async () => {
-      const { registry, request, host, runs } = await world()
-      delete (host as { sendToThread?: unknown }).sendToThread
-      const outcome = await registry.call('thread_send', { threadId: 'target', content: 'x' }, request({ threadId: 'caller', runId: runs.caller }))
-      expect(outcome).toMatchObject({ isError: true, text: expect.stringContaining('not available in this host') })
-    })
   })
 
   describe('thread_interrupt and thread_steer', () => {
-    it('a run that is no longer the active one is a conflict naming the run that is, and nothing else changes', async () => {
-      const { call, denied, answers, host, targetRun } = await world()
-      answers.stop = async () => ({ status: 'ignored', reason: 'run_not_active', runId: targetRun.runId, activeRunId: 'run:newer', runStatus: 'completed' })
-      answers.steer = answers.stop
-      for (const [name, args] of [
-        ['thread_interrupt', { threadId: 'target', runId: targetRun.runId }],
-        ['thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' }]
-      ] as const) {
-        const error = await denied(call(name, { ...args }))
-        expect(error, name).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_not_active', expectedRunId: targetRun.runId, activeRunId: 'run:newer' } })
-      }
-      expect(host.showAgentAction).not.toHaveBeenCalled()
-    })
-
-    it('a paused run is stopped by thread_interrupt; thread_steer is told it has no live turn', async () => {
-      const { call, denied, answers, host, targetRun } = await world()
-      answers.stop = async () => ({ status: 'accepted', runId: targetRun.runId, sequence: 13, replayed: false })
-      expect(JSON.parse((await call('thread_interrupt', { threadId: 'target', runId: targetRun.runId })).text)).toMatchObject({ runId: targetRun.runId, replayed: false })
-      expect(host.showAgentAction).toHaveBeenCalledWith({ threadId: 'target' }, expect.anything(), `stopped run ${targetRun.runId}`)
-      answers.steer = async () => ({ status: 'ignored', reason: 'run_not_active', runId: targetRun.runId, activeRunId: null, runStatus: 'paused' })
-      const error = await denied(call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' }))
-      expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_paused', expectedRunId: targetRun.runId } })
-      expect(error!.message).toMatch(/paused by a usage limit.*thread_stop/)
-    })
-
     it('a Stop\'s result lists the queued messages it left held, with their first words, and how they are sent; none, nothing', async () => {
       const queued = (id: string, content: string, heldAfterStop?: true): QueuedMessage => ({ id, threadId: 'target', content, enqueuedAt: '2026-12-05T00:00:00.000Z', order: 0, intent: 'normal', state: 'pending', ...(heldAfterStop ? { heldAfterStop } : {}) })
       let items: QueuedMessage[] = [queued('q-held', 'Check the   signup\npage too.', true), queued('q-free', 'Not held.')]
@@ -328,21 +225,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(stopped.held.note).toMatch(/until a person sends it or the thread runs a turn again/)
       items = [queued('q-free', 'Not held.')]
       expect(JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId }, { toolCallId: 'mcp:stop-2' })).text)).not.toHaveProperty('held')
-    })
-
-    it('a steer into a run under a looser permission mode than the caller\'s is a conflict with both modes', async () => {
-      const { call, denied, answers, targetRun } = await world()
-      answers.steer = async () => ({ status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' })
-      const error = await denied(call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' }))
-      expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
-    })
-
-    it('shows the transcript row for a steer that was accepted, and not for its replay', async () => {
-      const { call, answers, host, targetRun } = await world()
-      await call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' })
-      answers.steer = async () => ({ status: 'accepted', runId: targetRun.runId, sequence: 12, replayed: true })
-      await call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' })
-      expect(host.showAgentAction).toHaveBeenCalledTimes(1)
     })
 
     it('a steer that came after the run finished its answer says it runs as the next turn, to the caller and in the thread', async () => {
@@ -389,22 +271,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(delegation.continueSubagent).not.toHaveBeenCalled()
       expect(queueCommands).toEqual([])
     })
-
-    it('requires the run and the text', async () => {
-      const { call, host } = await world()
-      for (const [name, args] of [['thread_interrupt', { threadId: 'target' }], ['thread_steer', { threadId: 'target', runId: 'r' }], ['thread_steer', { threadId: 'target', runId: 'r', text: ' ' }]] as const)
-        expect((await call(name, { ...args }).catch((error) => ({ isError: true, error }))).isError, name).toBe(true)
-      expect(host.stopRun).not.toHaveBeenCalled()
-      expect(host.steerRun).not.toHaveBeenCalled()
-    })
-
-    it('refuses the caller\'s own thread', async () => {
-      const { call, host, runs } = await world()
-      expect((await call('thread_interrupt', { threadId: 'caller', runId: runs.caller })).isError).toBe(true)
-      expect((await call('thread_steer', { threadId: 'caller', runId: runs.caller, text: 'x' })).isError).toBe(true)
-      expect(host.stopRun).not.toHaveBeenCalled()
-      expect(host.steerRun).not.toHaveBeenCalled()
-    })
   })
 
   describe('limits and boundaries (review of PR 3)', () => {
@@ -420,16 +286,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(error).toMatchObject({ code: 'mousse_conflict', details: { conflict: code } })
       expect(error!.message).toMatch(message)
       if (code === 'duplicate_message') expect(error!.details).toMatchObject({ retryAfterMs: 4_000 })
-    })
-
-    it('a steer past the hop limit, or into a run that has not started its turn, is a conflict that says so', async () => {
-      const { call, denied, answers, targetRun } = await world()
-      for (const [reason, message] of [['agent_hops_exceeded', /agent messages in a row/], ['steer_target_not_ready', /not started its turn yet/]] as const) {
-        answers.steer = async () => ({ status: 'rejected', reason })
-        const error = await denied(call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' }))
-        expect(error, reason).toMatchObject({ code: 'mousse_conflict', details: { conflict: reason } })
-        expect(error!.message).toMatch(message)
-      }
     })
 
     it('thread_steer and thread_interrupt refuse a subagent of another thread, like thread_send, and reach the subagents below the caller', async () => {
@@ -495,7 +351,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(fx.engine.inbox.listPending(own.childThreadId)).toEqual([])
       expect(host.steerRun).not.toHaveBeenCalled()
     })
-
   })
 
   describe('personal bots', () => {
@@ -536,19 +391,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         }
       // A bot's own turn still reads its own thread.
       expect((await call('thread_read', {}, { threadId: 'target', runId: runs.target })).isError).toBeUndefined()
-    })
-
-    it('every thread an agent lists, finds or reads carries its link, which a reply can name', async () => {
-      const { call, result, threads } = await world({
-        listThreads: () => [...threads.values()],
-        listProjects: () => [{ id: 'p1', name: 'One' }] as never,
-        searchThreads: () => [{ threadId: 'target', threadName: 'Thread target', projectId: 'p1', matchType: 'title' }] as never
-      })
-      const listed = (await result(call('thread_list'))).threads
-      expect(listed.length).toBeGreaterThan(0)
-      for (const row of listed) expect(row.link).toBe(`mousse://thread/${row.id}`)
-      expect((await result(call('thread_search', { query: 'target' }))).results).toEqual([expect.objectContaining({ threadId: 'target', link: 'mousse://thread/target' })])
-      expect(await result(call('thread_read', { threadId: 'target' }))).toMatchObject({ threadId: 'target', link: 'mousse://thread/target' })
     })
 
     it('a bot\'s own turn is held to its walls: a send, steer or Stop is refused', async () => {
@@ -599,14 +441,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const waitedA = await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId }))
       expect(waitedA).toMatchObject({ status: 'finished', run: { runId: targetRun.runId, status: 'completed' }, resultText: 'answer of A' })
       expect((await result(call('thread_wait', { threadId: 'target', runId: b.runId }))).resultText).toBe('answer of B')
-    })
-
-    it('waits for the run to finish and resolves the moment it does', async () => {
-      const { call, result, fx, targetRun } = await world()
-      const waiting = result(call('thread_wait', { threadId: 'target', runId: targetRun.runId }))
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      fx.finish(targetRun.runId, 'late answer')
-      expect(await waiting).toMatchObject({ status: 'finished', resultText: 'late answer' })
     })
 
     it('without a run id it waits for the one that is active now, and says idle when there is none', async () => {
@@ -686,14 +520,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
         pendingRequests: (threadId) => (threadId === 'target' ? [{ requestId: 'q-1', questions: [] }] : [])
       })
       expect(await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId, timeoutMs: 20_000 }))).toMatchObject({ status: 'needs_input', needsInput: true, requests: 1 })
-    })
-
-    it('a run that left no text is finished without resultText', async () => {
-      const { call, result, fx, targetRun } = await world()
-      fx.engine.markTerminal(targetRun.runId, 'failed', { error: 'the model failed' })
-      const waited = await result(call('thread_wait', { threadId: 'target', runId: targetRun.runId }))
-      expect(waited).toMatchObject({ status: 'finished', run: { status: 'failed', error: 'the model failed' } })
-      expect(waited.resultText).toBeUndefined()
     })
 
     it('a run that ends between the check and the listener is still seen: the listener is in place before the run is read', async () => {

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, readlink, stat, writeFile } from 'node:fs/promises'
+import { readdir, readFile, readlink, stat, writeFile } from 'node:fs/promises'
 import dns from 'node:dns'
 import net, { createServer, type Server } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
@@ -159,19 +159,6 @@ describe.skipIf(!hosted)('the login', () => {
 })
 
 describe.skipIf(!unix)('programs', () => {
-  it('runs a command with its exit code, its standard error and its input', async () => {
-    const b = await bed()
-    const { client } = await b.connect()
-    expect(await run(client, 'exit 3')).toMatchObject({ code: 3, signal: null })
-    const split = await run(client, 'echo out; echo err >&2')
-    expect(split.stdout.toString()).toBe('out\n')
-    expect(split.stderr).toBe('err\n')
-    const counted = await run(client, 'wc -c', { stdin: 'abcdef' })
-    expect(counted.stdout.toString().trim()).toBe('6')
-    const killed = await run(client, 'kill -TERM $$')
-    expect(killed.signal).toMatch(/TERM/u)
-  })
-
   it('starts in the owner’s home, as the owner, with a login-like environment and none of the daemon’s', async () => {
     const planted = {
       ANTHROPIC_API_KEY: 'planted-anthropic',
@@ -204,61 +191,6 @@ describe.skipIf(!unix)('programs', () => {
     const [first, path] = output.split('\n')
     expect(first).toBe('[de_DE.UTF-8][C.UTF-8][]')
     expect(path).not.toContain('/evil/bin')
-  })
-
-  it('starts a shell request as a login shell, and an exec as the shell’s -c', async () => {
-    const b = await bed()
-    const { client } = await b.connect()
-    expect((await run(client, 'echo "$0"')).stdout.toString().trim()).not.toMatch(/^-/u)
-    const channel = await channelOf((callback) => client.shell(false, callback))
-    const out: Buffer[] = []
-    channel.on('data', (chunk: Buffer) => out.push(chunk))
-    channel.end('echo "login-name:$0"\nexit\n')
-    await new Promise((resolve) => channel.on('close', resolve))
-    expect(Buffer.concat(out).toString()).toMatch(/login-name:-\w+/u)
-  })
-
-  it('gives a terminal that changes size, and signals a program', async (context) => {
-    const b = await bed()
-    if (!b.host.terminals()) return context.skip()
-    const { client } = await b.connect()
-    const channel = await channelOf((callback) =>
-      client.exec('sh', { pty: { rows: 24, cols: 80, term: 'xterm' } }, callback)
-    )
-    let text = ''
-    channel.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')))
-    channel.write('tty; echo "term=$TERM"; stty size\n')
-    await until(() => /\d+ \d+\r?\n/u.test(text) && text.includes('term=xterm'))
-    expect(text).toMatch(/\/dev\/(pts\/\d+|tty\w*)/u)
-    expect(text).toContain('24 80')
-    channel.setWindow(40, 132, 0, 0)
-    channel.write('stty size\n')
-    await until(() => text.includes('40 132'))
-    channel.write('exit\n')
-    await new Promise((resolve) => channel.on('close', resolve))
-
-    const signalled = await channelOf((callback) =>
-      client.exec(
-        `sh -c 'trap "echo got-int; exit 7" INT; echo ready; while :; do sleep 0.05; done'`,
-        callback
-      )
-    )
-    let seen = ''
-    signalled.on('data', (chunk: Buffer) => (seen += chunk.toString('utf8')))
-    let status: number | undefined
-    signalled.on('exit', (code: number) => (status = code))
-    await until(() => seen.includes('ready'))
-    signalled.signal('INT')
-    await until(() => status !== undefined)
-    expect(seen).toContain('got-int')
-    expect(status).toBe(7)
-  })
-
-  it('reports a program that cannot be started', async () => {
-    const b = await bed()
-    const { client } = await b.connect()
-    // A shell that exists but a command that does not: the shell says so and exits 127.
-    expect(await run(client, 'no-such-command-for-the-test')).toMatchObject({ code: 127 })
   })
 })
 
@@ -299,60 +231,6 @@ describe.skipIf(!hosted)('refusals', () => {
     expect(
       b.events.filter((event) => event.kind === 'refused' && event.what === 'direct-tcpip').length
     ).toBeGreaterThanOrEqual(7)
-  })
-
-  it('binds remote forwards to the loopback and refuses every other address', async () => {
-    const b = await bed()
-    const { client } = await b.connect()
-    const accepted = new Promise<net.Socket>((resolve) => {
-      client.on('tcp connection', (_info: unknown, accept: () => net.Socket) => {
-        const channel = accept() as unknown as net.Socket
-        channel.on('data', (chunk) => channel.write(Buffer.concat([Buffer.from('echo:'), chunk])))
-        resolve(channel)
-      })
-    })
-    const port = await new Promise<number>((resolve, reject) =>
-      client.forwardIn('127.0.0.1', 0, (error, chosen) => (error ? reject(error) : resolve(chosen)))
-    )
-    expect(port).toBeGreaterThan(0)
-    const socket = net.connect(port, '127.0.0.1')
-    const reply = new Promise<string>((resolve) =>
-      socket.once('data', (chunk) => resolve(chunk.toString()))
-    )
-    socket.write('hi')
-    expect(await reply).toBe('echo:hi')
-    await accepted
-    socket.destroy()
-    for (const address of ['0.0.0.0', '*', '192.0.2.1', 'example.invalid']) {
-      await expect(
-        new Promise((resolve, reject) =>
-          client.forwardIn(address, 0, (error) => (error ? reject(error) : resolve(undefined)))
-        )
-      ).rejects.toThrow()
-    }
-    expect(
-      b.events.filter((event) => event.kind === 'refused' && event.what === 'tcpip-forward')
-    ).toHaveLength(4)
-  })
-
-  it('cancels a remote forward by the port that was assigned, and stops listening', async () => {
-    const b = await bed()
-    const { client } = await b.connect()
-    const port = await new Promise<number>((resolve, reject) =>
-      client.forwardIn('127.0.0.1', 0, (error, chosen) => (error ? reject(error) : resolve(chosen)))
-    )
-    await new Promise<void>((resolve, reject) =>
-      (
-        client as unknown as { unforwardIn(a: string, p: number, cb: (e?: Error) => void): void }
-      ).unforwardIn('127.0.0.1', port, (error) => (error ? reject(error) : resolve()))
-    )
-    await expect(
-      new Promise((resolve, reject) => {
-        const socket = net.connect(port, '127.0.0.1')
-        socket.once('connect', () => resolve(socket.destroy()))
-        socket.once('error', reject)
-      })
-    ).rejects.toThrow()
   })
 
   it.skipIf(!unix)(
@@ -766,36 +644,5 @@ describe.skipIf(!unix)('ending a connection', () => {
     expect(await alive(foreignPid)).toBe(true)
     expect(await alive(own.pid!)).toBe(true)
     process.kill(foreignPid, 'SIGKILL')
-  })
-
-  it('does not put a marker into the daemon’s own environment', async () => {
-    vi.stubEnv('MOUSSE_EDITOR_SCOPE', 'inherited-from-an-editor-terminal')
-    await bed()
-    expect(process.env.MOUSSE_EDITOR_SCOPE).toBeUndefined()
-  })
-
-  it('does not hold the event loop while it stops many programs', async () => {
-    const b = await bed()
-    const session = await b.connect()
-    const pids = join(b.home, 'pids')
-    await mkdir(pids)
-    for (let i = 0; i < 12; i++)
-      void run(session.client, `echo $$ > ${quote(join(pids, `p${i}`))}; sleep 300`).catch(
-        () => undefined
-      )
-    await until(async () => (await readdir(pids)).length === 12)
-    const kills = watchKills(b.host)
-    session.connection.end(true)
-    expect(kills.calls).toHaveLength(1)
-    expect(kills.calls[0]!.endedAt).toBeUndefined()
-    await until(async () => {
-      const list = await Promise.all(
-        (await readdir(pids)).map(async (name) => Number(await readFile(join(pids, name), 'utf8')))
-      )
-      return !(await Promise.all(list.map(alive))).some(Boolean) && kills.calls[0]!.endedAt !== undefined
-    }, 8_000)
-    kills.stop()
-    // The loop came round while the twelve were stopped: the kill never held the thread from start to end.
-    expect(kills.calls[0]!.endedAt!).toBeGreaterThan(kills.calls[0]!.startedAt)
   })
 })

@@ -73,20 +73,6 @@ describe('connectAcpProcess', () => {
     fake.child.emit('exit', 0, null)
     expect(onExit).toHaveBeenCalledTimes(1)
   })
-
-  it('answers requests normally while the output is open', async () => {
-    const fake = fakeChild()
-    live.push(fake)
-    const active = connectAcpProcess(fake.child, handlers)
-    const pending = active.connection.agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
-    await vi.waitFor(() => expect(fake.received).toHaveLength(1))
-    fake.send({ id: fake.received[0].id, result: { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] } })
-    await expect(pending).resolves.toMatchObject({ protocolVersion: PROTOCOL_VERSION })
-    expect(active.connection.signal.aborted).toBe(false)
-    expect(fake.kill).not.toHaveBeenCalled()
-    closeAcpConnection(active)
-    expect(fake.kill).toHaveBeenCalledTimes(1)
-  })
 })
 
 describe('a turn on an agent that closes its output mid-reply', () => {

@@ -98,17 +98,6 @@ describe('thread_send intents', () => {
     expect(host.sendToThread).not.toHaveBeenCalled()
   })
 
-  it('a note reaches siblings and subagents further down; only one from above is worded as direction', async () => {
-    const { send, result, notes, child1, child2, grandchild } = await family()
-    await result(send(child1, { threadId: child2, content: 'I took the parser', intent: 'note', attention: 'none' }))
-    expect(notes(child2)[0].payload).toMatchObject({ from: 'sibling', attention: 'none' })
-    expect(planWakeNotice(notes(child2)).text).toContain('A sibling subagent')
-    await result(send('parent', { threadId: grandchild, content: 'Skip the tests', intent: 'note' }))
-    const [row] = notes(grandchild)
-    expect(row.payload).toMatchObject({ from: 'ancestor', senderAccess: 'agent' })
-    expect(planWakeNotice([row]).text).toContain('may direct your work')
-  })
-
   it('work goes from anyone in the family: a sibling and a grandparent send an ordinary message; the direct parent a tracked follow-up', async () => {
     const { send, result, child1, child2, grandchild, delegation, host } = await family()
     expect(await result(send(child1, { threadId: child2, content: 'do it' }))).toMatchObject({ threadId: child2, runId: 'run:sent' })

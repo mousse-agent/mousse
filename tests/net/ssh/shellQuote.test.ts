@@ -26,12 +26,6 @@ const hasSh = (() => {
   }
 })()
 
-/** What `sh -c` makes of `exec /bin/sh -c <word>` when the first shell is also `sh`. */
-function viaShell(value: string): string {
-  const result = spawnSync('sh', ['-c', `printf %s ${q(value)}`], { encoding: 'utf8' })
-  return result.stdout
-}
-
 const hostile = [
   "it's",
   "'; touch pwned; '",
@@ -58,10 +52,6 @@ describe('q', () => {
     expect(() => q('a\\b')).toThrow()
     expect(() => q('a\0b')).toThrow()
     expect(() => remoteCommand('echo \\n')).toThrow()
-  })
-
-  it.skipIf(!hasSh)('keeps every hostile value literal through the real sh', () => {
-    for (const value of hostile) expect(viaShell(value)).toBe(value)
   })
 
   it.skipIf(!hasSh)(

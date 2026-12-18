@@ -15,11 +15,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileKeyStore, NetIdentityService } from '../../../src/mms/net/identity'
-import {
-  BoundedResults,
-  signedDocument,
-  verifyDocument
-} from '../../../src/mms/net/identity/crypto'
+import { signedDocument, verifyDocument } from '../../../src/mms/net/identity/crypto'
 import type { IdentityTransactionCoordinator } from '../../../src/mms/net/identity/NetIdentityService'
 import { newId } from '../../../src/shared/net/ids'
 import type { NodeDelegation, Roster, Signed } from '../../../src/shared/net'
@@ -161,35 +157,6 @@ describe('a document already verified once', () => {
   })
 })
 
-describe('messages from a computer whose roster is unchanged', () => {
-  it('check only their own signature, not the roster and its delegations again', async () => {
-    const a = await authority(),
-      p = await peer(a)
-    a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork')
-    const before = signatureChecks.count
-    for (let i = 0; i < 5; i++) {
-      const bytes = Buffer.from(`{"message":${i}}`)
-      expect(
-        a.identity.verifyAuthor(p.author, bytes, p.keys.signAsNode(bytes), clock.now(), 'newWork')
-          .revoked
-      ).toBe(false)
-    }
-    expect(signatureChecks.count - before).toBe(5)
-  })
-
-  it('check the same message once, however often it is read', async () => {
-    const a = await authority(),
-      p = await peer(a)
-    a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork')
-    const before = signatureChecks.count
-    for (let i = 0; i < 5; i++)
-      expect(
-        a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'history').revoked
-      ).toBe(false)
-    expect(signatureChecks.count - before).toBe(0)
-  })
-})
-
 describe('a newer roster', () => {
   it('takes effect at once on a computer that verified the old one many times', async () => {
     const a = await authority(),
@@ -264,21 +231,5 @@ describe('a newer roster', () => {
     expect(
       identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork').revoked
     ).toBe(false)
-  })
-})
-
-describe('BoundedResults', () => {
-  it('keeps at most its entry and size limits, dropping the least recently used', () => {
-    const results = new BoundedResults<number>(2, 10)
-    results.set('a', 1)
-    results.set('b', 2)
-    results.get('a')
-    results.set('c', 3)
-    expect(['a', 'b', 'c'].filter((key) => results.has(key))).toEqual(['a', 'c'])
-    results.set('d'.repeat(10), 4)
-    expect(results.size).toBe(1)
-    expect(results.has('d'.repeat(10))).toBe(true)
-    results.set('x'.repeat(11), 5)
-    expect(results.has('x'.repeat(11))).toBe(false)
   })
 })

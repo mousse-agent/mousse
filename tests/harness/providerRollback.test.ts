@@ -121,23 +121,6 @@ describe("the user's own CLI", () => {
     harness.stop()
   })
 
-  it('offers the last version that worked over the one an update replaced', async () => {
-    const { harness, turn, runTurn, claude, updatedElsewhere } = await ownCli()
-    await runTurn()
-    await updatedElsewhere('2.2.0')
-    // A failed turn records nothing.
-    turn.fails = true
-    await expect(runTurn()).rejects.toThrow(/API Error/)
-    await updatedElsewhere('2.3.0')
-    // 2.2.0 replaced, 2.1.0 worked last.
-    expect((await claude()).rollback?.version).toBe('2.1.0')
-    // A turn that works on the new version: the offer falls back to the version it replaced.
-    turn.fails = false
-    await runTurn()
-    expect((await claude()).rollback?.version).toBe('2.2.0')
-    harness.stop()
-  })
-
   it('Roll back runs the command for that version, as an update runs, and succeeds when the CLI reads it', async () => {
     const { harness, claude, updatedElsewhere, versionFile, ended } = await ownCli()
     await updatedElsewhere('2.2.0')

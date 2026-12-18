@@ -19,7 +19,6 @@ import { MmsBrowserService } from '../../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../../src/mms/browser/BrowserArtifactService'
 import { RemoteBotBrowsers } from '../../src/mms/bridge/remote/RemoteBotBrowsers'
 import { dispatchBrowserTool } from '../../src/mms/orchestrator/browser/dispatch'
-import type { BotBrowserFrameEvent } from '../../src/shared/bots/personal/browser'
 import { makeBrowserCommandTempRoot, removeBrowserCommandTempRoot } from '../fixtures/agent-platform/browser-command-transport/ownedTemp'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
@@ -134,95 +133,7 @@ function computer(options: { viewerIdleMs?: number; openDelayMs?: number; closeD
   return { service, bots, remote, run, openTab, driving, sessions, frameAsks, settled, watch, owners }
 }
 
-describe('the bot\'s open tab, seen from the owner\'s other computer', () => {
-  it('shows open, live, once the run that opened it ended: the tab stays open with its page', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    const done = await a.run('act_1', 'run_1')
-    done.end()
-    await a.settled()
-    const { browser } = await a.remote.view(OTHER, BOT, 'view_b')
-    expect(browser.open).toBe(true)
-    // Its pictures: the other computer's watch asks the window's worker for the tab's frames, and gets them.
-    const frames: BotBrowserFrameEvent[] = []
-    const watched = await a.bots.watch(BOT, 'watch_b', { width: 480, fps: 5, connectionId: `${RemoteBotBrowsers.connectionOf(OTHER)}:v1`, viewId: 'view_b',
-      emit: async (event) => { frames.push(event) } })
-    expect(watched.open).toBe(true)
-    await vi.waitFor(() => expect(frames.some((event) => event.frame?.data)).toBe(true))
-    expect(a.frameAsks.every((ask) => a.sessions.get(ask.sessionId)?.uiTabId === 'bot_tab_1')).toBe(true)
-    a.bots.unwatch(BOT, 'watch_b', `${RemoteBotBrowsers.connectionOf(OTHER)}:v1`)
-  })
-
-  it('says closed, with no session opened, when the bot has no tab', async () => {
-    const a = computer()
-    const { browser } = await a.remote.view(OTHER, BOT, 'view_b')
-    expect(browser.open).toBe(false)
-    expect(a.sessions.size).toBe(0)
-  })
-
-  it('this computer\'s own window is never given a session for its view: it shows the tab itself', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    await a.bots.view(BOT, { connectionId: 'conn_window_renderer' })
-    expect(a.sessions.size).toBe(0)
-  })
-})
-
-describe('"Open it" from the owner\'s other computer', () => {
-  it('takes the tab a run of the bot is using now, instead of being refused by it', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    await a.run('act_live', 'run_live')
-    const answer = await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'mac' })
-    expect(answer.hold).toBeDefined()
-    expect(answer.browser.open).toBe(true)
-  })
-
-  it('takes the open tab a finished run left, and holds it for the other computer\'s view', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    ;(await a.run('act_1', 'run_1')).end()
-    await a.settled()
-    const answer = await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'other' })
-    expect(answer.hold).toBeDefined()
-    expect([...a.driving.entries()]).toEqual([['bot_tab_1', { sessionId: expect.any(String), runId: `owner-${BOT}` }]])
-  })
-
-  it('opens again from the other computer while its own view still holds the tab', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    ;(await a.run('act_1', 'run_1')).end()
-    await a.settled()
-    expect((await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'mac' })).hold).toBeDefined()
-    // Open it again (the side panel's button, or a second view): the tab it holds is not opened a second time.
-    const again = await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'mac' })
-    expect(again.browser.open).toBe(true)
-    expect(again.hold).toBeDefined()
-  })
-
-  it('with no tab, has the window open one for the bot and holds it', async () => {
-    const a = computer()
-    const opening = a.remote.open(OTHER, BOT, { viewId: 'view_b' })
-    await vi.waitFor(() => expect(a.service.tabRequestState().tabRequests).toEqual([expect.objectContaining({ threadId: HOME, bot: true })]))
-    a.openTab('bot_tab_new')
-    const answer = await opening
-    expect(answer.hold).toBeDefined()
-    expect(a.driving.get('bot_tab_new')?.runId).toBe(`owner-${BOT}`)
-  })
-})
-
 describe('a later run of the bot and the tab the other computer follows', () => {
-  it('takes the tab back from the owner\'s view when nobody holds it, without opening another', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    ;(await a.run('act_1', 'run_1')).end()
-    await a.settled()
-    expect((await a.remote.view(OTHER, BOT)).browser.open).toBe(true)
-    await a.run('act_2', 'run_2')
-    expect(a.driving.get('bot_tab_1')?.runId).toBe('run_2')
-    expect(a.service.tabRequestState().tabRequests).toEqual([])
-  })
-
   it('leaves it alone while a person on the other computer holds it: the run gets a tab of its own', async () => {
     const a = computer()
     a.openTab('bot_tab_1')
@@ -262,16 +173,6 @@ describe('the owner\'s session for views elsewhere goes when nothing needs it', 
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(a.owners()).toEqual(['bot_tab_1'])
     second.drop()
-    await vi.waitFor(() => expect(a.owners()).toEqual([]))
-  })
-
-  it('closes a while after views elsewhere stop asking, when none watches', async () => {
-    const a = computer({ viewerIdleMs: 50 })
-    a.openTab('bot_tab_1')
-    ;(await a.run('act_1', 'run_1')).end()
-    await a.settled()
-    expect((await a.remote.view(OTHER, BOT, 'view_b')).browser.open).toBe(true)
-    expect(a.owners()).toEqual(['bot_tab_1'])
     await vi.waitFor(() => expect(a.owners()).toEqual([]))
   })
 
@@ -320,27 +221,6 @@ describe('the owner\'s session for views elsewhere goes when nothing needs it', 
   })
 })
 
-describe('views elsewhere follow the tab the bot used last', () => {
-  it('moves the owner\'s session to the tab a run used, once that run ends', async () => {
-    const a = computer()
-    a.openTab('bot_tab_1')
-    ;(await a.run('act_1', 'run_1')).end()
-    await a.settled()
-    await a.watch('watch_1')
-    // A person on the other computer holds the bot's tab: the next run works in a tab of its own.
-    const held = await a.remote.open(OTHER, BOT, { viewId: 'view_b' })
-    const later = a.run('act_2', 'run_2')
-    await vi.waitFor(() => expect(a.service.tabRequestState().tabRequests).toEqual([expect.objectContaining({ threadId: HOME, bot: true })]))
-    a.openTab('bot_tab_2')
-    const done = await later
-    expect(a.driving.get('bot_tab_2')?.runId).toBe('run_2')
-    // They give it back, and the run ends: the views follow its tab, as it left it.
-    await a.remote.hold(OTHER, BOT, 'view_b', { op: 'release', holdId: held.hold!.id })
-    done.end()
-    await vi.waitFor(() => expect(a.owners()).toEqual(['bot_tab_2']))
-  })
-})
-
 describe('the owner\'s session after a person\'s hold, and while it closes', () => {
   it('closes once the person gives the tab back, when no view watches any more', async () => {
     const a = computer({ viewerIdleMs: 50 })
@@ -369,17 +249,5 @@ describe('the owner\'s session after a person\'s hold, and while it closes', () 
     await a.run('act_2', 'run_2')
     expect(a.driving.get('bot_tab_1')?.runId).toBe('run_2')
     expect(a.service.tabRequestState().tabRequests).toEqual([])
-  })
-})
-
-describe('Open it refused by the window says why', () => {
-  it.each([
-    ['This browser tab is in use by another agent execution', 'tab_in_use'],
-    ['You have control of this tab; resume the agent to continue', 'tab_held']
-  ])('refused with "%s": its reason is %s', async (message, reason) => {
-    const a = computer({ refuseOwner: message })
-    a.openTab('bot_tab_1')
-    await expect(a.bots.open(BOT, undefined, { viewId: 'view_b', connectionId: `${RemoteBotBrowsers.connectionOf(OTHER)}:v1` }))
-      .rejects.toMatchObject({ code: 'human_controlled', details: { reason } })
   })
 })

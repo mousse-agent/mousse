@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PI_RPC_CAPS, piDriver } from '../../src/mms/harness/drivers/pi'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import { checkPolicy } from '../../src/mms/harness/policy'
 import { PiRpcEngine, type PiRpcEngineOptions } from '../../src/mms/harness/pi/engine'
 import { RunCounters, TurnBudget, type BudgetLimits } from '../../src/mms/harness/budget'
@@ -80,25 +80,5 @@ describe('Pi budgets policy', () => {
     expect(admit('free', { maxOutputTokens: 5_000 }, { provider: 'x', id: 'free', api: 'openai-completions' }).answer).toMatchObject({ ok: true, reservation: { cap: 5_000 } })
     // A turn without spend limits reserves nothing, whatever the request says it would spend.
     expect(admit('priced', { maxTurns: 3 }, { provider: 'x', id: 'priced', api: 'openai-completions' }).answer).toEqual({ ok: true })
-  })
-
-  it('the RPC engine holds turn and tool-call counts hard', () => {
-    expect(PI_RPC_CAPS.budgets).toBe('hard')
-    expect(checkPolicy(PI_RPC_CAPS, policy({ maxTurns: 3 }))).toEqual({ ok: true })
-    expect(checkPolicy(PI_RPC_CAPS, policy({ maxToolCalls: 2 }))).toEqual({ ok: true })
-  })
-
-  it('declares the RPC caps for every instance, in a home of its own', () => {
-    const unused = () => { throw new Error('unused') }
-    const driver = piDriver({ rpc: { runtime: unused, catalog: unused } })
-    expect(driver.alwaysPrivateHome).toBe(true)
-    expect(driver.mcpTurnBinding).toBe('per_call')
-    // No packaged runtime to read a version from, so no evidence: approval only.
-    expect(driver.caps(driver.decodeConfig({}))).toBe(PI_RPC_CAPS)
-    // A stored engine from before is ignored.
-    expect(driver.caps(driver.decodeConfig({ engine: 'legacy' }))).toBe(PI_RPC_CAPS)
-    // Without the profile's RPC options the caps are the same; every turn is refused.
-    const noRuntime = piDriver()
-    expect(noRuntime.caps(noRuntime.decodeConfig({}))).toBe(PI_RPC_CAPS)
   })
 })

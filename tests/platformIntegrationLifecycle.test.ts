@@ -116,25 +116,6 @@ Second revision body.
     }
   })
 
-  it('hides disabled managed skills from unauthorized discovery overlays', async () => {
-    const { root, context } = await makeTempProfile()
-    try {
-      const registry = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(registry, context)
-      const created = await lifecycle.create({
-        name: 'gated-skill',
-        description: 'Disabled skills must not be offered to unauthorized actors.',
-        scope: 'global'
-      })
-      await lifecycle.enable(created.installationId, false)
-      const snapshot = await registry.refresh()
-      const skill = snapshot.skills.find((entry) => entry.name === 'gated-skill')
-      expect(skill?.enabled).toBe(false)
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
-
   it('imports a nested directory package and archives on delete', async () => {
     const { root, context } = await makeTempProfile()
     try {

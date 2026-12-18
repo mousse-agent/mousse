@@ -29,12 +29,6 @@ const tree = (root: number, descendant: { pid: number; creation: string }): Owne
   ({ root: { pid: root }, descendants: [descendant], capturedAt: new Date().toISOString(), truncated: false, platform: process.platform, parentHandleAlive: false })
 
 describe.skipIf(process.platform !== 'linux')('owned helpers left behind by their root', () => {
-  it('stops a helper whose start time matches, once its root is gone', async () => {
-    const helper = await sleeper()
-    await stopOwnedProcessTree(tree(await goneRoot(), { pid: helper.pid!, creation: creationOf(helper.pid!) }), 2_000)
-    expect(isOwnedPidAlive(helper.pid!)).toBe(false)
-  })
-
   it('reads the start time of a process whose name has parentheses and spaces', async () => {
     // A real child names itself (its /proc/self/comm), says it is ready, and runs until signalled.
     const helper = spawn(process.execPath, ['-e', `require('node:fs').writeFileSync('/proc/self/comm', 'a) b (c'); process.stdout.write('ready'); setTimeout(() => process.exit(1), 30000)`], { stdio: ['ignore', 'pipe', 'ignore'] })

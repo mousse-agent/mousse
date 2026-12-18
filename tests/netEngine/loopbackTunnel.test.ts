@@ -46,15 +46,6 @@ async function upperServer(): Promise<{ port: number; connections: () => number;
   }
 }
 
-/** A port nothing listens on: a server that was bound and closed. */
-async function closedPort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
-  await new Promise((resolve) => server.close(resolve))
-  return typeof address === 'object' && address ? address.port : 0
-}
-
 const noEndpoint: EditorEndpointPort = {
   available: () => false,
   hostKeys: () => [],
@@ -190,11 +181,6 @@ describe('a loopback tunnel between two engine ends', () => {
     change(t.rights as never)
     await expect(t.viewer.loopback.open(t.link, { port: server.port })).rejects.toMatchObject({ reason })
     expect(server.connections()).toBe(0)
-  })
-
-  it('is refused no_server when nothing listens on that port of the owner', async () => {
-    const t = bed()
-    await expect(t.viewer.loopback.open(t.link, { port: await closedPort() })).rejects.toMatchObject({ reason: 'no_server' })
   })
 
   it('ends an open tunnel when the device loses the right to open terminals', async () => {

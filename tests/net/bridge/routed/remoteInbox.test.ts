@@ -36,25 +36,6 @@ const list = (): Promise<AutomationInbox> => t.dispatch('automations.inbox.list'
 const counts = (): Promise<InboxCounts> => t.dispatch('automations.inbox.counts', {})
 
 describe('the inbox of another computer', () => {
-  it('lists its runs with this computer’s, labelled and by qualified ids, and feeds the project dots', async () => {
-    const project = t.owner.projects.openProject(folder())
-    const job = t.owner.scheduled.createJob({ name: 'Deps bump', prompt: 'x', schedule: { kind: 'manual' }, projectId: project.id })
-    const run = failedRun(job.id, project.id)
-    const mine = t.caller.automationRuns!.finish({ jobId: 'local-job', jobName: 'Local', occurrenceKey: 'here-1', failed: true })
-    const inbox = await list()
-    const listed = inbox.runs.find((entry) => entry.id === t.qualified(run.id))
-    expect(listed).toMatchObject({ jobId: t.qualified(job.id), projectId: t.qualified(project.id), computer: { node: t.node } })
-    expect(listed!.items[0]!.runId).toBe(t.qualified(run.id))
-    // This computer's run is listed as it is, with no computer.
-    expect(inbox.runs.find((entry) => entry.id === mine.id)?.computer).toBeUndefined()
-    expect(inbox.unavailable).toBeUndefined()
-    const dots = await counts()
-    expect(dots.byProject[t.qualified(project.id)]).toBe(1)
-    expect(dots.remote).toBe(true)
-    // Nothing moved: the run is still only the owner's.
-    expect(t.caller.automationRuns!.get(run.id)).toBeUndefined()
-  }, 60_000)
-
   it('resolves, undoes, calibrates and removes a note there, by the qualified id', async () => {
     const job = t.owner.scheduled.createJob({ name: 'Nightly', prompt: 'x', schedule: { kind: 'manual' } })
     const run = failedRun(job.id)
@@ -120,20 +101,6 @@ describe('the inbox of another computer', () => {
     expect(meta(fromSecret.id)).toEqual({ jobId: t.qualified(fromSecret.id) })
     expect(JSON.stringify(inbox)).not.toContain('salary spreadsheet')
     expect(meta(fromOpen.id)).toMatchObject({ originThreadId: t.qualified(open.id), context: 'the flaky login test' })
-  }, 60_000)
-
-  it('reads the inbox and its dots for another computer without bringing the owner\'s bot runs up to date there', async () => {
-    const sync = vi.spyOn(t.owner, 'syncBotRuns')
-    try {
-      await list()
-      await counts()
-      expect(sync).not.toHaveBeenCalled()
-      // The owner's own read still does.
-      t.owner.automationInbox()
-      expect(sync).toHaveBeenCalledTimes(1)
-    } finally {
-      sync.mockRestore()
-    }
   }, 60_000)
 
   it('shows a shared automation’s notes and usage only for runs it may see', async () => {

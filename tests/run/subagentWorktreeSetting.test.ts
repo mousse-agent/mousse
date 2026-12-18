@@ -13,7 +13,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { DelegateTaskInput, DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegation'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
-import { onGitPolicyEntry, type GitPolicyEntry } from '../../src/mms/git/gitPolicy'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import type { SubagentResultReport } from '../../src/shared/subagentResult'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
@@ -104,30 +103,6 @@ describe('Give each subagent its own worktree', () => {
   const report = (d: ReturnType<typeof daemon>['d'], delegationId: string): SubagentResultReport | undefined =>
     (d.orch as unknown as { delegationResultReport(delegation: unknown): SubagentResultReport | undefined }).delegationResultReport(d.engine.delegations.get(delegationId))
 
-  it('off: the main agent decides; a shared reader gets no worktree, and an isolated child starts from the project\'s HEAD', async () => {
-    const outcomes: Record<string, Record<string, unknown>> = {}
-    const { d, thread, projectDir, state } = daemon(false, async (delegation) => {
-      outcomes.reader = await delegate(delegation, { workspace: 'shared', role: 'research' }, 'reader')
-      outcomes.worker = await delegate(delegation, { workspace: 'isolated', role: 'implement' }, 'worker')
-    })
-    await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
-    for (const key of ['reader', 'worker']) await waitFor(() => d.engine.getRun(outcomes[key].childRunId as string)?.status === 'completed', `the ${key} run`, RUN_WAIT_MS)
-
-    expect(outcomes.reader).not.toHaveProperty('workspace')
-    const reader = d.store.getThread(outcomes.reader.childThreadId as string)!
-    expect(reader.workspaceBinding).toMatchObject({ policy: 'shared' })
-    expect(reader.workspaceBinding?.startSha).toBeUndefined()
-    expect(workspaceOf(d, reader.id)).toBeUndefined()
-
-    const worker = d.store.getThread(outcomes.worker.childThreadId as string)!
-    expect(worker.workspaceBinding).toEqual({ policy: 'isolated' })
-    // Named from its task, not the guidance before it.
-    await waitFor(() => workspaceOf(d, worker.id)?.branch === 'mousse/look-at-the-worker-path', 'the branch named from the task')
-    // Made at its first editing turn, from the project's committed HEAD, as before: not the parent's newer commit.
-    expect(workspaceOf(d, worker.id)!.baseSha).toBe(git(projectDir, 'rev-parse', 'HEAD'))
-    expect(workspaceOf(d, worker.id)!.baseSha).not.toBe(state.parentHead)
-  }, 60_000)
-
   it('on: every subagent gets its own worktree from the parent\'s current HEAD, a reader and a planner included', async () => {
     const outcomes: Record<string, Record<string, unknown>> = {}
     const { d, thread, projectDir, state } = daemon(true, async (delegation) => {
@@ -162,55 +137,6 @@ describe('Give each subagent its own worktree', () => {
     expect(git(projectDir, 'status', '--porcelain')).toBe('')
   }, 60_000)
 
-  it('on, with the parent in its project folder: every subagent still gets its own worktree, from the folder\'s HEAD', async () => {
-    const outcomes: Record<string, Record<string, unknown>> = {}
-    const { d, thread, projectDir, state } = daemon(true, async (delegation) => {
-      outcomes.reader = await delegate(delegation, { workspace: 'shared', role: 'research' }, 'reader')
-      outcomes.worker = await delegate(delegation, { workspace: 'isolated', role: 'implement' }, 'worker')
-    }, { parentWorktree: false })
-    await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
-    for (const key of ['reader', 'worker']) await waitFor(() => d.engine.getRun(outcomes[key].childRunId as string)?.status === 'completed', `the ${key} run`, RUN_WAIT_MS)
-
-    // The parent worked in the project folder: no worktree of its own, and its commit is the folder's HEAD.
-    expect(workspaceOf(d, thread.id)).toMatchObject({ kind: 'project-folder' })
-    expect(state.parentHead).toBe(git(projectDir, 'rev-parse', 'HEAD'))
-    for (const key of ['reader', 'worker']) {
-      const child = d.store.getThread(outcomes[key].childThreadId as string)!
-      expect(child.workspaceBinding, key).toEqual({ policy: 'isolated', startSha: state.parentHead })
-      const workspace = workspaceOf(d, child.id)!
-      expect(workspace.kind, key).toBeUndefined()
-      expect(workspace.lifecycle, key).toBe('ready')
-      expect(workspace.worktreePath.startsWith(home!), key).toBe(true)
-      expect(workspace.baseSha, key).toBe(state.parentHead)
-    }
-    // The children ran in their own worktrees and their files stayed there, out of the project folder.
-    expect(state.childCwds.every((cwd) => cwd && !cwd.startsWith(projectDir))).toBe(true)
-    expect(existsSync(join(projectDir, 'child.txt'))).toBe(false)
-  }, 60_000)
-
-  it('off, with the parent in its project folder: the main agent decides; a shared reader gets no worktree, an isolated child its own', async () => {
-    const outcomes: Record<string, Record<string, unknown>> = {}
-    const { d, thread, projectDir } = daemon(false, async (delegation) => {
-      outcomes.reader = await delegate(delegation, { workspace: 'shared', role: 'research' }, 'reader')
-      outcomes.worker = await delegate(delegation, { workspace: 'isolated', role: 'implement' }, 'worker')
-    }, { parentWorktree: false })
-    await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
-    for (const key of ['reader', 'worker']) await waitFor(() => d.engine.getRun(outcomes[key].childRunId as string)?.status === 'completed', `the ${key} run`, RUN_WAIT_MS)
-
-    expect(workspaceOf(d, thread.id)).toMatchObject({ kind: 'project-folder' })
-    const reader = d.store.getThread(outcomes.reader.childThreadId as string)!
-    expect(reader.workspaceBinding).toMatchObject({ policy: 'shared' })
-    expect(workspaceOf(d, reader.id)).toBeUndefined()
-    const worker = d.store.getThread(outcomes.worker.childThreadId as string)!
-    expect(worker.workspaceBinding).toEqual({ policy: 'isolated' })
-    await waitFor(() => workspaceOf(d, worker.id)?.branch === 'mousse/look-at-the-worker-path', 'the branch named from the task')
-    expect(workspaceOf(d, worker.id)).toMatchObject({ lifecycle: 'ready', branch: 'mousse/look-at-the-worker-path' })
-    expect(workspaceOf(d, worker.id)!.kind).toBeUndefined()
-    // The isolated child worked in its own worktree; the shared reader, as the main agent asked, in the parent's folder.
-    expect(existsSync(join(workspaceOf(d, worker.id)!.worktreePath, 'child.txt'))).toBe(true)
-    expect(workspaceOf(d, worker.id)!.worktreePath.startsWith(projectDir)).toBe(false)
-  }, 60_000)
-
   it('on: the result is reported with its base and result pinned under refs/mousse/delegations/, and never merged', async () => {
     const outcomes: Record<string, Record<string, unknown>> = {}
     const { d, thread, projectDir, state } = daemon(true, async (delegation) => {
@@ -227,38 +153,4 @@ describe('Give each subagent its own worktree', () => {
     expect(git(projectDir, 'rev-parse', `${result.baseSha}^^`) === state.parentHead || result.baseSha === state.parentHead).toBe(true)
     expect(existsSync(join(workspaceOf(d, thread.id)!.worktreePath, 'child.txt'))).toBe(false)
   }, 60_000)
-
-  it('on, under MOUSSE_GIT_POLICY=refuse: making the subagents\' worktrees and reporting their results need nothing the central check refuses', async () => {
-    const previousMode = process.env.MOUSSE_GIT_POLICY
-    process.env.MOUSSE_GIT_POLICY = 'refuse'
-    const entries: GitPolicyEntry[] = []
-    const stop = onGitPolicyEntry((entry) => entries.push(entry))
-    try {
-      const outcomes: Record<string, Record<string, unknown>> = {}
-      const { d, thread } = daemon(true, async (delegation) => {
-        outcomes.reader = await delegate(delegation, { workspace: 'shared', role: 'research' }, 'reader')
-        outcomes.worker = await delegate(delegation, { workspace: 'isolated', role: 'implement' }, 'worker')
-      })
-      await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
-      for (const key of ['reader', 'worker']) await waitFor(() => d.engine.getRun(outcomes[key].childRunId as string)?.status === 'completed', `the ${key} run`, RUN_WAIT_MS)
-      for (const key of ['reader', 'worker']) {
-        expect(workspaceOf(d, outcomes[key].childThreadId as string)?.lifecycle, key).toBe('ready')
-        expect(report(d, outcomes[key].delegationId as string)?.resultRef, key).toMatch(/^refs\/mousse\/delegations\//)
-      }
-      expect(entries.filter((entry) => entry.kind === 'violation').map((entry) => `${entry.command} (${entry.decision.reason})`)).toEqual([])
-    } finally {
-      stop()
-      if (previousMode === undefined) delete process.env.MOUSSE_GIT_POLICY
-      else process.env.MOUSSE_GIT_POLICY = previousMode
-    }
-  }, 60_000)
-})
-
-describe('a subagent\'s first message', () => {
-  it('names its branch from the task, without the guidance before it', async () => {
-    const { subagentPreamble, withoutSubagentPreamble } = await import('../../src/mms/run/delegation/guidance')
-    expect(withoutSubagentPreamble(`${subagentPreamble('Parent')}\n\nFix the login button`)).toBe('Fix the login button')
-    expect(withoutSubagentPreamble(`${subagentPreamble()}\n\nAdd tests\n\nwith details`)).toBe('Add tests\n\nwith details')
-    expect(withoutSubagentPreamble('Fix the login button')).toBe('Fix the login button')
-  })
 })

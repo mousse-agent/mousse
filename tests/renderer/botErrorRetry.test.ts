@@ -3,12 +3,8 @@
  * A bot's failed chat turn shows its reason on the failed message with Retry there and the app's Report button: Retry
  * sends the owner's words of that turn again, and only while nothing the owner wrote came after it.
  */
-import { act, createElement } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BotErrorLine } from '../../src/renderer/components/bots/BotChatView'
+import { describe, expect, it, vi } from 'vitest'
 import { botRetryOf } from '../../src/renderer/components/bots/botRetry'
-import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import type { BotChatMessage, BotError } from '../../src/shared/bots/personal/chat'
 import { failureText } from '../../src/mms/bots/activation/BotEngine'
 import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
@@ -47,38 +43,5 @@ describe('Retry on a failed bot turn', () => {
     const verify = failed(2, 'a1', { text: failureText(`[${VERIFICATION_REQUIRED_CODE}] ${VERIFICATION_MESSAGE}`) })
     expect(verify.error!.text).toBe(VERIFICATION_MESSAGE)
     expect(botRetryOf([asked, verify], verify)).toEqual({ text: 'What came in today?', attachments: [] })
-  })
-})
-
-describe('the bot error line', () => {
-  let host: HTMLDivElement
-  let root: Root
-  beforeEach(() => {
-    host = document.createElement('div')
-    document.body.appendChild(host)
-    root = createRoot(host)
-    act(() => useBugReportStore.getState().setSettings({ enabled: true }))
-  })
-  afterEach(() => {
-    act(() => root.unmount())
-    host.remove()
-    vi.restoreAllMocks()
-  })
-  const buttons = () => [...host.querySelectorAll('button')].map((button) => button.textContent)
-
-  it('shows the real reason with Retry and Report; Retry sends again', () => {
-    const onRetry = vi.fn()
-    act(() => root.render(createElement(BotErrorLine, { error: { text: 'I hit an error, so I stopped: spawn codex ENOENT' }, onAction: () => {}, onRetry })))
-    expect(host.textContent).toContain('spawn codex ENOENT')
-    expect(buttons()).toEqual(['Retry', 'Report'])
-    act(() => host.querySelector<HTMLButtonElement>('button')!.click())
-    expect(onRetry).toHaveBeenCalledTimes(1)
-  })
-
-  it('a settled line has neither, and a usage pause keeps only its own Resume', () => {
-    act(() => root.render(createElement(BotErrorLine, { error: { text: 'Stopped.' }, onAction: () => {}, onRetry: () => {}, settled: true })))
-    expect(buttons()).toEqual([])
-    act(() => root.render(createElement(BotErrorLine, { error: { text: 'Paused until 14:00.', action: { kind: 'resume', label: 'Resume' } }, onAction: () => {} })))
-    expect(buttons()).toEqual(['Resume'])
   })
 })

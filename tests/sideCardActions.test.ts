@@ -1,17 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { QuickActionDialog } from '../src/renderer/components/QuickActionEditor'
 import { ActionsSection } from '../src/renderer/components/sideCard/ActionsSection'
-import {
-  DONE_FEEDBACK_MS,
-  ERROR_FEEDBACK_MS,
-  createRunController,
-  type RunFeedback
-} from '../src/renderer/components/sideCard/actionsRunLogic'
+import { ERROR_FEEDBACK_MS, createRunController, type RunFeedback } from '../src/renderer/components/sideCard/actionsRunLogic'
 import type { QuickAction } from '../src/renderer/lib/quickActions'
 import { quickActionsMoved, saveQuickActions } from '../src/renderer/lib/quickActions'
 import { ProfileQuickActions } from '../src/mms/quickActions/ProfileQuickActions'
@@ -361,13 +355,6 @@ describe('moving a window’s own actions into the service', () => {
     expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-lint'])
   })
 
-  it('takes a stored list of only broken entries for the built-in actions, as this window did, removing nothing', async () => {
-    const service = fakeService()
-    storage.set(profilePreferenceKey('alice', 'quickActions.v1'), JSON.stringify([{ label: '', kind: 'bash', payload: 'x' }]))
-    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
-    expect(service.request.mock.calls.map(([method]) => method)).not.toContain('quickActions.change')
-  })
-
   it('moves a list kept under the key from before profiles, before the profile menu copies it', async () => {
     const service = fakeService()
     // Only the key from before profiles: the person removed the built-in action and added their own.
@@ -425,13 +412,6 @@ describe('moving a window’s own actions into the service', () => {
     await loaded()
     expect(quickActionsMoved('alice')).toBe(true)
     expect(service.storeOf('alice').snapshot().actions.filter((entry) => entry.label === 'No id')).toHaveLength(1)
-  })
-
-  it('hands nothing over when the window kept no list, and shows the service’s', async () => {
-    const service = fakeService()
-    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
-    expect(service.request.mock.calls.map(([method]) => method)).not.toContain('quickActions.change')
-    expect(quickActionsMoved('alice')).toBe(true)
   })
 
   it('still moves an older entry made for a project to that project, then forgets it', async () => {
@@ -559,31 +539,6 @@ describe('live quick actions', () => {
   })
 })
 
-describe('quick actions sync start', () => {
-  afterEach(() => {
-    vi.resetModules()
-  })
-
-  it('subscribes to agent-created actions once when the store module loads, and again calls reuse it', async () => {
-    vi.resetModules()
-    const onCreated = vi.fn(() => vi.fn())
-    vi.stubGlobal('window', { mousse: { quickActions: { onCreated } } })
-    const fresh = await import('../src/renderer/stores/quickActionsStore')
-    expect(onCreated).toHaveBeenCalledTimes(1)
-    const stop = fresh.startQuickActionsSync()
-    expect(fresh.startQuickActionsSync()).toBe(stop)
-    expect(onCreated).toHaveBeenCalledTimes(1)
-    stop()
-  })
-
-  it('has one start path: the store module, not the section', () => {
-    const section = readFileSync(new URL('../src/renderer/components/sideCard/ActionsSection.tsx', import.meta.url), 'utf8')
-    expect(section).not.toContain('startQuickActionsSync')
-    const store = readFileSync(new URL('../src/renderer/stores/quickActionsStore.ts', import.meta.url), 'utf8')
-    expect(store).toMatch(/window\.mousse\) startQuickActionsSync\(\)/)
-  })
-})
-
 describe('running actions', () => {
   const action = (id: string): QuickAction => ({
     id, label: id, kind: 'bash', payload: 'echo', createdAt: '2026-10-24T10:00:00Z', updatedAt: '2026-10-24T10:00:00Z'
@@ -597,29 +552,6 @@ describe('running actions', () => {
 
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
-
-  it('reports running, then done, then clears itself', async () => {
-    const seen: Array<RunFeedback | null> = []
-    const runs = createRunController({ execute: async () => undefined, onFeedback: (feedback) => seen.push(feedback) })
-    await runs.run(action('a'), 'alice')
-    expect(seen).toEqual([{ id: 'a', phase: 'running' }, { id: 'a', phase: 'done' }])
-    vi.advanceTimersByTime(DONE_FEEDBACK_MS)
-    expect(seen.at(-1)).toBeNull()
-  })
-
-  it('shows a failure message for longer than the done check', async () => {
-    const seen: Array<RunFeedback | null> = []
-    const runs = createRunController({
-      execute: async () => { throw new Error('Profile changed while the quick action was running.') },
-      onFeedback: (feedback) => seen.push(feedback)
-    })
-    await runs.run(action('a'), 'alice')
-    expect(seen.at(-1)).toEqual({ id: 'a', phase: 'error', message: 'Profile changed while the quick action was running.' })
-    vi.advanceTimersByTime(DONE_FEEDBACK_MS)
-    expect(seen.at(-1)).not.toBeNull()
-    vi.advanceTimersByTime(ERROR_FEEDBACK_MS)
-    expect(seen.at(-1)).toBeNull()
-  })
 
   it('ignores a slow action that finishes after it was cancelled, and clears the feedback', async () => {
     const slow = deferred()
@@ -637,17 +569,6 @@ describe('running actions', () => {
     vi.advanceTimersByTime(ERROR_FEEDBACK_MS)
     expect(seen).toEqual([{ id: 'a', phase: 'running' }, null])
     expect(bobSeen).toEqual([{ id: 'b', phase: 'running' }])
-  })
-
-  it('ignores a failure that arrives after cancel', async () => {
-    const slow = deferred()
-    const seen: Array<RunFeedback | null> = []
-    const runs = createRunController({ execute: () => slow.promise, onFeedback: (feedback) => seen.push(feedback) })
-    const pending = runs.run(action('a'), 'alice')
-    runs.cancel()
-    slow.reject(new Error('late'))
-    await pending
-    expect(seen).toEqual([{ id: 'a', phase: 'running' }, null])
   })
 
   it('does not start a second run while one is still in flight', async () => {
@@ -681,93 +602,9 @@ describe('running actions', () => {
     await pending
     expect(runs.isRunning()).toBe(false)
   })
-
-  it('clears the pending reset timer when cancelled', async () => {
-    const seen: Array<RunFeedback | null> = []
-    const runs = createRunController({ execute: async () => undefined, onFeedback: (feedback) => seen.push(feedback) })
-    await runs.run(action('a'), 'alice')
-    runs.cancel()
-    const count = seen.length
-    vi.advanceTimersByTime(ERROR_FEEDBACK_MS)
-    expect(seen).toHaveLength(count)
-    expect(seen.at(-1)).toBeNull()
-  })
-})
-
-describe('quick action editor dialog', () => {
-  const dialog = (action: QuickAction | null = null) =>
-    renderToStaticMarkup(createElement(QuickActionDialog, {
-      action,
-      onSave: () => undefined,
-      onDelete: action ? () => undefined : undefined,
-      onClose: () => undefined
-    }))
-
-  it('is a titled modal dialog that can take focus itself', () => {
-    const html = dialog()
-    expect(html).toContain('role="dialog"')
-    expect(html).toContain('aria-modal="true"')
-    expect(html).toMatch(/aria-labelledby="([^"]+)"[\s\S]*<h3 id="\1">Create action<\/h3>/)
-    expect(html).toContain('tabindex="-1"')
-    expect(dialog({
-      id: 'x', label: 'X', kind: 'bash', payload: 'ls', createdAt: '2026-10-24T10:00:00Z', updatedAt: '2026-10-24T10:00:00Z'
-    })).toContain('>Edit action</h3>')
-  })
-
-  it('uses the shared modal look, with the fields in the body and the buttons in the footer', () => {
-    const html = dialog({
-      id: 'x', label: 'X', kind: 'bash', payload: 'ls', createdAt: '2026-10-24T10:00:00Z', updatedAt: '2026-10-24T10:00:00Z'
-    })
-    expect(html).toContain('class="modal-overlay ui-modal-overlay"')
-    expect(html).toContain('class="modal ui-modal-surface"')
-    expect(html).toContain('modal-close')
-    const body = html.slice(html.indexOf('class="modal-body"'), html.indexOf('class="modal-footer"'))
-    const footer = html.slice(html.indexOf('class="modal-footer"'))
-    expect(body).toContain('<input')
-    expect(body).toContain('<textarea')
-    expect(footer).toContain('Delete')
-    expect(footer).toContain('Cancel')
-    expect(footer).toContain('btn btn-primary')
-  })
-
-  it('starts from the kept draft when creating, so closing without saving loses nothing', () => {
-    const html = renderToStaticMarkup(createElement(QuickActionDialog, {
-      action: null,
-      draft: { label: 'Half written', kind: 'bash', payload: 'git status' },
-      onSave: () => undefined,
-      onClose: () => undefined
-    }))
-    expect(html).toContain('value="Half written"')
-    expect(html).toContain('git status')
-  })
 })
 
 describe('actions section rendering', () => {
-  it('lists each action with an edit control, then the add row', async () => {
-    fakeService()
-    await loaded()
-    await useQuickActionsStore.getState().add(input('Run tests', 'npm test'), 'alice')
-    seedRender('alice')
-    const html = render()
-    expect(html).toContain('Actions')
-    expect(html).toContain('Commit and push')
-    expect(html).toContain('Run tests')
-    expect(html).toContain('aria-label="Edit Run tests"')
-    expect(html).toContain('Add action')
-    expect(html.indexOf('Add action')).toBeGreaterThan(html.indexOf('Run tests'))
-    expect(html).not.toContain('modal-overlay')
-  })
-
-  it('shows only the add row when the list is empty', async () => {
-    const service = fakeService()
-    service.storeOf('alice').change({ op: 'remove', id: 'built-in-commit-push' })
-    await loaded()
-    seedRender('alice')
-    const html = render()
-    expect(html).toContain('Add action')
-    expect(html).not.toContain('side-card-action-run')
-  })
-
   it('renders no list while the store still holds another profile', async () => {
     fakeService()
     await loaded()

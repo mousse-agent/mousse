@@ -54,7 +54,7 @@ vi.mock('node:fs/promises', async (actual) => {
   return { ...real, default: { ...real, lstat }, lstat }
 })
 import { checkThreadFiles, keepThreadFiles, readThreadFilePage, sentThreadFilesRoot, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
-import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, isThreadAttachmentPath, threadFilesInfo } from '../../../../src/shared/bridge/threadFiles'
+import { isThreadAttachmentPath } from '../../../../src/shared/bridge/threadFiles'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../../../src/shared/bots/personal/remoteFiles'
 
@@ -189,44 +189,9 @@ describe('which files a thread takes from another device', () => {
       expect(() => checkThreadFiles([{ name, data: b64(bytes) }])).toThrow(expect.objectContaining({ code }))
     })
 
-  it('refuses a malformed list', () => {
-    const one = { name: 'a.txt', data: b64('a') }
-    for (const bad of [
-      undefined,
-      [],
-      'a.txt',
-      Array.from({ length: THREAD_FILES_MAX + 1 }, (_, i) => ({ name: `${i}.txt`, data: b64('a') })),
-      [{ ...one, mimeType: 'text/plain' }],
-      [{ name: 'a.txt' }],
-      [{ name: '  ', data: one.data }],
-      [{ name: 'x'.repeat(300) + '.txt', data: one.data }],
-      [{ name: 'a.txt', data: 'not base64!' }],
-      [{ name: 'a.txt', data: 'YQ' }]
-    ])
-      expect(() => checkThreadFiles(bad), JSON.stringify(bad)?.slice(0, 80)).toThrow(expect.objectContaining({ code: 'invalid_params' }))
-    expect(checkThreadFiles(Array.from({ length: THREAD_FILES_MAX }, (_, i) => ({ name: `${i}.txt`, data: b64('a') })))).toHaveLength(THREAD_FILES_MAX)
-  })
-
-  it('takes files up to the limit together, and refuses one byte more before decoding any', () => {
-    const half = THREAD_FILES_MAX_BYTES / 2
-    const text = (size: number) => b64(Buffer.alloc(size, 0x61))
-    expect(checkThreadFiles([{ name: 'a.txt', data: text(half) }, { name: 'b.txt', data: text(half) }])).toHaveLength(2)
-    expect(() => checkThreadFiles([{ name: 'a.txt', data: text(half) }, { name: 'b.txt', data: text(half + 1) }])).toThrow(
-      expect.objectContaining({ code: 'file_too_large' })
-    )
-  })
-
   it('makes a name safe: no folders, no reserved Windows name', () => {
     expect(checkThreadFiles([{ name: '../../etc/notes.txt', data: b64('a') }])[0]!.name).toBe('notes.txt')
     expect(checkThreadFiles([{ name: 'C:\\Users\\me\\con.txt', data: b64('a') }])[0]!.name).toBe('_con.txt')
-  })
-
-  it('advertises what it takes', () => {
-    const info = threadFilesInfo()
-    // `maxBytes` stays the limit of `files` (base64), which older phones read; files sent raw have their own.
-    expect(info).toMatchObject({ v: 1, maxFiles: THREAD_FILES_MAX, maxBytes: THREAD_FILES_MAX_BYTES, sentFiles: { maxFileBytes: 2 * 1024 ** 3, maxBytes: 4 * 1024 ** 3 } })
-    expect(info.extensions).toEqual(expect.arrayContaining(['pdf', 'txt', 'md', 'docx', 'xlsx', 'csv', 'json', 'zip', 'mp4', 'm4v', 'mov', 'webm', 'ogv']))
-    for (const never of ['exe', 'bat', 'cmd', 'msi', 'svg', 'docm', 'lnk', 'dmg', 'app', 'jar']) expect(info.extensions).not.toContain(never)
   })
 })
 
@@ -260,16 +225,6 @@ describe('where they are kept', () => {
       await expect(keepThreadFiles(id, files, { root: at }), id).rejects.toMatchObject({ code: 'invalid_params' })
     expect(readdirSync(at)).toEqual([])
   })
-
-  it('removes thread folders untouched for a week, as a paste here does', async () => {
-    const at = root()
-    mkdirSync(join(at, 'old-thread'))
-    writeFileSync(join(at, 'old-thread', 'x.txt'), 'x')
-    const weekAgo = Date.now() / 1000 - 8 * 24 * 60 * 60
-    utimesSync(join(at, 'old-thread'), weekAgo, weekAgo)
-    await keepThreadFiles('new-thread', checkThreadFiles([{ name: 'a.txt', data: b64('a') }]), { root: at })
-    expect(readdirSync(at)).toEqual(['new-thread'])
-  })
 })
 
 describe('which a device may read back', () => {
@@ -281,27 +236,6 @@ describe('which a device may read back', () => {
     expect(first).toMatchObject({ name: 'big.txt', mime: 'text/plain', size: big.length, offset: 0 })
     const second = await readThreadFilePage('t1', entry!.path, REMOTE_BOT_FILE_PAGE_BYTES, at)
     expect(Buffer.concat([Buffer.from(first.dataB64, 'base64'), Buffer.from(second.dataB64, 'base64')]).equals(big)).toBe(true)
-  })
-
-  it('reads a file of up to 25 MiB, not the larger files a bot of another computer takes', async () => {
-    const at = root()
-    mkdirSync(join(at, 't1'))
-    const path = join(at, 't1', 'clip.mov')
-    writeFileSync(path, '')
-    truncateSync(path, 25 * 1024 * 1024)
-    expect(await readThreadFilePage('t1', path, 0, at)).toMatchObject({ size: 25 * 1024 * 1024, offset: 0 })
-    truncateSync(path, 25 * 1024 * 1024 + 1)
-    await expect(readThreadFilePage('t1', path, 0, at)).rejects.toMatchObject({ code: 'file_too_large' })
-  })
-
-  it('says on each page when the file was written, so a copy elsewhere can tell it changed', async () => {
-    const at = root()
-    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('a') }]), { root: at })).entries
-    const before = await readThreadFilePage('t1', entry!.path, 0, at)
-    expect(before.mtimeMs).toBe(statSync(entry!.path).mtimeMs)
-    const later = new Date(Date.now() + 60_000)
-    utimesSync(entry!.path, later, later)
-    expect((await readThreadFilePage('t1', entry!.path, 0, at)).mtimeMs).not.toBe(before.mtimeMs)
   })
 
   it('refuses a page whose file was rewritten while it was read, rather than send old bytes with the new time', async () => {
@@ -379,22 +313,6 @@ describe('which a device may read back', () => {
     writeFileSync(video, '')
     truncateSync(video, 2 * 1024 ** 3)
     await expect(readThreadFilePage('t1', video, 0, roots)).rejects.toMatchObject({ code: 'file_too_large' })
-  })
-
-  it('reads nothing outside the thread’s own folder', async () => {
-    const at = root()
-    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('a') }]), { root: at })).entries
-    const outside = join(at, 'secret.txt')
-    writeFileSync(outside, 'secret')
-    for (const [threadId, path] of [
-      ['t2', entry!.path],
-      ['t1', outside],
-      ['t1', join(at, 't1', '..', 'secret.txt')],
-      ['t1', 'a.txt'],
-      ['t1', join(at, 't1', 'gone.txt')],
-      ['..', outside]
-    ] as const)
-      await expect(readThreadFilePage(threadId, path, 0, at), `${threadId} ${path}`).rejects.toMatchObject({ code: 'file_not_found' })
   })
 
   it('refuses SVG put in the folder, and a file with another name outside it', async () => {

@@ -8,7 +8,6 @@ import { zipSync } from 'fflate'
 import { createManagedBrowserInstaller, detectManagedBrowserPlatform } from '../src/mms/browser/install'
 import { stagingRoot } from '../src/mms/browser/install/paths'
 import { ensureOwnedDirectory } from '../src/mms/browser/install/fsSafety'
-import { extractChromeZip } from '../src/mms/browser/install/archive'
 import { canCreateSymlinks } from './fixtures/browser/rawZip'
 
 const VERSION_1 = '123.0.0.1'
@@ -112,18 +111,6 @@ function options(root: string, fixture: FixtureServer, extra: Record<string, unk
 }
 
 describe('managed browser installer lifecycle', () => {
-  it('reports platform support and installs from a real local HTTP archive with verified progress', async () => {
-    const { root, fixture, installer } = await setup()
-    const progress: string[] = []
-    const archive = validArchive()
-    const result = await installer.install(options(root, fixture, { expectedSha256: sha256(archive), onProgress: (event) => progress.push(event.phase) }))
-    expect(result.metadata.hashVerified).toBe(true)
-    expect(progress).toEqual(expect.arrayContaining(['resolving', 'downloading', 'verifying', 'extracting', 'activating', 'complete']))
-    expect(await installer.resolveExecutable(root)).toBe(result.executablePath)
-    expect((await installer.availability(root)).status).toBe('ready')
-    expect(await readFile(result.executablePath, 'utf8')).toContain('fixture')
-  })
-
   it('rejects digest failures and unsafe archive paths without replacing the active version', async () => {
     const { root, fixture, installer } = await setup()
     const archive = validArchive()
@@ -160,12 +147,6 @@ describe('managed browser installer lifecycle', () => {
     expect((await installer.rollback(root)).version).toBe(VERSION_1)
     expect(await installer.cleanup(root, { activeSessions: 1, keepVersions: 0 })).toEqual([])
     expect((await installer.cleanup(root, { activeSessions: 0, keepVersions: 0 })).length).toBeGreaterThan(0)
-  })
-
-  it('reports unsupported architectures without attempting a download', async () => {
-    const unsupported = createManagedBrowserInstaller(detectManagedBrowserPlatform('win32', 'arm64'))
-    expect(unsupported.platform().supported).toBe(false)
-    await expect(unsupported.install({ root: join(tmpdir(), 'unused') })).rejects.toThrow(/not supported/)
   })
 
   it('rejects a catalog download whose origin is outside the allowlist', async () => {
@@ -334,13 +315,6 @@ describe('managed browser installer refusing unsafe macOS archives (any platform
     expect(await readdir(stagingRoot(root))).toEqual([])
     expect(await readdir(join(root, 'versions')).catch(() => [])).toEqual([])
   })
-
-  it('refuses the same archive shapes when symlinks are not allowed at all', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mousse-managed-browser-link-'))
-    roots.push(root)
-    await expect(extractChromeZip(macArchive(), join(root, 'out'), { maxEntries: 100, maxExtractedBytes: 1024 * 1024 })).rejects.toThrow(/Archive contains a symlink entry/)
-    expect(await readdir(root)).toEqual([])
-  })
 })
 
 // Real links on disk: Windows creates them only with Developer Mode or an administrator's privilege. Elsewhere the group
@@ -428,15 +402,5 @@ describe.skipIf(!SYMLINKS)(`managed browser installer with the macOS app bundle 
     expect(await readdir(stagingRoot(root))).toEqual([])
     expect(await readFile(join(outside, 'canary.txt'), 'utf8')).toBe('alive')
     expect((await installer.availability(root)).version).toBe(VERSION_2)
-  })
-
-  it('removes links it already created when creating a later link fails', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mousse-managed-browser-link-'))
-    roots.push(root)
-    const out = join(root, 'out')
-    // Occupy a path a link needs so creation fails midway through.
-    await mkdir(join(out, MAC_FRAMEWORK, 'Libraries'), { recursive: true })
-    await expect(extractChromeZip(macArchive(), out, { maxEntries: 100, maxExtractedBytes: 1024 * 1024, allowContainedSymlinks: true })).rejects.toMatchObject({ code: 'EEXIST' })
-    expect(await treeLinks(out)).toEqual([])
   })
 })

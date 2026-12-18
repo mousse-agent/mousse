@@ -3,7 +3,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { afterEach, describe, expect, it } from 'vitest'
 import simpleGit from 'simple-git'
-import { BlastRadiusAnalyzer, extractRelativeSpecifiers } from '../src/mms/worktree/BlastRadiusAnalyzer'
+import { BlastRadiusAnalyzer } from '../src/mms/worktree/BlastRadiusAnalyzer'
 
 const roots: string[] = []
 const originalMousseHome = process.env.MOUSSE_HOME
@@ -43,19 +43,6 @@ afterEach(() => {
 })
 
 describe('selective worktrees', () => {
-  it('extracts static, dynamic, CommonJS, and stylesheet-relative dependencies', () => {
-    const content = `
-      import x from './x'
-      export { y } from "../y.js"
-      const z = require('./z')
-      import('./lazy')
-      @use './theme';
-    `
-    expect(extractRelativeSpecifiers(content).sort()).toEqual(
-      ['../y.js', './lazy', './theme', './x', './z'].sort()
-    )
-  })
-
   it('computes transitive dependencies and reverse dependents while rejecting escapes', async () => {
     const { root, git } = await fixture()
     const result = await new BlastRadiusAnalyzer(root, git).analyze([

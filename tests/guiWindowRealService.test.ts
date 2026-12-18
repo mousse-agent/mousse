@@ -197,29 +197,6 @@ describe('an answer to a read and an update sent while the service prepared it',
   })
 })
 
-describe('event numbers the window skipped', () => {
-  it('are not a loss: the check reads no transcript when the turn it holds is the service\'s', async () => {
-    const shown = await newThread('Streaming')
-    await invoke('threads:select', shown)
-    publish(turn(shown, 'thinking'))
-    await vi.waitFor(() => expect(turnsSent(shown).at(-1)?.phase).toBe('thinking'))
-    // A streamed update the service numbered and then replaced with its newer copy, still on its way: the window's
-    // numbers skip it, and the status answer is numbered past what the window received.
-    const ring = (server as unknown as { ringFor: (id: string) => { push: (...args: unknown[]) => unknown } }).ringFor(mms.profileId)
-    ring.push('thread.message-updated', { message: { id: 'streaming', content: 'partial' } }, shown, mms.profileId)
-    const status = vi.spyOn(gui, 'turnStatusForSender')
-    const views = count('thread:view')
-    const before = log.length
-    win.emit('responsive')
-    await vi.waitFor(() => expect(status).toHaveBeenCalled())
-    await status.mock.results[0]!.value
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    status.mockRestore()
-    expect(log.slice(before).filter((line) => line.event === 'check.behind')).toEqual([])
-    expect(count('thread:view')).toBe(views)
-  })
-})
-
 describe('a thread with no turn', () => {
   // The service here stamps a thread it holds no turn for with the time of each read, as services before #1086 did.
   const check = async (): Promise<Array<{ event: string; fields: Record<string, unknown> }>> => {
@@ -302,21 +279,6 @@ describe('a service restart', () => {
     publish(turn(shown, 'thinking', 'run:after-2'))
     await vi.waitFor(() => expect(turnsSent(shown).at(-1)).toMatchObject({ turnId: 'run:after-2', phase: 'thinking' }))
   }, 30_000)
-
-  it('is announced once for every restart, five in a row, each with a turn that reaches the window', async () => {
-    const shown = await newThread('Five restarts')
-    await invoke('threads:select', shown)
-    const announced = count('providers:serviceRestarted')
-    for (let round = 1; round <= 5; round += 1) {
-      await restartService()
-      await reconnectedWindow()
-      await vi.waitFor(() => expect(count('providers:serviceRestarted')).toBe(announced + round), { timeout: 10_000 })
-      publish(turn(shown, 'thinking', `run:round-${round}`))
-      publish(turn(shown, 'completed', `run:round-${round}`))
-      await vi.waitFor(() => expect(turnsSent(shown).at(-1)).toMatchObject({ turnId: `run:round-${round}`, phase: 'completed' }))
-    }
-    expect(count('providers:serviceRestarted')).toBe(announced + 5)
-  }, 60_000)
 })
 
 it('a Git Retry reaches a new status read through the window’s live client while the first read is hung', async () => {

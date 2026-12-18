@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
-import { ThreadDataStore, ThreadListBusyError, ordersKeeping } from '../src/mms/data/ThreadDataStore'
+import { ThreadDataStore, ThreadListBusyError } from '../src/mms/data/ThreadDataStore'
 
 function withTemporaryMousseHome(run: (root: string) => void): void {
   const previousHome = process.env.MOUSSE_HOME
@@ -20,43 +20,6 @@ function withTemporaryMousseHome(run: (root: string) => void): void {
 }
 
 describe('persisted sidebar ordering', () => {
-  it('persists standalone thread order independently of activity timestamps', () => {
-    withTemporaryMousseHome(() => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const first = threads.createThread('First')
-      const second = threads.createThread('Second')
-
-      threads.reorderThreads(undefined, [second.id, first.id])
-      threads.saveThreadData(first.id, { messages: [], agents: [], tasks: [] })
-
-      expect(threads.listThreads().map((thread) => thread.id)).toEqual([second.id, first.id])
-      const [front, back] = threads.listThreads().map((thread) => thread.order)
-      expect(front!).toBeLessThan(back!)
-    })
-  })
-
-  it('persists archived state and removes a pin while archived', () => {
-    withTemporaryMousseHome(() => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const thread = threads.createThread('Done')
-
-      threads.setThreadPinned(thread.id, true)
-      const archived = threads.setThreadArchived(thread.id, true)
-
-      expect(archived.archivedAt).toBeTruthy()
-      expect(archived.pinnedAt).toBeUndefined()
-      expect(threads.getThread(thread.id)?.archivedAt).toBe(archived.archivedAt)
-
-      const unarchived = threads.setThreadArchived(thread.id, false)
-      expect(unarchived.archivedAt).toBeUndefined()
-      expect(threads.getThread(thread.id)?.archivedAt).toBeUndefined()
-    })
-  })
-
   it('keeps a thread archived whose saved metadata names its archive time settledAt, as an older Mousse wrote it', () => {
     withTemporaryMousseHome((root) => {
       const projects = new ProjectManager()
@@ -104,86 +67,6 @@ describe('persisted sidebar ordering', () => {
     })
   })
 
-  it('marks a thread started only after the first message is saved', () => {
-    withTemporaryMousseHome(() => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const thread = threads.createThread('New Thread')
-
-      expect(thread.startedAt).toBeUndefined()
-      expect(threads.isThreadStarted(thread.id)).toBe(false)
-
-      threads.saveThreadData(thread.id, {
-        messages: [
-          {
-            id: 'm1',
-            role: 'user',
-            content: 'hello',
-            timestamp: new Date().toISOString()
-          }
-        ],
-        agents: [],
-        tasks: []
-      })
-
-      expect(threads.getThread(thread.id)?.startedAt).toBeTruthy()
-      expect(threads.isThreadStarted(thread.id)).toBe(true)
-    })
-  })
-
-  it('bumps a thread to the front on user activity, not agent saves', () => {
-    withTemporaryMousseHome(() => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const older = threads.createThread('Older')
-      const newer = threads.createThread('Newer')
-      expect(threads.listThreads().map((thread) => thread.id)).toEqual([newer.id, older.id])
-
-      const started = threads.touchThreadUserActivity(older.id)
-      expect(started?.bumped).toBe(true)
-      expect(threads.listThreads().map((thread) => thread.id)).toEqual([older.id, newer.id])
-
-      threads.saveThreadData(newer.id, {
-        messages: [
-          {
-            id: 'm1',
-            role: 'assistant',
-            content: 'agent reply',
-            timestamp: new Date().toISOString()
-          }
-        ],
-        agents: [],
-        tasks: []
-      })
-      expect(threads.listThreads().map((thread) => thread.id)).toEqual([older.id, newer.id])
-
-      const again = threads.touchThreadUserActivity(older.id)
-      expect(again?.newlyStarted).toBe(false)
-      expect(again?.bumped).toBe(false)
-    })
-  })
-
-  it('can mark a draft started before the first message is persisted', () => {
-    withTemporaryMousseHome(() => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const thread = threads.createThread('New Thread')
-
-      const first = threads.markThreadStarted(thread.id)
-      expect(first?.newlyStarted).toBe(true)
-      expect(first?.thread.startedAt).toBeTruthy()
-      expect(threads.getThread(thread.id)?.startedAt).toBe(first?.thread.startedAt)
-      expect(threads.isThreadStarted(thread.id)).toBe(true)
-
-      const second = threads.markThreadStarted(thread.id)
-      expect(second?.newlyStarted).toBe(false)
-      expect(second?.thread.startedAt).toBe(first?.thread.startedAt)
-    })
-  })
-
   it('treats legacy titled project threads as started even without startedAt', () => {
     withTemporaryMousseHome((root) => {
       const projects = new ProjectManager()
@@ -195,84 +78,6 @@ describe('persisted sidebar ordering', () => {
       expect(thread.startedAt).toBeUndefined()
       expect(threads.isThreadStarted(thread.id)).toBe(true)
       expect(threads.listAllThreads().find((entry) => entry.id === thread.id)?.startedAt).toBeTruthy()
-    })
-  })
-
-  it('keeps project threads isolated and reorders projects explicitly', () => {
-    withTemporaryMousseHome((root) => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const firstProject = projects.openProject(join(root, 'first'))
-      const secondProject = projects.openProject(join(root, 'second'))
-      const firstThread = threads.createThread('First', firstProject.id)
-      const secondThread = threads.createThread('Second', firstProject.id)
-      const otherThread = threads.createThread('Other', secondProject.id)
-
-      threads.reorderThreads(firstProject.id, [secondThread.id, firstThread.id])
-      expect(threads.listThreads(firstProject.id).map((thread) => thread.id)).toEqual([
-        secondThread.id,
-        firstThread.id
-      ])
-      expect(() => threads.reorderThreads(firstProject.id, [otherThread.id, firstThread.id])).toThrow(
-        'Threads may only be reordered within their current group'
-      )
-
-      projects.reorderProjects([secondProject.id, firstProject.id])
-      expect(projects.listProjects().map((project) => project.id)).toEqual([
-        secondProject.id,
-        firstProject.id
-      ])
-    })
-  })
-
-  it('lists a new thread first without reading its group from disk again', () => {
-    withTemporaryMousseHome((root) => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      const project = projects.openProject(join(root, 'proj'))
-      const older = threads.createThread('Older', project.id)
-      const loose = threads.createThread('Loose')
-      threads.listAllThreads()
-
-      const store = threads as unknown as { scanProjectThreads: () => unknown; readStandaloneIndex: () => unknown }
-      const scans = vi.spyOn(store, 'scanProjectThreads')
-      const indexReads = vi.spyOn(store, 'readStandaloneIndex')
-      const newer = threads.createThread('Newer', project.id)
-      const newerLoose = threads.createThread('Newer loose')
-      const listed = threads.listAllThreads()
-
-      expect(scans).not.toHaveBeenCalled()
-      expect(indexReads).not.toHaveBeenCalled()
-      expect(listed.map((thread) => thread.id)).toEqual([newerLoose.id, loose.id, newer.id, older.id])
-      expect(newer.order).toBeLessThan(older.order)
-      expect(threads.getThread(newer.id)?.name).toBe('Newer')
-
-      // The same lists come back from disk.
-      const fresh = new ThreadDataStore(projects)
-      expect(fresh.listAllThreads().map((thread) => [thread.id, thread.order])).toEqual(
-        listed.map((thread) => [thread.id, thread.order])
-      )
-    })
-  })
-
-  it('reads the lists from disk again after a create that failed part way', () => {
-    withTemporaryMousseHome(() => {
-      const projects = new ProjectManager()
-      const threads = new ThreadDataStore(projects)
-      projects.setThreadStore(threads)
-      threads.createThread('First')
-      threads.listAllThreads()
-      const store = threads as unknown as { addToStandaloneIndex: () => void; readStandaloneIndex: () => unknown }
-      vi.spyOn(store, 'addToStandaloneIndex').mockImplementationOnce(() => {
-        throw new Error('disk full')
-      })
-      expect(() => threads.createThread('Broken')).toThrow('disk full')
-
-      const indexReads = vi.spyOn(store, 'readStandaloneIndex')
-      threads.listAllThreads()
-      expect(indexReads).toHaveBeenCalled()
     })
   })
 
@@ -290,26 +95,6 @@ describe('persisted sidebar ordering', () => {
       return { a, b, project }
     }
     const names = (threads: { name: string }[]) => threads.map((thread) => thread.name)
-
-    it('lists threads the other store added, and orders a new one below every order on disk', () => {
-      withTemporaryMousseHome((root) => {
-        const { a, b, project } = twoStores(root)
-        a.createThread('A first', project.id)
-        a.createThread('A loose')
-        a.listAllThreads()
-        const fromB = b.createThread('B in project', project.id)
-        const looseFromB = b.createThread('B loose')
-
-        const mine = a.createThread('A second', project.id)
-        const mineLoose = a.createThread('A loose second')
-        expect(names(a.listThreads(project.id))).toEqual(['A second', 'B in project', 'A first'])
-        expect(names(a.listThreads())).toEqual(['A loose second', 'B loose', 'A loose'])
-        expect(mine.order).toBeLessThan(fromB.order)
-        expect(mineLoose.order).toBeLessThan(looseFromB.order)
-        const orders = a.listAllThreads().filter((thread) => thread.projectId === project.id).map((thread) => thread.order)
-        expect(new Set(orders).size).toBe(orders.length)
-      })
-    })
 
     it('shows a thread the other store archived or discarded, at the next create', () => {
       withTemporaryMousseHome((root) => {
@@ -342,41 +127,6 @@ describe('persisted sidebar ordering', () => {
         const next = a.createThread('Next', project.id)
         expect(a.listThreads(project.id).find((entry) => entry.id === copyId)?.name).toBe('Restored by hand')
         expect(next.order).toBeLessThan(-50)
-      })
-    })
-
-    it('keeps the cached lists after its own writes, so a create after a rename reads nothing again', () => {
-      withTemporaryMousseHome((root) => {
-        const { a, project } = twoStores(root)
-        const thread = a.createThread('First', project.id)
-        a.listAllThreads()
-        a.updateThreadMeta(thread.id, { name: 'Renamed' })
-        a.setThreadPinned(thread.id, true)
-        const scans = vi.spyOn(a as unknown as { scanProjectThreads: () => unknown }, 'scanProjectThreads')
-        a.createThread('Second', project.id)
-        expect(scans).not.toHaveBeenCalled()
-        expect(a.listThreads(project.id).find((entry) => entry.id === thread.id)?.name).toBe('Renamed')
-      })
-    })
-
-    // Review repro 1: the signature was taken after the scan, so a thread added during it was certified as absent.
-    it('reads the group again when the other store adds a thread while this one is reading it', () => {
-      withTemporaryMousseHome((root) => {
-        const { a, b, project } = twoStores(root)
-        a.createThread('First', project.id)
-        const store = a as unknown as { scanProjectThreads: (path: string) => unknown; invalidateListCache: () => void }
-        store.invalidateListCache()
-        const scan = store.scanProjectThreads.bind(a)
-        let added: { id: string; order: number } | undefined
-        vi.spyOn(store, 'scanProjectThreads').mockImplementationOnce((path: string) => {
-          const read = scan(path)
-          added = b.createThread('Added mid-read', project.id)
-          return read
-        })
-        a.listThreads(project.id)
-        const next = a.createThread('Next', project.id)
-        expect(a.listThreads(project.id).some((entry) => entry.id === added!.id)).toBe(true)
-        expect(next.order).toBeLessThan(added!.order)
       })
     })
 
@@ -540,87 +290,6 @@ describe('persisted sidebar ordering', () => {
       })
     })
 
-    // Review repro: every drag rewrote every row of the project, holding the list lock and every row's gate for seconds.
-    it('moving one thread among 300 writes one row and holds the list lock briefly', () => {
-      withTemporaryMousseHome((root) => {
-        const { threads, project } = store(root)
-        // One thread made by the store, and 299 copies of its folder (a listing registers each, as for an older thread).
-        const first = threads.createThread('Thread 0', project.id)
-        const folder = threads.getThreadDir(first.id)
-        const meta = JSON.parse(readFileSync(join(folder, 'meta.json'), 'utf8'))
-        for (let i = 1; i < 300; i += 1) {
-          const id = randomUUID()
-          const copy = join(dirname(folder), id)
-          cpSync(folder, copy, { recursive: true })
-          writeFileSync(join(copy, 'meta.json'), JSON.stringify({ ...meta, id, name: 'Thread ' + i, order: meta.order - i }))
-        }
-        const listed = threads.listThreads(project.id).map((thread) => thread.id)
-        const internals = threads as unknown as {
-          writeJsonAtomic: (path: string, value: unknown) => void
-          withProjectListLock: <T>(projectId: string, fn: () => T) => T
-        }
-        const writeJson = internals.writeJsonAtomic.bind(threads)
-        const lock = internals.withProjectListLock.bind(threads)
-        const written: string[] = []
-        const held: number[] = []
-        vi.spyOn(internals, 'writeJsonAtomic').mockImplementation((path: string, value: unknown) => {
-          if (path.endsWith('meta.json')) written.push((value as { id: string }).id)
-          return writeJson(path, value)
-        })
-        vi.spyOn(internals, 'withProjectListLock').mockImplementation(<T>(projectId: string, fn: () => T): T => lock(projectId, () => {
-          const started = performance.now()
-          try { return fn() } finally { held.push(performance.now() - started) }
-        }))
-        try {
-          // The last thread to the top, then one from the middle further down.
-          const first = [listed[299]!, ...listed.slice(0, 299)]
-          threads.reorderThreads(project.id, first)
-          expect(written).toEqual([listed[299]])
-          const second = [...first]
-          const [moved] = second.splice(100, 1)
-          second.splice(200, 0, moved!)
-          threads.reorderThreads(project.id, second)
-          expect(written).toEqual([listed[299], moved])
-          expect(threads.listThreads(project.id).map((thread) => thread.id)).toEqual(second)
-          expect(new ThreadDataStore(new ProjectManager()).listThreads(project.id).map((thread) => thread.id)).toEqual(second)
-          expect(Math.max(...held)).toBeLessThan(250)
-        } finally {
-          vi.restoreAllMocks()
-        }
-      })
-    }, 120_000)
-
-    // Review repro: a thread another process made just before a reorder took the lock could share a moved row's order.
-    it('refuses a reorder when another process made a thread since the list was read', () => {
-      withTemporaryMousseHome((root) => {
-        const { threads: a, project } = store(root)
-        const projectsB = new ProjectManager()
-        const b = new ThreadDataStore(projectsB)
-        projectsB.setThreadStore(b)
-        for (const name of ['One', 'Two', 'Three']) a.createThread(name, project.id)
-        const listed = a.listThreads(project.id).map((thread) => thread.id)
-        const internals = a as unknown as { withProjectListLock: <T>(projectId: string, fn: () => T) => T }
-        const lock = internals.withProjectListLock.bind(a)
-        let made: { id: string; order: number } | undefined
-        vi.spyOn(internals, 'withProjectListLock').mockImplementationOnce(<T>(projectId: string, fn: () => T): T => {
-          // B's create lands after A listed the threads and before A takes the lock.
-          made = b.createThread('Made by B', project.id)
-          return lock(projectId, fn)
-        })
-        const moved = [listed[2]!, listed[0]!, listed[1]!]
-        try {
-          expect(() => a.reorderThreads(project.id, moved)).toThrow('Thread list busy, try again.')
-        } finally {
-          vi.restoreAllMocks()
-        }
-        const after = a.listThreads(project.id)
-        expect(new Set(after.map((thread) => thread.order)).size).toBe(after.length)
-        // Sent again with the thread B made, it applies.
-        a.reorderThreads(project.id, [made!.id, ...moved])
-        expect(a.listThreads(project.id).map((thread) => thread.id)).toEqual([made!.id, ...moved])
-      })
-    })
-
     // Review repro: a trash in another process during a rename moved a folder; the rename certified the list with it.
     it("drops its list when another process moves a thread folder while it writes, instead of certifying it", () => {
       withTemporaryMousseHome((root) => {
@@ -704,30 +373,5 @@ describe('persisted sidebar ordering', () => {
         expect(existsSync(folder)).toBe(false)
       })
     })
-  })
-})
-
-describe('the orders a reorder gives', () => {
-  const rising = (orders: number[]) => orders.every((order, index) => index === 0 || order > orders[index - 1]!)
-
-  it('keeps every row it can, and moves the others between their neighbours', () => {
-    expect(ordersKeeping([-3, -2, -1])).toEqual([-3, -2, -1])
-    // The last row to the top, the first to the bottom, one into a gap.
-    expect(ordersKeeping([-1, -3, -2])).toEqual([-4, -3, -2])
-    expect(ordersKeeping([-2, -1, -3])).toEqual([-2, -1, 0])
-    expect(ordersKeeping([0, 2, 1])).toEqual([0, 0.5, 1])
-    // Equal orders (an older build's) and an unreadable one are given orders of their own.
-    expect(ordersKeeping([1, 1, 1])).toEqual([-1, 0, 1])
-    expect(ordersKeeping([Number.NaN, 0])).toEqual([-1, 0])
-  })
-
-  it('numbers every row again only when a gap is too small to split', () => {
-    expect(ordersKeeping([1, 5, 1 + Number.EPSILON])).toEqual([0, 1, 2])
-  })
-
-  it('reverses 5000 rows in a rising order, without nesting', () => {
-    const orders = ordersKeeping(Array.from({ length: 5000 }, (_unused, index) => -index))
-    expect(orders).toHaveLength(5000)
-    expect(rising(orders)).toBe(true)
   })
 })

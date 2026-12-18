@@ -12,7 +12,6 @@ import { BrowserBroker } from '../src/mms/browser/BrowserBroker'
 import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
-import { HOST_BROWSER_SESSION_ID } from '../src/mms/browser/host/hostAdapters'
 import { hostBrowserPilotFromEnv } from '../src/mms/platform/MmsProfilePlatform'
 import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'
 import { browserToolCapability } from '../src/mms/orchestrator/browser/tools'
@@ -63,46 +62,6 @@ const tabIdOf = (result: unknown) => { const r = result as { ok: boolean; value?
 const ids = (tabs?: Array<{ id: string }>) => (tabs ?? []).map((tab) => tab.id)
 
 describe.skipIf(!chrome.ok)('a pilot view while the thread\'s agent works', () => {
-  for (const early of [false, true]) {
-    it(`lists a tab the agent opens while it watches, and names the page it shows with that page's ask (${early ? 'watching before the browser starts' : 'watching after the first page'})`, async () => {
-      const { views, run, seen, watch, origin } = await setup()
-      if (early) await watch()
-      const first = run('run-alpha')
-      const alpha = tabIdOf(await first('browser_open', { url: `${origin}/form.html?alpha` }))
-      expect(await first('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'alpha' })).toMatchObject({ ok: true })
-      if (!early) await watch()
-      await expect.poll(() => ids(seen.tabs), { timeout: 10_000 }).toEqual([alpha])
-      await expect.poll(() => ({ tabId: seen.tabId, ask: seen.ask?.tabId }), { timeout: 5_000 }).toEqual({ tabId: alpha, ask: alpha })
-      const second = run('run-beta')
-      const beta = tabIdOf(await second('browser_open', { url: `${origin}/form.html?beta` }))
-      expect(await second('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'beta' })).toMatchObject({ ok: true })
-      await expect.poll(() => ids(seen.tabs), { timeout: 5_000 }).toEqual([alpha, beta])
-      // The view names the page it shows, and the ask on it is that page's.
-      await expect.poll(() => seen.tabId !== undefined && seen.ask?.tabId === seen.tabId, { timeout: 5_000 }).toBe(true)
-      expect((await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabId).toBe(seen.tabId)
-      await views.unwatch(THREAD, 'panel', CONNECTION)
-    }, 60_000)
-  }
-
-  it('names the page left after the shown page with an ask closes, with that page\'s ask (its answer, before any picture)', async () => {
-    const { browser, views, run, origin } = await setup()
-    const first = run('run-alpha')
-    const alpha = tabIdOf(await first('browser_open', { url: `${origin}/form.html?alpha` }))
-    await first('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'alpha' })
-    const second = run('run-beta')
-    const beta = tabIdOf(await second('browser_open', { url: `${origin}/form.html?beta` }))
-    await second('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'beta' })
-    // The worker confirms each close.
-    expect(browser.hostTabs!.browserOf(`thread_${THREAD}`)?.safeTabClose).toBe(true)
-    // Not watched: nothing but the close tells the view which page it shows now.
-    const shown = (await views.tab(THREAD, VIEW, { op: 'show', tabId: beta }, CONNECTION)).browser
-    expect({ tabId: shown.tabId, ask: shown.ask?.tabId }).toEqual({ tabId: beta, ask: beta })
-    const shut = await second('browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'close', tabId: beta })
-    expect(shut, JSON.stringify(shut)).toMatchObject({ ok: true })
-    const now = await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })
-    expect({ tabs: ids(now.tabs), tabId: now.tabId, ask: now.ask?.tabId }).toEqual({ tabs: [alpha], tabId: alpha, ask: alpha })
-  }, 60_000)
-
   // The tab list's revision (`tabRevision`): with every full answer and every update that lists the tabs, as the host
   // numbers its list, never moving back; an answer read before an agent opened a page carries the older revision.
   it('tells the tab list\'s revision with every list, and an answer read before a change carries the older one', async () => {

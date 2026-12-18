@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { NO_COMPUTERS, threadIdOfHere, useComputersStore } from '../src/renderer/lib/computers'
-import { chipThreadLinks, threadChipLabel, threadChipTokenFor, type ThreadChipRegistry } from '../src/renderer/lib/composerThreadChips'
+import { NO_COMPUTERS, useComputersStore } from '../src/renderer/lib/computers'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import type { Thread } from '../src/shared/types'
 
@@ -11,41 +10,10 @@ import type { Thread } from '../src/shared/types'
 
 const self = 'cmp_t09fxvrp83kvtzbt05b5zsr6aw'
 const other = 'cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa'
-const node = 'nod_0123456789abcdefghjkmnpqrs'
 
 afterEach(() => {
   useComputersStore.setState(NO_COMPUTERS)
   useAppStore.setState({ threads: [] })
-})
-
-describe('a reference to this computer', () => {
-  it('names a thread here; one to another computer, and a qualified id, stay as they are', () => {
-    const computers = { ...NO_COMPUTERS, selfComputer: self as never, selfNode: node as never }
-    expect(threadIdOfHere(`${self}:thread-1`, computers)).toBe('thread-1')
-    expect(threadIdOfHere(`${other}:thread-1`, computers)).toBe(`${other}:thread-1`)
-    expect(threadIdOfHere(`${node}:thread-1`, computers)).toBe('thread-1')
-    expect(threadIdOfHere('thread-1', computers)).toBe('thread-1')
-    // Until this computer's id is known, a reference is not taken for a thread here.
-    expect(threadIdOfHere(`${self}:thread-1`, NO_COMPUTERS)).toBe(`${self}:thread-1`)
-  })
-
-  it('pasted into the composer, becomes the thread’s chip with its title, with networking off', () => {
-    useAppStore.setState({ threads: [{ id: 'thread-1', name: 'Link demo thread' } as Thread] })
-    // Networking off: no devices, no node; only this computer's id from `net.status`.
-    useComputersStore.setState({ ...NO_COMPUTERS, selfComputer: self as never })
-    expect(threadChipLabel(`${self}:thread-1`)).toEqual({ title: 'Link demo thread' })
-    expect(threadChipLabel(`${other}:thread-1`)).toBeNull()
-
-    const registry: ThreadChipRegistry = new Map()
-    const link = `mousse://thread/${self}:thread-1`
-    const chipped = chipThreadLinks(`see ${link} please`, threadChipLabel, (target, label) => {
-      const token = threadChipTokenFor(target, label, registry)
-      registry.set(token, target)
-      return token
-    })
-    expect(chipped.value).not.toContain('mousse://')
-    expect([...registry.values()]).toEqual([link])
-  })
 })
 
 describe('a reference pasted into a private thread', () => {

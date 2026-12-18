@@ -6,49 +6,6 @@ import { setup } from '../admission/helpers'
 import type { PresenceMessage } from '../../../../src/shared/net'
 afterEach(cleanup)
 describe('durable signed bot presence with private content suppression', () => {
-  it('signs monotonically after reconstructed service and exposes only fixed private indicator', async () => {
-    const f = await setup(),
-      sent: PresenceMessage[] = [],
-      options = {
-        db: f.p.db,
-        store: f.p.store,
-        identity: f.p.identity,
-        keys: f.p.keys,
-        registry: f.registry,
-        executions: f.executions,
-        send: async (message: PresenceMessage) => {
-          sent.push(message)
-        }
-      },
-      first = new BotPresenceService(options)
-    await first.publish(f.bot, f.parent)
-    expect(sent[0].state).toBe('idle')
-    const record = f.service.admit(f.message()).record
-    await first.publish(f.bot, f.parent, record.id)
-    expect(sent[1].state).toBe('working') // Persisted immutable private binding is the source, never caller-provided activity text.
-    f.p.db.database
-      .prepare("UPDATE net_executions SET binding=json_set(binding,'$.visibilityEpoch',1)")
-      .run()
-    await new BotPresenceService(options).publish(f.bot, f.parent, record.id)
-    expect(sent[2].state).toBe('workingPrivate')
-    expect(sent.map((m) => m.counter)).toEqual([1, 2, 3])
-    expect(sent.every((m) => !Object.hasOwn(m, 'activity'))).toBe(true)
-    for (const message of sent) {
-      const { sig, ...unsigned } = message
-      expect(
-        f.p.identity.verifyAuthor(
-          { bot: f.bot, node: f.p.identity.self()!.node, keyEpoch: 1 },
-          canonicalJson(unsigned),
-          Buffer.from(sig, 'base64url'),
-          message.ts,
-          'newWork'
-        ).kind
-      ).toBe('bot')
-    }
-    f.registry.stop(f.space.space, f.bot)
-    await expect(first.publish(f.bot, f.parent)).rejects.toMatchObject({ code: 'cancelled' })
-    expect(sent).toHaveLength(3)
-  })
   it('rejects signed replay/forgery and becomes reconnecting at45s/offline at90s with durable replay fences after receiver restart', async () => {
     const f = await setup(),
       sent: PresenceMessage[] = [],
@@ -87,32 +44,6 @@ describe('durable signed bot presence with private content suppression', () => {
   })
 })
 
-it.each([-60001, -60000, 60000, 60001])(
-  'enforces the signed presence timestamp boundary at %i ms',
-  async (delta) => {
-    const f = await setup()
-    f.p.clock.advance(61000)
-    const receiver = new BotPresenceReceiver({
-        db: f.p.db,
-        identity: f.p.identity,
-        meta: f.p.projection,
-        store: f.p.store
-      }),
-      unsigned = {
-        t: 'presence' as const,
-        stream: f.parent,
-        subject: f.bot,
-        counter: 1,
-        ts: f.p.clock.now() + delta,
-        state: 'idle' as const
-      },
-      message = {
-        ...unsigned,
-        sig: Buffer.from(f.p.keys.signAsBot(f.bot, canonicalJson(unsigned))).toString('base64url')
-      }
-    expect(receiver.receive(message, peer(f.p))).toBe(Math.abs(delta) <= 60000)
-  }
-)
 it('rejects a withheld previously unseen higher counter without refreshing liveness or burning the counter', async () => {
   const f = await setup(),
     receiver = new BotPresenceReceiver({

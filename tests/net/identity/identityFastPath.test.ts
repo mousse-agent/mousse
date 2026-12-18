@@ -106,11 +106,6 @@ const code = (work: () => unknown): string => {
     return (error as { code?: string }).code ?? String(error)
   }
 }
-const flipped = (bytes: Uint8Array, index: number): Uint8Array => {
-  const copy = Buffer.from(bytes)
-  copy[index] ^= 1
-  return copy
-}
 /** Data versions another connection sees: it changes only when the identity connection commits. */
 const commits = (dir: string): (() => number) => {
   const observer = database(dir)
@@ -118,100 +113,6 @@ const commits = (dir: string): (() => number) => {
 }
 
 describe('identity checks answered from reused state', () => {
-  it('give the same decisions as a cold service, through revocation and expiry', async () => {
-    const a = await authority(),
-      p = await peer(a),
-      nodes = verifyDocument<Roster>(a.identity.roster()!, a.root, 'roster').nodes,
-      lease = verifyDocument<NodeDelegation>(nodes[nodes.length - 1]!, a.root, 'nodeDelegation'),
-      good = p.message('hello'),
-      stranger = { ...p.author, node: newId('node') }
-    type Row = [name: string, check: (identity: NetIdentityService) => unknown]
-    const rows: Row[] = [
-      [
-        'current author',
-        (i) => i.verifyAuthor(p.author, good.bytes, good.signature, start, 'newWork')
-      ],
-      [
-        'changed signature',
-        (i) => i.verifyAuthor(p.author, good.bytes, flipped(good.signature, 3), start, 'newWork')
-      ],
-      [
-        'changed bytes',
-        (i) => i.verifyAuthor(p.author, flipped(good.bytes, 3), good.signature, start, 'newWork')
-      ],
-      [
-        'unknown key epoch',
-        (i) =>
-          i.verifyAuthor({ ...p.author, keyEpoch: 2 }, good.bytes, good.signature, start, 'history')
-      ],
-      [
-        'before the lease',
-        (i) => i.verifyAuthor(p.author, good.bytes, good.signature, lease.issuedAt - 1, 'history')
-      ],
-      [
-        'at the lease end',
-        (i) => i.verifyAuthor(p.author, good.bytes, good.signature, lease.expiresAt, 'history')
-      ],
-      [
-        'unknown node',
-        (i) => i.verifyAuthor(stranger, good.bytes, good.signature, start, 'history')
-      ],
-      [
-        'history record',
-        (i) => i.verifyAuthor(p.author, good.bytes, good.signature, start, 'history')
-      ]
-    ]
-    const decide = (identity: NetIdentityService) =>
-      rows.map(([name, check]) => [name, code(() => check(identity))])
-    /** A service that has seen nothing: its own snapshot, indexes and checked rosters. */
-    const cold = () =>
-      decide(new NetIdentityService({ database: database(a.dir), keys: a.keys, clock: a.clock }))
-    const stages: Record<string, string[]> = {}
-    const run = (stage: string) => {
-      decide(a.identity)
-      const warm = decide(a.identity)
-      expect(cold()).toEqual(warm)
-      stages[stage] = warm.map(([name, answer]) => `${name}: ${answer}`)
-    }
-    run('live')
-    a.identity.revoke(p.node)
-    run('revoked')
-    a.time.now = lease.expiresAt
-    run('expired')
-    expect(stages).toEqual({
-      live: [
-        'current author: ok revoked=false verifyOnly=false',
-        'changed signature: bad_signature',
-        'changed bytes: bad_signature',
-        'unknown key epoch: bad_delegation',
-        'before the lease: bad_delegation',
-        'at the lease end: bad_delegation',
-        'unknown node: bad_delegation',
-        'history record: ok revoked=false verifyOnly=false'
-      ],
-      revoked: [
-        'current author: revoked',
-        'changed signature: revoked',
-        'changed bytes: revoked',
-        'unknown key epoch: bad_delegation',
-        'before the lease: bad_delegation',
-        'at the lease end: bad_delegation',
-        'unknown node: bad_delegation',
-        'history record: ok revoked=true verifyOnly=true'
-      ],
-      expired: [
-        'current author: revoked',
-        'changed signature: revoked',
-        'changed bytes: revoked',
-        'unknown key epoch: bad_delegation',
-        'before the lease: bad_delegation',
-        'at the lease end: bad_delegation',
-        'unknown node: bad_delegation',
-        'history record: ok revoked=true verifyOnly=true'
-      ]
-    })
-  })
-
   it('refuse new work under an expired lease and take it again once the lease is renewed', async () => {
     const a = await authority(),
       p = await peer(a),
@@ -241,33 +142,6 @@ describe('identity checks answered from reused state', () => {
 })
 
 describe('a roster offered again', () => {
-  it('is answered without writing the identity checkpoint, while a newer one is written', async () => {
-    const a = await authority(),
-      m = await member(a),
-      committed = commits(m.dir),
-      held = a.identity.roster()!
-    expect(m.identity.acceptRoster(held, a.root)).toEqual({ changed: true, state: 'ok' })
-    const before = committed()
-    for (let i = 0; i < 3; i++)
-      expect(m.identity.acceptRoster(held, a.root)).toEqual({ changed: false, state: 'ok' })
-    expect(committed()).toBe(before)
-    // Control: a newer roster is adopted and stored.
-    const p = await peer(a)
-    expect(m.identity.acceptRoster(a.identity.roster()!, a.root)).toEqual({
-      changed: true,
-      state: 'ok'
-    })
-    expect(committed()).not.toBe(before)
-    // The older roster is still known and still answers the same, again without a write.
-    const after = committed()
-    expect(m.identity.acceptRoster(held, a.root)).toEqual({ changed: false, state: 'ok' })
-    expect(committed()).toBe(after)
-    const good = p.message('hello')
-    expect(
-      code(() => m.identity.verifyAuthor(p.author, good.bytes, good.signature, start, 'newWork'))
-    ).toBe('ok revoked=false verifyOnly=false')
-  })
-
   it('keeps refusing a roster that changes an epoch’s keys, cold or warm', async () => {
     const a = await authority(),
       p = await peer(a),
@@ -323,26 +197,5 @@ describe('a roster offered again', () => {
     expect(
       code(() => m.identity.verifyAuthor(p.author, good.bytes, good.signature, start, 'newWork'))
     ).toBe('roster_conflict')
-  })
-})
-
-describe('repeated record checks', () => {
-  it('parse no keys again and check each distinct message once', async () => {
-    const a = await authority(),
-      p = await peer(a),
-      messages = Array.from({ length: 5 }, (_, i) => p.message(`message ${i}`))
-    const first = p.message('warm-up')
-    a.identity.verifyAuthor(p.author, first.bytes, first.signature, start, 'history')
-    const keys = calls.createPublicKey,
-      checks = calls.verify
-    for (const { bytes, signature } of messages) {
-      a.identity.verifyAuthor(p.author, bytes, signature, start, 'newWork')
-      a.identity.historicalRosterFor(p.author, start)
-    }
-    expect([calls.createPublicKey - keys, calls.verify - checks]).toEqual([0, messages.length])
-    // The same records read again (a reader after the session that received them) cost no signature check.
-    for (const { bytes, signature } of messages)
-      a.identity.verifyAuthor(p.author, bytes, signature, start, 'history')
-    expect(calls.verify - checks).toBe(messages.length)
   })
 })

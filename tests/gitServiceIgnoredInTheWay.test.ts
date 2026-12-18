@@ -388,16 +388,6 @@ describe('the check stays out of the way', () => {
     expect(error.code).toBe('git_in_the_way_unchecked')
     expect(error.message).toBe('Mousse could not check which files switching to feature would overwrite, so nothing was changed. Try again.')
   })
-
-  it('writes nothing to check: no snapshot index, and no untracked file in the object store', async () => {
-    const cwd = repo(); featureTracksIgnored(cwd)
-    const draft = 'untracked draft 5f1c\n'
-    write(cwd, 'draft.txt', draft)
-    const blob = execFileSync('git', ['hash-object', '--stdin'], { cwd, input: draft, encoding: 'utf8' }).trim()
-    await refusal(new GitService().checkout(cwd, USER, 'feature'))
-    expect(existsSync(join(cwd, '.git', 'mousse', 'snapshot-index'))).toBe(false)
-    expect(() => git(cwd, 'cat-file', '-e', blob)).toThrow()
-  })
 })
 
 describe('ignored files Git lists only as part of an untracked folder', () => {

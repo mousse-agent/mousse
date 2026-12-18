@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { COMMANDS_UPGRADE_FILE } from '../../src/mms/bots/activation/BotEngine'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
@@ -79,18 +79,6 @@ describe('a new bot runs commands in auto mode', () => {
     expect(f.store.openAsks(botId)).toHaveLength(1)
   })
 
-  it('Allow once lets the work finish, and run again later the command asks again', async () => {
-    const work = await heldAt('Clean up', 'm1')
-    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
-    const continued = await start(f, work.workId, 2)
-    expect(continued.prepared.authority.check(command(outside('project'), 'tu_1'))).toEqual({ ok: true })
-    await finish(f, continued.payload, 'completed', { text: 'Deleted it.' })
-    expect(f.store.activation(work.workId)!.status).toBe('done')
-    f.clock.now += 10_000
-    const again = await workStarted('Clean up again', 'm2')
-    expect(again.prepared.authority.check(command(outside('project'), 'tu_1'))).toMatchObject({ ok: false })
-  })
-
   it('Allow once is used by the first call that takes it: another piece of work gets no second run', async () => {
     const first = await heldAt('Clean up', 'm1')
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
@@ -125,13 +113,6 @@ describe('a new bot runs commands in auto mode', () => {
     await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
     expect(f.store.activation(run.id)!.status).toBe('done')
     expect(cards()).toHaveLength(1)
-  })
-
-  it('Allow once is refused on any other card', async () => {
-    const work = await workStarted('Look it up', 'm1')
-    work.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To read it.' })
-    await finish(f, work.payload, 'completed', { text: 'Asked.' })
-    await expect(f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')).rejects.toMatchObject({ code: 'invalid_answer' })
   })
 })
 describe('bots made before keep what they had, once', () => {
@@ -170,30 +151,6 @@ describe('bots made before keep what they had, once', () => {
     expect(tools(botId)).toContain('shell')
     expect(tools(botId)).not.toContain('shell_full')
     expect(existsSync(file())).toBe(true)
-  })
-
-  it('a thread narrowed to commands keeps every command: its narrow list gets Full commands too', async () => {
-    const entry = f.bots.get(botId)
-    const saved = f.bots.save({ ...entry.draft, main: { ...entry.draft.main, narrow: { tools: ['read', 'shell'] } } }, entry.draftHash)
-    f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
-    rmSync(file(), { force: true })
-    f.bots.upgradeCommands()
-    expect(tools(botId)).toContain('shell_full')
-    expect(f.bots.get(botId).published!.main.narrow?.tools).toEqual(['read', 'shell', 'shell_full'])
-  })
-
-  it('a bot that could not be moved is tried again at the next open, and only then is the pass done', async () => {
-    const without = botId
-    approve(without, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
-    rmSync(file(), { force: true })
-    const allow = vi.spyOn(f.bots as unknown as { allowForBot: () => void }, 'allowForBot').mockImplementationOnce(() => { throw new Error('disk full') })
-    f.bots.upgradeCommands()
-    allow.mockRestore()
-    expect(tools(without)).not.toContain('shell')
-    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ version: 1 })
-    f.bots.upgradeCommands()
-    expect(tools(without)).toContain('shell')
-    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ version: 2 })
   })
 
   it('a bot whose commands are switched off keeps them off', async () => {

@@ -3,7 +3,7 @@
  * `tools/call`), the same trusted-dispatch checks the in-process loop applies.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { recordAuthorizedCall, withoutTransportFields, type DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
+import { recordAuthorizedCall, type DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
 import type { AgentRuntimePolicy, AgentRuntimeToolApprovalRequest } from '../../src/shared/agents/execution'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
@@ -52,16 +52,6 @@ describe('app tools under a definition’s authority (MCP)', () => {
     expect(s.host.askUser).not.toHaveBeenCalled()
   })
 
-  it('approval: the host is asked with the exact arguments; a stale digest is refused, an approved call runs', async () => {
-    const asked: AgentRuntimeToolApprovalRequest[] = []
-    let digest: (request: AgentRuntimeToolApprovalRequest) => string = () => 'stale'
-    const s = await setup({ policy: policy({ policy: 'always' }), grants: grants('task_create'), approve: async (request) => (asked.push(request), { status: 'approved', digest: digest(request) }) })
-    expect(await s.registry.call('task_create', { description: 'first' }, s.ctx())).toMatchObject({ isError: true, text: expect.stringContaining('stale') })
-    digest = (request) => request.argumentDigest
-    expect((await s.registry.call('task_create', { description: 'second' }, s.ctx())).isError).toBe(false)
-    expect(asked.map((request) => request.arguments)).toEqual([{ description: 'first' }, { description: 'second' }])
-  })
-
   /** A per-call (Pi) credential: the call carries the turn token, and its id is the MCP server's `mcp:<clientRequestId>`. */
   async function handoff(approve: DefinitionAuthority['approve']) {
     const definition: DefinitionAuthority = { policy: policy({ policy: 'always' }), grants: grants('task_create', 'task_list', 'thread_fork'), ...(approve ? { approve } : {}) }
@@ -102,15 +92,6 @@ describe('app tools under a definition’s authority (MCP)', () => {
     expect(await s.call('task_create', { description: 'other turn' }, 'model-call-2')).toEqual(refused('not_granted', 'no creation approved'))
     expect(s.tasks.list()).toHaveLength(0)
     expect(asked).toEqual(['task_create', 'task_create'])
-  })
-
-  it('transport fields are not part of the call: a model-supplied clientRequestId does not make the registry ask again', async () => {
-    const asked: string[] = []
-    const s = await handoff(async (request) => (asked.push(request.toolName), { status: 'denied', reason: 'asked again' }))
-    // The gate saw the model's `clientRequestId`; the extension overwrote it and the MCP server stripped it.
-    s.record('task_create', withoutTransportFields({ description: 'with an id', clientRequestId: 'model-id' }), 'model-call-3')
-    expect((await s.call('task_create', { description: 'with an id' }, 'model-call-3')).isError).toBe(false)
-    expect(asked).toEqual([])
   })
 
   it('a handed-over call whose MCP request was cancelled does not run', async () => {

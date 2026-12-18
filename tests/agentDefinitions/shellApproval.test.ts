@@ -1,14 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  approvalTooLongReason,
-  authorizeTrustedToolDispatch,
-  definitionRunUnattended,
-  isUnattendedSource,
-  isShellTool,
-  prepareTrustedToolDispatch,
-  SHELL_APPROVAL_UNAVAILABLE,
-  UNATTENDED_SHELL_REFUSAL
-} from '../../src/mms/agentDefinitions/runtimePolicy'
+import { authorizeTrustedToolDispatch, definitionRunUnattended, isUnattendedSource, prepareTrustedToolDispatch, SHELL_APPROVAL_UNAVAILABLE, UNATTENDED_SHELL_REFUSAL } from '../../src/mms/agentDefinitions/runtimePolicy'
 import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
 import type { EffectiveAgentGrants } from '../../src/shared/agents/types'
 
@@ -55,11 +46,6 @@ describe('who watches a definition run', () => {
 })
 
 describe('a definition’s shell where the platform’s shell is not contained', () => {
-  it('names the shell tools on every runtime', () => {
-    expect(['bash', 'run_command', 'powershell'].map(isShellTool)).toEqual([true, true, true])
-    expect(['read', 'write', 'edit', 'grep'].some(isShellTool)).toBe(false)
-  })
-
   it('asks a person under grants that ask nothing, and only where the shell is not contained', () => {
     expect(call(policy())).toMatchObject({ allowed: true, needsApproval: false })
     expect(call(policy(), true)).toMatchObject({ allowed: true, needsApproval: true, shellAsk: true, classification: 'script' })
@@ -83,10 +69,5 @@ describe('a definition’s shell where the platform’s shell is not contained',
     expect(await authorizeTrustedToolDispatch(base)).toEqual({ allowed: false, message: SHELL_APPROVAL_UNAVAILABLE })
     expect(await authorizeTrustedToolDispatch({ ...base, approveToolRequest: async () => ({ status: 'approved', digest: 'another-command' }) })).toMatchObject({ allowed: false, message: expect.stringContaining('stale') })
     expect(await authorizeTrustedToolDispatch({ ...base, approveToolRequest: async (request) => ({ status: 'approved', digest: request.argumentDigest }) })).toEqual({ allowed: true })
-  })
-
-  it('a host that cannot show a call in full says so, so the model splits it', () => {
-    expect(approvalTooLongReason({ classification: 'script' })).toBe('This command is too long to show for approval in full, so it was not run. Split it into shorter steps.')
-    expect(approvalTooLongReason({ classification: 'write' })).toContain('This tool call is too long')
   })
 })

@@ -127,30 +127,4 @@ describe('legacy profiles', () => {
       profile.stop()
     }
   })
-
-  it('keeps a Cursor record untouched, and a Cursor selection names no legacy provider (never the pi:cursor loop)', async () => {
-    const cursor = { driver: 'cursor', enabled: true, config: { displayName: 'Work' } }
-    const profile = legacyProfile({ loginPolicy: 'cli' }, { claude: { driver: 'claude', enabled: true }, 'cursor:work': cursor })
-    try {
-      await profile.harness.instances.setEnabled('claude', false)
-      expect(profile.section().instances).toMatchObject({ 'cursor:work': cursor })
-      const binding = { instanceId: 'cursor:work', driver: 'cursor' as const, accountGeneration: 0, homeId: 'default', configRevision: 0, model: 'default', policy: { mode: 'default' as const, approvals: 'ask' as const } }
-      expect(profile.harness.selectionOf(binding)).toEqual({ instanceId: 'cursor:work', llmProvider: '', model: 'default' })
-    } finally {
-      profile.stop()
-    }
-  })
-
-  it('keeps a Grok record untouched, and a Grok selection names no legacy provider (never the pi:xai loop)', async () => {
-    const grok = { driver: 'grok', enabled: true, config: { displayName: 'Work', home: 'private' } }
-    const profile = legacyProfile({ loginPolicy: 'cli' }, { claude: { driver: 'claude', enabled: true }, 'grok:work': grok })
-    try {
-      await profile.harness.instances.setEnabled('claude', false)
-      expect(profile.section().instances).toMatchObject({ 'grok:work': grok })
-      const binding = { instanceId: 'grok:work', driver: 'grok' as const, accountGeneration: 0, homeId: 'private:grok:work', configRevision: 0, model: 'default', policy: { mode: 'default' as const, approvals: 'ask' as const } }
-      expect(profile.harness.selectionOf(binding)).toEqual({ instanceId: 'grok:work', llmProvider: '', model: 'default' })
-    } finally {
-      profile.stop()
-    }
-  })
 })

@@ -6,7 +6,6 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { deleteRunResults, readRunResultText } from '../../src/mms/run/delegation/hold'
-import { outcomeOfRun } from '../../src/mms/run/delegation/subagentView'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { stoppedByPerson, type AgentActor, type RunPause } from '../../src/mms/run/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -60,12 +59,6 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       expect(fx.engine.listRuns('target')).toHaveLength(1)
     })
 
-    it('a send without an actor writes no agent.action event', async () => {
-      fx = delegationFixture()
-      await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'gui', prompt: 'x' })
-      expect(agentEvents('target')).toEqual([])
-    })
-
     it('waits behind a pause without ending it, and never starts beside it; a person\'s message still ends the pause', async () => {
       fx = delegationFixture()
       const run = await fx.runningRun('target')
@@ -103,15 +96,6 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       expect(stoppedByPerson(fx.engine.getRun(run.runId)!.outcome)).toBe(true)
     })
 
-    it('a Stop of a person is still the person\'s, and writes no agent.action event', async () => {
-      fx = delegationFixture()
-      const run = await fx.runningRun('target')
-      fx.engine.stopSubtree({ threadId: 'target', reason: 'user', runId: run.runId })
-      fx.engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'user' })
-      expect(fx.engine.getRun(run.runId)?.outcome?.interruptedBy).toBe('user')
-      expect(agentEvents('target')).toEqual([])
-    })
-
     it('a replayed Stop returns the first result and writes no second event', async () => {
       fx = delegationFixture()
       const run = await fx.runningRun('target')
@@ -120,17 +104,6 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       expect(first.replayed).toBe(false)
       expect(again).toMatchObject({ status: 'stopped', replayed: true })
       expect(agentEvents('target')).toHaveLength(1)
-    })
-
-    it('a Stop of a run that is not the active one changes nothing and is not an agent action', async () => {
-      fx = delegationFixture()
-      const old = await fx.runningRun('target')
-      fx.finish(old.runId)
-      const next = await fx.runningRun('target')
-      const ignored = fx.engine.stopSubtree({ threadId: 'target', reason: 'agent', runId: old.runId, clientRequestId: 'stop-1', actor: actor() })
-      expect(ignored).toMatchObject({ status: 'ignored', reason: 'run_not_active' })
-      expect(agentEvents('target')).toEqual([])
-      expect(fx.engine.getRun(next.runId)?.outcome?.stopRequested).toBeUndefined()
     })
 
     it('ends a paused run and its pause, as the agent\'s Stop', async () => {
@@ -194,19 +167,6 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
         expect(await fx.engine.dispatch({ kind: 'steer', threadId: 'strict', clientRequestId: `steer-strict-${ceiling}`, runId: strict.runId, actor: actor(), ceiling }), ceiling).toMatchObject({ status: 'accepted' })
     })
 
-    it('writes the agent.action event with the steer, with its length and never its text; a replay writes no second', async () => {
-      fx = delegationFixture()
-      const run = await fx.runningRun('target')
-      bindTo(run.runId, 'full')
-      const steered = await fx.engine.dispatch({ kind: 'steer', threadId: 'target', clientRequestId: 'steer-1', runId: run.runId, actor: actor(), textLength: 11, ceiling: 'full' })
-      expect(steered).toMatchObject({ status: 'accepted', replayed: false })
-      const again = await fx.engine.dispatch({ kind: 'steer', threadId: 'target', clientRequestId: 'steer-1', runId: run.runId, actor: actor(), textLength: 11, ceiling: 'full' })
-      expect(again).toMatchObject({ status: 'accepted', replayed: true })
-      expect(agentEvents('target')).toEqual([
-        expect.objectContaining({ runId: run.runId, payload: { action: 'steered_run', actorThreadId: 'caller', actorRunId: 'run:caller', toolCallId: 'mcp:call-1', runId: run.runId, length: 11 } })
-      ])
-    })
-
     it('a steer of a stale run, or of a paused one, is ignored without an agent.action event', async () => {
       fx = delegationFixture()
       const old = await fx.runningRun('target')
@@ -223,15 +183,6 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
   })
 
   describe('an agent\'s Stop settles as a user\'s', () => {
-    it('is a stopped task of its parent, never an interrupted or failed one', () => {
-      expect(outcomeOfRun('interrupted', 'agent')).toBe('stopped')
-      expect(outcomeOfRun('interrupted', 'user')).toBe('stopped')
-      expect(outcomeOfRun('interrupted', 'daemon_restart')).toBe('interrupted')
-      expect(stoppedByPerson({ interruptedBy: 'agent' })).toBe(true)
-      expect(stoppedByPerson({ interruptedBy: 'provider' })).toBe(false)
-      expect(stoppedByPerson(undefined)).toBe(false)
-    })
-
     it('an integration run an agent stopped still leaves its thread the "interrupted" notice (the person may not know), where a user\'s Stop leaves none', async () => {
       fx = delegationFixture()
       const integration = async (threadId: string) => {

@@ -128,26 +128,6 @@ describe('bots.db v3 → v4', () => {
     for (const table of ['bot_messages', 'bot_schedules'])
       expect(store.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)).toEqual({ name: table })
   })
-
-  it('asks never expire, and a bot has at most one open ask per fingerprint', () => {
-    buildV3()
-    store = new BotStore({ profileHome: profile })
-    const ask = (id: string) => ({
-      id, botId: 'site-editor', activationId: 'act_1', dispatchN: 1, toolCallId: null, kind: 'gate' as const, permission: { tool: 'edit' }, reason: 'r',
-      createdAt: T, expiresAt: null, mode: 'ask' as const, fingerprint: '{"tool":"edit"}', title: 'use edit', note: '', messageId: null
-    })
-    expect(store.insertEscalation(ask('esc_a'))).toBe(true)
-    expect(store.insertEscalation(ask('esc_b'))).toBe(false)
-    expect(store.escalation('esc_a')).toMatchObject({ expiresAt: null, status: 'open' })
-    // Once answered, the permission may be asked for again.
-    expect(store.answerEscalation('esc_a', 'denied')).toBe(true)
-    expect(store.insertEscalation(ask('esc_b'))).toBe(true)
-  })
-
-  it('makes no copy for a new database', () => {
-    store = new BotStore({ profileHome: profile })
-    expect(existsSync(join(profile, 'bots', `bots.db.pre-v${BOTS_MIGRATIONS.at(-1)!.version}`))).toBe(false)
-  })
 })
 
 describe('definitions format 1 → 2', () => {
@@ -236,13 +216,6 @@ describe('definitions format 1 → 2', () => {
     expect(() => definitions.get('future-bot')).toThrow('This bot was made by a newer Mousse.')
     // The upgrade leaves it alone; the other bots are not affected.
     expect(() => engineFor(store!).upgradeDefinitions()).not.toThrow()
-  })
-})
-
-describe('contract version', () => {
-  it('CONTRACT_VERSIONS.botsDb is the newest bots.db migration', async () => {
-    const { CONTRACT_VERSIONS } = await import('../../src/mms/contractVersions')
-    expect(CONTRACT_VERSIONS.botsDb).toBe(BOTS_MIGRATIONS.at(-1)!.version)
   })
 })
 

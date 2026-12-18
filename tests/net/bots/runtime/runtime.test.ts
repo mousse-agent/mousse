@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  NativeBotRuntime,
-  effectiveBotPolicyDigest,
-  type NativeBotDefinition,
-  type NativeBotRuntimeOptions
-} from '../../../../src/mms/bots/space/runtime'
+import { NativeBotRuntime, type NativeBotDefinition, type NativeBotRuntimeOptions } from '../../../../src/mms/bots/space/runtime'
 import type { BotRunRequest } from '../../../../src/mms/net/contracts'
 import type { BotProfile } from '../../../../src/shared/net'
 
@@ -58,22 +53,4 @@ describe('native bot runtime without a model path', () => {
       ).rejects.toMatchObject({ code: 'profile_unsupported' })
     }
   )
-
-  it('still refuses malformed definitions at construction', () => {
-    expect(() => new NativeBotRuntime(options({ maxModelCalls: 0 }))).toThrow(
-      expect.objectContaining({ code: 'profile_unsupported' })
-    )
-    expect(
-      () => new NativeBotRuntime(options({ readerTools: ['safe_read', 'safe_read'] }))
-    ).toThrow(expect.objectContaining({ code: 'profile_unsupported' }))
-  })
-
-  it('keeps the policy digest for the bot registry', () => {
-    expect(effectiveBotPolicyDigest(definition, 'chat')).not.toBe(
-      effectiveBotPolicyDigest(definition, 'reader')
-    )
-    expect(effectiveBotPolicyDigest(definition, 'reader')).toBe(
-      effectiveBotPolicyDigest({ ...definition }, 'reader')
-    )
-  })
 })

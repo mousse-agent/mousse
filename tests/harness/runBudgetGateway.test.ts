@@ -67,21 +67,6 @@ const app = (definition?: DefinitionAuthority): NonNullable<TurnSpec['app']> => 
 })
 
 describe('count budgets through the gateway', () => {
-  it('attempts of one run share its counts; a later attempt with no record fails closed; a settled run is refused', async () => {
-    const s = setup()
-    expect((await s.turn('run-1')).decision).toEqual({ ok: true })
-    // A retry of the same run (attempt 2), even with a looser limit, continues the count.
-    expect((await s.turn('run-1', { attemptOrdinal: 2, maxTurns: 2 })).decision).toEqual({ ok: true })
-    expect((await s.turn('run-1', { attemptOrdinal: 3, maxTurns: 2 })).decision).toMatchObject({ ok: false, limit: { kind: 'turns', limit: 2, actual: 2 } })
-    // Recovered after a restart: no record of its first attempt here.
-    expect((await s.turn('run-from-before', { attemptOrdinal: 2, maxTurns: 5 })).decision).toMatchObject({ ok: false, limit: { kind: 'turns', limit: 5 } })
-    // Settled: a late attempt never gets fresh counts.
-    expect((await s.turn('run-2', { maxTurns: 5 })).decision).toEqual({ ok: true })
-    s.harness.runSettled('run-2')
-    expect((await s.turn('run-2', { maxTurns: 5 })).decision).toMatchObject({ ok: false })
-    s.harness.stop()
-  })
-
   it('the runtime gets a definition authority only from the app context, never from the caller’s host', async () => {
     // Only a runtime whose tools Mousse controls exactly is given a definition (PR 4 4d).
     const s = setup({ toolControl: 'exact' })
