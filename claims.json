@@ -90,6 +90,21 @@
       "expiresAt": "2026-12-18T22:52:43.105Z"
     },
     {
+      "task": "fix/signed-route-clock-skew",
+      "session": "Aeonix-8ec474",
+      "machine": "Aeonix",
+      "branch": "fix/signed-route-clock-skew",
+      "paths": [
+        "src/mms/net/NetService.ts",
+        "src/mms/net/sync/supervisor.ts",
+        "tests/net/transports/service.test.ts",
+        "tests/net/sync/integration.test.ts",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-18T22:08:56.679Z",
+      "expiresAt": "2026-12-19T00:08:56.679Z"
+    },
+    {
       "task": "groups-hosted-create-stall",
       "session": "animatrix-k-daac6e",
       "machine": "animatrix-k",
