@@ -709,7 +709,13 @@ export class GroupService {
         if (error.code === 'pass_required' && attempt === 0 && error.events.length && this.broker) {
           try {
             await this.broker(error.events)
-          } catch {
+          } catch (refusal) {
+            const [event] = error.events
+            if (op === 'groups.list' && error.events.length === 1 && event.purpose === 'open' &&
+                event.groupId && (refusal as { code?: string })?.code === 'not_found') {
+              const page = { groups: [], next: event.groupId }
+              if (valid(page)) return page
+            }
             throw failure('pass_required')
           }
           continue
