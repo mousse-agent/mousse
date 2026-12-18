@@ -14,6 +14,7 @@ import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUs
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
 import { isAuthRequired } from '../../auth'
 import { initializeAgent } from '../../capabilities'
+import { shareAntigravityTurns } from './shared'
 import { closeAcpConnection, type AcpConnectionFactory } from '../../connection'
 import { hasAvailableModelList, mergeModelOptions, modelOptions, thoughtConfigOption } from '../../models'
 import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, antigravityLoginLauncher, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, withoutAgySelfUpdate, terminalLoginAnswer, terminalLoginState, type AntigravityLaunchOptions, type AntigravityLoginLauncher, type AntigravityLoginRun, type AntigravityRuntimeChoice } from '../antigravity'
@@ -226,7 +227,12 @@ export class AntigravityProviderService {
       // Advertise ACP form elicitation so `agy` routes `ask_question` through Mousse's question widget instead of dumping markdown choices in chat.
       formElicitation: true,
       clientCapabilities: () => ({ elicitation: { form: {} } }),
-      connect: options.connect ?? this.connectionsIn(options.entry?.home),
+      connect: options.connect ?? shareAntigravityTurns(this.connectionsIn(options.entry?.home), () => {
+        const runtime = this.runtime()
+        const settings = this.launchSettings()
+        if (runtime?.kind !== 'native' || !this.signedIn() || storedCliArgs(settings).length || Object.keys(storedCliEnv(settings)).length) return undefined
+        return JSON.stringify([runtime.binary, this.launchGeneration, this.signInGeneration, this.options.telemetryArgs?.()])
+      }),
       store: {
         // A session opened on the other runtime is not resumed: the thread hands its history over instead.
         saved: (threadId) => this.sessionsRuntime() === this.runtimeKind() ? this.settings.sessions?.[threadId] : undefined,
