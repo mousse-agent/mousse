@@ -22,6 +22,8 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   const [server, setServer] = useState<{ host: string; serverHandle: string }>()
   const [draft, setDraft] = useState<GroupCreateRequest>()
   const input = useRef<HTMLInputElement>(null)
+  // The setup code, kept apart from the link field; both go to the client together, once.
+  const codeInput = useRef<HTMLInputElement>(null)
   const offerInvite = useRef<(() => void) | undefined>(undefined)
   const preparing = useRef<string | undefined>(undefined)
   const generation = useRef(0)
@@ -31,6 +33,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     generation.current++
     running.current = false
     if (input.current) input.current.value = ''
+    if (codeInput.current) codeInput.current.value = ''
     const operationId = preparing.current
     preparing.current = undefined
     if (operationId) void port['groups.cancel']({ operationId }).catch(() => {})
@@ -107,13 +110,26 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       field.value = ''
     }
   }
+  // The client reads the setup link and its code as one value, separated by a space.
+  function takeLink() {
+    const code = codeInput.current
+    if (code && !code.value.trim()) {
+      code.focus()
+      throw new Error()
+    }
+    const value = code?.value.trim()
+    if (code) code.value = ''
+    const field = input.current
+    if (value && field?.value.trim()) field.value = `${field.value.trim()} ${value}`
+    return takeInput()
+  }
   const discover = () =>
     void run(async (active) => {
       const result = await bounded(
         port['groups.connect']({
           intent: 'create',
           locator: 'server_link',
-          codeHandle: takeInput()
+          codeHandle: takeLink()
         })
       )
       if (!active()) return
@@ -144,6 +160,23 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
         })
       )
       if (!active()) return
+      if (result.state === 'failed') {
+        // A finish already sent may still commit for up to 11 minutes: the client keeps the claim, and Connect
+        // again resumes it. Anything else needs a new link or code.
+        if (result.errorCode === 'pairing_pending') {
+          setError('Your server is still finishing pairing. Try Connect again in a few minutes.')
+          return
+        }
+        preparing.current = undefined
+        setCandidate(undefined)
+        setStep('link')
+        setError(
+          result.errorCode === 'pairing_failed'
+            ? 'The setup code was not accepted. Check it and try again.'
+            : 'Could not pair with this server. Check the link and try again.'
+        )
+        return
+      }
       if (result.state !== 'ready' || !result.serverHandle) throw new Error()
       preparing.current = undefined
       setServer({ host: candidate.host, serverHandle: result.serverHandle })
@@ -299,6 +332,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     server,
     candidate,
     input,
+    codeInput,
     draft,
     dismiss,
     finish,

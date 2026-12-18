@@ -6,10 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
+- Create a Group on your own server: connect it with its setup link and code, and see your devices in Group info.
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
+- Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
 - Pointing at a thread link underlines it instead of drawing a box around it.
 - Hide all in a provider's model list now hides every model. With a filter typed, it hides only the ones that match.

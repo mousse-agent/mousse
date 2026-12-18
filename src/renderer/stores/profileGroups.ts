@@ -12,9 +12,12 @@ import type {
   GroupWatchEvent,
   HostedGroupCalls,
   HostedGroupMethod,
-  HostedGroupsState
+  HostedGroupsState,
+  DevicesInput,
+  DevicesResult
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
+import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
@@ -187,6 +190,8 @@ export type ChatPort = Pick<
   Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join' | ApprovalMethod>> & {
     chat: ProfileChat
     creation?: GroupCreationAdapter
+    /** This member's devices in a Group on a private server, when the client offers them (D4). */
+    'groups.devices'?: (input: DevicesInput) => Promise<DevicesResult>
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
     edits: ReadonlySet<ChatEdit>
   }
@@ -327,8 +332,12 @@ export function profileGroups(profile: string) {
       else delete port[method]
     if (has('groups.invite')) port['groups.invite'] = (input) => call('groups.invite', input)
     else delete port['groups.invite']
+    if (has('groups.devices')) port['groups.devices'] = (input) => call('groups.devices', input)
+    else delete port['groups.devices']
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
     if (!port.join) delete port.join
+    servers = offersServers(capabilities)
+    composeCreation()
   }
   async function discover() {
     requested = true
@@ -356,9 +365,17 @@ export function profileGroups(profile: string) {
     }
   }
   let hostedKey = ''
+  let hostedState: HostedGroupsState | undefined
+  let servers = false
   function attachCreation(hosted: HostedGroupsState | undefined) {
     hostedKey = hosted?.available ? hosted.recoveryScope : ''
-    port.creation = hosted?.available ? hostedCreation(hosted, call) : undefined
+    hostedState = hosted
+    composeCreation()
+  }
+  // Plus-hosted creation when the helper serves it, and the profile's own server when its client offers pairing.
+  function composeCreation() {
+    const base = hostedState?.available ? hostedCreation(hostedState, call) : undefined
+    port.creation = servers && hostedState ? serverCreation(call, hostedState, base) : base
   }
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
