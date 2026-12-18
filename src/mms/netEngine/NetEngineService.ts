@@ -1943,7 +1943,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
-    const route = this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
+    // Direct QUIC is a way with no address: the helper refuses it without a relay route, and says why.
+    const route = address.trim().toLowerCase() === 'quic' ? 'quic' : this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
     if (!route)
       throw new NetError(
         'bad_request',
@@ -1956,17 +1957,26 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.setAddresses(row, addresses)
   }
 
-  /** Remove on one of a device's addresses: it is no longer dialled, and its approval goes (§1.3). */
-  async removeAddress(node: NodeId, address: string): Promise<void> {
+  /**
+   * Remove on one of a device's routes (an address, a pairing's route, a relay, Direct QUIC): the helper leaves a
+   * tombstone (`peer.route.remove`), so no manifest, pairing, learned address or restart brings it back.
+   */
+  async removeRoute(node: NodeId, destination: string): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
-    if (!(row.addresses ?? []).includes(address)) return
-    await this.setAddresses(
-      row,
-      (row.addresses ?? []).filter((known) => known !== address)
-    )
+    const helper = this.helper
+    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
+    await helper.request('peer.route.remove', { identity: row.endpoint, destination })
+    if ((row.addresses ?? []).includes(destination)) {
+      started.peers.setAddresses(
+        row.localId,
+        (row.addresses ?? []).filter((known) => known !== destination)
+      )
+    }
+    this.changed()
+    this.rereadRelays('peers')
   }
 
   /**

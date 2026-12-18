@@ -437,7 +437,7 @@ function pinnedRoute(routes: DeviceRoute[], device: NetEngineDevice, miss: NetEn
   return (
     rowOfAddress(routes, device, address) ??
     // A same-network address it found itself is the automatic row; a slower one never is (that one takes over).
-    (miss.routeClass === 'lan' && miss.why !== 'slower' ? routes.find((route) => route.key === 'local') : undefined)
+    (miss.routeClass === 'lan' ? routes.find((route) => route.key === 'local') : undefined)
   )
 }
 
@@ -460,14 +460,10 @@ export function deviceDirectNote(device: NetEngineDevice): { why: string; reason
 
 /** Why a relayed connection did not move to a direct path, in plain words. */
 export function directMissWords(miss: NetEngineDirectMiss, name: string): string {
-  if (miss.why === 'silent')
-    return miss.kind === 'quic' ? "Direct QUIC connected but didn't answer pings" : "Connected, but it didn't answer pings"
   if (miss.why === 'busy') return `${name} was busy; trying again later`
   switch (miss.why) {
-    case 'slower':
-      return miss.directMs !== undefined && miss.relayMs !== undefined
-        ? `Reachable, but slower than the relay (${msText(miss.directMs)} vs ${msText(miss.relayMs)})`
-        : 'Reachable, but slower than the relay'
+    case 'needs_relay':
+      return miss.reason ?? 'Direct QUIC needs a relay route'
     case 'off':
       return 'Direct QUIC is off on this computer'
     case 'host_off':
@@ -584,7 +580,7 @@ export const ROUTE_KIND: Readonly<Record<RouteClass | 'relay' | 'quic', string>>
 /** One route a device has, as its expanded row lists it. */
 export interface DeviceRoute {
   key: string
-  /** `quic` only for the Direct QUIC path in use: it is punched from a relayed session, never added or kept. */
+  /** `quic`: Direct QUIC, added by the owner (or a Plus computer's), punched through a relayed session. */
   cls: RouteClass | 'relay' | 'quic'
   /** The address, shortened when long. */
   address?: string
@@ -605,7 +601,7 @@ export interface DeviceRoute {
   link?: string
   /** How to remove it, where the owner added it. */
   remove?: {
-    method: 'netEngine.address.remove' | 'netEngine.relay.disallow' | 'netEngine.routes.removeTunnel' |
+    method: 'netEngine.route.remove' | 'netEngine.routes.removeTunnel' |
       'netEngine.cloudflare.stop' | 'netEngine.relay.remove'
     params: Record<string, string>
   }
@@ -631,19 +627,33 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   )
   if (device.direction !== 'in' && !lanListed)
     routes.push({ key: 'local', cls: 'lan', address: 'Looked for automatically', state: 'available' })
+  const remove = (destination: string) => ({
+    method: 'netEngine.route.remove' as const,
+    params: { node: device.node, destination }
+  })
   for (const address of device.addresses ?? []) {
-    routes.push({
-      key: address,
-      cls: classOf(address) ?? 'public',
-      ...shown(routeText(address)),
-      state: 'available',
-      remove: { method: 'netEngine.address.remove', params: { node: device.node, address } }
-    })
+    routes.push(
+      address === 'quic'
+        ? { key: 'quic', cls: 'quic', state: 'available', remove: remove('quic') }
+        : {
+            key: address,
+            cls: classOf(address) ?? 'public',
+            ...shown(routeText(address)),
+            state: 'available',
+            remove: remove(address)
+          }
+    )
   }
-  // The pairing ticket's hints approved at Connect: dialled after the same network, not removable here.
+  // The route a pairing completed over (approved at Connect): the owner's, removable like any added route.
   for (const address of device.approvedAddresses ?? [])
     if (!routes.some((route) => route.key === address))
-      routes.push({ key: address, cls: classOf(address) ?? 'public', ...shown(routeText(address)), state: 'available' })
+      routes.push({
+        key: address,
+        cls: classOf(address) ?? 'public',
+        ...shown(routeText(address)),
+        state: 'available',
+        remove: remove(address)
+      })
   // One SSH row: an SSH address already listed as the same route is that row.
   const sshListed =
     !!device.ssh && routes.some((route) => route.cls === 'ssh' && routeIdentity(route.key) === routeIdentity(`ssh://${device.ssh}`))
@@ -656,7 +666,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       address: relayLabel(device.relay?.kinds?.[destination]),
       full: relayTooltip(destination, device.relay?.kinds?.[destination]),
       state: 'available',
-      remove: { method: 'netEngine.relay.disallow', params: { node: device.node, destination } }
+      remove: remove(destination)
     })
 
   // The route in use. The other computer's own dial (an inbound connection, or this computer's client riding it)
@@ -729,7 +739,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     for (const miss of device.directMisses ?? []) {
       const why = directMissWords(miss, device.name)
       // Busy is not an answer either way: the next try comes later.
-      const state = miss.why === 'slower' ? 'available' : miss.why === 'busy' ? 'not confirmed' : 'failed'
+      const state = miss.why === 'busy' ? 'not confirmed' : 'failed'
       const reason = miss.reason ? { reason: miss.reason } : {}
       if (miss.kind === 'quic') {
         if (!routes.some((route) => route.key === 'quic')) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
@@ -740,7 +750,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       if (route && route.state !== 'in use') Object.assign(route, { state, why, ...reason })
       // A search that was made and came up with nothing: which address failed is unknown, so none is called failed,
       // and none is called available either.
-      if (!route && miss.why !== 'slower' && miss.why !== 'busy')
+      if (!route && miss.why !== 'busy')
         for (const other of routes)
           if (other.state === 'available' && other.cls !== 'relay' && other.cls !== 'quic')
             other.state = 'not confirmed'
@@ -759,6 +769,17 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     if (device.sshParked && route.cls === 'ssh') Object.assign(route, { state: 'failed', reason })
     else if (unreachable) Object.assign(route, { state: 'failed', reason })
   }
-  const order = { 'in use': 0, available: 1, 'not confirmed': 2, failed: 3 }
-  return routes.sort((a, b) => order[a.state] - order[b.state])
+  // The cost order the route selector uses: the cheapest healthy route is the one in use.
+  return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
 }
+
+/** Each kind's cost in the route selector's ranked list (mousse-net `route_select`), in tenths. */
+export const ROUTE_COST: Readonly<Record<DeviceRoute['cls'], number>> = Object.freeze({
+  lan: 10,
+  tailnet: 15,
+  public: 20,
+  quic: 20,
+  tunnel: 25,
+  ssh: 25,
+  relay: 30
+})
