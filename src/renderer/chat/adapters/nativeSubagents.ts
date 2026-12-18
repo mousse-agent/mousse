@@ -26,7 +26,20 @@ export interface NativeSubagentInfo {
   acp?: { prompt: string | null; launched: boolean }
 }
 
-type Part = { type?: unknown; toolCallId?: unknown; state?: unknown; input?: unknown; output?: unknown }
+type Part = { type?: unknown; toolCallId?: unknown; callId?: unknown; state?: unknown; input?: unknown; output?: unknown }
+
+/**
+ * Whether a row its turn closed as running in the background may still be going. `true`/`false` when only the
+ * thread's state is known; a set when the provider names the background tasks it still runs (task ids or call
+ * ids): then only a row it names is still going, whatever turn runs now.
+ */
+export type NativeBackgroundLive = boolean | ReadonlySet<string>
+
+function stillRunning(part: Pick<Part, 'toolCallId' | 'callId' | 'input'>, live: NativeBackgroundLive): boolean {
+  if (typeof live === 'boolean') return live
+  const ids = [part.callId, part.toolCallId, record(part.input)?.task_id]
+  return ids.some((id) => typeof id === 'string' && live.has(id))
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
@@ -62,12 +75,12 @@ export function isNativeSubagentPart(part: unknown): part is Part & { toolCallId
  * The state of a native subagent from its row. `backgroundLive`: the thread still has background work (or
  * a turn running), so a row its turn closed as running in the background is still going.
  */
-export function nativeSubagentState(part: Pick<Part, 'state' | 'output'>, backgroundLive: boolean): SubagentState {
+export function nativeSubagentState(part: Pick<Part, 'state' | 'output' | 'toolCallId' | 'callId' | 'input'>, backgroundLive: NativeBackgroundLive): SubagentState {
   if (part.state === 'output-error') return 'failed'
   if (part.state !== 'output-available') return 'working'
   const output = record(part.output)
   if (output?.interrupted === true) return output.summary === 'Stopped' ? 'stopped' : 'interrupted'
-  if (output?.summary === BACKGROUND_SUMMARY) return backgroundLive ? 'working' : 'done'
+  if (output?.summary === BACKGROUND_SUMMARY) return stillRunning(part, backgroundLive) ? 'working' : 'done'
   return 'done'
 }
 
@@ -79,7 +92,7 @@ export function nativeSubagentState(part: Pick<Part, 'state' | 'output'>, backgr
 export function nativeSubagentModel(
   part: Part & { toolCallId: string },
   createdAt: unknown,
-  backgroundLive: boolean,
+  backgroundLive: NativeBackgroundLive,
   live = false,
   hasCalls = false
 ): SubagentCardModel {
@@ -130,7 +143,7 @@ export function nativeSubagentModel(
  * The native subagent cards of a transcript, by the call that started each. `turnActive`: the thread's turn
  * is running, so a call of its last turn may still be spawning.
  */
-export function collectNativeSubagentCards(messages: readonly UIMessage[], backgroundLive: boolean, turnActive = false): Map<string, SubagentCardModel> {
+export function collectNativeSubagentCards(messages: readonly UIMessage[], backgroundLive: NativeBackgroundLive, turnActive = false): Map<string, SubagentCardModel> {
   const cards = new Map<string, SubagentCardModel>()
   // A steer is a user message inside a running turn, not the start of a new one.
   const lastUser = turnActive
@@ -241,7 +254,7 @@ export function nativeSubagentProviders(messages: readonly SavedMessage[]): Map<
  * `turnActive`: the thread's turn is running, so a subagent of it may still be starting; one that is (no
  * name, or not started yet) is left out, as its card is in the conversation.
  */
-export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], backgroundLive: boolean, turnActive = false): SubagentCardModel[] {
+export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], backgroundLive: NativeBackgroundLive, turnActive = false): SubagentCardModel[] {
   const out: SubagentCardModel[] = []
   const providers = nativeSubagentProviders(messages)
   // A subagent that made a call of its own has started.
@@ -251,6 +264,7 @@ export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], bac
     if (message.hidden || activity?.kind !== 'subagent' || activity.parentId) continue
     const part = {
       toolCallId: message.id,
+      callId: activity.callId,
       state: activity.status === 'failed' ? 'output-error' : activity.status === 'running' ? 'input-available' : 'output-available',
       input: nativeSubagentInput(activity, providers.get(message.id)),
       output:
