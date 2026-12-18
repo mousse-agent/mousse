@@ -420,6 +420,7 @@ export interface DelegationRecord {
    */
   provider: string | null
   model: string | null
+  effort?: string
   promptDigest: string
   wake: DelegationWake
   status: DelegationStatus

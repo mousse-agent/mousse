@@ -10,6 +10,7 @@ import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RemoteComputer, RemoteComputersPort } from '../../src/mms/protocol/remoteComputersPort'
 import { type RemoteSubagents } from '../../src/mms/orchestrator/RemoteSubagents'
 import { useSubagentWorld, type Json } from './subagentWorld'
+import { model, snapshot } from '../providerSnapshotFixture'
 
 const MAC = 'node-mac'
 
@@ -149,6 +150,28 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.calls.find((call) => call.method === 'threads.setPermissionMode')!.params.mode).toBe(mode)
     expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
+  })
+
+  it('keeps the selected model and effort when remote setup is retried', async () => {
+    const { d, steps, out, say, mac, service, startOnMac } = remoteWorld()
+    mac.snapshots = [snapshot({ models: { entries: [model('opus', { capabilities: { efforts: ['high'], images: false } })], source: 'live' } })]
+    mac.refuse['threads.setModel'] = 'computer_offline'
+    steps['go'] = async (tools) => {
+      out.started = await startOnMac(tools, 'Mac reviewer', { instanceId: 'claude', model: 'opus', effort: 'high' })
+    }
+    await say('go')
+    const params = { threadId: 'far-thread-1', model: { instanceId: 'claude', model: 'opus', effort: 'high' } }
+    expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params])
+    expect(mac.methods()).not.toContain('orchestrator.send')
+    const { delegationId } = out.started
+    expect(d.engine.remoteSubagents.get(delegationId)).toMatchObject({ model: 'opus', effort: 'high' })
+    expect(d.engine.delegations.get(delegationId)).toMatchObject({ model: 'opus', effort: 'high' })
+
+    delete mac.refuse['threads.setModel']
+    await service.launch(delegationId)
+    expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params, params])
+    expect(mac.methods().filter((method) => method === 'threads.create')).toHaveLength(1)
+    expect(mac.methods()).toContain('orchestrator.send')
   })
 
   it('a read-only task from a thread with no project is refused before anything is made there', async () => {

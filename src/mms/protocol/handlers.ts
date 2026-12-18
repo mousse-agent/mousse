@@ -347,8 +347,7 @@ function usableProjectModel(ctx: HandlerContext, model: ModelOverride, projectId
 
 /**
  * A model a caller names (`threads.setModel`, `threads.create`), as it is stored. Unknown or disabled instances are
- * rejected before anything is stored, and so are hidden models and instances the project turned off. A level packed
- * into the model (an older client) is moved into its own field.
+ * rejected before anything is stored, and so are hidden models and instances the project turned off.
  */
 function namedModel(ctx: HandlerContext, model: unknown, projectId: string | undefined): ModelOverride {
   if (!isObject(model)) throw new DomainRpcError('invalid_params', 'model must be an object')

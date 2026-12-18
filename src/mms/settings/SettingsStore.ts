@@ -7,7 +7,6 @@ import { canonicalToolName } from '../../shared/toolAliases'
 import { normalizeShortcuts } from '../../shared/commands'
 import { parsePillSettings } from '../../shared/pill'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { TITLE_PROMPT_MAX } from '../../shared/threadTitleText'
 
 function deepMerge<T extends Record<string, unknown>>(base: T, partial: Partial<T>): T {
@@ -43,8 +42,7 @@ function withInstance<T extends { instanceId?: unknown; model?: unknown; effort?
   const { instanceId, effort, name, ...rest } = selection
   const kept = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
   const id = kept(instanceId)
-  const stored = { ...rest, instanceId: id, ...(kept(effort) ? { effort: kept(effort) } : {}), ...(kept(name) ? { name: kept(name) } : {}) }
-  return (typeof rest.model === 'string' ? upgradeSelection(stored as typeof stored & { model: string }) : stored) as T
+  return { ...rest, instanceId: id, ...(kept(effort) ? { effort: kept(effort) } : {}), ...(kept(name) ? { name: kept(name) } : {}) } as T
 }
 
 /** The title settings with their prompt trimmed and capped; a blank or non-text prompt is dropped. */

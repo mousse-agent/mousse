@@ -259,14 +259,14 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
     it('a follow-up a person types takes the narrowest level the subagent has been given, not its first', async () => {
       f = delegationFixture()
       const parent = await f.runningRun('parent')
-      const first = await f.delegate(parent.runId, 'call-1', { workspace: 'shared', role: 'review', accessLevel: 'manage' })
+      const first = await f.delegate(parent.runId, 'call-1', { workspace: 'shared', role: 'review', instanceId: 'pi:openai', model: 'gpt-x', effort: 'high', accessLevel: 'manage' })
       f.finish(first.childRunId, 'first')
       const narrowed = await followUp(f, parent.runId, { workspace: 'shared', role: 'review', accessLevel: 'read' })
       if (narrowed.status !== 'accepted') throw new Error('send rejected')
       f.finish(narrowed.runId, 'second')
       const sent = await f.engine.dispatch({ kind: 'send', threadId: 'child-1', clientRequestId: 'typed', source: 'gui', prompt: 'and again' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
-      expect(f.engine.delegations.getByChildRun(sent.runId)).toMatchObject({ accessLevel: 'read' })
+      expect(f.engine.delegations.getByChildRun(sent.runId)).toMatchObject({ accessLevel: 'read', provider: 'pi:openai', model: 'gpt-x', effort: 'high' })
     })
 
     it('writes the run and its delegation row in one commit, copying the subagent\'s policy', async () => {

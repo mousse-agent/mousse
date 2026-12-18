@@ -63,6 +63,7 @@ export interface SubagentSummary {
   /** Provider instance id the child was asked to run on; null when it inherited the parent's. */
   provider: string | null
   model: string | null
+  effort?: string
   workspace: 'shared' | 'isolated' | null
   role: string | null
   createdAt: string

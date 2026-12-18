@@ -138,7 +138,7 @@ describe('remote composer methods', () => {
     bad('orchestrator.send', { threadId: 't', content: 'hi', images: [] })
     ok('threads.setModel', {
       threadId: 't',
-      model: { instanceId: 'pi:anthropic', model: 'm:high' }
+      model: { instanceId: 'pi:anthropic', model: 'm', effort: 'high' }
     })
     bad('threads.setModel', { threadId: 't', model: { llmProvider: 'anthropic', model: 'm' } })
     ok('threads.setModel', { threadId: 't', model: { instanceId: 'acp:work', llmProvider: '', model: 'm' } })

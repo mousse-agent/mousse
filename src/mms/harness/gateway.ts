@@ -32,8 +32,8 @@ import type { McpRelayRuntime, SkillsRegistrySnapshot } from '../../shared/integ
 import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEntry, TitleListingSaved, TitleModelListing } from '../../shared/settings'
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
+import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
 import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
-import { agentModelId, upgradeSelection, type ModelPick } from '../../shared/modelSelection'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
 import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
@@ -1142,8 +1142,7 @@ export class Harness implements HarnessGateway {
       toolImages: (instanceId, modelId) => {
         const record = this.recordOrUndefined(instanceId)
         if (!record) return false
-        const baseId = parseThinkingSuffixFromModelId(modelId).baseId
-        const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
+        const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId)
         if (custom) return custom.capabilities.images
         if (record.driver.kind === 'pi') return findListedModel(record.runtime.models(), modelId)?.images === true
         if (record.driver.mcpImageResults === true) return true
@@ -1167,9 +1166,7 @@ export class Harness implements HarnessGateway {
     return { selection: { ...selection, instanceId: resolved.instanceId }, driver: resolved.driver, caps: resolved.caps }
   }
 
-  resolveStored(stored: ProviderSelection, options: ResolveStoredOptions): ResolvedTurnSelection {
-    // A selection stored before #490 carries its reasoning level in the model.
-    const selection = upgradeSelection(stored)
+  resolveStored(selection: ProviderSelection, options: ResolveStoredOptions): ResolvedTurnSelection {
     const named = selection.instanceId?.trim()
     if (!named || onRetiredBareRoute(named)) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
     const target = this.movedTarget(named)
@@ -1185,6 +1182,9 @@ export class Harness implements HarnessGateway {
     if (!options.allowDisabled) {
       if (selection.model && hidesModel(this.prefs.get(resolved.instanceId), selection.model))
         harnessFail('model_hidden', `${this.modelName(resolved.instanceId, selection.model)} is hidden. Show it in Settings → Providers or choose another model.`, resolved.instanceId)
+      if (parseThinkingSuffixFromModelId(selection.model).effort &&
+          !this.catalog.models(resolved.instanceId, options.scope ?? { kind: 'device' }).some((entry) => entry.id === selection.model))
+        fail('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
     }
     const caps = driver.caps(config, version, this.currentFacts(resolved.instanceId), resolved.instanceId)
     // An instance that approves tools itself runs only turns a person drives; reading or stopping
@@ -1306,7 +1306,7 @@ export class Harness implements HarnessGateway {
   check(resolved: ResolvedTurnSelection, policy: RunPolicy): Enforceability {
     const record = this.recordOrUndefined(resolved.instanceId)
     const caps = record ? this.recordCaps(record) : resolved.caps
-    const spendModel = hasSpendLimit(policy) ? record?.runtime.spendModel?.(agentModelId(resolved.model, resolved.effort)) : undefined
+    const spendModel = hasSpendLimit(policy) ? record?.runtime.spendModel?.(modelIdWithEffort(resolved)) : undefined
     const verdict = checkPolicy(caps, policy, resolved.instanceId, spendModel, record ? this.policyOptions(record) : undefined)
     // An agent definition names the provider that cannot hold it, for the editor and the run's error.
     if (!verdict.ok && verdict.error.missing?.includes('toolControl') && (policy.origin === 'definition' || policy.origin === 'workflow')) {
@@ -1441,8 +1441,7 @@ export class Harness implements HarnessGateway {
 
   selectionOf(binding: ExecutionBinding): ModelOverride {
     const entry = this.instanceMap.list()[binding.instanceId]
-    // A binding recorded before #490 carries its reasoning level in the model.
-    const { model, effort } = upgradeSelection({ model: binding.model, ...(binding.effort ? { effort: binding.effort } : {}) })
+    const { model, effort } = binding
     return { instanceId: binding.instanceId, llmProvider: (entry && legacyProviderForInstance(binding.instanceId, entry)) || '', model, ...(effort ? { effort } : {}) }
   }
 
@@ -1611,7 +1610,7 @@ export class Harness implements HarnessGateway {
         const input: TurnInput = {
           ...spec.input,
           ...(preparedImages ? { images: preparedImages } : {}),
-          model: agentModelId(spec.binding.model, spec.binding.effort),
+          model: modelIdWithEffort(spec.binding),
           signal,
           ...(spec.session ? { session: spec.session } : {}),
           ...(spec.instructions ? { instructions: { ...spec.instructions } } : {})
@@ -1862,7 +1861,7 @@ export class Harness implements HarnessGateway {
     const runtime = record.runtime
     const customModel = this.catalog.customModel(record.instanceId, plan.model)
     const spec = {
-      model: agentModelId(plan.model, plan.effort),
+      model: modelIdWithEffort(plan),
       ...(customModel ? { customModel } : {}),
       ...(request.sessionKey ? { sessionKey: request.sessionKey } : {}),
       ...(request.task ? { task: request.task } : {}),
@@ -1877,8 +1876,7 @@ export class Harness implements HarnessGateway {
     if (!record) return false
     // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
     if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && mimeType?.toLowerCase() === 'image/gif') return false
-    const baseId = parseThinkingSuffixFromModelId(modelId).baseId
-    const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
+    const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId)
     if (custom) return custom.capabilities.images
     if (record.driver.kind === 'pi' || record.driver.kind === 'codex' || record.driver.kind === 'opencode') {
       return findListedModel(record.runtime.models(), modelId)?.images === true
@@ -1907,17 +1905,7 @@ export class Harness implements HarnessGateway {
       throw asHarnessError(error, request.selection.instanceId ?? '')
     }
     const op = request.op ?? opOfTask(request.task)
-    // An id the entry lists exactly (a local server's `phi3:medium`) is that model, never the model at a level.
-    const exact = resolved.effort ? agentModelId(resolved.model, resolved.effort) : undefined
-    const listsExact = exact !== undefined && (() => {
-      try {
-        return this.catalog.models(resolved.instanceId, { kind: 'device' }).some((model) => model.id === exact)
-      } catch {
-        return false
-      }
-    })()
-    const model = listsExact ? exact! : resolved.model
-    const effort = listsExact ? undefined : resolved.effort
+    const { model, effort } = resolved
     const binding: OneShotBinding = request.localThread
       ? { kind: 'local_thread', instanceId: resolved.instanceId, model, resident: request.localThread.resident }
       : { kind: 'model', instanceId: resolved.instanceId, model, ...(effort ? { effort } : {}) }
@@ -2009,7 +1997,7 @@ export class Harness implements HarnessGateway {
     // in-process Pi loop, which no longer runs anything: the live ones).
     const caps = binding.caps && !loopCaps(binding.caps) ? binding.caps : this.recordCaps(record)
     // Token and spend limits also need the model's own facts (an output cap, a price).
-    const spendModel = hasSpendLimit(binding.policy) ? record.runtime.spendModel?.(agentModelId(binding.model, binding.effort)) : undefined
+    const spendModel = hasSpendLimit(binding.policy) ? record.runtime.spendModel?.(modelIdWithEffort(binding)) : undefined
     const enforceable = checkPolicy(caps, binding.policy, binding.instanceId, spendModel, this.policyOptions(record))
     if (!enforceable.ok) throw harnessAppError(enforceable.error)
     // The runtime takes its permission mode from the input: it must be the binding's.

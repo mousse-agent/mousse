@@ -45,7 +45,7 @@ let optionsReads: Array<Deferred<unknown> | undefined>
 let setModel: ReturnType<typeof vi.fn>
 
 /** `window.mousse` for the composer: settings (each read can be held), the model catalogue, `threads.setModel`; any other call stays pending. */
-function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } = {}): void {
+function stubBridge({ freshSnapshots, models = catalog() }: { freshSnapshots?: InstanceSnapshot[]; models?: LlmProviderOption[] } = {}): void {
   const pending = () => new Promise(() => undefined)
   const section = (overrides: Record<string, unknown>): unknown =>
     new Proxy(overrides, {
@@ -61,7 +61,7 @@ function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } 
         const held = settingsReads.shift()
         return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { instanceId: '', llmProvider: '', model: '' } } : settings())
       },
-      getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
+      getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : models, agentTypes: [] }),
       onChanged: (listener: (value: MousseSettings) => void) => {
         settingsListeners.push(listener)
         return () => { settingsListeners = settingsListeners.filter((entry) => entry !== listener) }
@@ -121,6 +121,23 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+it('saves a literal local model tag unchanged when the base model is also listed', async () => {
+  const instance = { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama' }
+  const thread = { ...withModel('phi3'), modelOverride: { ...instance, model: 'phi3' } }
+  const modelOverride = { ...instance, model: 'phi3:medium' }
+  stubBridge({ models: [{
+    ...instance, id: 'local-ollama', label: 'Ollama',
+    models: [{ id: 'phi3', label: 'Phi 3' }, { id: 'phi3:medium', label: 'Phi 3 Medium' }]
+  }] })
+  setModel.mockResolvedValue({ ...thread, modelOverride })
+  await renderComposer([thread])
+
+  await pick('Phi 3 Medium')
+
+  expect(setModel).toHaveBeenCalledExactlyOnceWith(thread.id, modelOverride)
+  expect(shownModel()).toBe('Model: Phi 3 Medium')
 })
 
 describe('the model picker keeps the model that was picked', () => {

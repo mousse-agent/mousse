@@ -21,6 +21,7 @@ import {
   type ModelFamily
 } from '../../shared/modelVariants'
 import { findListedModel, modelLabelParts } from '../../shared/modelChoice'
+import { modelIdWithEffort, pickedSelection, type ModelPick } from '../../shared/modelSelection'
 import { shortModelName } from '../../shared/modelNames'
 import { resolveModelChoice } from '../lib/modelChoice'
 import { ProviderIcon, providerIconKey, providerMakerId } from '../lib/providerIcons'
@@ -142,15 +143,11 @@ function getInitialVariantOptions(
   selectedModelId: string,
   preferredEffort?: string
 ): { context?: string; effort?: string; speed?: string } {
-  const { baseId, effort: effortFromId } = parseThinkingSuffixFromModelId(selectedModelId)
-  const selected =
-    family.variants.find((variant) => variant.id === selectedModelId) ??
-    family.variants.find((variant) => variant.id === baseId)
+  const selected = family.variants.find((variant) => variant.id === selectedModelId)
 
   // With no level chosen the model runs at its own default, so none is saved for it.
-  const effortCandidate = effortFromId ?? preferredEffort
   const effort =
-    (effortCandidate && family.efforts.includes(effortCandidate) ? effortCandidate : undefined) ??
+    (preferredEffort && family.efforts.includes(preferredEffort) ? preferredEffort : undefined) ??
     selected?.effort
 
   // Another model starts at its standard speed; Fast is chosen, never picked by alphabetical order.
@@ -217,14 +214,6 @@ function VariantPanel({
       )}
 
     </div>
-  )
-}
-
-function isFamilySelected(family: ModelFamily, selectedModelId: string): boolean {
-  const { baseId } = parseThinkingSuffixFromModelId(selectedModelId)
-  return (
-    family.variants.some((variant) => variant.id === selectedModelId) ||
-    family.variants.some((variant) => variant.id === baseId)
   )
 }
 
@@ -386,7 +375,8 @@ function ProfileModelFamilyMenu({
   const listId = `${idPrefix}-models`
   const portaled = Boolean(anchorRef)
 
-  const preferredEffort = parseThinkingSuffixFromModelId(selectedModelId).effort
+  const selectedListingModels = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))?.models ?? []
+  const { model: selectedListedId, effort: preferredEffort } = pickedSelection(selectedModelId, selectedListingModels)
 
   const setShellNode = useCallback(
     (node: HTMLDivElement | null) => {
@@ -413,8 +403,8 @@ function ProfileModelFamilyMenu({
   const isEntrySelected = useCallback(
     (entry: FlatModelEntry) =>
       listingServes({ id: entry.providerId, instanceId: entry.instanceId }, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }) &&
-      isFamilySelected(entry.family, selectedModelId),
-    [selectedInstanceId, selectedProviderId, selectedModelId]
+      entry.family.variants.some((variant) => variant.id === selectedListedId),
+    [selectedInstanceId, selectedProviderId, selectedListedId]
   )
 
   // One provider's models at a time: the one picked on the rail, else the selected model's. Favorites
@@ -547,10 +537,10 @@ function ProfileModelFamilyMenu({
       const selected = isEntrySelected(entry)
       const modelId = selected && runSettings
         ? selectedModelId
-        : resolveModelVariant(entry.family, getInitialVariantOptions(entry.family, selectedModelId, preferredEffort))?.id
+        : resolveModelVariant(entry.family, getInitialVariantOptions(entry.family, selectedListedId, preferredEffort))?.id
       return modelId ? { providerId: entry.providerId, instanceId: entry.instanceId, modelId, label: entry.family.familyLabel, selected } : undefined
     },
-    [isEntrySelected, preferredEffort, runSettings, selectedModelId]
+    [isEntrySelected, preferredEffort, runSettings, selectedListedId, selectedModelId]
   )
 
   const selectEntry = useCallback(
@@ -974,7 +964,7 @@ function ProfileModelFamilyMenu({
         >
           <VariantPanel
             family={activeFamily.family}
-            selectedModelId={selectedModelId}
+            selectedModelId={selectedListedId}
             preferredEffort={preferredEffort}
             onSelect={(modelId) => onSelect(activeFamily.entry.providerId, modelId, activeFamily.entry.instanceId)}
           />
@@ -1089,16 +1079,19 @@ export function sortPickerEntries<T extends { providerRank: number; familyRank: 
  */
 export function getGroupedModelButtonParts(
   providerId: string,
-  modelId: string,
+  pick: ModelPick,
   providers: LlmProviderOption[],
   includeEffort = true,
   /** The selection's instance: picks the right listing when one provider has several. */
   instanceId?: string
 ): string[] {
-  if (!modelId || (!providerId && !instanceId)) return ['Select model']
-  const choice = resolveModelChoice({ instanceId, provider: providerId, model: modelId }, providers)
+  if (!pick.model || (!providerId && !instanceId)) return ['Select model']
   const listing = providers.find((entry) => listingServes(entry, { instanceId, llmProvider: providerId }))
-  const listed = listing ? findListedModel(listing.models, modelId) : undefined
-  const effort = listing && listed && getEffortsForModel(providerId, modelId, listing.models).length > 0 ? getCurrentEffort(modelId, listing.models, providerId) : undefined
-  return modelLabelParts({ ...choice, effort: includeEffort ? effort : undefined }, { short: true })
+  const choice = resolveModelChoice({ instanceId, provider: providerId, ...pick }, providers)
+  const listed = listing ? findListedModel(listing.models, pick.model) : undefined
+  const modelId = modelIdWithEffort(pick)
+  const effort = includeEffort && listing && listed && getEffortsForModel(providerId, modelId, listing.models).length > 0
+    ? getCurrentEffort(modelId, listing.models, providerId)
+    : undefined
+  return modelLabelParts({ ...choice, effort }, { short: true })
 }

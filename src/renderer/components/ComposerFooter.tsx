@@ -14,6 +14,7 @@ import type { PermissionControl } from './ComposerPermissionPicker'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { motionScale, scaleMotionMs } from '../lib/motion'
 import { getGroupedModelButtonParts, ModelFamilyMenu } from './ModelFamilyMenu'
+import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
 import { ProviderIcon } from '../lib/providerIcons'
 import { contextCompaction, ContextUsagePopover, ContextUsageRing, contextUsageKnown, type ContextCacheLine } from './ContextUsagePopover'
 import { IdleCompactionChip } from './IdleCompactionChip'
@@ -74,7 +75,7 @@ export interface ComposerRunProps {
   selectedProviderId: string
   /** The selection's instance, when it names one: two accounts of one provider read apart. */
   selectedInstanceId?: string
-  selectedModelId: string
+  selectedModel: ModelPick
   modelMenuOpen: boolean
   onModelMenuOpenChange: (open: boolean) => void
   /** The instance names which account was picked when a provider has several (they share `providerId` on another computer). */
@@ -270,7 +271,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
     providers,
     selectedProviderId,
     selectedInstanceId,
-    selectedModelId,
+    selectedModel,
     modelMenuOpen,
     onModelMenuOpenChange,
     onModelSelect,
@@ -294,7 +295,8 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
     return () => window.clearTimeout(timer)
   }, [modelMenuLeaving])
   const handleMenuScroll = useMenuScrollFade()
-  const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModelId, providers, false, selectedInstanceId)
+  const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModel, providers, false, selectedInstanceId)
+  const selectedModelId = modelIdWithEffort(selectedModel)
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   const selectedBadge = selectedProvider ? providerInstanceBadges(providers).get(listingKey(selectedProvider)) : undefined
   // With two accounts of the selected provider listed, the button names the one picked ("Antigravity 2").

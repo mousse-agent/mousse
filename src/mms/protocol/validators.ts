@@ -10,7 +10,6 @@ import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP, isSpeechSpeed } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
@@ -885,8 +884,7 @@ export function asJobSelection(v: unknown, name = 'selection'): ModelOverride {
   const llmProvider = o.llmProvider === undefined || o.llmProvider === '' ? undefined : asString(o.llmProvider, `${name}.llmProvider`, 256)
   const model = asString(o.model, `${name}.model`, 512)
   const effort = asOptionalString(o.effort, 64)
-  // A level packed into the model (an older client) is moved into its own field.
-  return upgradeSelection({ instanceId, llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) })
+  return { instanceId, llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) }
 }
 
 /**

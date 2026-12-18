@@ -1,3 +1,4 @@
+import type { ModelPick } from '../../shared/modelSelection'
 import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
@@ -826,10 +827,9 @@ export function pickerIdFor(selection: { instanceId?: string; llmProvider: strin
 }
 
 /** A model the composer can start on, in the shape `threads.setModel` takes. */
-export interface PickerSelection {
+export interface PickerSelection extends ModelPick {
   instanceId: string
   llmProvider: string
-  model: string
 }
 
 /**
@@ -898,7 +898,7 @@ export function remoteComposerSelection<T extends PickerSelection>(
   threadModel: T | undefined,
   remoteDefault: { instanceId?: string; llmProvider?: string; model: string; effort?: string } | null | undefined,
   providers: readonly PickerProvider[]
-): T | (PickerSelection & { effort?: string }) | undefined {
+): T | PickerSelection | undefined {
   if (threadModel) return threadModel
   const known = remoteDefault?.instanceId ? { ...remoteDefault, instanceId: remoteDefault.instanceId, llmProvider: remoteDefault.llmProvider ?? '' } : undefined
   return known && pickerOffers(known, providers) ? known : fallbackModel(providers)

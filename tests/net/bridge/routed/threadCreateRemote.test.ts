@@ -27,6 +27,7 @@ import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { RemoteThreadLaunches } from '../../../../src/mms/orchestrator/RemoteThreadLaunches'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn } from '../../../run/appToolsFixture'
+import { model, snapshot } from '../../../providerSnapshotFixture'
 import { cleanups, cleanupAll, linked } from './routerFixture'
 import { launchedThreadsOf } from '../../../../src/renderer/components/sideCard/lineageLogic'
 import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
@@ -183,17 +184,20 @@ describe('thread_create on another computer (issue #1160)', () => {
     const port = portOf()
     const real = port.call.bind(port)
     vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'composer.options') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
+      if (method === 'providers.snapshots') return { snapshots: [snapshot({ models: { entries: [model('opus')], source: 'live' } })] }
+      if (method === 'threads.setModel') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
       return real(node, method, params, options)
     })
-    const out = await create({ computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1' })
+    const selection = { instanceId: 'claude', model: 'opus', effort: 'high' }
+    const request = { computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1', ...selection }
+    const out = await create(request)
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
     // The thread exists there, so it is returned; its first message is not confirmed, never "failed" or "sent".
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'uncertain' })
+    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'uncertain', model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
-    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending' })
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
     vi.mocked(port.call).mockRestore()
 
     // A restart: the old service is gone, a new one reads the launch from the run database alone.
@@ -209,18 +213,19 @@ describe('thread_create on another computer (issue #1160)', () => {
     fresh.start()
     fresh.pause()
     await fresh.pass()
-    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending' })
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     allowed = true
     await fresh.pass()
     expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'launched', firstMessageState: 'sent', remoteThreadId: far!.id, remoteMode: 'accept_edits' })
+    expect(t.owner.threads.getThread(far!.id)?.modelOverride).toMatchObject(selection)
     expect(notes).toEqual([key])
     expect(launchedBy(thread.id)).toHaveLength(1)
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     // The agent's retry learns the finished launch; another pass sends nothing again.
     await fresh.pass()
-    const again = await create({ computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1' })
-    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true })
+    const again = await create(request)
+    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true, model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     fresh.close()
     launchesOf().start()

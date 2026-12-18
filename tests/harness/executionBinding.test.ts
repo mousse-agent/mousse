@@ -166,7 +166,9 @@ describe('execution bindings', () => {
 
   it('a message for a hidden model or a turned-off provider is refused before it is a run or a transcript entry', async () => {
     const thread = store.createThread('refused')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku:low' })
+    expect(() => harness.resolveStored({ instanceId: 'claude', model: 'haiku:low' }, { purpose: 'composer', scope: { kind: 'device' } }))
+      .toThrow('pass its reasoning effort separately')
+    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku', effort: 'low' })
     await harness.instances.setModelPrefs('claude', { hide: ['haiku'] })
     await expect(orch.send('hi', false, { threadId: thread.id, clientRequestId: 'send-hidden' })).rejects.toMatchObject({ code: 'model_hidden' })
     await harness.instances.setEnabled('claude', false)

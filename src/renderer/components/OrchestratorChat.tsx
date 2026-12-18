@@ -158,7 +158,7 @@ import { extractChatReferences, type ChatReference } from '../../shared/chatRefe
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
 import { threadRefusal } from '../lib/threadReference'
 import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
-import { pickedSelection, pickerModelId } from '../../shared/modelSelection'
+import { pickedSelection, type ModelPick } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
 import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
 import { SecretRequestActionsContext, useSecretRequestsElsewhere, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
@@ -221,8 +221,8 @@ function releaseComposerMediaUrls(media: ComposerMediaDraft): void {
 }
 
 /** One picker selection as a comparable string. */
-function selectionKey(selection: { instanceId?: string; llmProvider: string; pickerId: string }): string {
-  return `${selection.instanceId ?? ''}\u0000${selection.llmProvider}\u0000${selection.pickerId}`
+function selectionKey({ instanceId, llmProvider, model, effort }: ModelPick & { instanceId?: string; llmProvider: string }): string {
+  return JSON.stringify([instanceId, llmProvider, model, effort])
 }
 
 /**
@@ -536,7 +536,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [selectedLlmProvider, setSelectedLlmProvider] = useState(() => activeThreadModelOverride?.llmProvider ?? '')
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | undefined>(() => activeThreadModelOverride?.instanceId)
   const selectedProviderId = pickerIdFor({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider }, providers)
-  const [selectedModelId, setSelectedModelId] = useState(() => activeThreadModelOverride ? pickerModelId(activeThreadModelOverride) : '')
+  const [selectedModel, setSelectedModel] = useState<ModelPick>(() => activeThreadModelOverride ?? { model: '' })
   // The profile's default model, once settings are read; undefined until then.
   const [profileDefault, setProfileDefault] = useState<PickerSelection | undefined>(undefined)
   // The model the composer shows as the chat's own: the thread's, or for a chat whose thread is still to be made,
@@ -566,7 +566,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // a start, until every provider's first check is done), or until the next read when it failed.
   const ownModel = remoteNode ? remoteOwnModel : selectionThreadModel?.model ? selectionThreadModel : undefined
   const openedChat = activeThreadId ?? '__blank__'
-  const ownModelKey = ownModel ? selectionKey({ instanceId: ownModel.instanceId, llmProvider: ownModel.llmProvider, pickerId: pickerModelId(ownModel) }) : ''
+  const ownModelKey = ownModel ? selectionKey(ownModel) : ''
   const [shownChat, setShownChat] = useState({ chat: openedChat, own: ownModelKey })
   if (shownChat.chat !== openedChat || shownChat.own !== ownModelKey) {
     const opened = shownChat.chat !== openedChat
@@ -578,7 +578,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (shown || opened) {
       setSelectedLlmProvider(shown?.llmProvider ?? '')
       setSelectedInstanceId(shown?.instanceId)
-      setSelectedModelId(shown ? pickerModelId(shown) : '')
+      setSelectedModel(shown ?? { model: '' })
     }
   }
   // With no thread model and no default the picker offers, the composer starts on the first ready
@@ -592,8 +592,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!autoModel) return
     setSelectedLlmProvider(autoModel.llmProvider)
     setSelectedInstanceId(autoModel.instanceId)
-    setSelectedModelId(autoModel.model)
-  }, [autoModel, selectedLlmProvider, selectedInstanceId, selectedModelId])
+    setSelectedModel(autoModel)
+  }, [autoModel, selectedLlmProvider, selectedInstanceId, selectedModel.model])
   const [localSkills, setLocalSkills] = useState<SkillDescriptor[]>([])
   // A chat that runs on another computer offers that computer's skills, which its turn loads, and never this one's: a
   // skill it does not have would be left out of the turn without a word.
@@ -672,9 +672,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const usage = (measuredContext?.key === contextKey ? measuredContext.usage : cachedContextUsage(contextKey, contextVersion)) ?? EMPTY_CONTEXT_USAGE
     const report = usage.providerContext
     if (report && (report.turnId !== turnRunId || report.instanceId !== (selectedInstanceId ?? selectedProviderId) ||
-      usage.modelName !== pickedSelection(selectedModelId).model)) return EMPTY_CONTEXT_USAGE
+      usage.modelName !== selectedModel.model)) return EMPTY_CONTEXT_USAGE
     return usage
-  }, [measuredContext, contextKey, contextVersion, turnRunId, selectedInstanceId, selectedProviderId, selectedModelId])
+  }, [measuredContext, contextKey, contextVersion, turnRunId, selectedInstanceId, selectedProviderId, selectedModel.model])
   // Only the newest measurement asked for is shown: an older one that answers later is dropped.
   const contextRequest = useRef(0)
   const measureContext = useCallback((threadId: string | null, key: string, version: string | undefined, draftInput: string) => {
@@ -1122,7 +1122,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       setProfileDefault((current) =>
         current?.llmProvider === settings.provider.llmProvider &&
         current.instanceId === settings.provider.instanceId &&
-        current.model === settings.provider.model
+        current.model === settings.provider.model &&
+        current.effort === settings.provider.effort
           ? current
           : { ...settings.provider }
       )
@@ -1130,7 +1131,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (!remoteNodeRef.current && selectedModel) {
         setSelectedLlmProvider(selectedModel.llmProvider)
         setSelectedInstanceId(selectedModel.instanceId)
-        setSelectedModelId(pickerModelId(selectedModel))
+        setSelectedModel(selectedModel)
       }
     }
 
@@ -1158,7 +1159,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteDefaultRef = useRef(remoteDefault)
   remoteDefaultRef.current = remoteDefault
   const shownSelectionRef = useRef('')
-  shownSelectionRef.current = selectionKey({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, pickerId: selectedModelId })
+  shownSelectionRef.current = selectionKey({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, ...selectedModel })
   const remoteAppliedRef = useRef<{ context: string; shown: string } | undefined>(undefined)
   const refreshSelectionRef = useRef(refreshSelection)
   refreshSelectionRef.current = refreshSelection
@@ -1185,10 +1186,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (applied?.context === context && applied.shown !== shownSelectionRef.current) return
     setSelectedLlmProvider(pick?.llmProvider ?? '')
     setSelectedInstanceId(pick?.instanceId)
-    setSelectedModelId(pick ? pickerModelId(pick) : '')
+    setSelectedModel(pick ?? { model: '' })
     remoteAppliedRef.current = {
       context,
-      shown: pick ? selectionKey({ instanceId: pick.instanceId, llmProvider: pick.llmProvider, pickerId: pickerModelId(pick) }) : selectionKey({ llmProvider: '', pickerId: '' })
+      shown: pick ? selectionKey(pick) : selectionKey({ llmProvider: '', model: '' })
     }
   }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteOwnModel, providers])
 
@@ -1294,7 +1295,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     attachedFiles,
     voiceMessages,
     selectedProviderId,
-    selectedModelId,
+    selectedModel.model,
+    selectedModel.effort,
     turnRunId,
     chatMode,
     loading,
@@ -2278,8 +2280,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     let autoModelRevision: number | undefined
     if (newChat && !retrySteer) {
       // What the composer shows at this click, read before anything below awaits.
-      const wanted = selectedInstanceId && selectedModelId
-        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, ...pickedSelection(selectedModelId) }
+      const wanted = selectedInstanceId && selectedModel.model
+        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, model: selectedModel.model, ...(selectedModel.effort ? { effort: selectedModel.effort } : {}) }
         : undefined
       const shownMode = shownPermissionMode
       const lastPickedModeShownAtClick = lastPickedModeShown
@@ -2405,8 +2407,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // A turn already under way (the first one still setting up its worktree, say) means this message is not the first:
     // it is sent unbound and queued, as any other.
     if (!bound && !newChat && !retrySteer && activeThreadId && activeThread && sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)) {
-      const shownModel = autoModel ?? (selectedInstanceId && selectedModelId
-        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, ...pickedSelection(selectedModelId) }
+      const shownModel = autoModel ?? (selectedInstanceId && selectedModel.model
+        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, model: selectedModel.model, ...(selectedModel.effort ? { effort: selectedModel.effort } : {}) }
         : undefined)
       const revision = autoModelRevision ?? activeThread.settingsRevision
       bound = {
@@ -2511,9 +2513,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const instance = { instanceId, llmProvider: provider.llmProvider }
     setSelectedLlmProvider(instance.llmProvider)
     setSelectedInstanceId(instance.instanceId)
-    setSelectedModelId(modelId)
-    // Stored as the model and its level apart; no level is the model's default.
-    const pick = pickedSelection(modelId)
+    const pick = pickedSelection(modelId, provider.models)
+    setSelectedModel(pick)
     // The next new chat on the computer this one runs on starts on it, while that computer offers it.
     pane.getState().rememberNewThreadPick(remoteNode, { model: { ...instance, ...pick } })
 
@@ -2525,7 +2526,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // another computer takes its model there; this computer's default stays as it is.
       if (!remoteDraft && !workspace.projectId) {
         // The new default wins over the automatic model at once, not after settings reply.
-        setProfileDefault({ ...instance, model: pick.model })
+        setProfileDefault({ ...instance, ...pick })
         void window.mousse.settings.set({
           provider: { ...instance, model: pick.model, effort: pick.effort }
         })
@@ -3081,7 +3082,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 providers,
                 selectedProviderId,
                 selectedInstanceId,
-                selectedModelId,
+                selectedModel,
                 modelMenuOpen,
                 onModelMenuOpenChange: setModelMenuOpen,
                 onModelSelect: (providerId, modelId, instanceId) => void handleModelSelect(providerId, modelId, instanceId),

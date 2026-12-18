@@ -1,5 +1,4 @@
 import type { ModelOverride } from '../../shared/providerInstances'
-import { upgradeSelection } from '../../shared/modelSelection'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { createErrorProvider } from '../../shared/errors'
 import type { AgentAccessLevel } from '../../shared/settings'
@@ -393,15 +392,13 @@ export interface ThreadSearchOptions {
 }
 
 /**
- * A thread's `meta.json`, with a reasoning level packed into its model (written before #490) moved into its own field,
- * and an archive time written as `settledAt` (before archived threads were called archived) read as `archivedAt`.
+ * A thread's metadata and its settings revision.
  */
-function readThreadMeta<T extends { modelOverride?: ModelOverride; settingsRevision?: number }>(path: string): T {
+function readThreadMeta<T extends { settingsRevision?: number }>(path: string): T {
   const meta = withArchivedAt(JSON.parse(readFileSync(path, 'utf-8')) as T)
   if (!meta || typeof meta !== 'object') return meta
   // A thread saved before the settings revision existed is at 0: said, so no reader has to guess it.
-  const revised = typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
-  return revised.modelOverride ? { ...revised, modelOverride: upgradeSelection(revised.modelOverride) } : revised
+  return typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
 }
 
 export class ThreadDataStore extends EventEmitter {

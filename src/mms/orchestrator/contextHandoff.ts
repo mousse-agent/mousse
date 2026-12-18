@@ -1,5 +1,4 @@
 import { modelChoiceOf, reasoningChange } from '../../shared/modelChoice'
-import { upgradeSelection } from '../../shared/modelSelection'
 import type { ChatMessage, NativeLlmContext } from '../../shared/types'
 
 type Selection = NonNullable<ChatMessage['modelSelection']>
@@ -29,10 +28,8 @@ function switchedModel(from: Selection, to: Selection): boolean {
 }
 
 /** A switch of provider or model; a change of reasoning level alone is none. */
-export function contextHandoff(previous: Selection | undefined, next: Selection): ChatMessage['contextHandoff'] {
-  if (!previous) return undefined
-  const from = upgradeSelection({ ...previous })
-  const to = upgradeSelection({ ...next })
+export function contextHandoff(from: Selection | undefined, to: Selection): ChatMessage['contextHandoff'] {
+  if (!from) return undefined
   return switchedModel(from, to) ? { from, to } : undefined
 }
 
@@ -44,13 +41,11 @@ export function contextHandoff(previous: Selection | undefined, next: Selection)
  * sides, so the marker names it.
  */
 export function turnMarker(
-  previous: Selection | undefined,
-  next: Selection,
+  from: Selection | undefined,
+  to: Selection,
   levelOf?: (selection: Selection) => string | undefined
 ): ChatMessage['contextHandoff'] {
-  if (!previous) return undefined
-  const from = upgradeSelection({ ...previous })
-  const to = upgradeSelection({ ...next })
+  if (!from) return undefined
   const switched = switchedModel(from, to)
   const levels = levelOf ? { from: levelOf(from), to: levelOf(to) } : undefined
   if (!levels || levels.from === levels.to) return switched ? { from, to } : undefined
@@ -78,7 +73,7 @@ const isReply = (message: ChatMessage): boolean =>
   message.role === 'assistant' && !message.hidden && (!message.kind || message.kind === 'message') && message.content.trim() !== ''
 
 const modelKey = (selection: Selection): string => {
-  const { instanceId, provider, model } = upgradeSelection({ ...selection })
+  const { instanceId, provider, model } = selection
   return `${instanceId ?? provider}\u0000${model}`
 }
 
