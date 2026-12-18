@@ -88,6 +88,45 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
+  it('forwards optional live mentions on message changes and rejects malformed mentions', async () => {
+    const botA = 'b'.repeat(32)
+    const botB = 'd'.repeat(32)
+    // Opts in with `mentions: true` only when the client advertised `groups.watch.mentions`.
+    const messageId = 'e'.repeat(32)
+    const withoutOptIn = await started(pinned)
+    const plain: GroupWatchEvent[] = []
+    await watched(withoutOptIn.child, withoutOptIn.groups, plain)
+    expect(withoutOptIn.child.requests.at(-1)!.input).toEqual({ groupId, channelIds: [channelId] })
+    // A watch that did not opt in never passes mentions on, whatever the client sends.
+    withoutOptIn.child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA], messageId })
+    expect(plain).toEqual([{ groupId, channelId, reason: 'message', head: '5' }])
+    await withoutOptIn.groups.close()
+
+    const { child, groups } = await started([...pinned, 'groups.watch.mentions'])
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    expect(child.requests.at(-1)!.input).toEqual({ groupId, channelIds: [channelId], mentions: true })
+    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA, botB], messageId })
+    expect(events).toEqual([{ groupId, channelId, reason: 'message', head: '5', mentions: [botA, botB], messageId }])
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+
+    // Malformed mentions on message or mentions on revision are protocol faults.
+    for (const bad of [
+      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: ['not-hex'] },
+      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA, botA] },
+      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA], messageId: 'nope' },
+      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: Array.from({ length: 33 }, (_, i) => i.toString(16).padStart(32, '0')) },
+      { ev: 'groups.changed', groupId, reason: 'revision', revision: '9', mentions: [botA] }
+    ]) {
+      const next = await started()
+      await watched(next.child, next.groups, [])
+      next.child.receive(bad)
+      expect(next.child.kill).toHaveBeenCalled()
+      await next.groups.close()
+    }
+  })
+
   it('shares one client watch between windows on the same Group', async () => {
     const { child, groups } = await started()
     const one: GroupWatchEvent[] = [], two: GroupWatchEvent[] = []
