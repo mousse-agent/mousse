@@ -10,8 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
+import { RunEngine } from '../src/mms/run/RunEngine'
 import type { WorkflowChatRun } from '../src/shared/workflowChat'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 
 describe('remote turn input acceptance', () => {
   let home: string
@@ -95,6 +97,21 @@ describe('remote turn input acceptance', () => {
     expect(orch.getMessages(thread.id)).toEqual([])
     expect(accepted).not.toHaveBeenCalled()
   }, 30_000)
+
+  it('releases the lease when the run cannot be recorded and accepts the next message', async () => {
+    const thread = store.createThread('Admission failed')
+    const accepted = vi.fn()
+    vi.spyOn(RunEngine.prototype, 'dispatch').mockRejectedValueOnce(new Error('Run database unavailable'))
+
+    await expect(orch.runRemoteTurn(thread.id, 'first', store, { onUserInputAccepted: accepted }))
+      .resolves.toMatchObject({ error: 'Run database unavailable' })
+    expect(accepted).not.toHaveBeenCalled()
+    expect(orch.getMessages(thread.id)).toEqual([])
+    expect(chatCalls).toBe(0)
+
+    await expect(orch.runRemoteTurn(thread.id, 'second', store)).resolves.toMatchObject({ text: 'reply' })
+    expect(chatCalls).toBe(1)
+  })
 
   it('keeps running an ordinary turn when the observer throws', async () => {
     const thread = store.createThread('Throwing')

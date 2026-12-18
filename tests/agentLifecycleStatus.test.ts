@@ -4,7 +4,8 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AgentRegistry } from '../src/mms/agents/AgentRegistry'
-import { OrchestratorService, shouldFinalizeAgent } from '../src/mms/orchestrator/OrchestratorService'
+import { shouldFinalizeAgent, type OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from './run/testOrchestrator'
 import { TaskQueue } from '../src/mms/tasks/TaskQueue'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
@@ -46,13 +47,13 @@ function createOrchestrator(root: string): {
   const worktrees = new WorktreeManager(root)
   const ptyManager = new PtyManager()
   const settingsStore = {
-    getSettings: () => getDefaultSettings()
+    get: () => getDefaultSettings()
   }
   const providerAuth = {
     getConnectedProviders: () => []
   }
 
-  const orchestrator = new OrchestratorService(
+  const { orchestrator } = testOrchestrator(
     agents,
     tasks,
     worktrees,

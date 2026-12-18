@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
@@ -26,9 +26,10 @@ import { getDefaultSettings } from '../../src/shared/settings'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import { piAdapter } from './phase6Fixture'
 
-function createOrchestrator(home: string, store: ThreadDataStore): OrchestratorService {
+function createOrchestrator(home: string, store: ThreadDataStore, engine: RunEngine): OrchestratorService {
   process.env.MOUSSE_HOME = home
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(),
     new TaskQueue(),
     new WorktreeManager(home),
@@ -44,10 +45,8 @@ function createOrchestrator(home: string, store: ThreadDataStore): OrchestratorS
 /** Boots an engine with a worker and reconciler the way `MmsProfileServices.start` does. */
 function startEngine(
   orch: OrchestratorService,
-  home: string
+  engine: RunEngine
 ): { engine: RunEngine; worker: EffectWorker; reconciler: Reconciler } {
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-  orch.setRunEngine(engine)
   orch.recoverRunEngineOnBoot()
   const worker = new EffectWorker({
     outbox: engine.outbox,
@@ -96,8 +95,9 @@ describe('OrchestratorService over the Run Engine', () => {
     projectRepo = mkdtempSync(join(tmpdir(), 'mousse-bridge-repo-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
-    orch = createOrchestrator(home, store)
-    ;({ engine, worker, reconciler } = startEngine(orch, home))
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
+    orch = createOrchestrator(home, store, engine)
+    ;({ engine, worker, reconciler } = startEngine(orch, engine))
     forwarded.length = 0
     orch.on('run-event', (event: ThreadEvent) => forwarded.push(event))
     chatCalls = 0
@@ -121,11 +121,25 @@ describe('OrchestratorService over the Run Engine', () => {
     reconciler.stop()
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     rmSync(home, { recursive: true, force: true })
     rmSync(projectRepo, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
+  })
+
+  it('refuses an acknowledged send if its effect cannot be recorded', async () => {
+    const thread = store.createThread('Effect write failed')
+    vi.spyOn(engine.outbox, 'enqueue').mockImplementationOnce(() => { throw new Error('Effect write failed') })
+
+    await expect(orch.send('first', false, { threadId: thread.id, awaitMode: 'ack' })).rejects.toThrow('Effect write failed')
+    expect(engine.listRuns(thread.id)).toMatchObject([{ status: 'cancelled' }])
+    expect(orch.getMessages(thread.id)).toEqual([])
+    expect(chatCalls).toBe(0)
+
+    releaseFirst()
+    await expect(orch.send('second', false, { threadId: thread.id })).resolves.toMatchObject({ message: expect.any(String) })
+    expect(chatCalls).toBe(1)
   })
 
   it('tracks a stopped turn and a queued follow-up as runs', async () => {

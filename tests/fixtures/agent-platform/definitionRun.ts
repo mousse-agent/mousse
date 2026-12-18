@@ -50,10 +50,9 @@ export function runDefinition(
   const store = new ThreadDataStore(new ProjectManager())
   const settings = getDefaultSettings()
   settings.integrations.skills.enabled = false
-  const orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, {} as never)
-  orch.setThreadStore(store)
   const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-  orch.setRunEngine(engine)
+  const orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, {} as never)
+  orch.setThreadStore(store)
   orch.setMcpAttachment(mcpServer)
   if (request.profileBrowser) orch.setBrowserRuntime(request.profileBrowser)
   const ref = snapshot.settings.primaryModel.ref
@@ -63,7 +62,7 @@ export function runDefinition(
   const captured = request.captured ?? []
   const runtime = installExactDefinitionRuntime({ orchestrator: orch, providerId: ref.providerId, profileHome: home, captured, outputs })
   cleanups.push(() => {
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     runtime.harness.stop()
     rmSync(home, { recursive: true, force: true })

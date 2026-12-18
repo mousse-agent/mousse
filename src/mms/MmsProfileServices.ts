@@ -836,7 +836,10 @@ export class MmsProfileServices {
     this.platform = new MmsProfilePlatform(this)
     this.extensions = this.createExtensions(homeDir)
 
+    // The run engine and thread store coordinate the transcript and queue for every client.
+    this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
     this.orchestrator = new OrchestratorService(
+      this.runEngine,
       this.agents,
       this.tasks,
       this.worktrees,
@@ -849,7 +852,7 @@ export class MmsProfileServices {
       this.gitService,
       this.lineEditStats,
       this.projects,
-      { questions: this.questions, modeRegistry: this.modeRegistry }
+      { questions: this.questions, modeRegistry: this.modeRegistry, threadStore: this.threads }
     )
     // The usage limits the profile met, in memory: bots' model choice and Automatic naming skip an entry (or one of
     // its models) at its limit until the reset, whichever of them met it.
@@ -859,13 +862,8 @@ export class MmsProfileServices {
       settings: () => this.settings.get().branches,
       ask: (request, signal) => this.orchestrator.askBranchName(request, signal)
     })
-    // MMS owns the canonical per-thread transcript and durable message queue for
-    // every surface (GUI client, CLI client, remote sends). Electron never owns MMS.
-    this.orchestrator.setThreadStore(this.threads)
     // The agent tools take a thread reference (`cmp_<computer>:<thread>`) as a window does, read when a call names one.
     this.orchestrator.setThreadRefPlaces(threadRefPlacesOf(this, (id) => !this.threads.getThread(id)))
-    this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
-    this.orchestrator.setRunEngine(this.runEngine)
     // Extensions (Mousse Extensions Rule 7): discovery lists every active extension; an ordinary thread gets one only
     // under its thread policy, project override and mute, read here, at listing and at dispatch (relay, Pi, skills).
     this.orchestrator.setThreadExtensionChecker((extensionId, subject) => this.extensions.bridge.isEnabledForNow(extensionId, subject))
@@ -4494,7 +4492,7 @@ export class MmsProfileServices {
     const closes: Array<[string, () => void]> = [
       ['run engine detach', () => {
         this.runEngine.setBotPort(null)
-        this.orchestrator.setRunEngine(null)
+        this.orchestrator.detachRunEngine()
         this.orchestrator.setBotDispatcher(null)
         this.orchestrator.setBotThreads(null)
         this.orchestrator.setBotSupervision(null)

@@ -78,7 +78,9 @@ describe('execution bindings', () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-binding-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
     orch = new OrchestratorService(
+      engine,
       new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
       { get: () => getDefaultSettings() } as never, {} as never
     )
@@ -113,8 +115,6 @@ describe('execution bindings', () => {
       now: () => clock
     })
     orch.setHarness(harness)
-    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    orch.setRunEngine(engine)
     orch.recoverRunEngineOnBoot()
     worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
     worker.start()
@@ -125,7 +125,7 @@ describe('execution bindings', () => {
     adapter.release()
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()
     rmSync(home, { recursive: true, force: true })
