@@ -958,11 +958,8 @@ export interface NetEngineStatus {
    * {start}`; asked once per installation, while the switch is on.
    */
   loginStart?: 'ask'
-  /**
-   * "Let my other devices work here" (on unless turned off), set while v1 networking is off: this group shows the
-   * switch then (`netEngine.workOnThreads {enabled}`), and v1's Devices group shows it otherwise. One setting.
-   */
-  workOnThreads?: boolean
+  /** Whether other computers may work on this computer's threads. */
+  workOnThreads: boolean
   /** This computer's own routes, when its helper speaks protocol 1.1. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare

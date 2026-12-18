@@ -175,7 +175,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: STORAGE_RULE_COPY.merged.title, section: 'storage', anchor: 'storage-merged', keywords: ['cleanup'] },
   { title: STORAGE_RULE_COPY.captures.title, section: 'storage', anchor: 'storage-captures', keywords: ['browser data', 'screenshots'] },
 
-  { title: 'Performance', section: 'labs', anchor: 'labs-hybrid-bot-faces', keywords: ['bots', 'bot faces', 'gpu', '2d', 'hybrid', 'rendering', 'experimental'] },
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
   { title: 'Shimmer animations', section: 'labs', anchor: 'labs-shimmer-animations', keywords: ['performance', 'gpu', 'motion', 'loading', 'activity'] },
@@ -218,43 +217,8 @@ export function searchIndex(): readonly SettingsSearchEntry[] {
   return [...SETTINGS_SEARCH_INDEX, ...SHORTCUT_SEARCH_INDEX]
 }
 
-/**
- * Anchors of settings that moved, mapped to where they are now, so a link or landing that still names
- * the old anchor reaches the setting. Add the old anchor here whenever a setting's anchor changes.
- */
-export const SETTINGS_ANCHOR_ALIASES: Readonly<Record<string, string>> = {
-  // Moved from Appearance to the Chat page.
-  'appearance-chat': 'chat-conversation',
-  'appearance-chat-width': 'chat-width',
-  'appearance-render-math': 'chat-render-math',
-  'appearance-reply-pacing': 'chat-reply-pacing',
-  'appearance-turn-changed-files': 'chat-turn-changed-files',
-  'appearance-composer': 'chat-composer',
-  'appearance-context-ring': 'chat-context-ring',
-  'appearance-frosted-composer': 'chat-frosted-composer',
-  // Moved from General and Agents to the Guardrails page.
-  'general-goal-turns': 'guardrails-goal-turns',
-  'agents-automations': 'guardrails-automations',
-  'agents-automations-interval': 'guardrails-automations-interval'
-}
-
-/** The anchor a setting has now: `anchor` itself, or where it moved to. */
-export function currentSettingsAnchor(anchor: string, aliases: Readonly<Record<string, string>> = SETTINGS_ANCHOR_ALIASES): string {
-  return Object.hasOwn(aliases, anchor) ? aliases[anchor] : anchor
-}
-
-/**
- * The page to open for `section` with `anchor`: the page the setting is on now, when the search knows the anchor (a
- * setting that moved, asked for by its old page and anchor), otherwise `section`.
- */
-export function settingsSectionFor(section: SettingsSectionId, anchor: string | undefined): SettingsSectionId {
-  return (anchor && settingsSearchEntry(anchor)?.section) || section
-}
-
-/** The index entry for an anchor (old anchors included), if the search knows it. */
-export function settingsSearchEntry(anchor: string): SettingsSearchEntry | undefined {
-  const current = currentSettingsAnchor(anchor)
-  return SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === current) ?? SHORTCUT_SEARCH_INDEX.find((entry) => entry.anchor === current)
+function settingsSearchEntry(anchor: string): SettingsSearchEntry | undefined {
+  return SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === anchor) ?? SHORTCUT_SEARCH_INDEX.find((entry) => entry.anchor === anchor)
 }
 
 /** A page as the search sees it: its name and the words it is found by. */
@@ -402,7 +366,6 @@ export function landOnSettingsAnchor(
   landing: SettingsAnchorLanding,
   { quietMs = ANCHOR_QUIET_MS, waitMs = ANCHOR_WAIT_MS }: { quietMs?: number; waitMs?: number } = {}
 ): () => void {
-  anchor = currentSettingsAnchor(anchor)
   if (revealSettingsAnchor(root, anchor)) {
     landing.onDone()
     return () => {}

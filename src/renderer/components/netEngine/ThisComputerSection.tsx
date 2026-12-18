@@ -33,7 +33,6 @@ export function ThisComputerSection() {
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1 = legacy.status
-  const v1Ready = legacyOn(v1) && !!v1?.self && v1?.keystore === 'unlocked'
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // Let a device in, opened from a way in here: the tunnel's setup, or a link over it.
@@ -80,9 +79,7 @@ export function ThisComputerSection() {
   }
 
   if (!status && !v1) return nameGroup
-  // Saved by the new networking while v1 is off, and by v1 while it is on.
-  const engineWorkHere = status?.workOnThreads !== undefined
-  const workHere = engineWorkHere ? status?.workOnThreads : v1Ready ? v1?.workOnThreads : undefined
+  const workHere = status?.workOnThreads
   // The old networking's ways in and relays, only where they are on or set today.
   const oldWays = legacyAddonsOn(legacy) || legacy.records.tailscale?.action === 'serve'
   const relays = legacyRelaysSet(legacy)
@@ -101,9 +98,7 @@ export function ThisComputerSection() {
             anchor="devices-inbound"
             on={workHere}
             busy={busy}
-            onChange={(next) =>
-              void action(engineWorkHere ? 'netEngine.workOnThreads' : 'bridge.workOnThreads', { enabled: next })
-            }
+            onChange={(next) => void action('netEngine.workOnThreads', { enabled: next })}
           />
         </SettingsGroup>
       )}

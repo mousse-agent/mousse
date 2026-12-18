@@ -1241,15 +1241,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   useReclampOpenTools(transcript)
   const messages = chat?.messages ?? EMPTY
   // The chat's own turn: its typing bubble and Stop. Work beside it is in the header's list, and the chat stays free.
-  // A service from before work (no `chat`, `work` or `threads` in its summary) says only that the bot works: that is
-  // the chat's. A bot that only manages threads it started is not typing. Nothing is typing on a computer that is away.
-  const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
-  const working = !unreachable && (Boolean(bot.chat) || (legacy && bot.state === 'working'))
-  // The chat's turn waits for the internet: no dots, and it says so.
-  const offline = !unreachable && (bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet')
+  const working = !unreachable && Boolean(bot.chat)
+  const offline = working && bot.chat?.offline === true
   const typing = working && !offline
-  // The chat's turn (a service from before work: the bot's working activation), and what it said it is doing now.
-  const turn = useBotsStore((s) => bot.chat?.activationId ?? (legacy ? s.live[bot.id]?.activationId : undefined))
+  const turn = bot.chat?.activationId
   const status = useBotsStore((s) => (turn ? s.statuses[turn] : undefined))
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id

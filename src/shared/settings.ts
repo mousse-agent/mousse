@@ -496,11 +496,6 @@ export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMa
 export interface ExperimentalSettings {
   botAsksFirstOff: boolean
   subagentWorktrees: boolean
-  /**
-   * Performance (Settings → Labs), off unless turned on: moving bot faces are a body picture drawn once per state with
-   * flat 2D eyes animated over it, instead of the whole face drawn in 3D every frame.
-   */
-  hybridBotFaces: boolean
   sidebarAnimations: boolean
   newChatAnimations: boolean
   shimmerAnimations: boolean
@@ -512,7 +507,6 @@ export function normalizeExperimentalSettings(raw?: Partial<ExperimentalSettings
   return {
     botAsksFirstOff: raw?.botAsksFirstOff === true,
     subagentWorktrees: raw?.subagentWorktrees === true,
-    hybridBotFaces: raw?.hybridBotFaces === true,
     sidebarAnimations: raw?.sidebarAnimations !== false,
     newChatAnimations: raw?.newChatAnimations !== false,
     shimmerAnimations: raw?.shimmerAnimations !== false,

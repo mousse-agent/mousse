@@ -156,7 +156,7 @@ export function ContextUsagePopover({
   // Settings, Agents, focused on the Compact context row.
   const changeCompaction = () => {
     onClose()
-    openSettingsSection('context')
+    openSettingsSection('agents', 'agents-context-compaction')
   }
 
   return (

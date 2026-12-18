@@ -333,7 +333,7 @@ describe('while it works', () => {
   it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
     fake.live.inbox = { activationId: 'act1' }
-    await open({ ...inbox, state: 'working', stateText: 'Working…' })
+    await open({ ...inbox, state: 'working', stateText: 'Working…', chat: { activationId: 'act1' } })
     let answer: ((row: ReturnType<typeof message>) => void) | undefined
     vi.mocked(fake.client.send).mockImplementationOnce((_botId, text, clientRequestId) => new Promise((resolve) => { answer = (row) => resolve({ ...row, text, clientRequestId }) }))
     await type(box(), 'and this')
@@ -616,7 +616,7 @@ describe('the menu', () => {
     await click(button('Bot menu'))
     await click(button('Delete bot'))
     const confirm = host.querySelector('[role="dialog"]')!
-    expect(confirm.querySelector('h2')?.textContent).toBe('Delete Inbox helper?')
+    expect(document.getElementById(confirm.getAttribute('aria-labelledby')!)?.textContent).toBe('Delete Inbox helper?')
     expect(confirm.textContent).toContain('Its chat and memory are kept for 30 days, then erased.')
     expect(fake.calls.some(([name]) => name === 'remove')).toBe(false)
     await click(button('Delete bot', confirm))

@@ -99,8 +99,12 @@ async function filledIn() {
   return { name: nameBox()?.value, text: textBox()?.value, ...look }
 }
 const FILLED = { name: 'Garden', text: 'Remind me to water the plants.', colour: 'Purple', accessory: 'Crown' }
-const backdrop = () => host.querySelector<HTMLElement>('.chat-dialog-backdrop')!
-const mouseDown = async (element: HTMLElement) => { await act(async () => { element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) }) }
+const clickBackdrop = async () => {
+  await act(async () => {
+    dialog()!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    dialog()!.click()
+  })
+}
 
 beforeEach(() => {
   fake = fakeBots()
@@ -285,12 +289,12 @@ describe('New bot keeps what was put in', () => {
     await open([])
     // Moving to a step is not putting anything in.
     await click(nextButton())
-    await mouseDown(backdrop())
+    await clickBackdrop()
     expect(dialog()).toBeNull()
     await act(async () => useBotsStore.setState({ newBotOpen: true }))
     await click(stepTab('Look'))
     await fillIn()
-    await mouseDown(backdrop())
+    await clickBackdrop()
     expect(dialog()).not.toBeNull()
     await click(dialog()!.querySelector<HTMLElement>('[aria-label="Close"]')!)
     expect(dialog()).toBeNull()

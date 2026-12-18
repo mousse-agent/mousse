@@ -11,7 +11,7 @@ import { useChatsStore } from '../../stores/chatsStore'
 import { useAppStore } from '../../stores/appStore'
 import { WizardSteps } from '../ui/WizardSteps'
 import { ReportButton } from '../bugReports/ReportButton'
-import { BotDialogFrame } from './BotDialogs'
+import { Modal } from '../ui/Modal'
 import { BotComputerSelect, BotModelRows, BotModelSelect, offeredListing } from './BotRunsOn'
 import { Select } from '../ui/Select'
 import { BotLookPicker } from './face/BotLookPicker'
@@ -278,7 +278,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // Unconfirmed, Try again (and Ctrl+Enter) asks again from any step: nothing on the steps changes what it sends.
   const primary = () => { if (last || sent) void submit(); else forward() }
 
-  return <BotDialogFrame title="New bot" onClose={close} busy={busy} keepOnBackdrop={draft.touched} width={600}>
+  return <Modal open title="New bot" className="chat-dialog bot-dialog new-bot-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy} keepOnBackdrop={draft.touched}>
     <form className="bot-new-form" aria-busy={busy} onSubmit={(event) => { event.preventDefault(); primary() }}
       onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); primary() } }}>
       {!sent && <WizardSteps steps={steps.map((entry) => STEP_LABELS[entry])} current={index} disabled={busy} onStep={(next) => goTo(steps[next]!)} />}
@@ -365,7 +365,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
         </button>
       </div>}
     </form>
-  </BotDialogFrame>
+  </Modal>
 }
 
 const EMPTY_ROWS: BotShownRows = { talk: null, light: null, medium: null, hard: null }

@@ -7,7 +7,7 @@ import { openExternalUrl } from '../PullRequestMarkdown'
 import { safeWebUrl } from '../pullRequestPanelLogic'
 import { Segmented } from '../settings/SettingsRow'
 import { SettingsSearch } from '../settings/SettingsSearch'
-import { BotDialogFrame } from './BotDialogs'
+import { Modal } from '../ui/Modal'
 import { botSetupBlock } from './botSetup'
 
 const NO_ENTRIES: BotMemoryEntry[] = []
@@ -174,7 +174,7 @@ export function BotMemoryDialog({ bot, focus }: { bot: BotSummary; focus?: strin
   // The entry a reply saved is highlighted only until the owner searches.
   const target = query ? undefined : focus
   const count = (n: number): ReactNode => entries ? <> <span className="bot-memory-count">{n}</span></> : null
-  return <BotDialogFrame title="Memory" onClose={() => useBotsStore.getState().closeMemory()} width={520}>
+  return <Modal open title="Memory" className="chat-dialog bot-dialog bot-memory-dialog" onClose={() => useBotsStore.getState().closeMemory()}>
     <div className="bot-memory-tools">
       <Segmented value={side} onChange={setPicked} ariaLabel="Show" options={[
         { value: 'wishes', label: <>Your wishes{count(shown.wishes.length)}</> },
@@ -191,5 +191,5 @@ export function BotMemoryDialog({ bot, focus }: { bot: BotSummary; focus?: strin
           {!entries ? (error ?? 'Loading…') : query.trim() ? 'Nothing matches.' : side === 'wishes' ? 'Nothing yet. Tell it what to remember.' : 'Nothing yet.'}
         </p>}
     </div>
-  </BotDialogFrame>
+  </Modal>
 }

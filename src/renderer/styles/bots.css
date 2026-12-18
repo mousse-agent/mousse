@@ -672,7 +672,9 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 .bot-new-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .bot-new-runs-on-computer { color: var(--text-primary); }
-.bot-dialog .chat-dialog-heading { margin-bottom: 14px; }
+.chat-dialog.bot-look-dialog > .modal { width: 560px; }
+.chat-dialog.bot-memory-dialog > .modal { width: 520px; }
+.chat-dialog.new-bot-dialog > .modal { width: 600px; }
 .chat-dialog .bot-new-name::placeholder, .chat-dialog .bot-new-text::placeholder { color: var(--text-secondary); }
 .bot-new-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
 .bot-new-foot .chat-primary-button { margin-left: auto; padding: 9px 16px; display: inline-flex; align-items: center; gap: 6px; }
