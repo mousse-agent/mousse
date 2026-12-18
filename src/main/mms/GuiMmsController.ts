@@ -844,10 +844,6 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /** The service a window's connection talks to: answers and updates are numbered per service instance. */
-  tellsForSender(senderId: number): boolean {
-    return this.windowSessions.get(senderId)?.client.hello?.capabilities.includes(BOT_TELLING_CAPABILITY) ?? false
-  }
-
   instanceForSender(senderId: number): string | undefined {
     return this.windowSessions.get(senderId)?.client.hello?.instanceId
   }

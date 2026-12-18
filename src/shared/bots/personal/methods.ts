@@ -434,8 +434,8 @@ export interface BotsPersonalV2EventData {
   'bots.tell': BotTelling
   /** The list and the bot's state need refreshing. */
   'bots.changed': { botId: string }
-  /** A new or changed chat row: chat push and notifications (titled with `botName`, absent on older daemons). */
-  'bots.message': { botId: string; message: BotChatMessage; botName?: string }
+  /** A new or changed chat row. */
+  'bots.message': { botId: string; message: BotChatMessage }
   /**
    * The live chip of a working activation; null clears it. `status`: what the bot said it is doing now, its latest line
    * before a step ("Checking prices at Indian stores now"); absent when it said none. Absent from older services.

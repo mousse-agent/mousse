@@ -39,7 +39,6 @@ import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { BOTS_BROWSER_METHODS } from '../../shared/bots/personal/browser'
-import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
@@ -163,9 +162,6 @@ import {
   bodyWithProject,
   getThreadNotificationPresentation,
   planThreadNotification,
-  BotNotificationIndex,
-  botNotificationContent,
-  botNotificationKind,
   type ThreadNotificationKind,
   type ThreadToastPayload
 } from '../notifications/threadNotification'
@@ -701,8 +697,6 @@ export function registerGuiIpc(
   })
   registerHandler('browser:capture-tab', async (event, localTabId: unknown) => browserHost(event).captureTab(event.sender, localTabId as string))
 
-  // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
-  const botNotifications = new BotNotificationIndex()
   async function sendWithSpokenHint<T>(
     method: 'orchestrator.send' | 'queue.enqueue' | 'bots.chat.send',
     params: Record<string, unknown>,
@@ -722,8 +716,7 @@ export function registerGuiIpc(
     }
   }
 
-  const BOT_NAMED_REPLIES = new Set(['bots.personal.list', 'bots.create', 'bots.get', 'bots.update', 'bots.personal.pause', 'bots.personal.resume'])
-  registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
+  registerHandler('platform:request', async (_event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
         throw new PlatformRequestError('platform_invalid_request', 'Expected a platform request object')
@@ -751,10 +744,6 @@ export function registerGuiIpc(
         value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
-      }
-      if (BOT_NAMED_REPLIES.has(method)) {
-        const profileId = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
-        if (profileId) botNotifications.note(profileId, value)
       }
       return {
         ok: true,
@@ -1148,47 +1137,6 @@ export function registerGuiIpc(
   registerHandler('notifications:viewBot', async (event, botId: unknown) => {
     viewedBots.set(event.sender.id, typeof botId === 'string' && botId ? botId : null)
   })
-
-  /**
-   * A bot's new chat row (Bot Phase 1 §5.7): a run report, a reply, a notice or an error uses the
-   * person's choices for `completed`, an open ask those for `question`. Bots have no in-window toast
-   * yet, so the system notification stands in for it. A click opens the bot's chat.
-   */
-  const notifyBot = (data: unknown, win: BrowserWindow, profileSettings: MousseSettings, profileId: string): void => {
-    const { botId, message, botName, quiet } = (data ?? {}) as { botId?: unknown; message?: BotChatMessage; botName?: unknown; quiet?: unknown }
-    if (typeof botId !== 'string' || !message || typeof message.id !== 'string') return
-    // A scheduled report below its Tell me level stays in the chat without a notification.
-    if (quiet === true) return
-    const kind = botNotificationKind(message)
-    if (!kind || !botNotifications.first(profileId, message.id)) return
-    if (voiceChatQuiet.decide({ profileId, botId }, kind) !== 'alert') return
-    const channels = { ...threadNotificationChannels(profileSettings.notifications, kind), toast: false }
-    const plan = planThreadNotification(channels, {
-      windowFocused: win.isFocused(),
-      viewingThread: viewedBots.get(win.webContents.id) === botId,
-      systemSupported: Notification.isSupported()
-    })
-    if (!plan.system) {
-      if (plan.playSound) playThreadCompletionSound()
-      return
-    }
-    const content = getThreadNotificationPresentation(kind, profileSettings)
-    const useWindowsCompletionSound = process.platform === 'win32' && !content.silent
-    const notification = new Notification({
-      ...content,
-      ...botNotificationContent(typeof botName === 'string' ? botName : botNotifications.name(profileId, botId), message),
-      silent: useWindowsCompletionSound ? true : content.silent
-    })
-    notification.on('click', () => {
-      if (win.isDestroyed()) return
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
-      win.webContents.send('notifications:openBot', botId)
-    })
-    notification.show()
-    if (useWindowsCompletionSound) playThreadCompletionSound()
-  }
 
   /** Another of the user's computers opened its editor on this one for the first time (an SSH login here): a desktop notification. */
   const notifyRemoteEditor = (device: string): void => {
@@ -1781,7 +1729,6 @@ export function registerGuiIpc(
     }
     if (isMain && !replay) {
       if (event.type === 'bots.tell') notifyTelling(event.data as BotTelling, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId, event.sequence, instance)
-      if (event.type === 'bots.message' && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
       if (event.type === 'scheduled.runEnded') notifyAutomationRun(event.data, win, senderPresentation.getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
     }
     // Any thread's questions, shown or not: one asked without waiting leaves its thread working, so the sidebar reads

@@ -1376,10 +1376,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       aloneAsk: (botId, activationId, request) => this.alone.pending(botId, activationId, request),
       store: host.store,
       ...(host.journal ? { journal: host.journal } : {}),
-      // The bot's name rides along: a notification for a new bot's first row comes before any list names it. A run
-      // report its schedule's Tell me keeps quiet says so (`quiet`): it is in the chat, without a notification.
       emit: (event) => {
-        this.events.emit('message', { ...event, ...this.nameFor(event.botId), ...(this.store.message(event.message.id)?.tell === 'later' ? { quiet: true } : {}) })
+        this.events.emit('message', event)
         this.tellings.read()
         this.armDue()
       },
@@ -1415,7 +1413,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // A question's follow-up counts from when its bubble is shown.
       followUpAt: (question, shownAt) => this.firstFollowUpAt(question, shownAt)
     })
-    this.tellings = new BotTellings(this.store, this.chat, id => this.nameFor(id).botName ?? 'Your bot', event => this.events.emit('tell', event), REMINDER_RETRY_MS)
+    this.tellings = new BotTellings(this.store, this.chat, id => this.tellingName(id), event => this.events.emit('tell', event), REMINDER_RETRY_MS)
     this.service = new BotChatService(this, {
       store: host.store,
       ...(host.memory ? { memory: host.memory } : {}),
@@ -13016,12 +13014,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return entry.published ?? entry.draft
   }
 
-  /** `{ botName }` for a `bots.message` event, or nothing for a bot that is gone. */
-  private nameFor(botId: string): { botName?: string } {
+  private tellingName(botId: string): string {
     try {
-      return { botName: this.definitionOf(botId).name }
+      return this.definitionOf(botId).name
     } catch {
-      return {}
+      return 'Your bot'
     }
   }
 
@@ -15753,19 +15750,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }, RESUME_WATCH_MS)
   }
 
-  /** The soonest due time for one bot, or the profile when omitted. Schedules remain the scheduler's to claim. */
-  noteLegacyTelling(data: unknown): void {
-    const event = data as { botId?: unknown; message?: BotChatMessage; quiet?: unknown } | null
-    if (typeof event?.botId !== 'string' || typeof event.message?.id !== 'string') return
-    this.tellings.noteLegacy(event.botId, event.message, event.quiet === true)
-    if (!botAsksFirst(this.host.settings?.get())) return
-    const messageId = event.message.id
-    const id = actionNudgeId(messageId) ?? (messageId.startsWith('bm_action_') ? messageId.slice(3) : undefined)
-    if (!id || this.actions.get(id)?.status !== 'open' || !this.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', event.botId, `cursor:telling-legacy:${messageId}`)) return
-    this.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT DO NOTHING', event.botId, `cursor:action-told:${messageId}`, this.store.now())
-    this.armDue()
-  }
-
   /** Settings were saved: asks-first switched off withdraws the open action cards. */
   settingsChanged(): void {
     if (this.startupPassed) this.actions.withdrawDisabled()
@@ -15774,6 +15758,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   setTellingWindows(count: number): void { this.tellings.attach(count); this.armDue() }
 
+  /** The soonest due time for one bot or the profile. Schedules remain the scheduler's to claim. */
   nextDueAt(botId?: string): string | undefined {
     const due = this.dueAt(botId)
     return due === undefined ? undefined : new Date(due).toISOString()
@@ -16123,7 +16108,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return times
   }
 
-  /** Durable nudge rows carry the count; telling receipts carry the clock, never executable arguments. */
+  /** Durable nudge rows carry the count, and their telling time starts the clock. */
   private actionNudgeFollowUps(botId?: string, now = this.now()): ActionNudgeFollowUp[] {
     if (!botAsksFirst(this.host.settings?.get())) return []
     const rows = this.store.all(`SELECT a.id, a.bot_id, a.activation_id, a.message_id FROM bot_actions a
@@ -16136,10 +16121,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.store.messageForgotten(bot, messageId) || this.store.message(`bm_${id}_n2`)) return []
       const first = this.store.message(`bm_${id}_n1`)
       if (first && this.store.messageForgotten(bot, first.id)) return []
-      const source = first ?? this.store.message(messageId)!
-      const legacy = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', bot, `cursor:action-told:${source.id}`)
-      const toldAt = legacy?.value ?? source.toldAt
-      if (typeof toldAt !== 'string') return []
+      const { toldAt } = first ?? this.store.message(messageId)!
+      if (!toldAt) return []
       const due = Math.max(now, Date.parse(toldAt) + (first ? NUDGE_AGAIN_MS : DEFAULT_NUDGE_AFTER_MINUTES * 60_000))
       let history = budgets.get(bot)
       if (!history) { history = this.nudgeTimes(bot, now); budgets.set(bot, history) }

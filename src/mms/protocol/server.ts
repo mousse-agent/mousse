@@ -1041,8 +1041,7 @@ export class MmsProtocolServer {
     if (services.personalBots) onEmitter(services.personalBots.events, 'changed', (event: unknown) => {
       emitToSubscribers(this.ring.push('bots.changed', event, undefined))
     })
-    // A new or changed chat row (run reports, asks and errors notify), and a working bot's live chip.
-    // Each goes once the pictures it shows are described (their sizes, for the window to give them their place), in order.
+    // Chat rows go in order once their pictures have dimensions for the window.
     if (services.personalBots) {
       const described = services.personalBots.service?.describedMessages?.()
       onEmitter(services.personalBots.events, 'message', (event: { botId: string; message: BotChatMessage }) => {
@@ -1769,10 +1768,6 @@ export class MmsProtocolServer {
   private deliverEventToClient(session: ClientSession, event: DaemonProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
     if (!this.sendRaw(session, this.messageFormFor(session, event))) return
-    if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
-      const services = this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)
-      try { services?.personalBots?.noteLegacyTelling(event.data) } catch { /* A best-effort receipt cannot undo a sent frame. */ }
-    }
     session.lastSeq = event.sequence
   }
 

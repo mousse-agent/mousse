@@ -1152,7 +1152,7 @@ const api = {
       ipcRenderer.on('bots:changed', handler)
       return () => ipcRenderer.removeListener('bots:changed', handler)
     },
-    /** A new or changed chat row (`bots.message`): chat push and notifications. */
+    /** A new or changed chat row (`bots.message`). */
     onMessage: (cb: (event: BotsPersonalV2EventData['bots.message']) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: BotsPersonalV2EventData['bots.message']) => cb(event)
       ipcRenderer.on('bots:message', handler)
