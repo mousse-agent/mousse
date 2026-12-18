@@ -99,11 +99,15 @@ export function useWorkingRoom(asideRef: RefObject<HTMLElement | null>, open: bo
       setRoom((last) => (last.crowded === next.crowded && last.rest === next.rest && last.full === next.full && last.reach === next.reach ? last : next))
     if (!open || !aside || !section || !scroll) { keep(NO_ROOM); return }
     const measure = () => {
-      const chrome = section.offsetHeight - scroll.clientHeight
+      const box = section.getBoundingClientRect()
+      const scrollTop = scroll.getBoundingClientRect().top
+      // The heading above the rows, from the boxes: the rounded offsetHeight and clientHeight differ by 1px from frame
+      // to frame while the section slides, and a `full` that flips with them restarts the slide every frame.
+      const chrome = scrollTop - box.top
       const full = Math.ceil(chrome + scroll.scrollHeight)
-      const top = scroll.getBoundingClientRect().top - scroll.scrollTop
+      const top = scrollTop - scroll.scrollTop
       const rowBottoms = Array.from(scroll.querySelectorAll<HTMLElement>(ROW_BOX), (row) => row.getBoundingClientRect().bottom - top)
-      const shared = list ? section.getBoundingClientRect().bottom - list.getBoundingClientRect().top : Number.POSITIVE_INFINITY
+      const shared = list ? box.bottom - list.getBoundingClientRect().top : Number.POSITIVE_INFINITY
       // A list stretched past its rows (while Working is grown) reports its box, which is still no more than it can
       // spare, so the answer is the same as at rest.
       const listNeed = list ? list.scrollHeight : 0
