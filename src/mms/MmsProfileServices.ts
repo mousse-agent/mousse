@@ -628,6 +628,7 @@ export class MmsProfileServices {
   /** Set when the profile starts shutting down: the webhook listener is not started or retried again. */
   private webhooksClosed = false
   private started = false
+  private startOperation?: Promise<void>
   private stopped = false
   /**
    * The daemon leaves the start's slow passes (the lifecycle pass, the runtime pass, the search index's first sweep) for
@@ -3957,7 +3958,15 @@ export class MmsProfileServices {
   }
 
   async start(): Promise<void> {
+    this.requests.assertAccepting()
+    this.startOperation ??= Promise.resolve().then(() => this.startProfile())
+    await this.startOperation
+  }
+
+  private async startProfile(): Promise<void> {
     await this.requests.run('profile-start', () => this.startOwned())
+    this.requests.assertAccepting()
+    this.started = true
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
@@ -3984,10 +3993,6 @@ export class MmsProfileServices {
   }
 
   private async startOwned(): Promise<void> {
-    this.requests.assertAccepting()
-    if (this.started) return
-    this.started = true
-
     startupPhase('start.meetingRecovery', () => this.meetings.recover())
 
     // Runs the previous daemon left active cannot resume (SPEC §5); settle them before any turn,
@@ -4007,6 +4012,8 @@ export class MmsProfileServices {
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
     this.requests.assertAccepting()
+    // Clear callbacks left by the old daemon before any recovered turn can ask a fresh question.
+    startupPhase('start.questions', () => this.questions.markInterruptedByDaemonRestart())
     // Wake rows of a kind no longer written (an earlier pull request watch's) are settled before any worker can run one.
     startupPhase('start.runEngineWorkers', () => { this.runEngine.inbox.withdrawRetiredRows(); this.startRunEngineWorkers() })
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.
@@ -4021,11 +4028,13 @@ export class MmsProfileServices {
       startupPhase('start.scheduled', () => this.scheduled.start())
     }
     await startupPhase('start.net', () => this.net.start())
+    this.requests.assertAccepting()
     // The network engine starts after the daemon is ready, with its helper (`ProfileHost.startNetworkedProfiles`):
     // its database, identity bootstrap and tombstone sweep do not delay readiness. That is after v1 too, so a
     // profile that joined another computer's network finds v1 on.
     // After the net service has loaded its ports, so the listener can refuse one of them.
     await startupPhase('start.webhooks', () => this.listenScheduledWebhooksIfEnabled())
+    this.requests.assertAccepting()
 
     // Restore multi-tenant runtimes; mark non-reattachable PTY/agents interrupted.
     // The daemon settles each thread on its first use, and the rest after ready (`startAfterReadyWork`).
@@ -4040,9 +4049,8 @@ export class MmsProfileServices {
     this.orchestrator.startPreparedWorkspaceCleanup()
     // Wallpaper images no theme has used for a week go, in the background.
     void this.wallpapers.collect(this.usedWallpaperIds()).catch(() => 0)
-    // Questions are memory-only — new process has none; document interrupted semantics.
-    startupPhase('start.questions', () => this.questions.markInterruptedByDaemonRestart())
     await startupPhase('start.workflowRecovery', () => this.platform.workflowRuns.startRecovery())
+    this.requests.assertAccepting()
     startupPhase('start.undoRetention', () => this.undoRetention.start())
     startupPhase('start.pullRequestWatch', () => this.pullRequestWatch.start())
     // A project whose folder is gone (deleted, or on a drive that is not connected) is marked in every window's list,
@@ -4291,9 +4299,15 @@ export class MmsProfileServices {
       const webhooks = this.config.getScheduledSection().webhooks
       const webhookPort = webhooks?.enabled ? String(scheduledWebhookPort(webhooks.port)) : undefined
       const onWebhookPort = () => webhookPort !== undefined && new URL(this.mcpServer.url).port === webhookPort
-      for (let tries = 0; onWebhookPort() && tries < 3; tries++) {
+      for (let tries = 0; !this.requests.stopping && onWebhookPort() && tries < 3; tries++) {
         await this.mcpServer.stop()
+        if (this.requests.stopping) return
         await this.mcpServer.start()
+      }
+      // Shutdown can finish its MCP cleanup before a pending listen callback publishes the server.
+      if (this.requests.stopping) {
+        await this.mcpServer.stop()
+        return
       }
       // Still on it: the webhooks keep their port, and turns run without Mousse tools, as when the server cannot bind.
       if (onWebhookPort()) {
