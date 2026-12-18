@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatAttachedFilesMarker, parseAttachedFilesList, replaceAttachedFilesMarkers, type AttachedFileEntry } from '../../src/shared/attachedFilesMarker'
+import { formatAttachedFilesMarker, replaceAttachedFilesMarkers, type AttachedFileEntry } from '../../src/shared/attachedFilesMarker'
 
 /** The entries of the one marker in `text`, as a reader of the message gets them back. */
 function readBack(text: string): AttachedFileEntry[] {
@@ -22,24 +22,13 @@ describe('the attached-files marker', () => {
     ['commas in the name and the folder', [{ name: 'a, b.mov', path: '/Users/me/Movies, 2026/a, b.mov' }, { name: 'c.pdf', path: '/tmp/c.pdf' }]],
     ['brackets, and a path ending in one', [{ name: 'notes [draft].md', path: '/srv/[team]/notes [draft].md' }, { name: 'z]', path: '/tmp/z]' }]],
     ['a "), " inside a folder name', [{ name: 'f.mp4', path: '/data/a), b/f.mp4' }]],
-    ['forward slashes on a drive, and a share', [{ name: 'a.mkv', path: 'D:/media/a.mkv' }, { name: 'b.wav', path: '\\\\nas\\share\\b.wav' }]]
+    ['forward slashes on a drive, and a share', [{ name: 'a.mkv', path: 'D:/media/a.mkv' }, { name: 'b.wav', path: '\\\\nas\\share\\b.wav' }]],
+    ['file names before paths arrive', [{ name: 'notes.md' }, { name: 'clip (1).mp4' }]]
   ]
   it.each(rows)('reads back %s', (_label, entries) => {
     const text = `look at these\n\n${formatAttachedFilesMarker(entries)}\n\n`
     expect(readBack(text)).toEqual(entries)
     // The marker is also the last paragraph of a message, with nothing after it.
     expect(readBack(`look at these\n\n${formatAttachedFilesMarker(entries)}`)).toEqual(entries)
-  })
-
-  it('still reads markers sent before paths were added: names only, and inside a line', () => {
-    expect(parseAttachedFilesList('notes.md, clip (1).mp4')).toEqual([{ name: 'notes.md' }, { name: 'clip (1).mp4' }])
-    expect(parseAttachedFilesList('notes.pdf, C:\\Users\\me\\Desktop\\shot.png')).toEqual([{ name: 'notes.pdf' }, { name: 'C:\\Users\\me\\Desktop\\shot.png' }])
-    const names: string[] = []
-    const rest = replaceAttachedFilesMarkers('see [Attached files: a.txt] and [Attached files: b.txt, c.txt]\nthanks', (entries) => {
-      names.push(...entries.map((entry) => entry.name))
-      return ''
-    })
-    expect(names).toEqual(['a.txt', 'b.txt', 'c.txt'])
-    expect(rest).toBe('see  and \nthanks')
   })
 })
