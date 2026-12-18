@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import type { ExtensionAccountsSpec, ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
+import type { ExtensionSettingContribution, ExtensionSummary, ExtensionThreadPolicy } from '../../../shared/extensions/types'
 import { AlertTriangle, ArrowLeft, Bot, MessageSquare, RotateCcw, Settings, Shield } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { ConfirmRemoveButton } from '../settings/IconButtons'
@@ -7,7 +7,6 @@ import { SecretRow } from '../settings/SecretRow'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
-import { ExtensionAccountsGroup } from './ExtensionAccountsGroup'
 import { ExtensionInstallModal } from './ExtensionInstallModal'
 import { ExtensionScreenshotStrip } from './ExtensionScreenshots'
 import { describeAuthority, describeContributions, ExtensionLogo, statusLabel, TrustBadge } from './extensionUi'
@@ -36,9 +35,7 @@ export function ExtensionDetailView({ summary, onBack }: { summary: ExtensionSum
     try { await task() } catch (cause) { setError(extensionErrorText(cause)) } finally { setBusy(false) }
   }
 
-  const allSettings = record.manifest.contributes?.settings ?? []
-  const accountSettings = allSettings.filter((setting): setting is ExtensionSettingContribution & { accounts: ExtensionAccountsSpec } => setting.kind === 'accounts' && Boolean(setting.accounts))
-  const settingsSpec = allSettings.filter((setting) => setting.kind !== 'accounts')
+  const settingsSpec = record.manifest.contributes?.settings ?? []
   const permissions = [...describeAuthority(record.approvedAuthority), ...describeContributions(record.manifest)]
   const canUpdate = record.source.kind === 'registry' && Boolean(summary.availableUpdate) && record.status !== 'revoked' && record.status !== 'update-pending-approval'
 
@@ -71,7 +68,6 @@ export function ExtensionDetailView({ summary, onBack }: { summary: ExtensionSum
     />
     {error && <p className="settings-status-bad" role="alert">{error}</p>}
 
-    {accountSettings.map((setting) => <ExtensionAccountsGroup key={setting.key} extensionId={extensionId} extensionName={record.manifest.name} setting={setting} />)}
     <ConnectionsGroup extensionId={extensionId} />
     {settingsSpec.length > 0 && <SettingsSection extensionId={extensionId} spec={settingsSpec} />}
     {permissions.length > 0 && <SettingsGroup title="Permissions" icon={Shield}>

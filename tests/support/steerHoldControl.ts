@@ -52,7 +52,7 @@ export interface HoldControl {
 
 export function holdControl(
   caps: Pick<HarnessCaps, 'steer' | 'steerBoundary' | 'steerSettleMs'>,
-  options: { strict?: boolean; settleMs?: number; questions?: { pending: () => boolean }; steerNote?: (token: string) => string | undefined; drainNote?: string } = {}
+  options: { strict?: boolean; settleMs?: number; questions?: { pending: () => boolean }; steerNote?: (token: string) => string | undefined } = {}
 ): HoldControl {
   const startedAt = Date.now()
   const log: Array<[string, string, number]> = []
@@ -125,11 +125,9 @@ export function holdControl(
       const token = `drain-${++drainSeq}`
       drains.set(token, taken)
       hold.drained(token, forced)
-      const words = taken.map((entry) => entry.text).join('\n')
-      note('drain', words)
-      // As the orchestrator: a cut's note of the drain's own moment ends the text, and is named apart (`note`).
-      const text = options.drainNote ? `${words}\n\n${options.drainNote}` : words
-      return { text, token, cut: taken.some((entry) => entry.person), ...(forced ? { forced: true } : {}), ...(options.drainNote ? { note: options.drainNote } : {}) }
+      const text = taken.map((entry) => entry.text).join('\n')
+      note('drain', text)
+      return { text, token, cut: taken.some((entry) => entry.person), ...(forced ? { forced: true } : {}) }
     },
     mayCut: (token) => {
       const before = control.beforeMayCut

@@ -52,7 +52,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Appearance settings have separate controls for window transparency and for frosted glass on menus and dialogs.
 - On Linux Wayland desktops, Mousse now runs natively on Wayland. The translucent window has no background blur there.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
-- A computer whose identity file was lost or damaged now makes a new one by itself; pair your other devices with it again.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.
 - A message sent while an approval or question waits no longer answers it. It goes in once you answer the card.
@@ -141,7 +140,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
-- Opening a thread that is starting or working no longer says "Run interrupted" unless its run was really cut off.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -1329,28 +1329,6 @@ export function registerGuiIpc(
     broadcast('turns:state', Object.fromEntries(turnStateMap))
   }
   const getTurnSnapshot = (): TurnStateSnapshot => Object.fromEntries(turnStateMapFor())
-  /**
-   * A thread is being opened: a turn held for it that has ended (stopped, failed, paused, done) may be old. A thread of
-   * another computer is heard only while it is open here, and one of this computer only while no update is lost, so the
-   * chat said "Run interrupted" for a run that had gone on since. Until the thread's own read says what its turn is
-   * now, the windows hold none for it, and it shows as loading. A turn held as running is kept: Stop stays offered, and
-   * the read corrects it within the open.
-   */
-  const forgetEndedTurn = (threadId: string, profileId: string): TurnState | undefined => {
-    const map = turnStateMapFor(profileId)
-    const held = map.get(threadId)
-    if (!held || isTurnStoppable(held)) return undefined
-    map.delete(threadId)
-    broadcast('turns:state', Object.fromEntries(map), profileId)
-    return held
-  }
-  /** The thread's read did not answer for this open: it keeps the turn it had, unless one came since. */
-  const keepForgottenTurn = (forgotten: TurnState | undefined, profileId: string): void => {
-    const map = turnStateMapFor(profileId)
-    if (!forgotten || map.has(forgotten.threadId)) return
-    map.set(forgotten.threadId, forgotten)
-    broadcast('turns:state', Object.fromEntries(map), profileId)
-  }
 
   // Each profile's updates, in the order main applied them: an answer to a read never puts back state older than one
   // of them (#1042, `UpdateOrder`).
@@ -1863,7 +1841,7 @@ export function registerGuiIpc(
     threadId: string,
     snap: ThreadSnapshotResult,
     out: { send: (channel: string, data: unknown) => void; presentation: PresentationState; profileId?: string; order?: ReadOrder }
-  ): TurnState | undefined => {
+  ): TurnState => {
     const full = snap as {
       agents?: unknown[]
       tasks?: unknown[]
@@ -1882,11 +1860,8 @@ export function registerGuiIpc(
       }
     }
     const held = map.get(threadId)
-    // A copy of another computer's thread kept on this computer's disk says what its turn was when it was last read
-    // here, not what it is: the live thread says that when it arrives (`turn.state`). Until then the windows keep what
-    // they were told since the thread was opened, if anything.
-    const turn = snap.savedCopy === true ? held : held && !applies(threadId) ? held : resnapshotTurnState(threadId, snap, held)
-    if (turn) map.set(threadId, turn)
+    const turn = held && !applies(threadId) ? held : resnapshotTurnState(threadId, snap, held)
+    map.set(threadId, turn)
     broadcastThreadSnapshot(
       threadId,
       {
@@ -1910,7 +1885,7 @@ export function registerGuiIpc(
         ...(q.wait === false ? { wait: false } : {})
       })
     }
-    if (turn) out.send('orchestrator:turn-state', turn)
+    out.send('orchestrator:turn-state', turn)
     out.send('turns:state', Object.fromEntries(map))
     return turn
   }
@@ -2136,7 +2111,7 @@ export function registerGuiIpc(
             const mark = (snap as { messagesMark?: unknown }).messagesMark
             if (typeof mark === 'string') sentTranscripts.set(senderId, { threadId: activeId, ...(instance ? { instance } : {}), mark })
             else sentTranscripts.delete(senderId)
-            if (turnBefore?.phase !== turnAfter?.phase || turnBefore?.turnId !== turnAfter?.turnId) changed.push('turn')
+            if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
           }
         }
         computerWait.clear(senderId)
@@ -2330,9 +2305,8 @@ export function registerGuiIpc(
       const serviceActive = status.turnState
         ? isTurnStoppable(status.turnState)
         : status.activeTurn.active || status.activeTurn.running
-      // What main applied after the service read wins over the answer: the window is not behind on it. Nor on a copy of
-      // another computer's thread kept on disk, which says what its turn was when last read here.
-      const turnCurrent = status.savedCopy === true || !answerApplies(binding.profileId, 'turn', status, activeId)
+      // What main applied after the service read wins over the answer: the window is not behind on it.
+      const turnCurrent = !answerApplies(binding.profileId, 'turn', status, activeId)
       const statusCurrent = !order.mayApply('activity', status, activeId)
       const behind: string[] = []
       if (!turnCurrent && (status.turnState ? turnBehind(held, status.turnState, status.turnHeld) : isTurnStoppable(held) !== serviceActive)) behind.push('turn-differs')
@@ -3270,9 +3244,6 @@ export function registerGuiIpc(
     // Publish selection immediately so the sidebar/highlight updates before the
     // (potentially large) thread.snapshot round-trip completes.
     broadcast('thread:selected', { id: threadId })
-    // The thread's own read below says what its turn is now; an ended one held from before is not shown meanwhile.
-    const turnProfile = currentProfileKey()
-    const forgotten = forgetEndedTurn(threadId, turnProfile)
 
     // A shown thread stays loaded locally or keeps its stream from another computer. Let go only once neither pane shows it.
     if (previous && previous !== threadId && !presentation.showsSideThread(previous)) {
@@ -3289,18 +3260,9 @@ export function registerGuiIpc(
     // Opening a thread clears its Done (on the computer that owns it, for every window). Nothing waits for it.
     void guiMms.request('threads.markSeen', { threadId }).catch(() => undefined)
 
-    let snap: Awaited<ReturnType<typeof guiMms.snapshotThread>>
-    try {
-      snap = await guiMms.snapshotThread(threadId)
-    } catch (error) {
-      // Not read: the thread keeps the turn it had, unless it was opened again meanwhile (that open's read says).
-      if (gen === selectGeneration || currentPresentation().getActiveThreadId() !== threadId) keepForgottenTurn(forgotten, turnProfile)
-      throw error
-    }
+    const snap = await guiMms.snapshotThread(threadId)
     // A newer select won the race — discard this snapshot.
     if (gen !== selectGeneration || currentPresentation().getActiveThreadId() !== threadId) {
-      // Opened again meanwhile (a double click, or away and back): that open's read says its turn.
-      if (currentPresentation().getActiveThreadId() !== threadId) keepForgottenTurn(forgotten, turnProfile)
       return
     }
 
@@ -3541,67 +3503,8 @@ export function registerGuiIpc(
     const presentation = currentPresentation()
     presentation.setSideThreadFocused(threadId, focused === true)
     if (presentation.getActiveThreadId() === threadId) return
-    if (focused !== true) {
-      await guiMms.request('threads.focus', { threadId, focused: false })
-      return
-    }
-    // A panel opening the thread: its turn is read as opening it in the main pane reads it (`forgetEndedTurn`). The
-    // panel reads only the transcript itself, and does not wait for this.
-    const profileId = currentProfileKey()
-    const open = openSideTurn(threadId, profileId)
-    try {
-      await guiMms.request('threads.focus', { threadId, focused: true })
-    } catch (error) {
-      settleSideTurn(open)
-      throw error
-    }
-    void showSideThreadTurn(open)
+    await guiMms.request('threads.focus', { threadId, focused: focused === true })
   })
-
-  /**
-   * Side panels' opens whose turn read has not answered, by profile and thread: the newest one, and the ended turn
-   * forgotten for it, carried from an earlier open the newer one replaced (its read no longer decides anything).
-   */
-  const sideTurnReads = new Map<string, { open: number; forgotten?: TurnState }>()
-  let sideOpens = 0
-  type SideOpen = { threadId: string; profileId: string; key: string; open: number }
-  const openSideTurn = (threadId: string, profileId: string): SideOpen => {
-    const key = `${profileId}\u0000${threadId}`
-    const open = ++sideOpens
-    const forgotten = forgetEndedTurn(threadId, profileId) ?? sideTurnReads.get(key)?.forgotten
-    sideTurnReads.set(key, { open, ...(forgotten ? { forgotten } : {}) })
-    return { threadId, profileId, key, open }
-  }
-  /** The newest open's read did not say the turn: the thread keeps the one it had. A replaced open changes nothing. */
-  const settleSideTurn = (side: SideOpen): void => {
-    const pending = sideTurnReads.get(side.key)
-    if (pending?.open !== side.open) return
-    sideTurnReads.delete(side.key)
-    keepForgottenTurn(pending.forgotten, side.profileId)
-  }
-
-  /** The turn of a thread a side panel opened, as the service has it now. */
-  const showSideThreadTurn = async (side: SideOpen): Promise<void> => {
-    const { threadId, profileId } = side
-    const senderId = guiMms.getCurrentSenderId()
-    let status: Awaited<ReturnType<typeof guiMms.turnStatusForSender>> | undefined
-    try {
-      if (senderId !== null) status = await guiMms.turnStatusForSender(senderId, threadId)
-    } catch {
-      status = undefined
-    }
-    if (!status) return settleSideTurn(side)
-    // The panel opened the thread again since: that open's read decides.
-    if (sideTurnReads.get(side.key)?.open !== side.open) return
-    sideTurnReads.delete(side.key)
-    // A copy kept on disk is not the turn now: the live thread's `turn.state` is.
-    if (status.savedCopy) return
-    const map = turnStateMapFor(profileId)
-    const held = map.get(threadId)
-    const turn = held && !answerApplies(profileId, 'turn', status, threadId) ? held : resnapshotTurnState(threadId, status, held)
-    map.set(threadId, turn)
-    broadcast('orchestrator:turn-state', turn, profileId)
-  }
 
   registerHandler('threads:clearContext', async (_e, threadId: string) => {
     await guiMms.request('threads.clearContext', { threadId })
