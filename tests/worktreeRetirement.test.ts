@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, renameSync, cpSync, readFileSync, readdirSync, lstatSync, readlinkSync, symlinkSync, unlinkSync, chmodSync, openSync, closeSync, writeSync, ftruncateSync, constants as fsConstants } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,7 @@ import { WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from '../src/mms/l
 import { keptCopyWindowMs } from '../src/mms/actions/keptCopies'
 import { retentionWindowText } from '../src/shared/undoRetention'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
+import { committedGitTemplate } from './support/gitBase'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import * as gitProcess from '../src/mms/git/runGitProcess'
@@ -30,30 +31,23 @@ const releases: Array<() => unknown> = []
 // tests take 10 to 17 seconds there against the 20-second default; they get room, and nothing here waits on a timer.
 if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 })
 afterEach(() => { for (const release of releases.splice(0)) release(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
-/**
- * Each test's repository is a copy of one made once in this file, so it is still a real repository of its own, with
- * nothing shared: the copy takes no Git runs, where making it took five to eight. Nothing Mousse writes is in it yet.
- */
-const templates = new Map<string, string>()
-afterAll(() => { for (const template of templates.values()) rmSync(dirname(template), { recursive: true, force: true }); templates.clear() })
-function committedRepo(repo: string, kind: 'one file' | 'two files' | 'two files and CRLF'): void {
-  let template = templates.get(kind)
-  if (!template) {
-    template = join(mkdtempSync(join(tmpdir(), 'mousse-retire-template-')), 'repo'); mkdirSync(template); templates.set(kind, template)
-    git(template, ['init']); git(template, ['config', 'user.email', 'test@example.com']); git(template, ['config', 'user.name', 'Test'])
-    writeFileSync(join(template, 'a.txt'), 'first\n'); if (kind !== 'one file') writeFileSync(join(template, 'b.txt'), 'second\n')
-    git(template, ['add', '.']); git(template, ['commit', '-m', 'base'])
-    if (kind === 'two files and CRLF') {
-      git(template, ['config', 'core.autocrlf', 'false'])
-      writeFileSync(join(template, '.gitattributes'), 'value.txt text eol=crlf\n'); writeFileSync(join(template, 'value.txt'), 'first\nsecond\n')
-      git(template, ['add', '.']); git(template, ['commit', '-m', 'explicit checkout line endings'])
-    }
+/** The repository a test starts from. Each test gets its own copy of one made once in this file (`committedGitTemplate`). */
+function initializeRepo(repo: string, kind: 'one file' | 'two files' | 'two files and CRLF'): void {
+  git(repo, ['init']); git(repo, ['config', 'user.email', 'test@example.com']); git(repo, ['config', 'user.name', 'Test'])
+  writeFileSync(join(repo, 'a.txt'), 'first\n'); if (kind !== 'one file') writeFileSync(join(repo, 'b.txt'), 'second\n')
+  git(repo, ['add', '.']); git(repo, ['commit', '-m', 'base'])
+  if (kind === 'two files and CRLF') {
+    git(repo, ['config', 'core.autocrlf', 'false'])
+    writeFileSync(join(repo, '.gitattributes'), 'value.txt text eol=crlf\n'); writeFileSync(join(repo, 'value.txt'), 'first\nsecond\n')
+    git(repo, ['add', '.']); git(repo, ['commit', '-m', 'explicit checkout line endings'])
   }
-  cpSync(template, repo, { recursive: true })
 }
+const oneFileRepo = committedGitTemplate((repo) => initializeRepo(repo, 'one file'))
+const twoFileRepo = committedGitTemplate((repo) => initializeRepo(repo, 'two files'))
+const crlfRepo = committedGitTemplate((repo) => initializeRepo(repo, 'two files and CRLF'))
 async function fixture(sparse = false, crlf = false) {
   const root = mkdtempSync(join(tmpdir(), 'mousse-retire-')); roots.push(root)
-  const repo = join(root, 'repo'); committedRepo(repo, crlf ? 'two files and CRLF' : 'two files')
+  const repo = join(root, 'repo'); (crlf ? crlfRepo : twoFileRepo)(repo)
   const home = join(root, 'profile'), task = join(home, 'thread-data', 'task'); mkdirSync(task, { recursive: true }); releases.push(ownedHome(home))
   writeFileSync(join(task, 'meta.json'), JSON.stringify({ id: 'task' }))
   const store = new ResourceLifecycleStore({ profileId: 'test', profileHome: home }); store.registerTask({ taskId: 'task', location: task })
@@ -431,7 +425,7 @@ test('refuses a reconstruction pin redirected to a primary branch before updatin
  */
 async function threadFixture(kind: 'named' | 'renamed' | 'id-named') {
   const root = mkdtempSync(join(tmpdir(), 'mousse-retire-thread-')); roots.push(root)
-  const repo = join(root, 'repo'); committedRepo(repo, 'one file')
+  const repo = join(root, 'repo'); oneFileRepo(repo)
   const home = join(root, 'profile'), task = join(home, 'thread-data', 'task'); mkdirSync(task, { recursive: true }); releases.push(ownedHome(home))
   writeFileSync(join(task, 'meta.json'), JSON.stringify({ id: 'task' }))
   const store = new ResourceLifecycleStore({ profileId: 'test', profileHome: home }); store.registerTask({ taskId: 'task', location: task })
