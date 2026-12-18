@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-bubble-inline-time-reminder-rows",
-      "session": "animatrix-k-5f7ed4",
-      "machine": "animatrix-k",
-      "branch": "mousse/bot-bubble-inline-time-reminder-rows",
-      "paths": [
-        "src/renderer/components/bots/BotStartedCards.tsx",
-        "src/renderer/components/bots/BotCards.tsx",
-        "src/renderer/components/bots/botStartedCards.css",
-        "src/shared/bots/personal/cards.ts",
-        "src/mms/run/mcp/appTools/bots.ts"
-      ],
-      "claimedAt": "2026-12-17T19:56:08.172Z",
-      "expiresAt": "2026-12-17T21:56:08.172Z"
-    },
-    {
       "task": "bump-pi-1.10.0",
       "session": "animatrix-k-e6b89b",
       "machine": "animatrix-k",
@@ -183,17 +168,6 @@
       ],
       "claimedAt": "2026-12-18T14:57:05.206Z",
       "expiresAt": "2026-12-18T16:57:05.206Z"
-    },
-    {
-      "task": "speed-up-platform-browser-worker-actions-test",
-      "session": "animatrix-k-a9eff3",
-      "machine": "animatrix-k",
-      "branch": "mousse/speed-up-platform-browser-worker-test",
-      "paths": [
-        "tests/platformBrowserWorker.actions.test.ts"
-      ],
-      "claimedAt": "2026-12-18T21:37:45.491Z",
-      "expiresAt": "2026-12-18T23:37:45.491Z"
     },
     {
       "task": "speed-up-worktree-retirement-tests",
