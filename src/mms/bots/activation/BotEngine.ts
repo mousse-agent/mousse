@@ -739,8 +739,18 @@ export const BOT_JOURNAL_ERROR: BotError = { text: 'I can\'t save my work. Free 
 /** Work and reminders (docs/plans/bot-always-free.md). */
 const MAX_WORK_TITLE_CHARS = 80
 const MAX_REMINDER_TEXT_CHARS = 2_000
-/** At most this many rows a list in the chat shows on its message (`bot_schedule_list`, `reminder_list`), each kind. */
-const MAX_LISTED_ROWS = 20
+/** A reminder a row shows (`reminder` card): the bot's own one-off reminder, not a wake, work's own, or a snoozed copy. */
+export const rowReminder = (reminder: Pick<BotReminderRow, 'wake' | 'workId' | 'snoozedFrom'>): boolean => !reminder.wake && !reminder.workId && !reminder.snoozedFrom
+
+/**
+ * An automation's card: its name and line (`label`, which older apps read), and its said words and its time apart
+ * (`say`, `time`), whole, so a row never has to take them back out of a line that may be cut.
+ */
+const automationCard = (schedule: Pick<BotScheduleEntry, 'jobId' | 'name' | 'label' | 'say' | 'cadence'>): BotCard =>
+  ({ type: 'automation', jobId: schedule.jobId, name: schedule.name, label: schedule.label, ...(schedule.say !== undefined ? { say: schedule.say } : {}), time: schedule.cadence })
+
+/** How long after the owner cancels a reminder from its row Undo can bring it back (the row offers it for 5 s). */
+export const REMINDER_UNDO_MS = 60_000
 /** The longest the reminder timer waits before it looks again (a far timer would overflow, and clocks move). */
 const REMINDER_REARM_MS = 6 * 60 * 60_000
 /** A delayed watchdog callback detects sleep without an app-process resume event. */
@@ -1419,7 +1429,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           reminder: !!reminder, reminderOwner: reminder?.ownerSet, quiet: this.quietReport(this.store.message(message.id)!.botId, message) })
       },
       schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt,
-        ...(schedule.when.kind === 'interval' || schedule.when.kind === 'cron' ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}) })),
+        ...(schedule.when.kind === 'interval' || schedule.when.kind === 'cron' ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}), createdBy: schedule.createdBy })),
       // The threads it started that still work: it is busy while it manages them.
       launched: (botId) => this.launchedThreads(botId),
       watchers: (botId) => this.watchers.list(botId).map((view) => ({ id: view.id, title: view.title, command: view.command, startedAt: view.startedAt, until: view.until, ...(view.lastLine ? { lastLine: view.lastLine } : {}) })),
@@ -13601,15 +13611,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // keeps that device: its runs are held to it too.
       add: (botId, schedule, from) => {
         const added = this.addSchedule(botId, schedule, 'bot', from ? this.timerOwnerSet(botId, from) : false, this.deviceOfId(botId, from))
-        if (from) keepMousseCard(from, { type: 'automation', jobId: added.jobId, name: added.name, label: added.label })
-        return { scheduleId: added.scheduleId, label: added.label, ...(from ? { card: true as const } : {}) }
+        // Shown as a row when the message has room for it; else its chip says it.
+        const shown = from ? keepMousseCard(from, automationCard(added)) : false
+        return { scheduleId: added.scheduleId, label: added.label, ...(shown ? { card: true as const } : {}) }
       },
       remove: (botId, scheduleId) => this.removeSchedule(botId, scheduleId),
       done: (threadId, why) => this.completeSchedule(threadId, why),
       // Listed in the chat, each shows on the turn's message as the same row a new one does: live, with Pause and Cancel.
       list: (botId, from) => {
         const listed = this.listSchedules(botId)
-        if (from) for (const schedule of this.schedulesOf(botId).slice(0, MAX_LISTED_ROWS)) keepMousseCard(from, { type: 'automation', jobId: schedule.jobId, name: schedule.name, label: schedule.label })
+        // Only the bot's own: one the owner made in Automations is theirs to change there, not from the bot's reply.
+        if (from) for (const schedule of this.schedulesOf(botId)) if (schedule.createdBy === 'bot') keepMousseCard(from, automationCard(schedule))
         return listed
       }
     },
@@ -13709,14 +13721,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The turn's message shows it as a row, live, with Cancel (as a new automation's card does).
       add: (botId, from, input) => {
         const added = this.addReminder(botId, from, input)
-        keepMousseCard(from, { type: 'reminder', reminderId: added.reminderId, text: this.store.reminder(added.reminderId)?.text ?? input.text, dueAt: added.dueAt })
-        return { ...added, card: true as const }
+        // Shown as a row when the message has room for it; else its chip says it. Never a snoozed copy or a wake.
+        const reminder = this.store.reminder(added.reminderId)
+        const shown = !!reminder && rowReminder(reminder) && keepMousseCard(from, { type: 'reminder', reminderId: added.reminderId, text: reminder.text, dueAt: added.dueAt })
+        return { ...added, ...(shown ? { card: true as const } : {}) }
       },
       // Wakes are listed with them: a wake on an event shows what it waits for, and its time is when it gives up. Listed
       // in the chat, each reminder (not a wake: the bot's own follow-up) shows on the turn's message as a row too.
       list: (botId, from) => {
         const waiting = this.store.waitingReminders(botId).filter((reminder) => !reminder.workId)
-        if (from) for (const reminder of waiting.filter((row) => !row.wake).slice(0, MAX_LISTED_ROWS)) keepMousseCard(from, { type: 'reminder', reminderId: reminder.id, text: reminder.text, dueAt: reminder.dueAt })
+        // Only the bot's own reminders: not a wake (its follow-up), nor one the owner snoozed (theirs, on its message).
+        if (from) for (const reminder of waiting) if (rowReminder(reminder)) keepMousseCard(from, { type: 'reminder', reminderId: reminder.id, text: reminder.text, dueAt: reminder.dueAt })
         return waiting.map((reminder) => ({
           reminderId: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet,
           ...(reminder.work ? { work: reminder.work.title } : {}),
@@ -14625,6 +14640,38 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** `remind`: a one-off reminder of this bot, said (or its work started) at `dueAt`. */
+  /** Reminders the owner cancelled from their rows, and when: Undo may bring one back for a moment (`restoreReminder`). */
+  private readonly ownerCancels = new Map<string, number>()
+
+  /**
+   * The owner cancels a reminder (`bots.reminders.cancel`, from its row or About): it is cancelled at once, so it is
+   * never said meanwhile, and for `REMINDER_UNDO_MS` its row's Undo can bring it back.
+   */
+  cancelReminderForOwner(botId: string, reminderId: string): boolean {
+    const cancelled = this.tools.reminders.cancel(botId, reminderId)
+    if (!cancelled) return false
+    const now = this.now()
+    for (const [id, at] of this.ownerCancels) if (now - at > REMINDER_UNDO_MS) this.ownerCancels.delete(id)
+    this.ownerCancels.set(reminderId, now)
+    return true
+  }
+
+  /**
+   * Undo on a reminder row (`bots.reminders.restore`): a reminder the owner cancelled within `REMINDER_UNDO_MS` waits
+   * again, and is said at its time (at once, if that passed meanwhile). Only a row's kind of reminder (`rowReminder`):
+   * never a wake, work's own, or a snoozed copy. False when it can't come back.
+   */
+  restoreReminder(botId: string, reminderId: string): boolean {
+    const at = this.ownerCancels.get(reminderId)
+    this.ownerCancels.delete(reminderId)
+    const reminder = this.store.reminder(reminderId)
+    if (at === undefined || this.now() - at > REMINDER_UNDO_MS || reminder?.botId !== botId || !rowReminder(reminder)) return false
+    if (!this.store.restoreReminder(reminderId)) return false
+    this.armDue()
+    this.changed({ botId })
+    return true
+  }
+
   addReminder(botId: string, from: string, input: { dueAt: string; text: string; work?: { title: string; brief: string } }): { reminderId: string; dueAt: string; already?: true } {
     this.entry(botId)
     const due = Date.parse(input.dueAt)
@@ -16542,7 +16589,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   schedulesOf(botId: string): BotScheduleEntry[] {
     return (this.host.schedules?.list(botId) ?? []).map(schedule => {
       const page = new PageChecks(this.store).read(botId, schedule.scheduleId)
-      return page ? { ...schedule, label: `${schedule.label} · runs when ${new URL(page.url).host} changes` } : schedule
+      const watch = page ? ` · runs when ${new URL(page.url).host} changes` : ''
+      return page ? { ...schedule, label: `${schedule.label}${watch}`, cadence: `${schedule.cadence}${watch}` } : schedule
     })
   }
 

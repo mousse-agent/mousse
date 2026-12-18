@@ -26,7 +26,7 @@ export function botFindText(message: BotChatMessage): string {
   const action = message.action
   if (action) return [actionTitle(action), actionStatus(action)].filter(Boolean).join('\n\n')
   if (message.actionSentAt) return `Sent · ${botGroupTime(message.actionSentAt)}`
-  if (message.plainFrom !== undefined && (message.question || message.cards?.length || shownApplets(message.applets))) return message.text.slice(0, message.plainFrom).trimEnd()
+  if (message.plainFrom !== undefined && (message.question || message.cards?.length || shownApplets(message.applets))) return message.text.slice(0, message.rowsFrom ?? message.plainFrom).trimEnd()
   return message.text
 }
 

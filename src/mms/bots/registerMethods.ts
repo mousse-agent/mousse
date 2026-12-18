@@ -163,6 +163,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (!text(p.messageId, 200) || !['10m', '1h', 'tomorrow'].includes(p.choice as string)) throw new DomainRpcError('invalid_params', 'Choose a reminder and snooze time.')
       break
     case 'bots.reminders.cancel':
+    case 'bots.reminders.restore':
       if (typeof p.reminderId !== 'string' || !/^rem_[0-9a-f-]{36}$/.test(p.reminderId)) throw new DomainRpcError('invalid_params', 'A reminder id is required')
       break
     case 'bots.chat.markRead':
@@ -317,6 +318,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string)
     case 'bots.reminders.snooze': return bots.reminderSnooze(botId, p.messageId as string, p.choice as import('../../shared/bots/personal/chat').BotSnoozeChoice)
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
+    case 'bots.reminders.restore': return bots.reminderRestore(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
     case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)

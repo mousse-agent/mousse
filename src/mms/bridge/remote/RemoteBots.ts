@@ -1,3 +1,4 @@
+import { plainCard } from '../../../shared/bots/personal/cards'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import type { BotBrowserRefusalReason } from '../../bots/browser/BotTabs'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
@@ -546,6 +547,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
       break
     case 'bots.reminders.cancel':
+    case 'bots.reminders.restore':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
       break
     case 'bots.schedules.remove':
@@ -763,16 +765,32 @@ export function remoteBotMessage(message: BotChatMessage, botId: string, reader?
       return { name: file.name, ...(file.caption ? { caption: file.caption } : {}), ...ref(file.path), ...(index >= 0 ? { index } : {}) }
     })
   })
+  const words = rowWords(rest, cards)
   return {
     ...rest,
+    ...words,
     // An app that runs applets shows the words up to `plainFrom`, then the applets themselves.
-    ...(named ? { text: rest.text ? `${rest.text}\n\n${named}` : named, plainFrom: rest.plainFrom ?? rest.text.length } : {}),
+    ...(named ? { text: words.text ? `${words.text}\n\n${named}` : named, plainFrom: words.plainFrom ?? words.text.length } : {}),
     ...(applets?.length ? { applets: applets.map((applet) => ({ reference: applet.reference })) } : {}),
     ...(error ? { error: remoteBotError(error) } : {}),
     ...(attachments ? { attachments: attachments.map((file) => ({ name: file.name, ...remoteFileType(file.path || file.name), ...ref(file.path) })) } : {}),
     ...(remoteCards?.length ? { cards: remoteCards } : {}),
     ...remotePictures(pictures, botId, message)
   }
+}
+
+/**
+ * A message's words for another device when it has reminder rows (`reminder` cards), which an older app neither draws
+ * nor shows the plain copy of (it stops at `plainFrom`): their plain lines move before `plainFrom`, so it shows them as
+ * words, and `rowsFrom` says where the message's own words end, for an app that draws the rows. Unchanged otherwise.
+ */
+export function rowWords(message: Pick<BotChatMessage, 'text' | 'plainFrom'>, cards: BotChatMessage['cards']): { text: string; plainFrom?: number; rowsFrom?: number } {
+  const rows = (cards ?? []).filter((card) => card.type === 'reminder').map((card) => plainCard(card))
+  if (!rows.length || message.plainFrom === undefined) return { text: message.text, ...(message.plainFrom !== undefined ? { plainFrom: message.plainFrom } : {}) }
+  const words = message.text.slice(0, message.plainFrom).trimEnd()
+  const others = message.text.slice(message.plainFrom).split('\n\n').map((part) => part.trim()).filter((part) => part && !rows.includes(part))
+  const shown = [words, ...rows].filter(Boolean).join('\n\n')
+  return { text: others.length ? `${shown}\n\n${others.join('\n\n')}` : shown, plainFrom: shown.length, rowsFrom: words.length }
 }
 
 /**
@@ -2026,6 +2044,8 @@ export function remoteBotMethods(options: {
         if (!port.get(botId(p)).reminders?.some((item) => item.id === p.reminderId)) gone('This reminder')
       })
     ),
+    // Undo on its row: the reminder was cancelled a moment ago, so it is no longer among the waiting ones.
+    method('bots.reminders.restore', async (p, port) => remoteBotDetail(port.reminderRestore(botId(p), p.reminderId as string))),
     method(
       'bots.schedules.remove',
       async (p, port) => remoteBotDetail(port.removeSchedule(botId(p), p.scheduleId as string)),

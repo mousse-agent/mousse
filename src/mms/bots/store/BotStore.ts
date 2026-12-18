@@ -3565,6 +3565,11 @@ export class BotStore {
   }
 
   /** Moves a waiting reminder on; false when it was not waiting (delivered or cancelled meanwhile). */
+  /** A cancelled reminder waits again (the owner's Undo on its row): only one still cancelled. */
+  restoreReminder(id: string): boolean {
+    return this.run("UPDATE bot_reminders SET status = 'waiting', delivered_at = NULL WHERE id = ? AND status = 'cancelled'", id) > 0
+  }
+
   settleReminder(id: string, status: 'delivered' | 'cancelled', result: { messageId?: string; activationId?: string } = {}): boolean {
     return this.run(
       "UPDATE bot_reminders SET status = ?, delivered_at = ?, message_id = ?, activation_id = ? WHERE id = ? AND status = 'waiting'",

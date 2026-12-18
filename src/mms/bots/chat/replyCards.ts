@@ -2,7 +2,7 @@ import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, join, relative } from 'node:path'
 import { MAX_BOT_IMAGE_BYTES } from '../../../shared/bots/personal/definition'
-import { cardsProblem, type BotCard, type BotGalleryCard } from '../../../shared/bots/personal/cards'
+import { BOT_CARD_TYPES, cardsProblem, type BotCard, type BotGalleryCard } from '../../../shared/bots/personal/cards'
 import { imageTypeOf } from '../images/pictures'
 
 /**
@@ -16,10 +16,13 @@ const MAX_WAITING_ACTIVATIONS = 64
 
 const waiting = new Map<string, BotCard[]>()
 
+/** The bot's own cards (`show_card`): only these count toward its limit on a message; Mousse's never do. */
+const botMade = (card: BotCard) => (BOT_CARD_TYPES as readonly string[]).includes(card.type)
+
 /** Keeps `card` for `activationId`'s next message; why not, when that message holds as many cards as it can. */
 export function keepReplyCard(activationId: string, card: BotCard): { kept: true } | { problem: string } {
   const held = waiting.get(activationId) ?? []
-  const problem = cardsProblem([...held, card])
+  const problem = cardsProblem([...held.filter(botMade), card])
   if (problem) return { problem }
   waiting.delete(activationId)
   waiting.set(activationId, [...held, card])
@@ -31,18 +34,31 @@ export function keepReplyCard(activationId: string, card: BotCard): { kept: true
 const rowKey = (card: BotCard): string | undefined =>
   card.type === 'automation' ? `automation:${card.jobId}` : card.type === 'reminder' ? `reminder:${card.reminderId}` : undefined
 
+/** At most this many reminder rows (automations and reminders) on one message, however many calls made or listed them. */
+export const MAX_ROW_CARDS = 40
+/** And at most this many bytes of them, as JSON: their own budget, apart from the bot's cards (`MAX_CARDS_JSON_BYTES`). */
+export const MAX_ROW_CARDS_BYTES = 24 * 1024
+
+const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+
 /**
- * Keeps a card Mousse made (an automation or reminder the turn created or listed) for `activationId`'s next message,
- * whatever the bot's own cards there: it never counts toward their limit, and it is never refused. One that names an
- * automation or reminder already waiting there is kept once.
+ * Keeps a card Mousse made (an automation or reminder the turn created or listed, a background command) for
+ * `activationId`'s next message, whatever the bot's own cards there: it never counts toward their limit. One that names
+ * an automation or reminder already waiting there is kept once. Reminder rows have their own limits on the message
+ * (`MAX_ROW_CARDS`, `MAX_ROW_CARDS_BYTES`): past them a row is left out. Whether the message shows it.
  */
-export function keepMousseCard(activationId: string, card: BotCard): void {
+export function keepMousseCard(activationId: string, card: BotCard): boolean {
   const held = waiting.get(activationId) ?? []
   const key = rowKey(card)
-  if (key && held.some((kept) => rowKey(kept) === key)) return
+  if (key && held.some((kept) => rowKey(kept) === key)) return true
+  if (key) {
+    const rows = held.filter((kept) => rowKey(kept) !== undefined)
+    if (rows.length >= MAX_ROW_CARDS || jsonBytes([...rows, card]) > MAX_ROW_CARDS_BYTES) return false
+  }
   waiting.delete(activationId)
   waiting.set(activationId, [...held, card])
   while (waiting.size > MAX_WAITING_ACTIVATIONS) waiting.delete(waiting.keys().next().value as string)
+  return true
 }
 
 /** Whether cards wait for `activationId`'s next message. */

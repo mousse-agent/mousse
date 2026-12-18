@@ -26,8 +26,13 @@ export interface ReminderRow {
   dueAt?: number
   /** Its time at rest: "Thu 9:00 PM", "Daily 9:00 AM", "Every 30 min". */
   when: string
-  /** An automation's schedule, which Cancel removes; absent for a one-off reminder. */
+  /** An automation's schedule, which Cancel removes; absent for a one-off reminder, and until the bot's runs are read. */
   scheduleId?: string
+  /**
+   * Not the bot's to change from its reply: an automation the owner made in Automations, or a reminder the owner
+   * snoozed. Its row shows it, with no Pause or Cancel.
+   */
+  readOnly?: true
 }
 
 /** Within this long of its time, a row counts down. */
@@ -111,26 +116,35 @@ export function automationWords(name: string, says: string | undefined, does: st
   return { title, detail: words }
 }
 
-/** An older card's label: 'Says “Take your pills” · every day · 09:00' as its line and its time. */
-function splitLabel(label: string): { says?: string; when: string } {
-  if (!label.startsWith('Says “')) return { when: label }
+/** The longest time an older card's label may give a row: anything longer is not a time. */
+const MAX_TIME_CHARS = 40
+
+/**
+ * An older card's label ('Says “Take your pills” · every day · 09:00') as its line and its time, where they can be told
+ * apart: a label cut before its time (a long line, `keptCardOf`) gives neither, rather than words in the time column.
+ */
+export function splitLabel(label: string): { says?: string; time?: string } {
+  const bounded = (time: string) => (time && time.length <= MAX_TIME_CHARS ? { time } : {})
+  if (!label.startsWith('Says “')) return bounded(label)
   const end = label.lastIndexOf('” · ')
-  if (end < 0) return { when: label }
-  return { says: label.slice('Says “'.length, end), when: label.slice(end + '” · '.length) }
+  if (end < 0) return {}
+  return { says: label.slice('Says “'.length, end), ...bounded(label.slice(end + '” · '.length)) }
 }
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /**
  * An automation's row: from its run in About while the bot's runs are read (`runs`), paused or gone as they say; from
- * the card alone before then.
+ * the card alone before then (its said line and time, or as far as an older card's label tells them).
  */
 export function automationRow(card: BotAutomationCard, runs: readonly BotRunItem[] | undefined, now: Date, locale?: string): ReminderRow {
   const run = runs?.find((entry) => entry.jobId === card.jobId)
-  const label = splitLabel(run?.label ?? card.label)
-  const { title, detail } = automationWords(run?.name ?? card.name, run?.say ?? label.says, run?.say !== undefined || label.says !== undefined ? undefined : run?.does)
+  const older = card.say === undefined && card.time === undefined ? splitLabel(card.label) : {}
+  const says = run?.say ?? card.say ?? older.says
+  const { title, detail } = automationWords(run?.name ?? card.name, says, says !== undefined ? undefined : run?.does)
   const due = run?.nextAt && !run.paused ? Date.parse(run.nextAt) : NaN
-  const when = scheduleWhenText(run?.when, run?.nextAt, now, locale) ?? capital(label.when)
+  const time = card.time ?? older.time
+  const when = scheduleWhenText(run?.when, run?.nextAt, now, locale) ?? (time ? capital(time) : '')
   return {
     key: rowKeyOf(card),
     title,
@@ -138,7 +152,8 @@ export function automationRow(card: BotAutomationCard, runs: readonly BotRunItem
     state: runs !== undefined && !run ? 'gone' : run?.paused ? 'paused' : 'on',
     ...(Number.isFinite(due) ? { dueAt: due } : {}),
     when,
-    ...(run ? { scheduleId: run.id } : {})
+    ...(run ? { scheduleId: run.id } : {}),
+    ...(run?.createdBy === 'owner' ? { readOnly: true as const } : {})
   }
 }
 
@@ -155,7 +170,8 @@ export function reminderRow(card: BotReminderCard, reminders: readonly BotRemind
     title: oneLine(waiting?.text ?? card.text),
     state,
     ...(state === 'on' && Number.isFinite(dueAt) ? { dueAt } : {}),
-    when: Number.isFinite(dueAt) ? reminderAtText(dueAt, now, locale) : ''
+    when: Number.isFinite(dueAt) ? reminderAtText(dueAt, now, locale) : '',
+    ...(waiting?.snoozed || waiting?.wake !== undefined ? { readOnly: true as const } : {})
   }
 }
 
@@ -170,51 +186,74 @@ export function rowTime(row: ReminderRow, now: number, locale?: string): { rest:
 }
 
 /**
- * Every text a row's time may say, so its column keeps one width whatever it says (a countdown ticking, a pause): the
- * row's words never wrap differently, and the row never changes height.
+ * Every text a row's time may say, so its column keeps one width whatever it says (a countdown ticking, a pause, the
+ * time it goes off): the row's words never wrap differently, and the row never changes height. The same set in every
+ * state: the time it goes off is measured by the widest it can be within the hour, since a paused row has none.
  */
-export function rowTimeSizes(row: ReminderRow, now: number, locale?: string): string[] {
-  const at = row.dueAt !== undefined ? reminderAtText(row.dueAt, new Date(now), locale) : ''
-  return [...new Set([row.when, at, 'in 59:59', 'paused', 'removed', 'cancelled'].filter(Boolean))]
+export function rowTimeSizes(row: ReminderRow, locale?: string): string[] {
+  const soon = [clockText(10, 58, locale), clockText(12, 58, locale), clockText(22, 58, locale)].flatMap((clock) => [`Today ${clock}`, `Tomorrow ${clock}`])
+  return [...new Set([row.when, ...soon, 'in 59:59', 'paused', 'removed', 'cancelled'].filter(Boolean))]
 }
 
 // -- Cancel, with Undo ------------------------------------------------------------------------------------------------
 
-/** How long "Cancelled … Undo" shows before the reminder really goes. */
+/** How long "Cancelled … Undo" shows. */
 export const UNDO_MS = 5_000
 
-const pending = new Map<string, ReturnType<typeof setTimeout>>()
-/** Cancelled, and being removed: shown as gone until the bot's runs or reminders say so too. */
+/**
+ * What Cancel does on the service: `now` at once (a reminder is cancelled, an automation paused, so neither goes off
+ * while the row says "Cancelled"), `undo` to put that back, and `finish` once Undo is gone (an automation is removed).
+ */
+export interface CancelSteps {
+  now(): Promise<unknown>
+  undo(): Promise<unknown>
+  finish(): Promise<unknown>
+}
+
+const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; done: Promise<unknown>; steps: CancelSteps }>()
+/** Undo pressed, and on its way to the service. */
+const undoing = new Set<string>()
+/** Finishing: shown as gone until the bot's runs or reminders say so too. */
 const going = new Set<string>()
 const listeners = new Set<() => void>()
 let version = 0
 const changed = () => { version += 1; for (const listener of listeners) listener() }
+const settled = (step: () => Promise<unknown>) => step().catch(() => undefined)
 
 /**
- * Cancels a reminder after `UNDO_MS`, unless `undoCancel` takes it back first. `key` names it in a bot's chat (its bot
- * and row key); every row showing it shows the Undo line. Kept outside the row, so it still goes when the row scrolls
- * out of the chat's window. `commit` removes it, and settles once the bot's runs or reminders are read again.
+ * Cancels a reminder: its `now` step at once, then "Cancelled … Undo" for `UNDO_MS`, then its `finish` step. `key`
+ * names it in a bot's chat (its bot and row key): every row showing it shows the Undo line. Kept outside the row, so it
+ * still finishes when the row scrolls out of the chat's window.
  */
-export function cancelLater(key: string, commit: () => Promise<unknown>, ms = UNDO_MS): void {
-  if (pending.has(key)) return
-  pending.set(key, setTimeout(() => {
-    pending.delete(key)
-    going.add(key)
-    changed()
-    void commit().catch(() => undefined).finally(() => { going.delete(key); changed() })
-  }, ms))
+export function cancelLater(key: string, steps: CancelSteps, ms = UNDO_MS): void {
+  if (pending.has(key) || going.has(key)) return
+  const done = settled(steps.now)
+  pending.set(key, {
+    done,
+    steps,
+    timer: setTimeout(() => {
+      if (undoing.has(key)) return
+      pending.delete(key)
+      going.add(key)
+      changed()
+      void done.then(() => settled(steps.finish)).finally(() => { going.delete(key); changed() })
+    }, ms)
+  })
   changed()
 }
 
+/** Undo: puts back what Cancel did, once that reached the service. The line stays until Undo has too. */
 export function undoCancel(key: string): void {
-  const timer = pending.get(key)
-  if (timer === undefined) return
-  clearTimeout(timer)
-  pending.delete(key)
+  const entry = pending.get(key)
+  if (!entry || undoing.has(key)) return
+  clearTimeout(entry.timer)
+  undoing.add(key)
   changed()
+  void entry.done.then(() => settled(entry.steps.undo)).finally(() => { pending.delete(key); undoing.delete(key); changed() })
 }
 
 export const cancelPending = (key: string) => pending.has(key)
+export const cancelUndoing = (key: string) => undoing.has(key)
 export const cancelGoing = (key: string) => going.has(key)
 export function subscribeCancels(listener: () => void): () => void {
   listeners.add(listener)
@@ -222,10 +261,11 @@ export function subscribeCancels(listener: () => void): () => void {
 }
 export const cancelsVersion = () => version
 
-/** Drops every pending cancel without doing it (tests). */
+/** Drops every pending cancel without finishing it (tests). */
 export function resetCancels(): void {
-  for (const timer of pending.values()) clearTimeout(timer)
+  for (const { timer } of pending.values()) clearTimeout(timer)
   pending.clear()
+  undoing.clear()
   going.clear()
   changed()
 }

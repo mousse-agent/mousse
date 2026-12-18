@@ -20,7 +20,8 @@ import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { capturedRows } from '../../src/mms/bots/memory/capture'
-import { resetReplyCards } from '../../src/mms/bots/chat/replyCards'
+import { keepMousseCard, keepReplyCard, MAX_ROW_CARDS, resetReplyCards, takeReplyCards } from '../../src/mms/bots/chat/replyCards'
+import { REMINDER_UNDO_MS } from '../../src/mms/bots/activation/BotEngine'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import { botNotificationContent } from '../../src/main/notifications/threadNotification'
 import { CARD_SHOWN_TEXT, CARDS_FULL_TEXT, cardOf } from '../../src/shared/bots/personal/cards'
@@ -208,7 +209,7 @@ describe('an automation the bot creates', () => {
     expect(entry).toMatchObject({ paused: false, createdBy: 'bot' })
     const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
     expect(reply.cards).toHaveLength(4)
-    expect(reply.cards!.at(-1)).toEqual({ type: 'automation', jobId: entry!.jobId, name: entry!.name, label: 'every 60 minutes' })
+    expect(reply.cards!.at(-1)).toEqual({ type: 'automation', jobId: entry!.jobId, name: entry!.name, label: 'every 60 minutes', time: 'every 60 minutes' })
     expect(reply.text.slice(reply.plainFrom)).toContain(`Automation: ${entry!.name} · every 60 minutes`)
     // Its runs in About name the job, so the card finds whether it is paused.
     expect(f.bots.service.get(botId).runs).toEqual([expect.objectContaining({ id: entry!.scheduleId, jobId: entry!.jobId })])
@@ -261,9 +262,88 @@ describe('reminders as rows on the reply', () => {
     }
     await finish(f, second.payload, 'completed', { text: 'You have two.' })
     expect(replyOf(second.activation.id).cards).toEqual([
-      { type: 'automation', jobId: entry!.jobId, name: entry!.name, label: entry!.label },
+      { type: 'automation', jobId: entry!.jobId, name: entry!.name, label: entry!.label, say: 'Take your pills', time: 'every 60 minutes' },
       { type: 'reminder', reminderId: set.reminderId, text: 'Stretch', dueAt: set.dueAt }
     ])
+  })
+})
+
+describe('reminder rows: whose they are, Cancel and Undo, their own budget', () => {
+  const replyOf = (activationId: string) => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').at(-1)!
+
+  it('a list shows only the bot\'s own: not an automation the owner made in Automations, nor a reminder the owner snoozed', async () => {
+    await f.bots.service.addSchedule(botId, { kind: 'interval', minutes: 60 }, 'Check the plants')
+    f.store.insertReminder({ id: 'rem_snoozed', botId, dueAt: new Date(f.clock.now + 3_600_000).toISOString(), text: 'Tea', work: null, replyTo: null, createdAt: f.store.now(), snoozedFrom: 'rem_first', ownerSet: true })
+    const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
+    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string }
+    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()
+    await finish(f, first.payload, 'completed', { text: 'Set.' })
+    const own = f.book.list(botId).find((entry) => entry.createdBy === 'bot')!
+
+    const second = await chatTurn('What reminders do I have?', 'm2')
+    await tool('bot_schedule_list', second.prepared, second.payload.threadId, {})
+    await tool('reminder_list', second.prepared, second.payload.threadId, {})
+    await finish(f, second.payload, 'completed', { text: 'Here they are.' })
+    const cards = replyOf(second.activation.id).cards!
+    expect(cards.map((card) => (card.type === 'automation' ? card.jobId : card.type === 'reminder' ? card.reminderId : card.type))).toEqual([own.jobId, set.reminderId])
+  })
+
+  it('Cancel from a row cancels a reminder at once, so it is never said meanwhile; Undo brings it back, said at its time; later, no Undo', async () => {
+    const turn = await chatTurn('Remind me to stretch in 5 minutes, and to drink water in 10.', 'm1')
+    const stretch = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch', inMinutes: 5 })).text) as { reminderId: string }
+    const water = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Drink water', inMinutes: 10 })).text) as { reminderId: string }
+    await finish(f, turn.payload, 'completed', { text: 'Set.' })
+    const saidOf = (id: string) => chatOf(f, botId).some((row) => row.id === `bm_${id}`)
+
+    f.bots.service.reminderCancel(botId, stretch.reminderId)
+    f.clock.now += 5 * 60_000
+    await f.bots.deliverDueReminders()
+    expect(saidOf(stretch.reminderId)).toBe(false)
+    // Undo a moment later (its time passed meanwhile): it waits again, and is said now.
+    expect(f.bots.service.reminderRestore(botId, stretch.reminderId).reminders?.map((item) => item.id)).toContain(stretch.reminderId)
+    await f.bots.deliverDueReminders()
+    expect(saidOf(stretch.reminderId)).toBe(true)
+    // Undo only once, and not for a reminder that was said.
+    expect(() => f.bots.service.reminderRestore(botId, stretch.reminderId)).toThrow('can no longer be brought back')
+
+    f.bots.service.reminderCancel(botId, water.reminderId)
+    f.clock.now += REMINDER_UNDO_MS + 1
+    expect(() => f.bots.service.reminderRestore(botId, water.reminderId)).toThrow('can no longer be brought back')
+    await f.bots.deliverDueReminders()
+    expect(saidOf(water.reminderId)).toBe(false)
+  })
+
+  it('a reminder the bot cancelled itself is no Undo of the owner\'s', async () => {
+    const turn = await chatTurn('Remind me to stretch in 5 minutes.', 'm1')
+    const set = JSON.parse((await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch', inMinutes: 5 })).text) as { reminderId: string }
+    expect((await tool('reminder_cancel', turn.prepared, turn.payload.threadId, { reminderId: set.reminderId })).isError).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Cancelled.' })
+    expect(() => f.bots.service.reminderRestore(botId, set.reminderId)).toThrow('can no longer be brought back')
+  })
+
+  it('a new automation\'s card keeps its said line whole and its time apart, however long the line', async () => {
+    const turn = await chatTurn('Remind me every hour.', 'm1')
+    const say = `Derma stamp time 🪡 ${'Clean scalp, stamp, then no minoxidil tonight. '.repeat(4).trim()}`
+    expect((await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say })).isError).toBeFalsy()
+    await finish(f, turn.payload, 'completed', { text: 'Set.' })
+    const card = replyOf(turn.activation.id).cards!.at(-1)!
+    expect(card).toMatchObject({ type: 'automation', say, time: 'every 60 minutes' })
+    // Its line, cut at 120 characters, no longer holds the time: the row reads it from `time`.
+    expect(card.type === 'automation' && card.label.endsWith('every 60 minutes')).toBe(false)
+  })
+
+  it('rows have their own budget on a message: many of them leave room for the bot\'s own cards, and they stop at a cap across calls', () => {
+    const row = (n: number) => ({ type: 'automation' as const, jobId: `job-${n}`, name: `Reminder ${n}`, label: `Says “${'a long said line '.repeat(6)}” · every day · 09:00` })
+    for (let n = 0; n < 30; n += 1) expect(keepMousseCard('act', row(n))).toBe(true)
+    // Over 8 KiB of rows, and the bot's card still fits.
+    expect(JSON.stringify(takeReplyCards('peek')).length).toBe(2)
+    expect(keepReplyCard('act', { type: 'facts', rows: [{ label: 'Next', value: 'Thursday' }] })).toEqual({ kept: true })
+    // A second list in the same reply: the same rows once, new ones up to the cap.
+    for (let n = 0; n < 30; n += 1) keepMousseCard('act', row(n))
+    for (let n = 30; n < 60; n += 1) keepMousseCard('act', row(n))
+    const kept = takeReplyCards('act')
+    expect(kept.filter((card) => card.type === 'automation')).toHaveLength(MAX_ROW_CARDS)
+    expect(kept.filter((card) => card.type === 'facts')).toHaveLength(1)
   })
 })
 

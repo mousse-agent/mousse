@@ -127,6 +127,8 @@ export interface BotScheduleEntry {
   label: string
   /** The fixed line it says with no model run (`say`). */
   say?: string
+  /** Its time alone, as `label` says it after the said line: "every weekday · 09:00 · until Fri 21 Nov". */
+  cadence: string
   createdBy: 'owner' | 'bot'
   createdAt: string
   /** A model picked by hand for its runs, by name; absent: the bot's Work rows. */
@@ -224,6 +226,7 @@ export class BotScheduleBook {
       name: job.name,
       label: `${job.bot.say !== undefined ? `Says “${job.bot.say}” · ` : ''}${this.jobLabelOf(when, job)}${scheduleEndLabel(job.expiresAt)}`,
       ...(job.bot.say !== undefined ? { say: job.bot.say } : {}),
+      cadence: `${this.jobLabelOf(when, job)}${scheduleEndLabel(job.expiresAt)}`,
       createdBy: job.bot.createdBy,
       createdAt: job.createdAt,
       ...(job.bot.model ? { model: job.bot.model } : {}),

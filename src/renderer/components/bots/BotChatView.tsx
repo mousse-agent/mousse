@@ -298,7 +298,8 @@ export function BotReplyQuote({ botId, quote, botName }: { botId: string; quote:
 /** A message as a reply quote: who wrote it, its applets by name and its first line (as the service quotes it). */
 export function quoteOf(message: BotChatMessage): BotChatQuote {
   // Its words without the plain copy of its cards, else its cards as text, as the service quotes it.
-  const own = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  const end = message.rowsFrom ?? message.plainFrom
+  const own = end === undefined ? message.text : message.text.slice(0, end).trimEnd()
   const words = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
   const line = withAppletNames(words, shownApplets(message.applets))
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
@@ -511,7 +512,9 @@ export function shownRow(row: BotChatMessage, answering: boolean): BotChatMessag
   if ((!(answering && row.question) && !cards && !shownApplets(row.applets)) || row.plainFrom === undefined) return row
   const inGallery = galleryPaths(cards)
   const attachments = row.attachments?.filter((file) => !inGallery.has(file.remote ?? file.path))
-  return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd(), ...(row.attachments ? { attachments } : {}) }
+  // A message from another computer has its reminder rows' plain lines before `plainFrom`, for an older app: the rows
+  // are drawn here, so its words end at `rowsFrom`.
+  return { ...row, text: row.text.slice(0, row.rowsFrom ?? row.plainFrom).trimEnd(), ...(row.attachments ? { attachments } : {}) }
 }
 
 /**

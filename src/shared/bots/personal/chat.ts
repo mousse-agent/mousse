@@ -202,6 +202,12 @@ export interface BotChatMessage {
    * text has none.
    */
   plainFrom?: number
+  /**
+   * A message from another computer with reminder rows (`reminder` cards): where its own words end. The rows' plain
+   * lines come after it and before `plainFrom`, so an app that doesn't draw them (an older one) shows them as words; an
+   * app that draws the rows shows `text` up to here. Absent otherwise.
+   */
+  rowsFrom?: number
 }
 
 /**
@@ -514,6 +520,8 @@ export interface BotRunItem {
   when?: BotScheduleWhen
   /** The fixed line it says (`say`), in full. Absent for one that runs a prompt, and from older services. */
   say?: string
+  /** Who made it: the bot (its own, which its reply's row may pause or cancel), or the owner in Automations. */
+  createdBy?: 'owner' | 'bot'
 }
 
 /** One of a bot's waiting reminders (one-off, not yet said), in About → Runs. */
@@ -529,6 +537,8 @@ export interface BotReminderItem {
    * for a time alone), and `dueAt` is then when it gives up. Absent from older services.
    */
   wake?: string
+  /** The owner snoozed it from its message: theirs, which no row of the bot's cancels. */
+  snoozed?: true
 }
 
 /** About this bot. */

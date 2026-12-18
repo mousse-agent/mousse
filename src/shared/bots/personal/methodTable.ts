@@ -187,6 +187,8 @@ export const BOT_METHODS = {
   'bots.reminders.snooze': { level: 'use', local: chat(['botId', 'messageId', 'choice']), remote: chats(['botId', 'messageId', 'choice']), refs: BY_BOT },
   'bots.work.stop': { level: 'use', local: chat(['botId', 'workId']), remote: chats(['botId', 'workId']), refs: BY_BOT },
   'bots.reminders.cancel': { level: 'full', local: chat(['botId', 'reminderId']), remote: writes(['botId', 'reminderId']), refs: BY_BOT },
+  // Undo on a reminder's row: one the owner cancelled a moment ago waits again (`BotEngine.restoreReminder`).
+  'bots.reminders.restore': { level: 'full', local: chat(['botId', 'reminderId']), remote: writes(['botId', 'reminderId']), refs: BY_BOT },
   // New bot's choices on the computer it will live on: its models, and its devices for the Devices step.
   'bots.model.choices': { level: 'full', local: chat([]), remote: reads([]), refs: BOT_KEYS },
   // Names of bots of other computers this one knows: never offered to another device.

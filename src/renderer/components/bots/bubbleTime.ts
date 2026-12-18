@@ -6,8 +6,9 @@ import { useLayoutEffect, type RefObject } from 'react'
  * sits beside the words; where it is full, the space wraps to a line of its own and the time sits there. The bubble is
  * marked `data-time-inline`, and its time then sits in its corner over that space.
  *
- * Only a bubble whose words end it: one that ends with cards, rows, files, a question, a code block or a table keeps its
- * time on a line of its own, under them (those fill their line), and so does a reply whose Steps share the time's line.
+ * Only a bubble whose words end it: one that ends with cards, rows, files, a question, a quote, a code block or a table
+ * keeps its time on a line of its own, under them (those fill their line), and so does a reply whose Steps share the
+ * time's line. Words drawn as several parts (quotes between them) take the space in their last part.
  * A folded message's "Show more" line has room for it.
  *
  * Where a reply's tools must sit inside its corner (`clampBotTools`: no room beside the bubble), the space is as wide as
@@ -43,6 +44,16 @@ export function lastLineBlock(root: Element | null): Element | null {
   return null
 }
 
+/**
+ * The last thing a message's words draw: a message with quotes in it (`WithSentQuotes`) draws its words as several
+ * Markdown roots with quote pills between them, in a wrapper that takes no part in the layout (`.bot-find-text`).
+ */
+function lastDrawn(root: Element | null): Element | null {
+  let node = root?.lastElementChild ?? null
+  while (node?.matches('.bot-find-text')) node = node.lastElementChild
+  return node
+}
+
 const rooms = new WeakMap<HTMLElement, Element>()
 
 /** Where the time goes, worked out again from the bubble as drawn. `tools`: a reply's tools beside it, if any. */
@@ -56,7 +67,9 @@ export function placeBubbleTime(bubble: HTMLElement, tools?: HTMLElement | null)
   if (foot && time && (foot === time || foot.children.length === 1)) {
     if (before?.matches('.bot-message-fold-toggle')) inline = true
     else if (before?.matches('.bot-message-fold-body:not(.is-folded)')) {
-      target = lastLineBlock(before.querySelector('.bot-markdown'))
+      // The words' last Markdown root; words that end with a quote (or anything else) keep the time on a line of its own.
+      const last = lastDrawn(before.querySelector('.bot-message-fold-inner'))
+      target = last?.matches('.bot-markdown') ? lastLineBlock(last) : null
       inline = target !== null
     }
   }

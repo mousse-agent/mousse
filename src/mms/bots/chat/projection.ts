@@ -277,7 +277,7 @@ export class BotChatProjection {
     emit(event: { botId: string; message: BotChatMessage }): void
     classify?(message: BotChatMessage, input: PostInput): 'now' | 'soon' | 'later' | null
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
-    schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string; when?: BotScheduleWhen; say?: string }>
+    schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string; when?: BotScheduleWhen; say?: string; createdBy?: 'owner' | 'bot' }>
     /**
      * Where a granted MCP server stands now (`BotMcp.where`), for About → Can use; undefined while the servers were not
      * read yet (nothing is shown gone then).
@@ -857,12 +857,12 @@ export class BotChatProjection {
       return {
         id: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
         ...(schedule.name ? { name: schedule.name } : {}), ...(does ? { does } : {}),
-        ...(schedule.when ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}),
+        ...(schedule.when ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}), ...(schedule.createdBy ? { createdBy: schedule.createdBy } : {}),
         ...(last ? { lastAt: last.endedAt, lastOutcome: last.status === 'done' ? 'ok' as const : last.status === 'failed' ? 'failed' as const : 'stopped' as const } : {})
       }
     })
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
-      { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
+      { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}), ...(reminder.snoozedFrom ? { snoozed: true as const } : {}) }
     ))
     const disabled = grant ? this.store.disabledPermissions(definition.id) : []
     // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.

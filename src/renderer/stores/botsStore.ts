@@ -387,6 +387,8 @@ interface BotsState {
   revokePermission(botId: string, permissionId: string): Promise<void>
   removeSchedule(botId: string, scheduleId: string): Promise<void>
   cancelReminder(botId: string, reminderId: string): Promise<void>
+  /** Undo on a reminder's row: one cancelled a moment ago waits again. Rejects when it can't come back. */
+  restoreReminder(botId: string, reminderId: string): Promise<void>
   loadMemory(botId: string): Promise<void>
   openMemory(botId: string, focus?: string): void
   closeMemory(): void
@@ -691,10 +693,15 @@ export function botFaceState(bot: BotSummary, happyUntil: number | undefined, no
 /** Bots whose detail a chat card shows (an automation's state): read again on each change, as About's is. */
 const detailWatchers = new Map<string, number>()
 
-/** Keeps `botId`'s detail fresh while a card shows it; loads it when it isn't yet. Returns the stop. */
+/**
+ * Keeps `botId`'s detail fresh while a card shows it. The first card to show it reads it again: a detail kept from an
+ * earlier look missed every change made while nothing watched it (a reminder said since, an automation removed).
+ * Returns the stop.
+ */
 export function watchBotDetail(botId: string): () => void {
+  const first = !detailWatchers.has(botId)
   detailWatchers.set(botId, (detailWatchers.get(botId) ?? 0) + 1)
-  if (!useBotsStore.getState().details[botId]) void useBotsStore.getState().loadDetail(botId)
+  if (first || !useBotsStore.getState().details[botId]) void useBotsStore.getState().loadDetail(botId)
   return () => {
     const left = (detailWatchers.get(botId) ?? 1) - 1
     if (left > 0) detailWatchers.set(botId, left)
@@ -1751,6 +1758,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const detail = await bots().cancelReminder(botId, reminderId)
         if (owner === epoch) set((state) => ({ details: { ...state.details, [botId]: detail } }))
       } catch (cause) { fail(owner, cause, botId) }
+    },
+
+    async restoreReminder(botId, reminderId) {
+      const owner = epoch
+      const detail = await bots().restoreReminder(botId, reminderId)
+      if (owner === epoch) set((state) => ({ details: { ...state.details, [botId]: detail } }))
     }
   }
 })

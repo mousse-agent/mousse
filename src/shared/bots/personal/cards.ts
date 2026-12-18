@@ -50,8 +50,12 @@ export interface BotAutomationCard {
   /** The automation's job in the shared store. */
   jobId: string
   name: string
-  /** "every weekday · 09:00". */
+  /** 'Says “Take your pills” · every weekday · 09:00': its line as an older app shows it, cut when long. */
   label: string
+  /** The fixed line it says, whole (`say`). Absent for one that runs a prompt, and on an older card. */
+  say?: string
+  /** Its time alone, "every weekday · 09:00". Absent on an older card. */
+  time?: string
 }
 
 /**
@@ -117,6 +121,8 @@ export const MAX_PROGRESS_TOTAL = 1_000_000
 export const MAX_GALLERY_FILES = 8
 export const MAX_GALLERY_CAPTION_CHARS = 120
 export const MAX_GALLERY_PATH_CHARS = 1024
+/** An automation's said line on its card: whole, as a schedule's `say` is at most this long. */
+export const MAX_AUTOMATION_SAY_CHARS = 500
 /** A reminder row's text, as kept on its message: whole, as a reminder's own words are at most this long. */
 export const MAX_REMINDER_CARD_CHARS = 2_000
 /** At most this many bytes of cards on one message, as JSON. */
@@ -231,9 +237,13 @@ export function cardOf(value: unknown): BotCard | { problem: string } {
 export function keptCardOf(value: unknown): BotCard | undefined {
   const given = record(value)
   if (given?.type === 'automation') {
-    const { jobId, name, label } = given
+    const { jobId, name, label, say, time } = given
     if (typeof jobId !== 'string' || !jobId || typeof name !== 'string' || typeof label !== 'string') return undefined
-    return { type: 'automation', jobId, name: oneLine(name).slice(0, 120), label: oneLine(label).slice(0, 120) }
+    return {
+      type: 'automation', jobId, name: oneLine(name).slice(0, 120), label: oneLine(label).slice(0, 120),
+      ...(typeof say === 'string' ? { say: oneLine(say).slice(0, MAX_AUTOMATION_SAY_CHARS) } : {}),
+      ...(typeof time === 'string' ? { time: oneLine(time).slice(0, 120) } : {})
+    }
   }
   if (given?.type === 'reminder') {
     const { reminderId, text, dueAt } = given
