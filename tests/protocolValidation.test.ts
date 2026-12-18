@@ -47,7 +47,7 @@ describe('protocol nested validators', () => {
 
   it('accepts what `schedule add` sends, and a stored empty provider', () => {
     // CLI to protocol: the flags become the request, and the protocol takes the request.
-    const argv = ['schedule', 'add', '--name', 'Check CI', '--prompt', 'Check CI', '--manual', '--instance', 'codex', '--model', 'gpt-x', '--workspace', 'new-worktree', '--project', 'p1']
+    const argv = ['automation', 'add', '--name', 'Check CI', '--prompt', 'Check CI', '--manual', '--instance', 'codex', '--model', 'gpt-x', '--workspace', 'new-worktree', '--project', 'p1']
     const args = parseArgs(argv)
     const input = buildScheduleAddInput('Check CI', 'Check CI', { kind: 'manual' }, args.flags)
     const parsed = asCreateScheduledJobInput(JSON.parse(JSON.stringify(input)))
@@ -55,7 +55,7 @@ describe('protocol nested validators', () => {
     // `--mode json` is the output format, never a job field.
     const json = parseArgs(['--mode', 'json', ...argv])
     expect(buildScheduleAddInput('n', 'p', { kind: 'manual' }, json.flags)).not.toHaveProperty('mode')
-    expect(() => buildScheduleAddInput('n', 'p', { kind: 'manual' }, parseArgs(['schedule', 'add', '--model', 'm']).flags)).toThrow(/go together/)
+    expect(() => buildScheduleAddInput('n', 'p', { kind: 'manual' }, parseArgs(['automation', 'add', '--model', 'm']).flags)).toThrow(/go together/)
     // A selection saved with an empty provider still passes.
     expect(asCreateScheduledJobInput({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, selection: { instanceId: 'codex', llmProvider: '', model: 'gpt-x' } }).selection)
       .toEqual({ instanceId: 'codex', llmProvider: '', model: 'gpt-x' })

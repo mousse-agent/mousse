@@ -2,7 +2,7 @@ import { readFileSync } from 'fs'
 import { createRequire } from 'module'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
-import { ensureWindowsConsoleTty, LOGOUT_REMOVED, parseArgs, RETIRED_LOGOUT } from './parseArgs'
+import { ensureWindowsConsoleTty, parseArgs } from './parseArgs'
 import { exitWithError } from './output'
 import { ROOT_HELP, commandHelp } from './help'
 import { resolveMousseHome } from './paths'
@@ -27,7 +27,7 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
   // provider clients inherit it.
   process.env.MOUSSE_VERSION ||= readPackageVersion()
 
-  const args = parseArgs(stripCliModeArgs(argv))
+  const args = parseArgs(plain)
   const globals = args.globals
 
   if (globals.homeDir) {
@@ -62,15 +62,12 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
     // does not pay for loading the networking, workflow or chat code.
     switch (args.command) {
       case 'workflow':
-      case 'workflows':
         await (await import('./commands/workflow')).runWorkflow(args)
         break
       case 'browser':
         await (await import('./commands/browser')).runBrowser(args)
         break
-      // `schedule` is the older name of `automation`, kept as an alias.
       case 'automation':
-      case 'schedule':
         await (await import('./commands/automation')).runAutomation(args)
         break
       case 'approvals':
@@ -129,13 +126,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'bots':
         await (await import('./commands/bots')).runBotsCommand(args)
         break
-      case 'control':
-      case 'connections':
-      case 'login': {
-        const { runDeprecatedControl } = await import('./commands/deprecatedControl')
-        runDeprecatedControl(args)
-        break
-      }
       case 'workspace':
       case 'publish':
       case 'undo':
@@ -144,9 +134,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'fork':
       case 'operation':
         await (await import('./commands/threadActions')).runThreadActionCommand(args)
-        break
-      case RETIRED_LOGOUT:
-        exitWithError(LOGOUT_REMOVED, args.globals.mode)
         break
       default:
         await (await import('./commands/chat')).runChat(args)

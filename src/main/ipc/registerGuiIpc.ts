@@ -62,7 +62,6 @@ import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../shared/bots/personal/remoteFil
 import { isThreadAttachmentPath } from '../../shared/bridge/threadFiles'
 import { browsedRootParams, browseSupport } from './browsedRoot'
 import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
-import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
 import { readWorkflowAgentLog } from '../../mms/harness/drivers/claudeCode/workflowAgentLog'
@@ -4567,24 +4566,21 @@ export function registerGuiIpc(
 
   // Git reads name the folder by scope, like the mutations below: the thread when the folder is its own
   // worktree, the project otherwise. The daemon resolves the folder; a path from the renderer is never used.
-  // A current service (one with `git.heads`) also checks the worktree generation and takes a Retry's number.
   const gitRead = async <T,>(method: string, scope: GitScope | undefined, args?: Record<string, unknown>) => {
-    const params = daemonGitReadParams(scope, await guiMms.supports('git.heads'), args)
+    const params = daemonGitReadParams(scope, args)
     return guiMms.request<T>(method, params, undefined, { fresh: typeof scope?.attempt === 'number' })
   }
   registerHandler('git:status', async (_e, scope?: GitScope) =>
     (await gitRead<{ status: GitStatusSnapshot }>('git.status', scope)).status
   )
-  // The branches thread cards name, read from Git's files in the daemon (`git.heads`); from the workspace records and
-  // status reads of an older service that lacks it.
+  // The daemon reads the branches that thread cards display.
   registerHandler('git:heads', async (_e, request?: GitHeadsRequest) => {
     const heads: GitHeadsRequest = {
       ...(Array.isArray(request?.threadIds) ? { threadIds: request.threadIds } : {}),
       ...(Array.isArray(request?.projectIds) ? { projectIds: request.projectIds } : {}),
       ...(Number.isSafeInteger(request?.attempt) ? { attempt: request!.attempt } : {})
     }
-    if (await guiMms.supports('git.heads')) return guiMms.request<GitHeadsResult>('git.heads', heads)
-    return headsFromOlderService((method, params) => guiMms.request(method, params, undefined, { fresh: heads.attempt !== undefined }), heads)
+    return guiMms.request<GitHeadsResult>('git.heads', heads, undefined, { fresh: heads.attempt !== undefined })
   })
   registerHandler('git:log', async (_e, limit: number | undefined, scope?: GitScope) =>
     (await gitRead<{ commits: GitCommit[] }>('git.log', scope, { limit })).commits

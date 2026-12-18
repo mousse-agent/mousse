@@ -9,6 +9,7 @@ import { resolveMousseHome } from './paths'
 import { exitWithError } from './output'
 import { connectDaemonClient, type DaemonClient } from './daemonClient'
 import { setProviderKey } from './providerSetup'
+import { bindDaemonProfile } from './profileBinding'
 
 export interface MmsContext {
   homeDir: string
@@ -24,18 +25,7 @@ export async function openMms(globals: CliGlobals): Promise<MmsContext> {
   const homeDir = resolveMousseHome(globals.homeDir || undefined)
   try {
     const client = await connectDaemonClient({ homeDir })
-    if (globals.profile) {
-      await client.request('profiles.bind', { profile: globals.profile })
-    } else {
-      try {
-        const status = await client.request<{ defaultProfileId: string }>('profiles.status')
-        await client.request('profiles.bind', { profile: status.defaultProfileId })
-      } catch (error) {
-        const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
-        // Pre-profile daemons remain Default-only and have no binding method.
-        if (code !== 'method_not_found' && code !== 'method_not_available' && code !== 'unknown_method') throw error
-      }
-    }
+    await bindDaemonProfile(client, globals.profile)
     if (globals.provider || globals.model) {
       const partial: Record<string, unknown> = { provider: {} }
       if (globals.provider) {

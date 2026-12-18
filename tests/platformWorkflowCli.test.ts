@@ -398,7 +398,7 @@ describe('structured workflow CLI', () => {
     ]) await expect(prepareWorkflowCommand(parseArgs(['workflow', ...args]))).rejects.toThrow()
     const root = newRoot(), input = join(root, 'input.json')
     writeFileSync(input, '\uFEFF{"literal":"$(must-not-run)","n":3}')
-    expect((await prepareWorkflowCommand(parseArgs(['workflows', 'run', '--no-wait', 'review', '--input-file', input]))).input).toEqual({ literal: '$(must-not-run)', n: 3 })
+    expect((await prepareWorkflowCommand(parseArgs(['workflow', 'run', '--no-wait', 'review', '--input-file', input]))).input).toEqual({ literal: '$(must-not-run)', n: 3 })
     writeFileSync(input, ' '.repeat(1024 * 1024 + 1))
     await expect(prepareWorkflowCommand(parseArgs(['workflow', 'run', 'review', '--input-file', input]))).rejects.toThrow('1 MiB')
     expect(['succeeded', 'failed', 'waiting-input', 'waiting-approval', 'cancelled', 'unknown-effect', 'recovery-required', 'interrupted', 'running'].map((state) => workflowWaitExitCode(state as WorkflowRunView['state']))).toEqual([0, 1, 3, 3, 4, 5, 5, 5, undefined])

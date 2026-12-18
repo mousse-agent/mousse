@@ -53,8 +53,6 @@ const threadKey = (threadId: string, projectId: string) => JSON.stringify(['thre
 const pending = new Set<string>()
 let flushing: ReturnType<typeof setTimeout> | undefined
 let readCount = 0
-/** Older services answer with Git reads. Refresh those cards on explicit triggers only. */
-let legacy = false
 /** The number of the read whose answer each key shows: an older read's late answer never replaces a newer one's. */
 const shownRead = new Map<string, number>()
 /** Keys whose next read is the one read again after a failure: if it fails too, the regular reads carry on. */
@@ -109,7 +107,6 @@ function flush() {
   }
   const failedOnce = (keys: string[]) => readOnceMore(keys.filter((key) => !recovery.has(key)))
   void api.heads({ threadIds: [...threadIds], projectIds: [...projectIds] }).then((result) => {
-    legacy = result.legacy === true
     const now = Date.now()
     const shown = useBranchReads.getState()
     const changes: Record<string, BranchRead> = {}
@@ -183,7 +180,7 @@ function attach() {
     request([...watched].filter(([, { target }]) => target.threadId && threads.has(target.threadId)).map(([key]) => key))
   })
   const recheck = setInterval(() => {
-    if (!legacy && document.visibilityState === 'visible') readAll()
+    if (document.visibilityState === 'visible') readAll()
   }, HEAD_RECHECK_MS)
   detach = () => {
     window.removeEventListener('focus', readAll)
