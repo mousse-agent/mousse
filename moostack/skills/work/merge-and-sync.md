@@ -4,6 +4,8 @@ Read this only when asked to merge, when a small documentation or communication-
 
 ## Merge
 
+Refresh the PR head, base and requirements before merging. Compare each `Closes #N` with the issue’s “Done when” list. If the merge leaves any item outstanding, use `Refs #N` and name what remains.
+
 1. The PR head must be the commit the recorded checks ran on: `node scripts/task-notes.mjs get tested.sha` against `gh pr view <n> --json headRefOid`. If they differ, rerun only what the later commits affect (`node scripts/verify.mjs ...`).
 2. Check the checks, reviews and conversations GitHub actually requires. Do not wait for hosted CI that GitHub does not require; if GitHub blocks the merge on a required check, report it. Do not start the full-suite CI run unless asked.
 3. A UI or behaviour PR merges only with a `verification-report` artifact from a real build that names the current head (`moostack/skills/gh-attach-images/SKILL.md`): `gh pr-artifact list <n> --commit current --json name,commitOid,creator` must show it with `commitOid` equal to `gh pr view <n> --json headRefOid`, published by someone with write access. Missing, older or unassociated: verify again on the head and publish again, or hold the PR. Never auto-merge such a PR on green checks.
