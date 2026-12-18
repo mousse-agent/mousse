@@ -38,7 +38,7 @@ import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, 
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
-import { isThreadActivityActive, isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../shared/types'
+import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
 import { deletedThreadIds, useAppStore, withoutLandedCopies, type AppState } from '../stores/appStore'
 import { useCommand } from '../commands/commandRegistry'
@@ -149,7 +149,7 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
+import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
@@ -321,13 +321,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const usePane = <T,>(select: (state: AppState) => T): T => useStore(pane, select)
   countRender('OrchestratorChat')
   const messages = usePane((s) => s.messages)
-  const loading = usePane((s) => s.loading)
   const transcriptPending = usePane((s) => s.transcriptPending)
   // A thread whose transcript could not be read says so (ThreadOpeningView) rather than looking like a new thread.
   const mainOpenFailed = useOpenFailedShown()
   const openFailed = !sidePanel && mainOpenFailed
   // A thread still loading shows the composer's connecting dots, as while the app connects to its service.
-  const setLoading = usePane((s) => s.setLoading)
   const chatMode = usePane((s) => s.chatMode)
   const activeThreadId = usePane((s) => s.activeThreadId)
   const profileId = usePane((s) => s.profileId)
@@ -718,6 +716,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ...(activeThreadId && isQualifiedId(activeThreadId) ? [] : bots.filter((bot) => !bot.lives).map((bot) => ({ value: `bot:${bot.id}`, label: `${bot.name} only` })))
   ], [activeThreadId, bots])
   const [connectionFailed, setConnectionFailed] = useState(false)
+  const [reconnecting, setReconnecting] = useState<string | null>(null)
   const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
   const sendError = sendFailure?.message ?? null
   /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
@@ -753,24 +752,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setSendError(null)
   }, [pastedThreadRefusal, remoteNode, computerName, pane])
   const sendIds = useRef(new SendRetryIds<string>())
-  // Prompts sent here and still on their way, by thread (their send answers when the turn ends). A message sent
-  // meanwhile is queued behind them, even before the thread reports the turn running.
-  const promptsOnTheWay = useRef(new Map<string, number>())
-  // The threads with a prompt on its way, for the composer: it works as during the reply from the send, so a steer made
-  // before the thread reports the turn running is a steer (it joins the turn once it runs), not a queued message.
-  const [promptThreadsOnTheWay, setPromptThreadsOnTheWay] = useState<ReadonlySet<string>>(() => new Set())
-  const notePromptOnTheWay = useCallback((threadId: string, change: 1 | -1) => {
-    const left = (promptsOnTheWay.current.get(threadId) ?? 0) + change
-    if (left > 0) promptsOnTheWay.current.set(threadId, left)
-    else promptsOnTheWay.current.delete(threadId)
-    setPromptThreadsOnTheWay((current) => {
-      if (current.has(threadId) === left > 0) return current
-      const next = new Set(current)
-      if (left > 0) next.add(threadId)
-      else next.delete(threadId)
-      return next
-    })
-  }, [])
+  const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   // Steers sent here and still on their way, by their request ids. One the running turn could not take yet is queued
   // and then sent now: it shows in the reply it joins, never for a moment in the queue too.
   const [steersOnTheWay, setSteersOnTheWay] = useState<ReadonlySet<string>>(() => new Set())
@@ -825,7 +807,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // here is on its way (shown last). Otherwise, while a turn is set up (a wake, the queue's next message, a prompt from
   // another window), it would land in the previous turn's finished reply: it waits first in the queue instead.
   const replyTakesSteer = usePane((s) => (s.activeThreadId ? turnTakesSteer(s.turnStates[s.activeThreadId]) : false))
-  const replyOpen = replyTakesSteer || (activeThreadId ? promptThreadsOnTheWay.has(activeThreadId) : false)
+  const replyOpen = replyTakesSteer || (promptOnTheWay && Boolean(lastUserMessage?.id.startsWith('optimistic:')))
   const replyOpenRef = useRef(replyOpen)
   replyOpenRef.current = replyOpen
   const queue = useThreadQueue({
@@ -849,7 +831,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const { draftMoved: queueDraftMoved, dismissDraftMoved } = queue
   useEffect(() => { if (queueDraftMoved && !input.trim()) dismissDraftMoved() }, [queueDraftMoved, input, dismissDraftMoved])
 
-  const turnActivityRequestRef = useRef(0)
   const [renderQuestions, setRenderQuestions] = useState(false)
   const [questionsAnim, setQuestionsAnim] = useState<'enter' | 'open' | 'leave'>('open')
   const questionsSnapshotRef = useRef(pendingQuestions)
@@ -938,7 +919,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const base = chatStatusFromTurn(turnState)
     return optimisticSubagentStarting && base === 'ready' ? 'submitted' : base
   }, [turnState, optimisticSubagentStarting])
-  const turnActive = isTurnActivePhase(turnState?.phase ?? 'idle') || optimisticSubagentStarting
+  const reportedTurnActive = usePane((state) => isThreadTurnActive(state, state.activeThreadId))
+  const turnActive = reportedTurnActive || optimisticSubagentStarting
+  const turnBusy = turnActive || promptOnTheWay
   // Stop also ends a turn that waits on an approval or an answer (it closes the request).
   const turnStoppable = isTurnStoppable(turnState)
   // Up in an empty composer brings back the last prompt sent in this thread: its text, without attachments.
@@ -1247,41 +1230,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     return removeInlineSkillToken(raw, enabledSkills)
   }, [attachedFiles, browserElements, enabledSkills, input, voiceMessages, references])
 
-  const refreshTurnActive = useCallback(async () => {
-    const requestId = ++turnActivityRequestRef.current
-    // Authoritative phase wins; activity fallback is for legacy threads without turnState.
-    if (turnState) {
-      const active = isTurnActivePhase(turnState.phase)
-      if (requestId === turnActivityRequestRef.current) setLoading(active)
-      return
-    }
-    if (activeThreadActivity === 'processing') {
-      setLoading(true)
-      return
-    }
-    try {
-      const active = await window.mousse.orchestrator.isTurnActive(
-        activeThreadId ?? undefined
-      )
-      if (requestId === turnActivityRequestRef.current) setLoading(active)
-    } catch {
-      // Keep prior loading state on transient IPC errors.
-    }
-  }, [activeThreadId, activeThreadActivity, turnState, setLoading])
-
-  // Keep store loading in sync with authoritative turnState so spinner never outlives final message.
-  useEffect(() => {
-    if (!turnState) return
-    const active = isTurnActivePhase(turnState.phase)
-    // Sync store; optimistic true before phase arrives is allowed briefly.
-    if (active !== loading) setLoading(active)
-  }, [turnState, loading, setLoading])
-
-  // Only re-probe on thread switch / this thread's activity changes — not every stream token.
-  useEffect(() => {
-    void refreshTurnActive()
-  }, [activeThreadId, activeThreadActivity, turnState, refreshTurnActive])
-
   useEffect(() => {
     const draft = buildMessageContent()
     // Debounce context metering: typing and stream deltas used to fire an IPC
@@ -1306,7 +1254,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     selectedModelId,
     turnRunId,
     chatMode,
-    loading,
+    reportedTurnActive,
     buildMessageContent
   ])
 
@@ -1314,11 +1262,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // that exact boundary. Poll lightly while active so the ring drops from a stale 100%
   // even when streaming updates keep resetting the normal message-change debounce.
   useEffect(() => {
-    if (!loading) return
+    if (!reportedTurnActive) return
     const refresh = () => measureContext(activeThreadId, contextKey, contextVersion, buildMessageContent())
     const interval = window.setInterval(refresh, 5_000)
     return () => window.clearInterval(interval)
-  }, [loading, activeThreadId, contextKey, contextVersion, measureContext, buildMessageContent])
+  }, [reportedTurnActive, activeThreadId, contextKey, contextVersion, measureContext, buildMessageContent])
 
   // Prefer the closed-over file list so a post-send `clearComposer(false)` +
   // success-path revoke still frees the object URLs that were staged for that send
@@ -1430,9 +1378,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // During a reply or a compaction the message goes to the queue, so it is painted there; so does one sent while
       // an earlier prompt is still on its way (its turn is not reported running yet), or while messages wait in the
       // queue (between two queued turns). Messages a Stop held wait for the person: a send starts its turn at once.
-      const onTheWay = targetThreadId ? promptsOnTheWay.current.get(targetThreadId) ?? 0 : 0
+      const shownState = pane.getState()
+      const onTheWay = shownState.pendingPromptSends[workspacePendingKey(profileId, targetThreadId)]
       const queueWaiting = Boolean(targetThreadId) && targetThreadId === queue.threadId && queueItemsRef.current.some((item) => !item.heldAfterStop)
-      const queuesNow = loading || turnActive || compactionRunning || onTheWay > 0 || queueWaiting
+      const activeNow = isThreadTurnActive(shownState, targetThreadId) || (stillVisible() && optimisticSubagentStarting)
+      const queuesNow = activeNow || compactionRunning || Boolean(onTheWay) || queueWaiting
       const optimisticMessageId = !queuesNow && targetThreadId
         ? firstPrompt?.id ?? `optimistic:${crypto.randomUUID()}`
         : null
@@ -1441,8 +1391,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // Shown since the click: it stays as it is (the same row, the same start), or goes to the queue with the send.
         if (optimisticMessageId !== firstPrompt.id) pane.getState().dropMessage(targetThreadId, firstPrompt.id)
       }
-      const promptThread = optimisticMessageId ? targetThreadId : null
-      if (promptThread) notePromptOnTheWay(promptThread, 1)
+      const finishPrompt = queuesNow ? undefined : shownState.beginPromptSend(profileId, targetThreadId)
       // A steer queued first shows in the reply from now on, not only once it is sent now. One painted since the click
       // stays the same row; it goes if the message starts a turn of its own instead. While the transcript's last turn
       // is not the one it joins (a turn is still being set up), it shows in the queue, first, until a turn takes it.
@@ -1486,18 +1435,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         })
         : undefined
-      let admitted = !options?.onAdmitted
+      let admitted = !options?.onAdmitted && !finishPrompt
       const admit = () => {
         if (admitted) return
         admitted = true
         stopWatchingAdmission?.()
+        finishPrompt?.()
         options?.onAdmitted?.()
       }
       const stopWatchingAdmission = admitted ? undefined : pane.subscribe((state, previous) => {
-        if (state.messages !== previous.messages && startedAsPrompt(state.messages, previous.messages, seenBefore, shown, optimisticMessageId)) admit()
+        if (state.profileId !== profileId || state.activeThreadId !== targetThreadId || state.messages === previous.messages) return
+        if (startedAsPrompt(state.messages, previous.messages, seenBefore, shown, optimisticMessageId)) admit()
       })
-      // Optimistically mark the selected thread busy; queue accepts keep loading true.
-      setLoading(true)
       // Promote drafts immediately and pin the thread to the top of its group
       // on user send. Agent streaming must not change sidebar order.
       if (targetThreadId) {
@@ -1566,23 +1515,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (result.error) {
           // A failed turn shows its error in the transcript, with Retry. Only a lost connection to the service is a notice here.
           if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error), result.error)
-          const stillActive = await window.mousse.orchestrator.isTurnActive(targetThreadId ?? undefined).catch(() => false)
-          if (stillVisible()) setLoading(stillActive)
           // Admission succeeded: the prompt is already saved in the transcript.
           return true
         }
-        if (result.queued) {
-          const stillActive = await window.mousse.orchestrator.isTurnActive(
-            targetThreadId ?? undefined
-          ).catch(() => true)
-          if (stillVisible()) setLoading(stillActive)
-          return true
-        }
-
-        const stillActive = await window.mousse.orchestrator.isTurnActive(
-          targetThreadId ?? undefined
-        ).catch(() => true)
-        if (stillVisible()) setLoading(stillActive)
         return true
       } catch (error) {
         // A send the service refused ran nothing: the same text sent again is a new message. One with no
@@ -1687,21 +1622,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         }
         if (optimisticMessageId) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
-        const stillActive = await window.mousse.orchestrator.isTurnActive(
-          targetThreadId ?? undefined
-        ).catch(() => false)
-        if (stillVisible()) setLoading(stillActive)
         return false
       } finally {
         sendsAwaitingQueue.current.delete(requestId)
         if (steer) setSteersOnTheWay((current) => { const next = new Set(current); next.delete(requestId); return next })
         if (steerRow) queue.endComposerSteer(steerRow, false)
-        if (promptThread) notePromptOnTheWay(promptThread, -1)
+        finishPrompt?.()
         stopWatchingStart?.()
         stopWatchingAdmission?.()
       }
     },
-    [activeThreadId, profileId, chatMode, loading, turnActive, compactionRunning, replyTakesSteer, setLoading, notePromptOnTheWay, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer, pane]
+    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, replyTakesSteer, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer, pane]
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
@@ -1715,26 +1646,21 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const stopping = stoppingTurn || (!turnStoppable && stoppingActivity)
   const handleStop = useCallback(async () => {
     if (stopping) return
-    const activityRequest = turnActivityRequestRef.current
     if (!turnStoppable) useActivityStops.setState((ids) => [...ids, activityKey], true)
     try {
       // A thread waiting only for subagents stops them. With other work, Stop ends all of it.
-      if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
+      if (activeThreadId && !turnStoppable && !turnBusy && subagentsRunning && !hasStoppableWork(backgroundWork)) {
         await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
         return
       }
       if (activeThreadId) await stopThreadNow(activeThreadId)
       else await window.mousse.orchestrator.abort()
-      // Only legacy threads need a probe. A newer activity push or thread switch already refreshed it.
-      if (!turnState && activeThreadActivity !== 'processing' && activityRequest === turnActivityRequestRef.current) {
-        void refreshTurnActive()
-      }
     } catch (error) {
       showToast({ tone: 'error', message: readableError(error, 'Couldn’t stop the thread. Try again.') })
     } finally {
       if (!turnStoppable) useActivityStops.setState((ids) => ids.filter((id) => id !== activityKey), true)
     }
-  }, [stopping, activityKey, activeThreadId, activeThreadActivity, refreshTurnActive, turnState, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
+  }, [stopping, activityKey, activeThreadId, turnStoppable, turnBusy, subagentsRunning, threadSubagents, backgroundWork])
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop(), keysInPane)
 
@@ -1760,7 +1686,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     [rollbackNode, rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
   )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
-  const resendBusy = turnActive || loading
+  const resendBusy = turnBusy
   // An approval request waits (read at the click; set below once the requests are known).
   const approvalWaitingNow = useRef(false)
   const watchOnly = isWatchOnlyThread(activeThread)
@@ -1864,14 +1790,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The composer works as the thread shows: while it is working or waiting (its subagents, a turn ending, a turn that
   // started elsewhere), it offers Queue and Steer and a send follows them, even when this window has no running turn.
   // A prompt sent here counts from the send: its turn may not be reported running for a moment yet.
-  const promptOnTheWay = activeThreadId !== null && promptThreadsOnTheWay.has(activeThreadId)
   // Activity is a separate push and may still describe the turn we just stopped.
   const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
-  const composerWorking = turnActive || loading || promptOnTheWay || activityWorking || subagentsRunning
+  const composerWorking = turnBusy || activityWorking || subagentsRunning || reconnecting === activityKey
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
-    if (!threadId || turnActive || loading || subagentsWorking) return
+    if (!threadId || turnBusy || subagentsWorking) return
     setCompactingThread(threadId)
     // The compaction rows already in the conversation: a new one means this compaction started, and its row says how it ended.
     const compactionRows = () => pane.getState().messages.filter((message) => message.kind === 'context_compaction').map((message) => message.id)
@@ -1884,12 +1809,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         else if (pane.getState().activeThreadId === threadId && compactionRows().every((id) => rowsBefore.has(id))) setSendError(line, error)
       })
       .finally(() => setCompactingThread((current) => (current === threadId ? null : current)))
-  }, [activeThreadId, turnActive, loading, subagentsWorking])
+  }, [activeThreadId, turnBusy, subagentsWorking])
 
   // What composer commands act on: this thread (none yet on a blank chat) and whether a turn is running.
   const slashCommandEnv = (hasAttachments: boolean): SlashCommandEnv => ({
     threadId: newChat ? null : activeThreadId,
-    turnActive: turnActive || loading,
+    turnActive: turnBusy,
     hasAttachments,
     openUsage: () => window.dispatchEvent(new Event('mousse:open-usage')),
     stop: handleStop,
@@ -2162,7 +2087,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (command.adoptGoal) goalToAdopt = command.text
     } else if (retrySteer || (options?.steer && !skillMode && !trimmed.startsWith('/') && (
       images.length > 0 || routedPayloads.length > 0 || (activeThreadId &&
-        (turnState?.phase === 'queued' || (promptThreadsOnTheWay.has(activeThreadId) && !replyTakesSteer)))
+        (turnState?.phase === 'queued' || (promptOnTheWay && !replyTakesSteer)))
     ))) {
       // While the run starts, send the Steer with the message. The same send also carries images.
       steerQueued = true
@@ -2491,7 +2416,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // Creation and image decoding happen before clearing the draft.
       if (stillVisible()) {
         setSendError(sendErrorLine(error), error)
-        setLoading(false)
       }
     } finally {
       releaseWorkspacePending()
@@ -2779,29 +2703,20 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // The busy state and the notice belong to the shown thread: an answer for another one changes neither.
     const shown = () => pane.getState().profileId === retryProfile && pane.getState().activeThreadId === retryThread
     setConnectionFailed(false)
-    setLoading(true)
+    setReconnecting(activityKey)
     void window.mousse.orchestrator
       .retryConnection(retryThread ?? undefined)
-      .then((started) => {
-        if (!shown()) return
-        if (!started) setLoading(false)
-        else void refreshTurnActive()
-      })
-      .catch(() => {
-        // The service could not be asked: still not reachable.
-        if (!shown()) return
-        setLoading(false)
-        setConnectionFailed(true)
-      })
+      .catch(() => { if (shown()) setConnectionFailed(true) })
+      .finally(() => setReconnecting((current) => current === activityKey ? null : current))
   }
 
   // A thread whose transcript is still loading is not empty: it shows the plain chat (no headline, logo or glow) until it lands.
   // A subagent thread is never the new-chat empty screen either.
   const newChatAnimations = usePane((s) => s.newChatAnimations)
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
-  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnActive && !loading && !showQuestions && !sendError && !connectionFailed
+  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
-  const newThreadSettings = newChat && !turnActive && !loading && !firstSendShown
+  const newThreadSettings = newChat && !turnBusy && !firstSendShown
   // The first message shows in the transcript while its thread is made: the locked composer that still holds it (to
   // show it again if the send does not go ahead) looks empty meanwhile, so the message is not shown twice.
   const composerHeld = firstSendShown && workspacePending
@@ -2887,8 +2802,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       <MousseAgentChatShell
         key={activeThreadId ?? 'no-thread'}
         threadId={activeThreadId}
-        busy={turnActive || loading}
-        starting={Boolean(activeThreadId && promptThreadsOnTheWay.has(activeThreadId))}
+        busy={turnBusy}
         messages={shownMessages}
         status={chatStatus}
         toolRenderers={THREAD_TOOL_RENDERERS}
@@ -3098,7 +3012,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 contextOpen,
                 onContextOpenChange: setContextOpen,
                 ...(!newChat && activeThreadId && !subagentsWorking ? { onCompactNow: handleCompactNow } : {}),
-                workInProgress: turnActive || loading || turnStoppable || subagentsWorking,
+                workInProgress: turnBusy || turnStoppable || subagentsWorking,
                 compacting: compactionRunning || (activeThreadId !== null && compactingThread === activeThreadId),
                 ...(activeThread?.botOwned ? { contextHidden: true } : {})
               }}
