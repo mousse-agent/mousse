@@ -18,7 +18,9 @@ import type {
   TransferAcceptInput,
   TransferAcceptResult,
   TransferOfferInput,
-  TransferOfferResult
+  TransferOfferResult,
+  PreparedBotKey,
+  RegisteredBot
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
@@ -358,10 +360,32 @@ export type Departure = Readonly<{
   error?: string
 }>
 
+/** Pending bot waiting for its owner's approval. */
+export type PendingMemberBot = { botId: string; name: string; ownerMemberId: string }
+
+/** Cross-member bot operations, capability-gated to private-server Groups (Rule 7). */
+export type MemberBotPort = {
+  canPrepare: boolean
+  canRegisterFor: boolean
+  canApproveBot: boolean
+  canPending: boolean
+  canRemove: boolean
+  prepare(groupId: string, name: string): Promise<PreparedBotKey>
+  registerFor(view: GroupView, ownerMemberId: string, name: string, publicKey: string): Promise<RegisteredBot>
+  approveBot(view: GroupView, botId: string, publicKey: string): Promise<{ revision: string }>
+  pending(groupId: string): Promise<PendingMemberBot[]>
+  remove(view: GroupView, botId: string): Promise<void>
+}
+
+/** Transient cross-member bot status kept across Group refreshes within one session. */
+export type MemberBotNotice = { registeredBotId?: string; approvedNotice?: string }
+
 interface GroupsState {
   departure: Departure | null
   startDeparture(view: GroupView, kind: 'leave' | 'delete'): void
   closeDeparture(): void
+  memberBots: MemberBotPort | null
+  memberBotNotices: ReadonlyMap<string, MemberBotNotice>
   requests: ReadonlyMap<string, JoinRequests>
   approvals: boolean
   loadRequests(groupId: string): Promise<void>
@@ -431,6 +455,8 @@ interface GroupsState {
 }
 
 const initial = {
+  memberBots: null,
+  memberBotNotices: new Map<string, MemberBotNotice>(),
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
@@ -786,8 +812,124 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         )
       }
       deviceStatus = port?.['groups.commands.status']
+      const canPrepare = !!port?.['groups.bots.prepare']
+      const canRegisterFor = !!(port?.['groups.bots.register'] && port['groups.commands.status'])
+      const canApproveBot = !!(port?.['groups.bots.approve'] && port['groups.commands.status'])
+      const canPending = !!port?.['groups.bots.pending']
+      const canRemove = !!(port?.['groups.bots.remove'] && port['groups.commands.status'])
+      const hasMemberBots = canPrepare || canRegisterFor || canApproveBot || canPending
+      const privateGroup = (groupId: string) =>
+        owner === session &&
+        !!port &&
+        port.online() &&
+        !get().groups.find((g) => g.groupId === groupId)?.hosted
+      const memberBots: MemberBotPort | null =
+        port && hasMemberBots
+          ? {
+              canPrepare,
+              canRegisterFor,
+              canApproveBot,
+              canPending,
+              canRemove,
+              async prepare(groupId, name) {
+                const fn = port['groups.bots.prepare']
+                if (!fn || !privateGroup(groupId)) throw denied()
+                return fn.call(port, { groupId, opId: crypto.randomUUID().replaceAll('-', ''), name })
+              },
+              async registerFor(view, ownerMemberId, name, publicKey) {
+                const fn = port['groups.bots.register']
+                const status = port['groups.commands.status']
+                const { group } = view
+                if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
+                const opId = crypto.randomUUID().replaceAll('-', '')
+                const input = {
+                  groupId: group.groupId,
+                  opId,
+                  expectedRevision: group.revision,
+                  name,
+                  ownerMemberId,
+                  publicKey
+                }
+                let result: RegisteredBot
+                try {
+                  result = await fn.call(port, input)
+                } catch (error) {
+                  if (settled(codeOf(error))) throw error
+                  const check = await status.call(port, { groupId: group.groupId, opId }).catch(() => undefined)
+                  if (!check || check.opId !== opId || !('botId' in check.result)) throw error
+                  result = check.result
+                }
+                if (owner === session) {
+                  const memberBotNotices = new Map(get().memberBotNotices)
+                  memberBotNotices.set(group.groupId, {
+                    ...memberBotNotices.get(group.groupId),
+                    registeredBotId: result.botId
+                  })
+                  set({ memberBotNotices })
+                  await get().refresh()
+                }
+                return result
+              },
+              async approveBot(view, botId, publicKey) {
+                const fn = port['groups.bots.approve']
+                const status = port['groups.commands.status']
+                const { group } = view
+                if (!fn || !status || !privateGroup(group.groupId)) throw denied()
+                const opId = crypto.randomUUID().replaceAll('-', '')
+                const input = {
+                  groupId: group.groupId,
+                  opId,
+                  expectedRevision: group.revision,
+                  botId,
+                  publicKey
+                }
+                let result: { revision: string }
+                try {
+                  result = await fn.call(port, input)
+                } catch (error) {
+                  if (settled(codeOf(error))) throw error
+                  const check = await status.call(port, { groupId: group.groupId, opId }).catch(() => undefined)
+                  if (!check || check.opId !== opId || !('revision' in check.result)) throw error
+                  result = { revision: check.result.revision }
+                }
+                if (owner === session) {
+                  const memberBotNotices = new Map(get().memberBotNotices)
+                  memberBotNotices.set(group.groupId, {
+                    ...memberBotNotices.get(group.groupId),
+                    approvedNotice: 'Bot approved. This device is now its runner.'
+                  })
+                  set({ memberBotNotices })
+                  await get().refresh()
+                }
+                return result
+              },
+              async pending(groupId) {
+                const fn = port['groups.bots.pending']
+                const group = get().groups.find((g) => g.groupId === groupId)
+                if (!fn || !privateGroup(groupId) || !group || !canApprove(group)) return []
+                const res = await fn.call(port, { groupId })
+                return res.groupId === groupId ? res.bots : []
+              },
+              async remove(view, botId) {
+                const fn = port['groups.bots.remove']
+                const status = port['groups.commands.status']
+                const { group } = view
+                if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
+                const opId = crypto.randomUUID().replaceAll('-', '')
+                try {
+                  await fn.call(port, { groupId: group.groupId, opId, expectedRevision: group.revision, botId })
+                } catch (error) {
+                  if (settled(codeOf(error))) throw error
+                  const check = await status.call(port, { groupId: group.groupId, opId }).catch(() => undefined)
+                  if (!check || check.opId !== opId) throw error
+                }
+                if (owner === session) await get().refresh()
+              }
+            }
+          : null
       set({
         ...initial,
+        memberBots,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
