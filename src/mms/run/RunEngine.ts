@@ -30,7 +30,7 @@ import type { RestartNote } from './restartNote'
 import type { RunStore } from './RunStore'
 import { bumpStopGenerations, currentStopGeneration, isRunAdmissionStale } from './stopGeneration'
 import { strandedQueuedRuns } from './strandedRuns'
-import { writeTerminalRun, type RunTerminalStatus, type TerminalNotice } from './terminal'
+import { writeTerminalRun, type RunTerminalStatus } from './terminal'
 import { OpenQuestions } from './OpenQuestions'
 import { ThreadApprovals, type BootRecovery } from './ThreadApprovals'
 import { ThreadMutex } from './ThreadMutex'
@@ -751,11 +751,11 @@ un_time_limits). */
     runId: string,
     status: RunTerminalStatus,
     outcome?: RunOutcome,
-    options: { resultText?: string; notice?: TerminalNotice } = {}
+    options: { resultText?: string } = {}
   ): RunRecord {
     return this.mark(runId, false, (run, expectedEpoch) => {
       if (run.status === 'paused') fail('conflict', `Run ${run.runId} is paused; end the pause with endPause.`)
-      return this.writeTerminal(run, expectedEpoch, status, outcome, options.resultText, options.notice)
+      return this.writeTerminal(run, expectedEpoch, status, outcome, options.resultText)
     })
   }
 
@@ -2688,10 +2688,9 @@ un_time_limits). */
     expectedEpoch: number,
     status: RunTerminalStatus,
     outcome?: RunOutcome,
-    resultText?: string,
-    notice?: TerminalNotice
+    resultText?: string
   ): RunRecord {
-    return writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText, notice })
+    return writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText })
   }
 
   /**
@@ -2720,13 +2719,12 @@ un_time_limits). */
 
   /**
    * Boot: queued child runs of running delegations whose `turn.start` is gone publish a failure;
-   * queued `integration` runs whose effect is gone end `cancelled` (the parent may request again), and
-   * so do queued `provider-continuation` runs: the process whose turn they would read died with the
+   * queued `provider-continuation` runs whose effect is gone end `cancelled`: the process whose turn they would read died with the
    * daemon, and so did the background work that woke it.
    */
   private settleOrphanedChildren(): string[] {
     for (const run of this.store.listNonTerminalRuns())
-      if (run.status === 'queued' && (run.source === 'integration' || run.source === 'provider-continuation') && !this.hasLiveTurnStart(run.runId))
+      if (run.status === 'queued' && run.source === 'provider-continuation' && !this.hasLiveTurnStart(run.runId))
         this.writeTerminal(run, run.epoch, 'cancelled', { interruptedBy: 'daemon_restart' })
     const settled: string[] = []
     const rows = this.store.db

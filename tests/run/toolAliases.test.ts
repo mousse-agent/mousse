@@ -148,9 +148,8 @@ describe("a read-only Claude subagent's call under an old name", () => {
 })
 
 describe("the thread family's old names", () => {
-  it('delegate_task and create_subagent are thread_create kind subagent, whatever kind the call names', () => {
+  it('delegate_task is thread_create kind subagent, whatever kind the call names', () => {
     expect(canonicalToolCall('delegate_task', { title: 'A', prompt: 'p', kind: 'thread' })).toEqual({ name: 'thread_create', args: { title: 'A', prompt: 'p', kind: 'subagent' } })
-    expect(canonicalToolCall('create_subagent', { name: 'A', task: 'p', access: 'write' })).toEqual({ name: 'thread_create', args: { kind: 'subagent', title: 'A', prompt: 'p', workspace: 'isolated', role: 'implement', wake: 'always' } })
   })
 
   const holding = (...ids: string[]): EffectiveAgentGrants => ({ skills: [], mcpTools: [], builtinTools: ids.map((id) => ({ id, source: 'explicit' as const })), denied: [] })
@@ -174,8 +173,6 @@ describe("the thread family's old names", () => {
       ['delegate_task', 'thread_create', { kind: 'subagent', title: 'A', prompt: 'p' }, true],
       ['delegate_task', 'thread_create', { kind: 'thread', projectId: 'p', title: 'A' }, false],
       ['delegate_task', 'thread_create', { projectId: 'p', title: 'A' }, false],
-      ['create_subagent', 'thread_create', { kind: 'subagent', title: 'A', prompt: 'p' }, true],
-      ['create_subagent', 'thread_create', { kind: 'thread', projectId: 'p', title: 'A' }, false],
       ['thread_create', 'thread_create', { kind: 'subagent', title: 'A', prompt: 'p' }, true],
       ['thread_create', 'delegate_task', { title: 'A', prompt: 'p' }, true]
     ]

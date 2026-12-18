@@ -77,8 +77,7 @@ function seedRunningGuiAgent(
     task: 'Implement the feature',
     ...overrides
   })
-  const task = tasks.create(agent.task, agent.id)
-  tasks.updateStatus(task.id, 'in_progress')
+  const task = tasks.createTask({ description: agent.task, agentId: agent.id, status: 'in_progress' })
   return { agent, task }
 }
 

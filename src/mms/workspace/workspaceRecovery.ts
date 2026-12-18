@@ -9,9 +9,6 @@ import { isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 
 /** Journal states of an operation that has not finished (`ThreadWorkspaceManager.hasPendingOperation`). */
 const PENDING_STATES = ['prepared', 'git_applied', 'context_pending', 'recovery_required']
-const PUBLISH_TYPES = ['publish', 'change-publish']
-/** The checkpoint a turn records at its end, and the states it passes through while it does. */
-const CHECKPOINT_TYPES = ['action-checkpoint', 'change-checkpoint']
 const CHECKPOINT_IN_FLIGHT_STATES = ['prepared', 'git_applied']
 
 /**
@@ -23,7 +20,7 @@ const CHECKPOINT_IN_FLIGHT_STATES = ['prepared', 'git_applied']
  * is read (one small file) only for a record that could be skipped, and again on each read, never cached.
  */
 export function liveCheckpointTest(threadDirectory: string): InFlightTest {
-  return (entry) => CHECKPOINT_TYPES.includes(entry.operationType) && CHECKPOINT_IN_FLIGHT_STATES.includes(entry.state) && isExecutionLeaseHeld(threadDirectory)
+  return (entry) => entry.operationType === 'action-checkpoint' && CHECKPOINT_IN_FLIGHT_STATES.includes(entry.state) && isExecutionLeaseHeld(threadDirectory)
 }
 
 export interface RecoveryReadOptions {
@@ -103,7 +100,7 @@ export async function describeRecovery(threadDirectory: string, verified: Thread
   // An unsettled expiry of kept files, or keep of a copy, touches no file; the next retention sweep settles it, so it
   // pauses nothing.
   // A turn's own end-of-turn checkpoint, still being written under its live lease, is not a leftover.
-  const waiting = latest.find((entry) => PENDING_STATES.includes(entry.state) && !PUBLISH_TYPES.includes(entry.operationType) && !settlesItself(entry.operationType) && !options.inFlight?.(entry))
+  const waiting = latest.find((entry) => PENDING_STATES.includes(entry.state) && entry.operationType !== 'publish' && !settlesItself(entry.operationType) && !options.inFlight?.(entry))
   if (waiting) return { kind: 'paused', reason: errorOf(waiting) ?? `The ${waiting.operationType} operation did not finish.`, ...operationOf(waiting) }
   // A folder with no Git of its own (`snapshotOnly`) has no worktree for Git to read: only a waiting operation pauses it.
   // A worktree the agent or the person removed or emptied pauses nothing either: the thread's turns run in the project
@@ -125,7 +122,7 @@ export async function describeRecovery(threadDirectory: string, verified: Thread
   }
 
   // A Publish that did not finish (Mousse stopped during it): recovery finds out whether it landed and records that.
-  const publish = latest.find((entry) => PENDING_STATES.includes(entry.state) && PUBLISH_TYPES.includes(entry.operationType))
+  const publish = latest.find((entry) => PENDING_STATES.includes(entry.state) && entry.operationType === 'publish')
   if (publish) return { kind: 'publish', reason: errorOf(publish) ?? 'A Publish did not finish.', ...operationOf(publish) }
   return undefined
 }

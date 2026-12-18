@@ -38,11 +38,7 @@ export const MOUSSE_TOOL_ALIASES: Readonly<Record<string, string>> = Object.free
   thread_merge_back: 'thread_return',
   thread_hide: 'thread_update',
   thread_steer: 'thread_send',
-  // `thread_create kind: subagent` (§2.1). `delegate_task` adds the kind (`MOUSSE_TOOL_ALIAS_ARGUMENTS`); `create_subagent`
-  // names its child its own way (`MOUSSE_TOOL_ALIAS_TRANSLATIONS`). `create_subagents` starts several children, so it is no
-  // one call of `thread_create`: it stays a hidden tool of its own that starts each one as `delegate_task` does.
   delegate_task: 'thread_create',
-  create_subagent: 'thread_create',
   // The subagent family, a thread's side (S7d3, docs/plans/tool-api.md §2.1). Each is the variant of its new tool that
   // its arguments name, and runs as the old tool did, with its own authority (`toolVariant`).
   task_status: 'thread_wait',
@@ -62,11 +58,7 @@ export const MOUSSE_TOOL_ALIASES: Readonly<Record<string, string>> = Object.free
   work_list: 'thread_list',
   // S7d4b2 (§2.1): a message to another of the owner's bots is `thread_send` to `bot:<name>`, through the bot port.
   bot_send: 'thread_send',
-  // S7d4b (§1.5, §2.1). `queue_enqueue` is `thread_send` to the caller's own thread, or to a queue whose revision it read;
-  // `recall_subagent` is a follow-up to a named subagent (`thread_send intent: work`); `list_delegations` is
-  // `thread_read view: delegations`. Each still runs its own declaration, under either name (`toolVariant`).
   queue_enqueue: 'thread_send',
-  recall_subagent: 'thread_send',
   list_delegations: 'thread_read'
 })
 
@@ -106,16 +98,6 @@ const MOUSSE_TOOL_ALIAS_TRANSLATIONS: Readonly<Record<string, { args(old: ToolAr
   thread_steer: {
     args: ({ text, ...rest }: ToolArgs) => ({ ...rest, ...(text !== undefined ? { content: text } : {}), intent: 'note' }),
     holds: (args: ToolArgs) => args.intent === 'note'
-  },
-  // `create_subagent {name, task, workspace?, access?}` is a subagent titled `name`: a reader in the caller's folder unless
-  // it asked for `access: write`, which works in a worktree of its own (as the orchestrator's named subagents always did).
-  create_subagent: {
-    args: ({ name, task, workspace, access, ...rest }: ToolArgs) => {
-      const write = access === 'write'
-      const place = write ? 'isolated' : workspace ?? 'shared'
-      return { ...rest, kind: 'subagent', title: name, prompt: task, workspace: place, role: write ? 'implement' : 'research', ...(place === 'shared' ? { readOnly: true } : {}), wake: 'always' }
-    },
-    holds: (args: ToolArgs) => args.kind === 'subagent'
   },
   // S7d3. A subagent of yours named by `subagent` (title, childThreadId or delegationId) or `delegationId`, never
   // `threadId`: `task_status` reads its task now, `task_cancel` cancels it and what it delegated, `continue_subagent`
@@ -173,16 +155,6 @@ const MOUSSE_TOOL_ALIAS_TRANSLATIONS: Readonly<Record<string, { args(old: ToolAr
     args: (args: ToolArgs) => args,
     holds: (args: ToolArgs) => queuesMessage(args),
     runs: 'any',
-    byName: true
-  },
-  // `recall_subagent {agent, task}` is work for the subagent titled `agent`: `continue_subagent` under its older name, so
-  // it takes the one form `thread_send` publishes, `{subagent, content}`. A `thread_send` in that form runs as
-  // `continue_subagent` (the first variant that holds); `recall_subagent` runs only by name (`byName`), and both start
-  // the same follow-up for one clientRequestId.
-  recall_subagent: {
-    args: ({ agent, task, ...rest }: ToolArgs) => ({ ...rest, ...(agent !== undefined ? { subagent: agent } : {}), ...(task !== undefined ? { content: task } : {}), intent: 'work' }),
-    holds: (args: ToolArgs) => args.threadId === undefined && args.subagent !== undefined && (args.intent === undefined || args.intent === 'work'),
-    runs: 'thread',
     byName: true
   },
   // `list_delegations` is the caller's own delegations: `thread_read view: delegations` with no thread named.

@@ -1564,7 +1564,6 @@ export class MmsProfileServices {
     // The bots' side of a work's subagents: without it none starts, runs or is delivered.
     this.runEngine.setBotPort(personalBots ?? null)
     this.orchestrator.setWorkflowChatExecutor(this.platform.workflowChat)
-    this.orchestrator.setFeatureFlags(this.config.get().features)
     this.threadRuntimes = new ThreadRuntimeManager()
     // A thread whose work ended shows Done only once nothing started again for a few seconds (a notice often follows).
     this.threadRuntimes.setDoneDelay(THREAD_DONE_DELAY_MS)

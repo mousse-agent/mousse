@@ -351,7 +351,7 @@ describe('saved approval requests: the store and the question service', () => {
       expect(await offered(undefined)).toBe(false)
       expect(await offered({ name: 'Bash', input: { command: 'npm test' } })).toBe(false)
       expect(await offered({ name: 'Bash', input: { description: 'no command' }, cwd: CWD })).toBe(false)
-      expect(await offered({ name: 'integrate_delegation', input: { delegationId: 'd1' }, cwd: CWD }, { permissionKey: 'mousse:integrate', action: 'edit' })).toBe(false)
+      expect(await offered({ name: 'thread_return', input: { threadId: 't1' }, cwd: CWD }, { permissionKey: 'mousse:merge_back', action: 'edit' })).toBe(false)
       // A check the provider will not let Mousse skip is never "always".
       expect(await offered(BASH('npm test'), { reason: 'Claude Code asks even in Full access: its own safety check.' })).toBe(false)
       // A run that does not ask (its policy grants) and a thread with no run have nothing to remember.
@@ -450,7 +450,7 @@ describe('saved approval requests: the store and the question service', () => {
         ['no tool description', undefined, {}],
         ['no directory', { name: 'Bash', input: { command: 'npm test' } }, {}],
         ['an input that fails its shape', { name: 'Bash', input: { command: 42 }, cwd: CWD }, {}],
-        ['a Mousse tool', { name: 'integrate_delegation', input: { delegationId: 'd1' }, cwd: CWD }, { permissionKey: 'mousse:integrate', action: 'edit' as const }],
+        ['a Mousse tool', { name: 'thread_return', input: { threadId: 't1' }, cwd: CWD }, { permissionKey: 'mousse:merge_back', action: 'edit' as const }],
         ['a check the provider will not skip', BASH('npm test'), { reason: 'its own safety check' }]
       ] as Array<[string, Tool | undefined, Partial<ApprovalTag>]>) {
         expect((await probe(f, tool, extra)).asked, name).toBe(true)

@@ -366,7 +366,7 @@ describe('a usage limit pauses the run', () => {
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
-      for (const source of ['wake', 'provider-continuation', 'integration', 'delegation', 'steer-late']) {
+      for (const source of ['wake', 'provider-continuation', 'delegation', 'steer-late']) {
         const result = await d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `behalf:${source}`, source })
         expect(result).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
       }
