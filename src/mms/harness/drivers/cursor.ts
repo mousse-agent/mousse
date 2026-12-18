@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import type { ProviderLoginResult } from '../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../shared/settings'
-import { currentDefaultName } from '../../../shared/providerInstances'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { LoginSession } from '../../providers/LoginSession'
 import { CURSOR_CAPABILITIES, CursorAdapter, type CursorTurnClient } from './cursor/adapter'
@@ -159,7 +158,7 @@ export function cursorDriver(options: CursorDriverOptions = {}): HarnessDriver {
 function createCursorRuntime(context: DriverContext, options: CursorDriverOptions): DriverRuntime {
   const now = options.now ?? Date.now
   // A stored default name from before the rename ("Cursor 2") reads as the current one.
-  const label = context.config.displayName ? currentDefaultName('cursor', context.config.displayName) : GROK_BUILD_LABEL
+  const label = context.config.displayName ?? GROK_BUILD_LABEL
   const statePath = join(context.stateDir, 'cursor.json')
   const vault = new InstanceVault(join(context.stateDir, 'secrets.json'))
   let state: CursorState = {}

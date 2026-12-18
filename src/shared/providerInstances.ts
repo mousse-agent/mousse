@@ -267,21 +267,6 @@ export function seedProviderInstances(
   return { instances, added, upgraded, seedVersion: Math.max(version, current) }
 }
 
-/** Earlier default names read as their current names. Custom names stay as entered. */
-const RETIRED_DEFAULT_NAMES: Partial<Record<ProviderDriverKind, { old: string; now: string }>> = {
-  codex: { old: 'ChatGPT subscription', now: 'Codex' },
-  // Cursor is now Grok Build: "Cursor 2" reads "Grok Build 2".
-  cursor: { old: 'Cursor', now: 'Grok Build' }
-}
-
-/** `name` with a retired default replaced by the current one (`RETIRED_DEFAULT_NAMES`). */
-export function currentDefaultName(driver: string, name: string): string {
-  const retired = RETIRED_DEFAULT_NAMES[driver as ProviderDriverKind]
-  if (!retired) return name
-  const match = new RegExp(`^${retired.old}( \\d+)?$`).exec(name.trim())
-  return match ? `${retired.now}${match[1] ?? ''}` : name
-}
-
 /**
  * The name of a further entry of a provider: `<base> 2`, `<base> 3`, ..., the first number no entry is called yet
  * (names compared without case or surrounding spaces).
