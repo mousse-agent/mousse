@@ -74,6 +74,8 @@ const { appendFileSync, mkdirSync } = require('node:fs')
 const { dirname } = require('node:path')
 const { beatBuffer, logPath, thresholdMs, resampleMs, maxSamples, pollMs, maxFrames, maxPerHour, noteMs, maxNotesPerHour } = workerData
 const beat = new BigInt64Array(beatBuffer)
+// Milliseconds on the monotonic clock the main thread stamps with too: a wall-clock change is never read as a hold.
+const mono = () => Number(process.hrtime.bigint() / 1000000n)
 const lastBeat = () => Number(Atomics.load(beat, 0))
 // The main thread's own CPU time at its last stamp, in microseconds; -1 where the runtime cannot tell.
 const lastCpu = () => Number(Atomics.load(beat, 1))
@@ -156,7 +158,7 @@ const connect = (current) => {
     const sampled = opened.stall
     // A pause this watch did not ask for (a debugger statement) is only let go.
     if (sampled.askedAt === null) return
-    const landed = Date.now()
+    const landed = mono()
     const asked = sampled.askedAt
     const stack = message.params.callFrames.slice(0, maxFrames).map((frame) =>
       (frame.functionName || '(anonymous)') + ' ' + shortUrl(scripts.get(frame.location.scriptId) || frame.url) +
@@ -178,13 +180,13 @@ const sample = (current) => {
   if (!open) open = connect(current)
   if (!open) return
   current.samples++
-  current.askedAt = Date.now()
+  current.askedAt = mono()
   // Right behind the enable, so the pause is set as soon as the main thread reads its messages.
   open.session.post('Debugger.pause', (error) => { if (error && open) fail(error) })
 }
 
 setInterval(() => {
-  const now = Date.now()
+  const now = mono()
   const since = lastBeat()
   const held = now - since
   if (brief && since > brief.since) {
@@ -257,7 +259,9 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
     const cpu = threadCpu?.()
     // The CPU time first: a thread that reads the new time then finds the CPU time of the same stamp.
     Atomics.store(beat, 1, cpu ? BigInt(cpu.user + cpu.system) : -1n)
-    Atomics.store(beat, 0, BigInt(Date.now()))
+    // Monotonic and the same clock in every thread (unlike performance.now(), whose origin is per thread): a wall-clock
+    // change is never read as a hold, nor does it move the hourly caps.
+    Atomics.store(beat, 0, process.hrtime.bigint() / 1_000_000n)
   }
   stamp()
   const heartbeat = setInterval(stamp, opts.heartbeatMs ?? 250)
@@ -280,10 +284,13 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
   })
   // Never keeps the process alive by itself.
   worker.unref()
-  worker.on('error', () => undefined)
+  // A watch whose thread ended (or failed) stops stamping too: nothing is left running for it.
+  const end = (): void => clearInterval(heartbeat)
+  worker.on('error', end)
+  worker.on('exit', end)
   return {
     stop: () => {
-      clearInterval(heartbeat)
+      end()
       void worker.terminate().catch(() => undefined)
     }
   }
