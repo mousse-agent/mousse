@@ -93,18 +93,6 @@
       "expiresAt": "2026-12-18T06:06:18.848Z"
     },
     {
-      "task": "hosted-lifecycle",
-      "session": "animatrix-k-b6346d",
-      "machine": "animatrix-k",
-      "branch": "hosted-lifecycle",
-      "paths": [
-        "src/mms/groups/hosted",
-        "src/renderer/components/groups"
-      ],
-      "claimedAt": "2026-12-18T20:08:00.441Z",
-      "expiresAt": "2026-12-18T22:08:00.441Z"
-    },
-    {
       "task": "mousse/mention-markers-live-updates",
       "session": "Aeonix-65ec8e",
       "machine": "Aeonix",
