@@ -15,7 +15,13 @@ const failure = (code?: string) =>
       ? 'Mousse Plus Groups need a newer Mousse on this computer.'
       : code === 'hosted_not_ready'
         ? 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
-        : 'Could not create this Group. Try again.'
+        : code === 'expired'
+          ? 'Setting up this Group took too long, so it was not created. Create it again.'
+          : code === 'not_found'
+            ? 'This Group’s setup is no longer on this computer. Create it again.'
+            : code === 'not_plus'
+              ? 'Your Mousse Plus plan does not include hosted Groups.'
+              : 'Could not create this Group. Try again.'
 
 export function useGroupCreation(session: CreationSession, close: () => void) {
   const { port } = session
@@ -216,7 +222,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setError(failure(result.errorCode))
       return
     }
-    if (result.state !== 'created') return
+    // Not settled yet: say so, so Check status is the clear next step.
+    if (result.state !== 'created') {
+      setError('Your Group is still being set up. Check status again in a minute.')
+      return
+    }
     // One deadline covers the list and both details. The dialog stays live
     // for Check status, but the expired read can no longer commit navigation.
     let verifying = true

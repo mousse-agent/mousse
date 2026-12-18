@@ -1,6 +1,6 @@
 import { createECDH, createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -77,7 +77,8 @@ function helper(
     features?: string[]
     reserve?: () => never | void
     status?: () => 'missing' | 'proxy' | 'active' | void
-    resolve?: (purpose: CborValue | undefined) => number
+    /** The resolve answer's status, or its status and Plus's code (default `conflict`). */
+    resolve?: (purpose: CborValue | undefined) => number | [number, string]
   } = {}
 ) {
   const posted: Posted[] = []
@@ -104,8 +105,9 @@ function helper(
           return reply(200, new Map<number, CborValue>([[1, Buffer.from(SPACE, 'hex')], [2, state], [3, 1]]))
         }
         if (route === 'resolve') {
-          const status = options.resolve?.(decodeCbor(body) instanceof Map ? (decodeCbor(body) as CborMap).get(4) : undefined) ?? 200
-          if (status !== 200) return reply(status, new Map([[1, 'conflict']]))
+          const said = options.resolve?.(decodeCbor(body) instanceof Map ? (decodeCbor(body) as CborMap).get(4) : undefined) ?? 200
+          const [status, code] = Array.isArray(said) ? said : [said, 'conflict']
+          if (status !== 200) return reply(status, new Map([[1, code]]))
           return reply(
             200,
             new Map<number, CborValue>([
@@ -893,5 +895,113 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     })
     expect(plus.posted).toHaveLength(0)
     managed.dispose()
+  })
+})
+
+describe('a hosted create that Plus has not staged, or will not initialize any more', () => {
+  const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+  /** A journal left with a reserved Space, as a create that stopped after `reserve` leaves it. */
+  function reserved(dir: string, extra: Record<string, unknown> = {}) {
+    const path = join(dir, 'left.json')
+    const creation = { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, reserveSent: true, state: 'reserving', ...extra }
+    writeFileSync(path, JSON.stringify({ v: 1, creations: { [OP]: creation } }))
+    return path
+  }
+  const MINUTE = 60_000
+
+  // Rows: Plus's answer to `initialize` (and when the Space was reserved) → what the create ends with.
+  it.each([
+    { row: 'not staged on the first ask, staged on the next', refusals: 1, code: 'conflict', expect: { state: 'created' }, waits: [1000] },
+    { row: 'still not staged after every wait', refusals: 99, code: 'conflict', expect: { state: 'pending' }, waits: [1000, 2000, 2000] },
+    { row: 'the plan has no hosted Groups', refusals: 99, code: 'not_plus', expect: { state: 'failed', errorCode: 'not_plus' }, waits: [] },
+    { row: 'the host is not serving (no_capacity)', refusals: 99, code: 'no_capacity', expect: { state: 'pending' }, waits: [] }
+  ])('a fresh create: $row', async ({ refusals, code, expect: outcome, waits }) => {
+    let refused = 0
+    const { dir, child, plus, groups } = setup(creationChild(), {
+      resolve: (purpose) => (purpose === 'initialize' && refused++ < refusals ? [code === 'not_plus' ? 402 : 409, code] : 200)
+    })
+    const waited: number[] = []
+    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir, undefined, async (ms) => {
+      waited.push(ms)
+    })
+    expect(await managed.create(request)).toMatchObject(outcome)
+    expect(waited).toEqual(waits)
+    // One reservation only, whatever the outcome.
+    expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
+    if (outcome.state === 'failed') {
+      expect(JSON.parse(readFileSync(join(dir, 'managed.json'), 'utf8')).creations[OP]).toMatchObject(outcome)
+      expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(1)
+    }
+  })
+
+  it('waits for staging only in the first round: a refused pass in the second round ends as pending at once', async () => {
+    let resolves = 0
+    const { dir, plus, groups } = setup(
+      (req) => (req.op === 'groups.pass.supply' ? { result: {} } : { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } }),
+      { resolve: (purpose) => (purpose === 'initialize' && resolves++ > 0 ? 409 : 200) }
+    )
+    const waited: number[] = []
+    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir, undefined, async (ms) => {
+      waited.push(ms)
+    })
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    expect(resolves).toBe(2)
+    expect(waited).toEqual([])
+  })
+
+  it('a create still pending is finished by Check status once Plus has staged the Space', async () => {
+    let staged = false
+    const created = creationChild()
+    const child = (req: Req) =>
+      req.op === 'groups.create.status' ? { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } } : created(req)
+    const { dir, plus, groups } = setup(child, { resolve: (purpose) => (purpose === 'initialize' && !staged ? 409 : 200) })
+    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir, undefined, async () => undefined)
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    staged = true
+    expect(await managed.status(OP)).toEqual({ state: 'retry' })
+    expect(await managed.create(request)).toMatchObject({ state: 'created', groupId: GROUP })
+    expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
+  })
+
+  // The child lost its receipt (it answers `reserving`). Past Plus's 15-minute deadline, a host that initialized in
+  // time is still promoted for an hour, so only past 77 minutes does the create end.
+  it.each([
+    { row: 'reserved 80 minutes ago', reservedAt: () => Date.now() - 80 * MINUTE, written: undefined, expired: true },
+    { row: 'reserved 20 minutes ago (Plus may still promote it)', reservedAt: () => Date.now() - 20 * MINUTE, written: undefined, expired: false },
+    { row: 'reserved 5 minutes ago', reservedAt: () => Date.now() - 5 * MINUTE, written: undefined, expired: false },
+    { row: 'an older journal with no reservedAt, last written 80 minutes ago', reservedAt: undefined, written: 80 * MINUTE, expired: true },
+    { row: 'an older journal with no reservedAt, last written just now', reservedAt: undefined, written: 0, expired: false }
+  ])('a Space Plus still holds as reserved, $row', async ({ reservedAt, written, expired }) => {
+    const { dir, child, plus, groups } = setup(
+      (req) => (req.op === 'groups.create.status' || req.op === 'groups.create' ? { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } } : { result: {} }),
+      { resolve: (purpose) => (purpose === 'initialize' ? 409 : 200) }
+    )
+    const path = reserved(dir, reservedAt ? { reservedAt: reservedAt() } : {})
+    if (written !== undefined) utimesSync(path, new Date(Date.now() - written), new Date(Date.now() - written))
+    const managed = new ManagedHosted(path, plus.transport, groups, dir, undefined, async () => undefined)
+    // Check status: still reserved, so the window asks for the same create again.
+    expect(await managed.status(OP)).toEqual({ state: 'retry' })
+    const result = await managed.create(request)
+    if (!expired) {
+      expect(result).toEqual({ state: 'pending' })
+      return
+    }
+    expect(result).toEqual({ state: 'failed', errorCode: 'expired' })
+    // Plus is not asked for a pass it would refuse; the ending is kept, so the next check says the same.
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toEqual([])
+    expect(await managed.status(OP)).toEqual({ state: 'failed', errorCode: 'expired' })
+    expect(await managed.create(request)).toEqual({ state: 'failed', errorCode: 'expired' })
+    expect(child.ops()).not.toContain('groups.pass.supply')
+  })
+
+  it('past the deadline, a create the child did initialize still ends as created', async () => {
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.create.status'
+        ? { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
+        : { error: 'unavailable' }
+    )
+    const path = reserved(dir, { reservedAt: Date.now() - 80 * MINUTE })
+    const managed = new ManagedHosted(path, plus.transport, groups, dir, undefined, async () => undefined)
+    expect(await managed.create(request)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
   })
 })
