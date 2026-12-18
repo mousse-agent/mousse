@@ -150,7 +150,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, BOT_CARRY_NOT_YET, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, withoutChips, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -3175,12 +3175,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private noticeBatchInTx(row: BotActivationRow): { input: string; merged: string[] } | undefined {
     const kind = noticeClass(row)
     if (!kind || kind === 'work-reply') return undefined
+    // A Group mention's turn answers in its own channel: never one input with other notices.
+    if (isGroupTurnKey(row.idempotencyKey)) return undefined
     // A message from the owner's own bot is taken in only with others that read so too, never with one that does not:
     // the batch reads with the first one's rights.
     const trusted = this.ownerBotOf(row) !== undefined
     const device = noticeDeviceKey(row)
     const taken = this.noticesTaken(row.botId)
-    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => other.id !== row.id && !taken.has(other.id) && (this.ownerBotOf(other) !== undefined) === trusted && noticeClass(other) === kind && noticeDeviceKey(other) === device)
+    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => other.id !== row.id && !taken.has(other.id) && !isGroupTurnKey(other.idempotencyKey) && (this.ownerBotOf(other) !== undefined) === trusted && noticeClass(other) === kind && noticeDeviceKey(other) === device)
     const blocks: Array<{ row: BotActivationRow; text: string }> = [{ row, text: this.turnInput(row) }]
     let total = blocks[0]!.text.length
     for (const other of waiting) {

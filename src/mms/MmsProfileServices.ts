@@ -180,6 +180,10 @@ import { GroupService } from './groups/GroupService'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
+import { GroupBotBridge, fileBridgeStore } from './groups/bots/GroupBotBridge'
+import { GroupBotRunner } from './groups/bots/GroupBotRunner'
+import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
+import { engineGroupTurns } from './groups/bots/engineTurns'
 import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
@@ -563,6 +567,8 @@ export class MmsProfileServices {
   /** Personal bots (PR 6 §4). */
   /** Null when `bots.db` could not be opened: bots are unavailable, every other thread works. */
   readonly personalBots: BotEngine | null
+  /** The personal bots' store, for the Group bot bridge to follow its turns. */
+  private personalBotStore: BotStore | null = null
   /**
    * How a bot's wake sees a thread on another computer: followed there through the routed reads, and its run's end told
    * to the bots as a run's end here is (`RemoteWakeThreads`).
@@ -1354,6 +1360,7 @@ export class MmsProfileServices {
       }
     }
     this.personalBots = opened?.engine ?? null
+    this.personalBotStore = opened?.store ?? null
     if (opened) {
       const botExtChecker = (botId: string, extensionId: string) => opened.store.botExtensionConnected(botId, extensionId)
       this.extensions.bridge.setBotExtensionChecker(botExtChecker)
@@ -1477,6 +1484,7 @@ export class MmsProfileServices {
         memory: {
           activationOf: (threadId) => personalBots.tools.activationOf(threadId),
           memory,
+          scopedTurn: (activationId) => isGroupTurnKey(this.personalBotStore?.activation(activationId)?.idempotencyKey ?? ''),
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
@@ -1971,6 +1979,7 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    this.startGroupBotBridge()
     this.hostedGroups = new HostedGroups(
       this.profileId,
       join(this.homeDir, 'groups', 'hosted.json'),
@@ -4248,6 +4257,30 @@ export class MmsProfileServices {
   }
 
   /** SPEC §12.5 step 6: effect worker, reconciler and daemon heartbeat, after boot recovery. */
+  /**
+   * The Group bot bridge (issue #3287, D5): people's mentions of a bound Group bot are answered by a local Mousse bot.
+   * It runs only when this profile has personal bots, and does nothing until a bot is bound (the UI adds bindings) or
+   * when the chat Group client lacks the bot ops.
+   */
+  private startGroupBotBridge(): void {
+    const engine = this.personalBots
+    const store = this.personalBotStore
+    if (!engine || !store) return
+    const runner = new GroupBotRunner({
+      bridge: new GroupBotBridge(
+        this.groups,
+        engineGroupTurns({ engine, store }),
+        fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
+      ),
+      // Bound in the UI (the next PR); none until then.
+      bindings: () => [],
+      groups: this.groups,
+      log: (message) => console.warn(message)
+    })
+    void runner.start()
+    this.platform.onDispose(() => runner.stop())
+  }
+
   private startRunEngineWorkers(): void {
     const engine = this.runEngine
     const worker = new EffectWorker({

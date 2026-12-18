@@ -1,5 +1,5 @@
 import * as fs from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { groupMessageTooLong, isGroupMessageText, type GroupCalls, type GroupMethod } from '../../../shared/groups'
 
 /**
@@ -60,11 +60,15 @@ export interface GroupBotBridgeStore {
 export interface GroupBotTurns {
   mention(input: {
     mousseBotId: string
+    /** The Group bot mentioned: one message mentioning two Group bots asks each its own question. */
+    groupBotId: string
     groupId: string
     channelId: string
     messageId: string
     memberId: string
     text: string
+    /** The channel's messages before the mention, oldest first (read-only, at most a page). */
+    recent?: { memberId: string; text: string }[]
   }): Promise<{ reply?: string }>
 }
 
@@ -101,9 +105,19 @@ export interface BridgeFiles {
 }
 const nodeFiles: BridgeFiles = {
   readFile: (path) => fs.readFileSync(path, 'utf8'),
-  writeFile: (path, data) => fs.writeFileSync(path, data, { mode: 0o600 }),
+  writeFile: (path, data) => {
+    fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path, data, { mode: 0o600 })
+  },
   rename: (from, to) => fs.renameSync(from, to),
-  list: (dir) => fs.readdirSync(dir),
+  list: (dir) => {
+    try {
+      return fs.readdirSync(dir)
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return []
+      throw error
+    }
+  },
   remove: (path) => fs.rmSync(path, { force: true })
 }
 
@@ -257,13 +271,24 @@ export class GroupBotBridge {
         }
         save()
         if (seen || !binding.allowed.includes(mention.memberId)) continue
+        // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
+        const recent = await this.groups
+          .call('groups.history', {
+            groupId: binding.groupId,
+            channelId: mention.channelId,
+            before: (BigInt(mention.sequence)).toString()
+          })
+          .then((page) => page.messages.map((m) => ({ memberId: m.memberId, text: m.text })))
+          .catch(() => [])
         const { reply } = await this.turns.mention({
           mousseBotId: binding.mousseBotId,
+          groupBotId: binding.botId,
           groupId: binding.groupId,
           channelId: mention.channelId,
           messageId: mention.messageId,
           memberId: mention.memberId,
-          text: mention.text
+          text: mention.text,
+          ...(recent.length ? { recent } : {})
         })
         const text = fitted(reply ?? '')
         if (!text) continue
