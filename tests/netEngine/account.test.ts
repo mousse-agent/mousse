@@ -5,7 +5,7 @@
  * mousse-net 5619268 (`crates/mousse-helper/src/plus/account.rs`, `app/engine_ops.rs`).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { EngineAccount, newAccountPhoneAction } from '../../src/mms/netEngine/account'
+import { EngineAccount } from '../../src/mms/netEngine/account'
 import { ENGINE_PLUS_VARIABLE } from '../../src/mms/netEngine/plus'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 
@@ -53,38 +53,28 @@ afterEach(() => {
 })
 
 describe('a phone that joins', () => {
-  it('is new only after the first read, once, and goes through the one decision', async () => {
+  it('is new only after the first read and is announced once', async () => {
     let members = [client('p1')]
-    const told: string[] = []
-    // Auto-allowed here: a phone that joins is told about (without it, its card asks; see the decision below).
-    const AUTO = { ...ACTIVE, autoAllow: 'work' }
-    const h = helper({ 'account.status': AUTO, 'account.devices': () => ({ members }) })
-    const account = new EngineAccount(() => undefined, (phone) => told.push(phone.id))
+    const h = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
+    const account = new EngineAccount(() => undefined)
     account.attach(h.stub)
     await settle()
     // The phone already there at start is not new.
-    expect(told).toEqual([])
     expect(account.view().account?.phones[0]).not.toHaveProperty('joinedAt')
 
     members = [client('p1'), client('p2', 'ios')]
     h.emit({ ev: 'account.joined', identity: 'p2', platform: 'ios' })
     h.emit({ ev: 'account' })
     await settle()
-    expect(told).toEqual(['p2'])
     const p2 = account.view().account?.phones.find((p) => p.id === 'p2')
     expect(p2?.joinedAt).toEqual(expect.any(Number))
 
     // Read again, and a new helper (a restart) in the same daemon: nothing told twice, nothing old turns new.
     h.emit({ ev: 'account' })
     await settle()
-    const again = helper({ 'account.status': AUTO, 'account.devices': () => ({ members }) })
+    const again = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
     account.attach(again.stub)
     await settle()
-    expect(told).toEqual(['p2'])
-    expect(newAccountPhoneAction(p2!, 'work')).toEqual({ kind: 'notify' })
-    // Asking is the default: the helper's card, never a bare notice.
-    expect(newAccountPhoneAction(p2!, null)).toEqual({ kind: 'ask' })
-    expect(newAccountPhoneAction(p2!, undefined)).toEqual({ kind: 'ask' })
     // One window shows its notice: the first to ask; a phone there from the start has none.
     expect(account.claimNotice('p2')).toEqual({ show: true })
     expect(account.claimNotice('p2')).toEqual({ show: false })

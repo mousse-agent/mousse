@@ -262,12 +262,12 @@ describe('Bridge over an engine session, v1 off', () => {
       caller.netEngine
         .client(ownerOnCaller)
         .rpc(method, params, { id: newId('rpc') as RpcId, deadlineMs: 10_000 })
-    for (const [method, params] of [
-      ['netEngine.status', {}],
-      ['bridge.policy', { terminal: true }],
-      [routedNetMethod('editor.folder'), { threadId: thread.id }]
+    for (const [method, params, code] of [
+      ['netEngine.status', {}, 'forbidden'],
+      ['bridge.policy', { terminal: true }, 'forbidden'],
+      [routedNetMethod('editor.folder'), { threadId: thread.id }, 'policy_denied']
     ] as const)
-      expect(await refused(call(method, params)), method).toMatchObject({ code: 'forbidden' })
+      expect(await refused(call(method, params)), method).toMatchObject({ code })
   })
 
   describe('a thread', () => {
@@ -523,7 +523,7 @@ describe('Bridge over an engine session, v1 off', () => {
     const channel = new Channel(other.outbound.open('mousse.sub'))
     const answer = new Promise<Record<string, unknown>>((resolve) => channel.onMessage((m) => resolve(m.header)))
     channel.send({ t: 'subscribe', stream, after: { epoch: 0, seq: 0 } })
-    expect(await answer).toMatchObject({ t: 'end', error: { code: 'forbidden' } })
+    expect(await answer).toMatchObject({ t: 'end', error: { code: 'policy_denied' } })
     other.cut()
   })
 

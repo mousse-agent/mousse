@@ -88,14 +88,6 @@ export interface PairingPort {
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
   copyAccess?(from: NodeId, to: NodeId): void
   /**
-   * A device said it is a phone, the first time after its Allow (its first pairing, or the owner let it in again): its
-   * highest permission mode here rises to the phone default (Full access) when its level is still the one Allow starts
-   * at. Allow picks a level before the device has said what it is, and Devices shows a phone no control to raise it.
-   * What it says of itself is all there is to go on here, so this runs once per Allow, and a limit the owner lowers
-   * later stays lowered. Throws, having changed nothing, when the level can't be saved.
-   */
-  phoneSaid?(node: NodeId): void
-  /**
    * The role a grant made now takes (§8): for `node`'s level here, or for `access` when it is given (a device not
    * known yet takes the default level).
    */
@@ -111,6 +103,7 @@ export interface PairingPort {
    */
   sshRequest?(receipt: string): 'open' | 'done' | 'removed' | undefined
   /** A removal finished (its grants gone, its peer forgotten): the SSH requests of that peer read `removed`. */
+  resetPolicy?(row: EnginePeerRow): void
   removed?(row: EnginePeerRow): Promise<void>
   /** Runs a removal's steps under the lock its SSH prepares take for `endpoint` (§3.6); unset runs them as they are. */
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
@@ -250,9 +243,7 @@ export class EnginePairing {
   /** The join each `join.direct` request (by its id on the app channel) runs. */
   private readonly directRequests = new Map<number, string>()
   private nextDirectJoin = 1
-  /** The reconciliation `reconcileSoon` runs, while it runs; and whether one more was asked for meanwhile. */
-  private reconciling: Promise<void> | undefined
-  private reconcileAgain = false
+
   /** Stopped at a test's crash point: nothing more is written in this run. */
   private crashed = false
   private stopped = false
@@ -1803,10 +1794,24 @@ export class EnginePairing {
    * A row for a grant no row has (idempotent); its connections attach now. The other computer uses this one from
    * here on (`connected`, one way in); a pairback, if it sends one, adds the other direction.
    */
-  private owe(identity: string, grant: string, name: string, receipt?: string, account?: { role: string }): void {
+  private owe(
+    identity: string,
+    grant: string,
+    name: string,
+    receipt?: string,
+    projection?: { role: string; account: boolean; phone: boolean }
+  ): void {
     const { peers } = this.port
-    if (peers.holdsGrant(grant)) return
-    const reservedFor = receipt ?? (account ? accountReservation(identity) : undefined)
+    const account = projection?.account === true
+    if (peers.holdsGrant(grant, identity)) {
+      const current = peers.byEndpoint(identity)
+      if (account && current?.grant === grant && !current.source) {
+        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.phoneBots ? { phoneBots: 'pending' as const } : {}) })
+        this.port.changed()
+      }
+      return
+    }
+    const reservedFor = receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     let existing = peers.byEndpoint(identity)
     let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
@@ -1821,41 +1826,39 @@ export class EnginePairing {
       const letIn = existing.state === 'awaiting_pairback' || existing.state === 'connected'
       // The level the owner picked for this invitation, before the grant serves it (again on a repeat).
       const reserved = peers.reserved(reservedFor)
-      if (letIn && reserved) {
+      if (letIn && reserved && this.port.levelSaved?.(reserved)) {
         this.port.copyAccess?.(reserved, existing.localId)
-        // A phone let in again takes the level just picked, raised as at its first pairing.
-        if (existing.phoneBots)
-          try {
-            this.port.phoneSaid?.(existing.localId)
-          } catch {
-            // It keeps the level its Allow picked.
-          }
+      } else if (letIn && projection && !this.port.levelSaved?.(existing.localId)) {
+        if (!this.port.applyAccess) return
+        this.port.applyAccess(existing.localId, { ...accessPreset(presetOfRole(projection.role)).fields })
       }
       peers.updateReleasing(
         existing.localId,
         letIn
           ? {
               grant,
+              ...(account && !existing.source ? { source: 'account' as const } : {}),
+              ...(projection?.phone && !existing.phoneBots ? { phoneBots: 'pending' as const } : {}),
               // A computer this one only used now uses this one too.
               ...(existing.ways === 'out' ? { ways: null } : {})
             }
           : {},
         reserved ? reservedFor : undefined
       )
-      if (letIn) void this.port.followRole?.(existing.localId)
+      if (letIn) {
+        if (existing.grant && existing.grant !== grant) this.port.teardown(existing.localId)
+        this.helper().claim(identity)
+        void this.port.followRole?.(existing.localId)
+        this.port.changed()
+      }
       return
     }
-    // An account phone let in with no level picked here (auto-allowed) takes the level its role gives, saved under
-    // the id its row will take BEFORE the row is written: the row never serves at the default level, so following
-    // the role never moves the grant the owner's setting made. A save that fails writes no row; the next
-    // reconciliation tries again.
-    // A reservation alone is not a level: one made by a policy write that failed or was cut short gets its level
-    // written now, before the row, so a retry never falls back to the default.
+    // A recovered grant can carry only a role. A reservation without a saved policy still needs its preset.
     const held = reservedFor ? peers.reserved(reservedFor) : undefined
-    if (account && reservedFor && !(held && this.port.levelSaved?.(held))) {
+    if (projection && reservedFor && !(held && this.port.levelSaved?.(held))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(account.role)).fields })
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(projection.role)).fields })
       } catch {
         return
       }
@@ -1872,6 +1875,7 @@ export class EnginePairing {
         name,
         state: 'connected',
         ways: 'in',
+        ...(account ? { source: 'account' as const } : {}),
         ...(older?.addresses?.length ? { addresses: older.addresses } : {}),
         ...(older?.ssh ? { ssh: older.ssh } : {}),
         ...(receipt ? { receipt, invitation: receipt } : {}),
@@ -1879,6 +1883,7 @@ export class EnginePairing {
       },
       reservedFor ? { reservedFor } : {}
     )
+    if (projection?.phone && !row.phoneBots) peers.update(row.localId, { phoneBots: 'pending' })
     this.helper().claim(identity)
     if (older) {
       this.retired(older, grant)
@@ -1904,36 +1909,58 @@ export class EnginePairing {
   }
 
   /**
-   * `reconcileGrants` now, or once more after the one already running: a grant the helper made while that one ran
-   * (an account phone's new grant) is read by the next. Never fails; a failed run is tried again at the next ask.
+   * Rows the host owes (§5.1 recovery: the app stopped between `enrolled` and its write): every live grant with no
+   * row gets one. The helper keeps account grant IDs across restarts. Only a fresh explicit Allow takes a new ID.
    */
-  reconcileSoon(): Promise<void> {
-    if (this.reconciling) {
-      this.reconcileAgain = true
-      return this.reconciling
-    }
-    const run = async (): Promise<void> => {
-      do {
-        this.reconcileAgain = false
-        await this.reconcileGrants().catch(() => undefined)
-      } while (this.reconcileAgain && !this.crashed && !this.stopped)
-    }
-    this.reconciling = run().finally(() => (this.reconciling = undefined))
-    return this.reconciling
+  private projection = Promise.resolve()
+
+  reconcileGrants(helper = this.helper(), accountsOnly = false, signedOut = false): Promise<void> {
+    const next = this.projection.then(() => this.projectGrants(helper, accountsOnly, signedOut))
+    this.projection = next.catch(() => undefined)
+    return next
   }
 
-  /**
-   * Rows the host owes (§5.1 recovery: the app stopped between `enrolled` and its write): every live grant with no
-   * row gets one, whatever its role (a device let in below Full control holds one that is not `owner`). A phone on
-   * the Plus account gets a new grant whenever the helper lets it in again (a helper start, a fresh account list):
-   * its row takes it here, as it only serves the grant it holds.
-   */
-  async reconcileGrants(): Promise<void> {
-    const answer = await this.helper().request('grants.list')
+  private async projectGrants(helper: EngineHelper, accountsOnly: boolean, signedOut: boolean): Promise<void> {
+    if (this.port.helper() !== helper) return
+    const maybeRemoved = accountsOnly && this.port.peers.all().some((row) => row.source === 'account')
+    const accountStatus = maybeRemoved && !signedOut
+      ? await helper.request('account.status').catch(() => undefined)
+      : undefined
+    const answer = await helper.request('grants.list')
     this.alive()
+    if (this.port.helper() !== helper) return
+    if (!Array.isArray(answer.grants)) return
+    const grants = answer.grants.filter((grant) => grant && typeof grant.identity === 'string' &&
+      (typeof grant.grant === 'number' || typeof grant.grant === 'string'))
+    const accountIdentities = new Set(grants.filter((grant) => grant.source === 'account').map((grant) => grant.identity))
+    const directory = accountIdentities.size || accountStatus?.state === 'active'
+      ? await helper.request('account.devices').catch(() => undefined)
+      : undefined
+    this.alive()
+    if (this.port.helper() !== helper) return
+    const members = Array.isArray(directory?.members) ? directory.members.filter((member) => member && member.blocked !== true) : undefined
+    const present = accountStatus?.state === 'active' && members ? new Set(members.map((member) => member.identity)) : undefined
+    const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
+    const liveGrants = new Set(grants.map((grant) => `${grant.identity}:${grant.grant}`))
+    for (const row of this.port.peers.all()) {
+      if (!isServingState(row.state) || !row.grant) continue
+      const removedAccount = row.source === 'account' && (signedOut ||
+        (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
+      if (removedAccount) {
+        this.port.teardown(row.localId)
+        this.port.resetPolicy?.(row)
+        this.port.peers.prune(row.localId)
+        this.port.changed()
+      } else if (!accountsOnly && helper.speaks?.(5) && row.state === 'connected' && !row.source &&
+          !liveGrants.has(`${row.endpoint}:${row.grant}`) && !accountIdentities.has(row.endpoint)) {
+        // Older projections can retain a grant absent from the helper's durable table.
+        // Keep its outbound pairing and all app data. The missing grant can't serve.
+        this.port.peers.update(row.localId, { grant: '', ...(row.ways === 'in' ? {} : { ways: 'out' }) })
+      }
+    }
     const now = Date.now() / 1000
-    for (const grant of Array.isArray(answer.grants) ? answer.grants : []) {
-      if (!grant || typeof grant.identity !== 'string') continue
+    for (const grant of grants) {
+      if ((accountsOnly && grant.source !== 'account') || (signedOut && grant.source === 'account')) continue
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
       if (request === 'removed' && !engineControl('removal-skips-unsaved-grant'))
@@ -1968,8 +1995,7 @@ export class EnginePairing {
         String(grant.grant),
         typeof grant.name === 'string' && grant.name ? grant.name : shortName(grant.identity),
         typeof grant.receipt === 'string' ? grant.receipt : undefined,
-        // A phone on the Plus account: its row takes the level picked in its Allow, else the one its role gives.
-        grant.source === 'account' ? { role: typeof grant.role === 'string' ? grant.role : OWNER_ROLE } : undefined
+        { account: grant.source === 'account', phone: phones.has(grant.identity), role: typeof grant.role === 'string' ? grant.role : 'view' }
       )
     }
   }
@@ -2079,16 +2105,8 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.phoneBots) {
-      let raised = true
-      try {
-        this.port.phoneSaid?.(node)
-      } catch {
-        // Not marked yet, so its next hello tries again; until then it keeps the level its Allow picked.
-        raised = false
-      }
-      if (raised) this.port.peers.update(node, { phoneBots: 'pending' })
-    }
+    if (deviceKind === 'phone' && row && !row.phoneBots)
+      this.port.peers.update(node, { phoneBots: 'pending' })
     this.callerFeatures.set(node, [...features])
     this.port.changed()
   }
@@ -2287,11 +2305,6 @@ export class EnginePairing {
           this.port.changed()
           return
         }
-        case 'account':
-          // The helper installed the account's list: a phone it let in again holds a new grant, which its row takes
-          // before the phone calls on it.
-          void this.reconcileSoon()
-          return
         case 'grant.closed': {
           // A grant this computer issued is gone (its removal saved): whatever the pairing runs here ends.
           const grant = String(event.grant)
@@ -2351,6 +2364,7 @@ export class EnginePairing {
   private retired(old: EnginePeerRow, keepGrant?: string): void {
     const { peers } = this.port
     this.port.teardown(old.localId)
+    this.callerFeatures.delete(old.localId)
     this.notAccepted.delete(old.localId)
     this.parked.delete(old.localId)
     this.unfinished.delete(old.localId)
@@ -2621,6 +2635,7 @@ export class EnginePairing {
     if (row.ssh?.routeId)
       await helper.request('ssh.forget', { route_id: row.ssh.routeId }).catch(() => undefined)
     await this.port.removed?.(row)
+    this.port.resetPolicy?.(row)
     this.alive()
     this.port.peers.prune(row.localId)
     this.port.changed()

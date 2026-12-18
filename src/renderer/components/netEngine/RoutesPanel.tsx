@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import type { NetEngineDevice } from '../../../shared/netEngine/local'
+import type { NetEngineDevice, NetEngineStatus } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { parseRoute, routeText } from '../../../shared/netEngine/routes'
 import { RowMenu } from '../integrations/RowMenu'
@@ -19,11 +19,13 @@ const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not confirmed
  */
 export function RoutesPanel({
   device,
+  host,
   busy,
   action,
   onChanged
 }: {
   device: NetEngineDevice
+  host?: Pick<NetEngineStatus, 'reach' | 'relays' | 'cloudflare'>
   busy: boolean
   /** Runs a daemon call; answers undefined when it failed (the section shows the error). */
   action: (method: PlatformRequestMethod, params: unknown) => Promise<unknown>
@@ -32,6 +34,33 @@ export function RoutesPanel({
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
   const routes = deviceRoutes(device)
+  for (const tunnel of host?.reach?.tunnels ?? []) {
+    routes.push({
+      key: `host-${tunnel}`,
+      cls: 'tunnel',
+      address: routeText(tunnel),
+      state: 'available',
+      remove: { method: 'netEngine.routes.removeTunnel', params: { route: tunnel } }
+    })
+  }
+  if (host?.cloudflare?.hostname) {
+    routes.push({
+      key: 'host-cloudflare',
+      cls: 'tunnel',
+      address: host.cloudflare.hostname,
+      state: host.cloudflare.state === 'connected' ? 'available' : 'not confirmed',
+      remove: { method: 'netEngine.cloudflare.stop', params: {} }
+    })
+  }
+  for (const relay of host?.relays?.list ?? []) {
+    routes.push({
+      key: `host-${relay.id}`,
+      cls: 'relay',
+      address: relay.endpoint,
+      state: relay.state === 'registered' ? 'available' : 'not confirmed',
+      remove: { method: 'netEngine.relay.remove', params: { relay: relay.id } }
+    })
+  }
   // A direct search where nothing came up: about none of the rows, said once.
   const directNote = deviceDirectNote(device)
   // Tailscale addresses it offered (they wait for Use), to pick from.
@@ -47,7 +76,7 @@ export function RoutesPanel({
   }
 
   return (
-    <div className="engine-routes" role="group" aria-label={`Routes to ${device.name}`}>
+    <div className="engine-routes" role="group" aria-label={host ? `Routes used by ${device.name}` : `Routes to ${device.name}`}>
       {directNote && (
         <SettingsRow
           indent
@@ -104,7 +133,7 @@ export function RoutesPanel({
         />
       ))}
 
-      {!adding ? (
+      {host ? null : !adding ? (
         <SettingsRow
           indent
           title={

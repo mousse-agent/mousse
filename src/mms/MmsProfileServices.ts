@@ -1023,7 +1023,10 @@ export class MmsProfileServices {
       startedBy: (threadId) => ownBotOfFamily(threadId, (id) => this.threads.getThread(id) ?? undefined)?.botId
     })
     this.botBrowsers = botBrowsers
-    this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
+    this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'), undefined, {
+      key: (node) => this.netEngine?.deviceKey(node as NodeId) ?? node,
+      active: (key) => this.netEngine?.activeDeviceNode(key)
+    })
     this.phoneBotOffers = new PhoneBotOffers(join(homeDir, 'bots'))
     this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
     // Read on first use (the Bots list asks once it shows), never here.
@@ -1936,6 +1939,7 @@ export class MmsProfileServices {
       net: this.net,
       bridge: () => this.bridgeService,
       setPhoneBotAccess: (node, enabled) => this.setPhoneBotAccess(node, enabled),
+      botDeviceAccess: this.botDeviceAccess,
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()

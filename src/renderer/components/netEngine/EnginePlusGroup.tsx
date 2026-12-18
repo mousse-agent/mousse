@@ -7,7 +7,7 @@ import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import {
   clearOfflineSignInError,
   openPlusDashboard,
@@ -315,6 +315,19 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             </span>
           }
         />
+        {status.account?.acceptShared !== undefined && (
+          <SettingsRow
+            title="Accept phone approvals from your other computers"
+            control={
+              <Switch
+                checked={status.account.acceptShared}
+                label="Accept phone approvals from your other computers"
+                disabled={busy}
+                onChange={(on) => void call('netEngine.account.acceptShared', { on })}
+              />
+            }
+          />
+        )}
         {relay && (
           <SettingsRow
             indent
@@ -332,7 +345,9 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
-  const result = linkResultText(expired ? 'expired' : plus.linkResult)
+  const result = plus.linkState === 'Revoked'
+    ? 'Mousse ID removed this computer. Sign in to link it again.'
+    : linkResultText(expired ? 'expired' : plus.linkResult)
   return (
     <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
       <div className="plus-signin-hero">

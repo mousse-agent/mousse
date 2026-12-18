@@ -887,6 +887,19 @@ export class BotChatService {
     return sent.replayed ? { replayed: true } : {}
   }
 
+  /** Finds the submitted message or its deletion record by request. */
+
+  sentByRequest(botId: string, clientRequestId: string): BotChatMessage | null | undefined {
+    const row = this.store.messageByRequest(clientRequestId)
+    if (row?.botId === botId) return this.engine.chat.toMessage(row)
+    return this.store.deletedSend(clientRequestId) === botId ? null : undefined
+  }
+
+  botOfSentMessage(message: string): string | undefined {
+    const row = this.store.message(message)
+    return row?.clientRequestId ? row.botId : undefined
+  }
+
   async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {

@@ -200,6 +200,7 @@ export class EngineHost {
   private readonly subscriptions = new Set<HostSubscription>()
   /** The caller's `access.*` exchanges on this connection (opened with `access.open`). */
   private readonly accessChannels = new WeakSet<Channel>()
+  private accessWatch?: Channel
   private closed = false
   /** The connection's handshake (`HelloGate`): nothing but the hello is served until it opens. */
   private readonly gate: HelloGate
@@ -226,6 +227,16 @@ export class EngineHost {
     })
     connection.onStream((stream) => this.accept(stream))
     connection.onClose(() => this.close())
+  }
+
+  accessChanged(): void {
+    const watch = this.accessWatch
+    if (!watch?.isOpen()) return
+    try {
+      watch.send({ t: 'access.changed' })
+    } catch {
+      watch.reset('closed')
+    }
   }
 
   /** Sends what was added to a stream to each subscription that is caught up on it. */
@@ -257,6 +268,8 @@ export class EngineHost {
     if (this.closed) return
     this.closed = true
     for (const sub of [...this.subscriptions]) sub.drop()
+    this.accessWatch?.end()
+    this.accessWatch = undefined
     this.gate.close('closed')
   }
 
@@ -358,7 +371,12 @@ export class EngineHost {
       // `access.open`, access messages and pairback before the gate opens: refused.
       if (stream.label === 'mousse.hello') return this.gate.message(channel, stream.role, message, (error) => refuse(error))
       // A caller refused now is refused at once, not held for a hello.
-      if (this.gate.state === 'closed' || !this.callerNow()) return refuse(new NetError('forbidden'))
+      if (this.gate.state === 'closed') return refuse(new NetError('forbidden'))
+      try {
+        this.port.caller(this.connection)
+      } catch (error) {
+        return refuse(error)
+      }
       let paused = false
       const entry: HeldStream = {
         bytes: sizeOf(message),
@@ -464,6 +482,17 @@ export class EngineHost {
       case 'mousse.hello':
         if (this.accessChannels.has(channel)) {
           this.port.access!.message(caller, channel, h)
+          return
+        }
+        if (h.t === 'access.watch') {
+          if (!first || Object.keys(h).length !== 1) throw new NetError('bad_request')
+          this.accessWatch?.end()
+          this.accessWatch = channel
+          channel.onEnd(() => {
+            if (this.accessWatch === channel) this.accessWatch = undefined
+            channel.end()
+          })
+          this.accessChanged()
           return
         }
         if (h.t === 'access.open') {

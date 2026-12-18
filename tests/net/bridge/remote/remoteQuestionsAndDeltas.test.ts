@@ -462,7 +462,7 @@ describe('a phone reading a long thread', () => {
     const at = (n: number) => new Date(Date.UTC(2026, 10, 1, 0, 0, n)).toISOString()
     const image = { name: 'shot.png', mimeType: 'image/png', data: 'A'.repeat(100 * 1024) }
     // Oldest first: many small messages, one larger than an RPC reply, one with an image, then 9 MiB of newest
-    // messages, so a phone's snapshot (8 MiB) leaves the rest on the computer.
+    // messages, so a phone's snapshot (40 messages within 256 KiB) leaves the rest on the computer.
     const messages = [
       ...Array.from({ length: 400 }, (_, n) => ({ id: `old${n}`, role: 'assistant' as const, content: `old ${n} `.repeat(200), timestamp: at(n) })),
       { id: 'large', role: 'assistant' as const, content: 'L'.repeat(200 * 1024), timestamp: at(400) },
@@ -512,5 +512,36 @@ describe('a phone reading a long thread', () => {
     expect(kept.n).toBe(0)
     // A cursor the thread no longer has asks the phone to start again from a snapshot.
     await expect(call('thread.messages', { threadId: thread.id, before: 'gone' })).rejects.toMatchObject({ code: 'snapshot_required' })
+  }, 60_000)
+
+  it('opens a long thread on a phone with only the newest 40 messages, within 256 KiB, and pages back to the first', async () => {
+    const p = await setup(),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Many messages')
+    const at = (n: number) => new Date(Date.UTC(2026, 10, 1, 0, 0, n)).toISOString()
+    const many = Array.from({ length: 120 }, (_, n) => ({ id: `m${n}`, role: 'assistant' as const, content: `m ${n}`, timestamp: at(n) }))
+    p.mms.threads.mutateThreadData(thread.id, () => ({ messages: many }))
+    const snapshot = new MmsRemoteBackend(p.mms).snapshot(thread.id) as { messages: typeof many; earlier?: { before: string; count: number } }
+    expect(snapshot.messages.map((m) => m.id)).toEqual(many.slice(80).map((m) => m.id))
+    expect(snapshot.earlier).toEqual({ before: 'm80', count: 80 })
+    let shown = snapshot.messages
+    let earlier = snapshot.earlier
+    while (earlier) {
+      const page = (await b.rpc('thread.messages', { threadId: thread.id, before: earlier.before }, { id: newId('rpc'), deadlineMs: 10_000 })) as { messages: typeof many; earlier?: { before: string; count: number } }
+      expect(page.messages.length).toBeGreaterThan(0)
+      shown = [...page.messages, ...shown]
+      earlier = page.earlier
+    }
+    expect(shown.map((m) => m.id)).toEqual(many.map((m) => m.id))
+
+    // Large messages: the byte cap, not the count, ends the snapshot; the newest one always comes.
+    const big = p.mms.threads.createThread('Large messages')
+    const large = Array.from({ length: 10 }, (_, n) => ({ id: `l${n}`, role: 'assistant' as const, content: 'L'.repeat(100 * 1024), timestamp: at(n) }))
+    p.mms.threads.mutateThreadData(big.id, () => ({ messages: large }))
+    const capped = new MmsRemoteBackend(p.mms).snapshot(big.id) as { messages: typeof large; earlier?: { before: string; count: number } }
+    expect(capped.messages.at(-1)?.id).toBe('l9')
+    expect(capped.messages.length).toBeLessThan(3)
+    expect(Buffer.byteLength(JSON.stringify(capped.messages))).toBeLessThanOrEqual(256 * 1024)
+    expect(capped.earlier).toEqual({ before: capped.messages[0].id, count: 10 - capped.messages.length })
   }, 60_000)
 })

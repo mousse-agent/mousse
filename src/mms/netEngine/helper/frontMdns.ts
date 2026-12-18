@@ -22,7 +22,7 @@ type Packet = {
 interface Mdns {
   on(event: 'query' | 'response', listener: (packet: Packet, rinfo: unknown) => void): void
   on(event: 'error' | 'warning', listener: (error: Error) => void): void
-  query(query: { questions: Array<{ name: string; type: string }> }): void
+  query(query: { questions: Array<{ name: string; type: string }> }, cb?: (error?: Error) => void): void
   respond(
     response: { answers: unknown[]; additionals?: unknown[] },
     cb?: (error?: Error) => void
@@ -180,8 +180,26 @@ export function makeFrontMdns(
   let record: { name: string; port: number } | undefined
   let closed = false
   const browses = new Set<(packet: Packet) => void>()
-  const open = new Map<string, { link: Link; mdns: Mdns }>()
+  /** One open socket per network, with the send error codes it already logged: once each while it stays open. */
+  type Held = { link: Link; mdns: Mdns; failed: Set<string> }
+  const open = new Map<string, Held>()
   const key = (link: Link) => `${link.name} ${link.v4}`
+  /**
+   * The callback of one send on `link`. A refused send (for example `EHOSTUNREACH` where macOS has not given this app
+   * local network access) would otherwise leave no trace: other devices then never find this computer, and its log
+   * says nothing. Logged once per socket and code, with the network's name and the code only, no address. A late
+   * callback of a socket already closed (its network went, maybe to come back with a new socket) is dropped, so it
+   * never hides the new socket's first failure.
+   */
+  const sent =
+    (held: Held) =>
+    (error?: Error): void => {
+      if (!error || closed || open.get(key(held.link)) !== held) return
+      const code = (error as NodeJS.ErrnoException).code ?? 'error'
+      if (held.failed.has(code)) return
+      held.failed.add(code)
+      log(`LAN front: mDNS on ${held.link.name} could not send (${code}); other devices may not find this computer there`)
+    }
 
   const openLink = (link: Link) => {
     let mdns: Mdns
@@ -191,7 +209,7 @@ export function makeFrontMdns(
       log(`LAN front: mDNS on ${link.name}: ${(error as Error).message}`)
       return
     }
-    const held = { link, mdns }
+    const held: Held = { link, mdns, failed: new Set() }
     open.set(key(link), held)
     mdns.on('error', (error) => log(`LAN front: mDNS on ${link.name}: ${error.message}`))
     mdns.on('warning', () => undefined)
@@ -200,15 +218,15 @@ export function makeFrontMdns(
       const current = record
       if (!onLink((rinfo as { address?: string } | undefined)?.address, held.link)) return
       if (!(packet.questions ?? []).some((question) => asks(question, current.name))) return
-      mdns.respond(records(current.name, current.port, TTL, held.link.addresses), () => undefined)
+      mdns.respond(records(current.name, current.port, TTL, held.link.addresses), sent(held))
     })
     mdns.on('response', (packet) => {
       for (const listener of browses) listener(packet)
     })
-    if (record) mdns.respond(records(record.name, record.port, TTL, link.addresses), () => undefined)
+    if (record) mdns.respond(records(record.name, record.port, TTL, link.addresses), sent(held))
   }
 
-  const closeLink = (held: { link: Link; mdns: Mdns }) => {
+  const closeLink = (held: Held) => {
     open.delete(key(held.link))
     // The goodbye goes out before the socket closes.
     if (record) held.mdns.respond(records(record.name, record.port, 0, held.link.addresses), () => undefined)
@@ -238,10 +256,11 @@ export function makeFrontMdns(
   timer.unref?.()
 
   const announce = (next: { name: string; port: number } | undefined) => {
-    for (const { link, mdns } of open.values()) {
+    for (const held of open.values()) {
+      const { link, mdns } = held
       if (record && (!next || next.name !== record.name || next.port !== record.port))
-        mdns.respond(records(record.name, record.port, 0, link.addresses), () => undefined)
-      if (next) mdns.respond(records(next.name, next.port, TTL, link.addresses), () => undefined)
+        mdns.respond(records(record.name, record.port, 0, link.addresses), sent(held))
+      if (next) mdns.respond(records(next.name, next.port, TTL, link.addresses), sent(held))
     }
     record = next
   }
@@ -258,7 +277,8 @@ export function makeFrontMdns(
         }
         const listener = (packet: Packet) => gather(packet, seen)
         browses.add(listener)
-        for (const { mdns } of open.values()) mdns.query({ questions: [{ name: SERVICE, type: 'PTR' }] })
+        for (const held of open.values())
+          held.mdns.query({ questions: [{ name: SERVICE, type: 'PTR' }] }, sent(held))
         const wait = setTimeout(() => {
           browses.delete(listener)
           resolve(resolved(seen))

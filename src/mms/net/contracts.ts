@@ -925,7 +925,7 @@ export interface EngineCaller {
   source: 'engine'
   node: NodeId
   user: UserId
-  role: 'owner'
+  role: 'owner' | 'work' | 'view'
   grant: string
   endpoint: string
 }
@@ -998,6 +998,14 @@ export interface RpcMethod {
    */
   finishesOnCancel?: boolean
   /**
+   * An earlier call under the same key ended with no known outcome (this computer stopped while it ran, or its handler
+   * failed half way), and none runs now. `recover` finds what that call did, by the request's own id in the params (a
+   * chat message saved under its `clientRequestId`), and answers with it; undefined means it never happened, and the
+   * handler runs again under the same execution id. A durable result settles that execution. Without it, every
+   * retry under that key is told the outcome is unknown, for good.
+   */
+  recover?(params: unknown, context: RpcContext): Promise<unknown>
+  /**
    * The result is the receipt of a change, made by this very call, that ended the caller's own access to the method
    * (a confirmed "lose Full control" in Settings → Devices of another computer): the call that made it, authorized when
    * it started, is answered with it instead of being checked again after its handler. A later lookup of the result by
@@ -1031,7 +1039,7 @@ export interface RpcMethod {
    * Checked before a saved result is handed back by request id (`rpc.result.get`), where the call's parameters are no
    * longer at hand: a caller that lost its access since the call ran gets nothing. Throwing refuses the result.
    */
-  authorizeResult?(execution: ExecutionId, caller: RpcContext['caller']): void
+  authorizeResult?(execution: ExecutionId, caller: RpcContext['caller'], result?: unknown): void
   handle(params: unknown, context: RpcContext): Promise<unknown>
 }
 

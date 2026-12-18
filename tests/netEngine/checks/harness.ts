@@ -908,23 +908,39 @@ export class Fabric {
   }
 
   /**
-   * Pairs two computers both ways through their windows: the owner's shows an invitation, the caller's joins it,
-   * the owner's says Yes; then each waits until its row reads Connected. Answers each one's local id for the other.
+   * Pairs two computers through their windows and waits for both rows to read Connected. By default the caller
+   * also pairs back. Answers each computer's local id for the other.
    */
   async pair(
     owner: Computer,
-    caller: Computer
+    caller: Computer,
+    { back = true } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
     const invite = await owner.dispatch('netEngine.invite', {}, true)
     const stopApproving = approveAll(owner)
     let joined: { node: NodeId }
     try {
-      joined = await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+      joined = await caller.dispatch(
+        'netEngine.join',
+        { ticket: invite.uri, ...(back ? {} : { back, share: [] }) },
+        true
+      )
     } finally {
       stopApproving()
     }
-    const callerOnOwner = await connectedBothWays(owner, caller)
+    let callerOnOwner: NodeId
+    if (back) {
+      callerOnOwner = await connectedBothWays(owner, caller)
+    } else {
+      await eventually(() => {
+        const row = rowFor(owner, caller)
+        expect(row).toBeDefined()
+        expect(deviceState(owner, row!.localId)).toBe('connected')
+        expect(deviceState(caller, joined.node)).toBe('connected')
+      })
+      callerOnOwner = rowFor(owner, caller)!.localId
+    }
     const grant = owner.mms.netEngine.peerRows().find((row) => row.localId === callerOnOwner)!.grant
     this.pairs.push({ owner, caller, callerOnOwner, ownerOnCaller: joined.node })
     return { callerOnOwner, ownerOnCaller: joined.node, grant }
@@ -1459,11 +1475,11 @@ export interface Pair {
   close(): Promise<void>
 }
 
-export async function pairProfiles(): Promise<Pair> {
+export async function pairProfiles(options?: { back?: boolean }): Promise<Pair> {
   const fabric = new Fabric()
   const owner = await fabric.computer('owner'),
     caller = await fabric.computer('caller')
-  const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+  const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, options)
   const shells = fabric.shells(owner)
   await fabric.connect(caller, ownerOnCaller)
   return {

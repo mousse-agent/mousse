@@ -4,7 +4,7 @@ import { UPDATE_NET_METHODS } from '../remoteUpdates'
 import { PHONE_SPEECH_METHODS } from '../speechRelay'
 
 /**
- * The daemon methods an engine pairing with the `owner` role may call on this computer: the routed thread,
+ * The maximum set of daemon methods an engine pairing may call on this computer: the routed thread,
  * terminal and editor calls, the routed transport it needs (private streams, pages, staging), the request artifacts
  * that staging uses, `net.info` for version negotiation, speech management and synthesis/transcription, and the
  * owner's personal bots (every remote row of `BOT_METHODS`, the bots feed and a bot's chat stream), held to the

@@ -160,6 +160,16 @@ describe('bot methods on a real bot', () => {
   })
   afterEach(() => f.close())
 
+  it('recovers a saved send and remembers a send whose message was removed', async () => {
+    const send = methods.find((entry) => entry.method === 'bots.chat.send')!
+    const params = send.validate!({ botId, text: 'Sort my notes', clientRequestId: 'phone-lost' })
+    expect(await send.recover!(params, context)).toBeUndefined()
+    const sent = await call(methods, 'bots.chat.send', params)
+    await expect(send.recover!(params, context)).resolves.toEqual(sent)
+    f.store.deleteMessages(botId)
+    await expect(send.recover!(params, context)).rejects.toMatchObject({ reason: 'message_deleted' })
+  })
+
   it('a device\'s change of the system instructions or the sandbox made from an old view is refused plainly as stale', async () => {
     const read = async () => (await call(methods, 'bots.systemInstructions.get', { botId, window: 'person' })) as { text: string; edited: boolean; revision: string }
     const before = await read()

@@ -4,6 +4,7 @@
  * on one of a pairing's two rows ends only that direction.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { Channel } from '../../src/mms/netEngine/session/transport'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
@@ -130,9 +131,9 @@ describe('pairing one way', () => {
       const call = (method: string, params: unknown) => client.rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone', phoneBotsPending: true })
       expect(device(owner, node)?.other).toBeUndefined()
-      // Its first hello as a phone raised it to Full access here, and nothing else.
+      // The phone descriptor leaves the saved Work policy intact.
       const limit = () => owner.mms.net.runtime().policy.get(node)
-      expect(limit()).toMatchObject({ maxPermissionMode: 'full', terminal: false, editor: false, agentReach: 'launched' })
+      expect(limit()).toMatchObject({ maxPermissionMode: 'accept_edits', terminal: false, editor: false, agentReach: 'launched' })
       expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
       expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
       await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
@@ -144,14 +145,23 @@ describe('pairing one way', () => {
       }
       if (enabled) {
         await expect(call('bridge.bot.open', { botId: ids[0] })).resolves.toMatchObject({ kind: 'bot' })
+        const watch = new Channel(client.connection.open('mousse.hello'))
+        const changes: string[] = []
+        watch.onMessage(({ header }) => changes.push(header.t))
+        watch.send({ t: 'access.watch' })
+        await eventually(() => expect(changes).toEqual(['access.changed']))
         owner.mms.botDeviceAccess.set(ids[0]!, { mode: 'this_computer' })
+        await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed']))
+        await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'ask' }, true)
+        await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed', 'access.changed']))
+        watch.end()
       }
       await expect(call('bridge.bot.open', { botId: ids[0] })).rejects.toMatchObject({
         code: 'stream_unknown',
         details: { reason: 'bot_unavailable' }
       })
       await expect(owner.dispatch('netEngine.phoneBots.set', { node, yes: true }, true)).rejects.toThrow()
-      // A limit the owner lowers stays lowered: the raise is once per pairing, not at every hello.
+      // The saved limit still applies when the phone says hello after restart.
       await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'accept_edits' }, true)
       await fabric.restartEngine(owner)
       await fabric.connect(caller, host)

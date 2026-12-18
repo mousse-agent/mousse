@@ -53,6 +53,10 @@ export const NET_ERRORS = {
     message: 'The peer did not present the expected key.'
   },
   revoked: { category: 'denied', retryable: false, message: 'This device has been revoked.' },
+  awaiting_approval: { category: 'denied', retryable: false, message: 'This device is waiting for approval.' },
+  policy_denied: { category: 'denied', retryable: false, message: 'This computer’s access settings refused the request.' },
+  stale_generation: { category: 'conflict', retryable: false, message: 'This connection belongs to an earlier pairing.' },
+  update_needed: { category: 'unsupported', retryable: false, message: 'Update Mousse to connect this device.' },
   disabled: {
     category: 'denied',
     retryable: false,

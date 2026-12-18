@@ -230,11 +230,13 @@ export function translateNetError(
   if (!(error instanceof NetError)) return undefined
   switch (error.code) {
     case 'forbidden':
+    case 'policy_denied':
       return computerForbidden(computer, forbiddenReason(error.details) ?? 'unknown')
     case 'revoked':
     case 'not_enrolled':
     case 'bad_delegation':
       return computerForbidden(computer, 'capability', error.code)
+    case 'stale_generation':
     case 'peer_offline':
     case 'route_unreachable':
       return computerOffline(computer)
