@@ -58,13 +58,12 @@ export interface PersonalBotsClient {
   /** Sets or clears one mark on one bot, on this computer only; every bot's marks as they are now. */
   setMark(botId: string, mark: BotMark, on: boolean): Promise<BotMarksByRef>
   /**
-   * `slots`: the rows picked on New bot (#673), all four, sent only to a service whose choices carry `providers`;
-   * `model`: one model on every row (the single picker of an older service). An older service refuses the keys.
+   * `slots`: the four Talk and Work model rows picked on New bot (#673).
    * `image`: the Images row (#1088), sent only to a service whose choices carry `imageProviders`. `access`: the Devices
    * step (this computer alone when it is not shown), sent only to a service whose choices carry `reachOnCreate`.
    * `node`: made on that other computer (New bot's "Lives on"); its answer names the bot by a qualified id.
    */
-  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; extensions?: string[] }): Promise<BotSummary>
+  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; extensions?: string[] }): Promise<BotSummary>
   get(botId: string): Promise<BotDetail>
   /** `description`: the bot's prompt, as the owner edits it in About; null resets it. An older service refuses it. */
   update(botId: string, change: { name?: string; look?: BotLook; description?: string | null }): Promise<BotSummary>
@@ -93,12 +92,10 @@ export interface PersonalBotsClient {
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   revokePermission(botId: string, permissionId: string): Promise<BotDetail>
   addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotDetail>
-  /** The bot's rows (`slots`, absent from an older service), its Talk model by name, and the computers it can run on (#673). */
+  /** The bot's model rows and the computers it can run on (#673). */
   model(botId: string): Promise<BotsPersonalV2Result<'bots.model.get'>>
   /** Bots of other computers the owner may tag in this bot's chat, and what became of those tags (this computer only). */
   reach(botId: string): Promise<BotsPersonalV2Result<'bots.reach.list'>>
-  /** One model on every row, or Automatic (null): the single picker of an older service. */
-  setModel(botId: string, model: string | null): Promise<BotSummary>
   /**
    * Changes the bot's rows (#673) over the rows as they are now: `slots`, the rows the owner picked; `oneWork`, Medium
    * work's pick on all work (Advanced closing). Only a service that sent `slots` has it.
@@ -198,8 +195,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,
-    create: async ({ look, name, description, clientRequestId, model, slots, image, access, sandbox, node, extensions }) =>
-      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}), ...(extensions?.length ? { extensions } : {}) })).bot,
+    create: async ({ look, name, description, clientRequestId, slots, image, access, sandbox, node, extensions }) =>
+      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}), ...(extensions?.length ? { extensions } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
     systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
     setSystemInstructions: (botId, text, expectedRevision) => call('bots.systemInstructions.set', { botId, text, ...(expectedRevision ? { expectedRevision } : {}) }),
@@ -240,7 +237,6 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     addSchedule: (botId, when, prompt, model) => call('bots.schedules.add', { botId, when, prompt, ...(model ? { model } : {}) }),
     model: (botId) => call('bots.model.get', { botId }),
     reach: (botId) => call('bots.reach.list', { botId }),
-    setModel: async (botId, model) => (await call('bots.model.set', { botId, model })).bot,
     setSlots: async (botId, change) => (await call('bots.model.setSlots', { botId, ...change })).bot,
     setImage: async (botId, pick) => (await call('bots.model.setImage', { botId, pick })).bot,
     setCustomSlot: async (botId, name, pick, description) =>
