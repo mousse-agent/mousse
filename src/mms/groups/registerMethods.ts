@@ -5,7 +5,7 @@ import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistr
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
 import type { HostedGroups } from './hosted/HostedGroups'
-import { hostedCall, hostedListMerge, ownsHosted } from './hosted/methods'
+import { hostedCall } from './hosted/methods'
 import { hostedMethods, validHostedInput, methods, validInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
@@ -58,13 +58,17 @@ const refs: Record<GroupMethod, MethodRefs> = {
 export function registerGroupMethods(
   domains: DomainHandlerRegistry,
   resolve: (profileId: string) => Promise<GroupService>,
-  resolveHosted?: (profileId: string) => Promise<HostedGroups>
+  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'state'>>
 ) {
-  const hostedOf = async (profileId: string) => {
+  // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
+  // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
+  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown) => {
+    if ((params as { cursor?: unknown })?.cursor !== undefined || groups.clientInstalled()) return false
     try {
-      return await resolveHosted?.(profileId)
+      const hosted = await resolveHosted?.(profileId)
+      return (await hosted?.state())?.available === true
     } catch {
-      return undefined
+      return false
     }
   }
   for (const method of methods)
@@ -98,26 +102,11 @@ export function registerGroupMethods(
         }
         if (groups.profileId !== binding.profileId)
           throw new DomainRpcError('profile_mismatch', 'Group profile changed')
-        const hosted = await hostedOf(binding.profileId)
-        // Legacy HTTPS-only hosted Groups do not run through the chat Group client and cannot run bots.
-        // Managed WSS hosted Groups forward bot ops to the chat Group client like private-server Groups.
-        if (hosted && (GROUP_BOT_METHODS as readonly string[]).includes(method)) {
-          let isLegacyHosted: boolean
-          try {
-            isLegacyHosted = hosted.owns((params as { groupId: string }).groupId)
-          } catch {
-            throw new DomainRpcError('unavailable', 'Group profile unavailable')
-          }
-          if (isLegacyHosted) throw new DomainRpcError('unsupported', 'Bots are not available in hosted Groups')
-        }
-        let result: unknown
-        if (hosted && ownsHosted(hosted, method, params)) result = await hostedCall(hosted, method, params)
-        else if (hosted && method === 'groups.list')
-          result = await hostedListMerge(hosted, params as GroupCalls['groups.list'][0], () =>
-            groups.call('groups.list', params as GroupCalls['groups.list'][0], lifetime, connection?.clientType === 'gui'),
-            () => groups.clientInstalled()
-          )
-        else result = await groups.call(method, params, lifetime, connection?.clientType === 'gui')
+        // Hosted Groups are listed and used through the chat Group client like any other Group.
+        const result =
+          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params))
+            ? { groups: [] }
+            : await groups.call(method, params, lifetime, connection?.clientType === 'gui')
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
         return result
       }
