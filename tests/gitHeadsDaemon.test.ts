@@ -122,7 +122,7 @@ it.each([
       main.storageCleanup.setClockForTests(() => Date.now() + 40 * 86_400_000)
       await request('storage.configure', { policy: {
         schemaVersion: 1,
-        worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: false },
+        worktrees: { inactiveDays: 30, removeMerged: false },
         browser: { captureDays: null }
       } })
       await request('storage.cleanup.run', {})

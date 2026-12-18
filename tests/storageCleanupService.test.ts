@@ -94,7 +94,7 @@ function age(f: Fixture) {
 function setPolicy(f: Fixture, patch: { worktrees?: Partial<StoragePolicy['worktrees']>; browser?: Partial<StoragePolicy['browser']> } = {}): StoragePolicy {
   const policy: StoragePolicy = {
     schemaVersion: 1,
-    worktrees: { removeWithDeletedThreads: false, inactiveDays: null, removeMerged: false, ...patch.worktrees },
+    worktrees: { inactiveDays: null, removeMerged: false, ...patch.worktrees },
     browser: { captureDays: null, ...patch.browser }
   }
   return f.policy.configure(policy, true)
@@ -492,49 +492,15 @@ describe('another thread working in the worktree', () => {
     expect(item(await f.service.run('manual'))).toMatchObject({ rule: 'worktree-merged', outcome: 'removed' })
     expect(existsSync(f.worktree)).toBe(false)
   }, 60_000)
-
-  it.each(rows)('deleted-threads rule: $name', async ({ from, kept }) => {
-    const others = othersFrom(from)
-    const f = fixture({ otherWork: others.otherWork }); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' })
-    setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
-    const report = await f.service.run('manual')
-    // Under the leases the purge keeps the checkout and words the reason as its own ("Checkout retained: …").
-    if (kept) { expect(item(report)).toMatchObject({ rule: 'worktree-deleted', outcome: 'kept', reason: expect.stringContaining(OTHER) }); expect(existsSync(f.worktree)).toBe(true) }
-    else { expect(item(report)).toMatchObject({ rule: 'worktree-deleted', outcome: 'removed' }); expect(existsSync(f.worktree)).toBe(false); expect(others.calls).toHaveLength(3) }
-    expect(others.calls[0]).toEqual([f.worktree, 'task'])
-  }, 60_000)
 })
 
 describe('deleted threads and orphans', () => {
-  it('a rule turned on after the thread was deleted retires its worktree; off leaves it', async () => {
+  it('ignores a trashed thread for the inactive and merged rules during cleanup', async () => {
     const f = fixture(); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' })
-    setPolicy(f, { worktrees: { removeWithDeletedThreads: false } })
-    const idle = await f.service.run('manual')
-    expect(existsSync(f.worktree)).toBe(true); expect(item(idle)).toBeUndefined()
-    setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
-    const report = await f.service.run('manual')
-    expect(item(report)).toMatchObject({ rule: 'worktree-deleted', outcome: 'removed' }); expect(existsSync(f.worktree)).toBe(false)
-  }, 60_000)
-
-  it('ignores a trashed thread for the inactive and merged rules while the deleted-threads rule is off', async () => {
-    const f = fixture(); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' })
-    setPolicy(f, { worktrees: { inactiveDays: 1, removeMerged: true, removeWithDeletedThreads: false } })
+    setPolicy(f, { worktrees: { inactiveDays: 1, removeMerged: true } })
     const report = await f.service.run('manual')
     expect(report.items.filter((entry) => entry.rule !== 'worktree-orphan')).toEqual([])
     expect(existsSync(f.worktree)).toBe(true)
-  }, 60_000)
-
-  it('removes a trashed thread’s dirty worktree into a snapshot, and permanent deletion asks before that work is dropped', async () => {
-    const f = fixture(); writeFileSync(join(f.worktree, 'secret.txt'), 'only copy')
-    await f.coordinator.trash({ taskId: 'task', operationId: 'trash' })
-    setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
-    expect(item(await f.service.run('manual'))).toMatchObject({ rule: 'worktree-deleted', outcome: 'removed' })
-    expect(existsSync(f.worktree)).toBe(false)
-    const manifest = new WorktreeRetirementService(f.store).load(manifestPath(f))
-    expect(git(f.repo, ['show', `${manifest.snapshotSha}:secret.txt`])).toBe('only copy')
-    const preview = await f.coordinator.cleanup.preview('task')
-    expect(preview.items.find((entry) => entry.kind === 'worktree')).toMatchObject({ discardRequired: true })
-    expect(preview.items.filter((entry) => entry.kind === 'ref').map((entry) => entry.identity)).toContain(manifest.snapshotRef)
   }, 60_000)
 
   it('lists an unused folder in a broken thread’s repository as possibly its own, naming the thread, and leaves both in place', async () => {
@@ -640,46 +606,14 @@ function treeContents(dir: string, out: Record<string, string> = {}, base = dir)
 }
 const holdRepositoryLease = (f: Fixture) => acquireRepositoryLease(resolveRepositoryIdentity(f.repo, { requireMutationCapability: true }))
 const junctionType = process.platform === 'win32' ? 'junction' : 'dir'
-/** `<installation>/repositories` replaced by a junction to a folder outside the installation. */
-function relocateRepositories(f: Fixture): { repositories: string; elsewhere: string; external: string } {
-  const repositories = join(f.home, 'repositories'), elsewhere = join(f.root, 'elsewhere')
-  renameSync(repositories, elsewhere); symlinkSync(elsewhere, repositories, junctionType)
-  return { repositories, elsewhere, external: join(elsewhere, f.repositoryId, 'worktrees', 'threads', 'task', 'main', 'a.txt') }
-}
-
-describe('deleted threads follow the same keep rules as live ones', () => {
-  const deleteRule = (f: Fixture) => setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
-
-  it('checks the location again under the cleanup reservation and repository lease: a folder swapped for a junction in between is not removed', async () => {
-    const f = fixture(); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' }); deleteRule(f)
-    const repository = await holdRepositoryLease(f)
-    let run: Promise<StorageCleanupReport>, moved: ReturnType<typeof relocateRepositories> | undefined
-    try {
-      run = f.service.run('manual')
-      await vi.waitFor(() => expect(f.store.require('task').cleanupOwner).toBeDefined(), { timeout: 20_000, interval: 20 })
-      moved = relocateRepositories(f)
-    } finally { repository.release() }
-    try { expect(item(await run)).toMatchObject({ rule: 'worktree-deleted', outcome: 'kept' }) }
-    finally { rmSync(moved!.repositories, { recursive: true, force: true }) }
-    expect(existsSync(moved!.external)).toBe(true)
-  }, 60_000)
-
-  it('the immediate removal keeps an unpublished commit, and a thread that is not deleted is not touched', async () => {
-    const f = fixture(); commit(f); deleteRule(f)
-    expect(await f.service.retireDeletedWorktree('task')).toBeUndefined()
-    await f.coordinator.trash({ taskId: 'task', operationId: 'trash' })
-    expect(await f.service.retireDeletedWorktree('task')).toMatchObject({ outcome: 'kept', reason: expect.stringContaining('Default branch is unavailable') })
-    expect(existsSync(f.worktree)).toBe(true)
-  }, 60_000)
-})
 
 describe('plan writes nothing', () => {
   it('does not stop a real run that follows: nothing is reserved while it runs', async () => {
     // On Windows the plan's reads can hold a folder open just as the run's rename check looks, which keeps the worktree as
     // in use; that check is not what this test is about, so it never reports files in use here.
-    const f = fixture({ probeRemoval: () => undefined }); await f.coordinator.trash({ taskId: 'task', operationId: 'trash' }); setPolicy(f, { worktrees: { removeWithDeletedThreads: true } })
+    const f = fixture({ probeRemoval: () => undefined }); setPolicy(f, inactive())
     const [plan, report] = await Promise.all([f.service.plan(), f.service.run('manual')])
-    expect(plan).toBeDefined(); expect(item(report)).toMatchObject({ rule: 'worktree-deleted', outcome: 'removed' })
+    expect(plan).toBeDefined(); expect(item(report)).toMatchObject({ rule: 'worktree-inactive', outcome: 'removed' })
   }, 60_000)
 })
 
@@ -812,7 +746,7 @@ function capture(f: CaptureFixture, session: string, name: string, ageDays: numb
   const time = new Date(Date.now() - ageDays * DAY); utimesSync(path, time, time)
   return path
 }
-const setCaptureDays = (f: CaptureFixture, captureDays: number | null) => f.policy.configure({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: false, inactiveDays: null, removeMerged: false }, browser: { captureDays } }, true)
+const setCaptureDays = (f: CaptureFixture, captureDays: number | null) => f.policy.configure({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays } }, true)
 const captureItems = (report: StorageCleanupReport) => report.items.filter((entry) => entry.rule === 'browser-capture')
 const captureHistory = (f: CaptureFixture) => readFileSync(join(f.store.root, 'storage-cleanup-history.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
 
@@ -1169,7 +1103,7 @@ describe('a confirmed plan bounds the run', () => {
 describe('profiles that were already in use keep what they had', () => {
   it('a scheduled run on an existing profile removes nothing that the old defaults kept', async () => {
     const f = fixture(); expect(f.policy.initialize(() => true)).toBe('existing')
-    expect(f.policy.policy()).toEqual({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: null, removeMerged: false }, browser: { captureDays: null } })
+    expect(f.policy.policy()).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } })
     // Idle for 90 days, and merged: both new rules would remove it.
     addRemote(f); const head = commit(f); git(f.repo, ['update-ref', `refs/remotes/origin/${defaultName(f)}`, head])
     const report = await f.service.run('schedule')

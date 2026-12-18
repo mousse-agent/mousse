@@ -6926,19 +6926,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'storage.configure': {
       const p = isObject(params) ? params : {}
-      const raw = isObject(p.policy) ? p.policy : {}
-      const worktrees = isObject(raw.worktrees) ? raw.worktrees : {}
-      const browser = isObject(raw.browser) ? raw.browser : {}
-      const days = (value: unknown, name: string): number | null => value === null ? null : asBoundedInt(value, name, { min: 1, max: 3650 })
-      const policy = ctx.mms.storagePolicy.configure({
-        schemaVersion: 1,
-        worktrees: {
-          removeWithDeletedThreads: asBoolean(worktrees.removeWithDeletedThreads, 'removeWithDeletedThreads'),
-          inactiveDays: days(worktrees.inactiveDays, 'inactiveDays'),
-          removeMerged: asBoolean(worktrees.removeMerged, 'removeMerged')
-        },
-        browser: { captureDays: days(browser.captureDays, 'captureDays') }
-      }, ctx.connection?.clientType === 'gui')
+      const policy = ctx.mms.storagePolicy.configure(p.policy, ctx.connection?.clientType === 'gui')
       return { policy }
     }
     // Settings → Storage → Worktree folder: where new worktrees go. Existing worktrees stay where they are.

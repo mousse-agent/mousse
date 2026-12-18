@@ -46,7 +46,7 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(review.dialog).not.toContain('Never deletes')
     for (const text of ['Never deletes', 'A download saved by an older version with a .png name']) expect(review.dialogTooltips, text).toContain(text)
     expect(review.notNow).toEqual({ configureCalls: 0, notice: true })
-    expect(review.turnedOn).toEqual({ saved: { schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }, noticeGone: true })
+    expect(review.turnedOn).toEqual({ saved: { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }, noticeGone: true })
     expect(review.dismissed).toEqual({ dismissCalls: 1, configureCallsAdded: 0, inactive: '30' })
 
     // The saved values reach the controls, and every rule is a title and one short line.
@@ -83,7 +83,7 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     expect(policy.inactive7).toBe(7)
     expect(policy.mergedOff).toBe(false)
     expect(policy.captures90).toBe(90)
-    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 7, removeMerged: false }, browser: { captureDays: 90 } })
+    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: 7, removeMerged: false }, browser: { captureDays: 90 } })
 
     // Preview cleanup: the plan first, nothing removed until it is confirmed, then the report.
     const cleanup = report.cleanup
@@ -165,7 +165,7 @@ it('edits policies, shows usage across machines, and cleans up only after the pl
     // With every rule off, Preview cleanup says why it is disabled and asks for nothing.
     expect(report.noRule.disabled).toBe(true)
     expect(report.noRule.text).toContain('Turn on a cleanup rule to use this.')
-    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: null, removeMerged: false }, browser: { captureDays: null } })
+    expect(report.noRule.policy).toEqual({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } })
     expect(report.noRule.planCallsAdded).toBe(0)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited?.catch(() => undefined) }

@@ -2,28 +2,13 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { STORAGE_POLICY_DEFAULTS, STORAGE_POLICY_EXISTING_INSTALL, STORAGE_POLICY_MAX_DAYS, type StoragePolicy } from '../../shared/storage'
+import { parseStoragePolicy } from '../../shared/storageReply'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { assertLifecyclePath, type ResourceLifecycleStore } from './ResourceLifecycleStore'
 import type { StorageSweepClock } from './sweepClock'
 
-function days(value: unknown): number | null | undefined {
-  if (value === null) return null
-  return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= STORAGE_POLICY_MAX_DAYS ? value as number : undefined
-}
-
 export interface PolicySnapshot { policy: StoragePolicy; digest: string }
 const policyDigest = (policy: StoragePolicy): string => createHash('sha256').update(JSON.stringify(policy)).digest('hex')
-
-/** Parses a stored or submitted policy; anything unknown is refused rather than guessed. */
-export function parseStoragePolicy(value: unknown): StoragePolicy | undefined {
-  const policy = value as Partial<StoragePolicy> | undefined
-  if (!policy || typeof policy !== 'object' || policy.schemaVersion !== 1 || !policy.worktrees || !policy.browser) return undefined
-  const { removeWithDeletedThreads, inactiveDays, removeMerged } = policy.worktrees
-  const captureDays = days(policy.browser.captureDays)
-  const inactive = days(inactiveDays)
-  if (typeof removeWithDeletedThreads !== 'boolean' || typeof removeMerged !== 'boolean' || inactive === undefined || captureDays === undefined) return undefined
-  return { schemaVersion: 1, worktrees: { removeWithDeletedThreads, inactiveDays: inactive, removeMerged }, browser: { captureDays } }
-}
 
 /**
  * Storage cleanup rules, stored beside the trash policy in `<profile>/lifecycle/storage-policy.json`.
@@ -33,12 +18,7 @@ export class StoragePolicyStore {
   constructor(
     private readonly store: ResourceLifecycleStore,
     private readonly clock: StorageSweepClock,
-    private readonly onConfigured?: () => void,
-    /**
-     * Deleting a thread is permanent and its worktree goes with it, so "Remove worktrees of deleted threads"
-     * has nothing left to do: with this set it reads as off whatever was saved.
-     */
-    private readonly options: { deletedThreadsRuleRetired?: boolean } = {}
+    private readonly onConfigured?: () => void
   ) {}
 
   private get path(): string { return join(this.store.root, 'storage-policy.json') }
@@ -72,15 +52,13 @@ export class StoragePolicyStore {
   }
 
   policy(): StoragePolicy {
-    if (!existsSync(this.path)) return this.effective(structuredClone(STORAGE_POLICY_DEFAULTS))
+    if (!existsSync(this.path)) return structuredClone(STORAGE_POLICY_DEFAULTS)
     assertLifecyclePath(this.store.root, this.path)
-    const policy = parseStoragePolicy(JSON.parse(readFileSync(this.path, 'utf8')))
-    if (!policy) throw new Error('Unknown storage policy')
-    return this.effective(policy)
-  }
-
-  private effective(policy: StoragePolicy): StoragePolicy {
-    return this.options.deletedThreadsRuleRetired ? { ...policy, worktrees: { ...policy.worktrees, removeWithDeletedThreads: false } } : policy
+    try {
+      return parseStoragePolicy(JSON.parse(readFileSync(this.path, 'utf8')))
+    } catch (cause) {
+      throw new Error('Unknown storage policy', { cause })
+    }
   }
 
   /**
@@ -100,8 +78,11 @@ export class StoragePolicyStore {
 
   configure(input: unknown, human: boolean): StoragePolicy {
     if (!human) throw new Error('Storage cleanup changes require a human-controlled settings action')
-    const policy = parseStoragePolicy(input)
-    if (!policy) throw new Error(`Invalid storage policy. Day counts must be whole numbers from 1 to ${STORAGE_POLICY_MAX_DAYS}, or off.`)
+    let policy: StoragePolicy
+    try { policy = parseStoragePolicy(input) }
+    catch (cause) {
+      throw new Error(`Invalid storage policy. Day counts must be whole numbers from 1 to ${STORAGE_POLICY_MAX_DAYS}, or off.`, { cause })
+    }
     this.store.enableCleanupWriter()
     atomicWriteJsonSync(this.path, policy)
     // Saving a policy is the review of the recommended rules.
