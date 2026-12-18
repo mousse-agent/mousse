@@ -5988,10 +5988,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private placeQuickAction(action: CreatedQuickAction, threadId?: string): QuickActionPlace {
     const project = threadId ? this.quickActionProject(threadId) : undefined
-    if (!this.projectManager) {
-      this.emit('quick-action-created', action)
-      return
-    }
+    if (!this.projectManager) throw new Error('Quick actions are unavailable without profile storage.')
     if (!project) {
       const { id, label, kind, payload, createdAt, updatedAt } = action
       const { snapshot, changed } = this.projectManager.quickActions.change({ op: 'save', action: { id, label, kind, payload, createdAt, updatedAt } })

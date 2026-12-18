@@ -791,7 +791,6 @@ export type ProtocolEventType =
   | 'mcp.changed'
   | 'extensions.changed'
   | 'ui.focus-intent'
-  | 'ui.quick-action-created'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'

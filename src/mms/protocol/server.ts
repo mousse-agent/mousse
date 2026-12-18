@@ -832,10 +832,6 @@ export class MmsProtocolServer {
       )
     })
 
-    // UI capability intents (Electron decides focus/open/notify)
-    onOrch('quick-action-created', (payload: unknown) => {
-      emitToSubscribers(this.ring.push('ui.quick-action-created', payload, undefined))
-    })
     // An agent added one of the profile's actions for every project: every window reads them again.
     onOrch('quick-actions-changed', (payload: unknown) => {
       this.pushRequestEvent(services, false, 'quickActions.updated', payload)

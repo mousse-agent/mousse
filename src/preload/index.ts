@@ -659,12 +659,6 @@ const api = {
     }
   },
   quickActions: {
-    onCreated: (cb: (action: unknown) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, action: unknown) => cb(action)
-      ipcRenderer.on('quickActions:created', handler)
-      return () => ipcRenderer.removeListener('quickActions:created', handler)
-    },
-    /** The profile's quick actions for every project changed in this computer's service (`{ version }`). */
     onUpdated: (cb: (update: unknown) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, update: unknown) => cb(update)
       ipcRenderer.on('quickActions:updated', handler)

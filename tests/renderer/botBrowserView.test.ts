@@ -27,7 +27,7 @@ const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPan
 const chatWithPanel = () => createElement(Fragment, null, createElement(ChatWorkspace), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
-const { setBotBrowserTransport, useBotBrowserStore, useBotBrowserWatch, BOT_BROWSER_FRAME_MS, STOP_GRACE_MS } = await import('../../src/renderer/stores/botBrowserStore')
+const { setBotBrowserTransport, useBotBrowserStore, useBotBrowserWatch, STOP_GRACE_MS } = await import('../../src/renderer/stores/botBrowserStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
 const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
@@ -189,8 +189,6 @@ describe('the bot browser preview', () => {
     // On screen, the preview watches the browser at its own size and rate (as this window's view), and says it is live.
     expect(watches()).toEqual([{ botId: 'noobesh', watchId: expect.any(String), width: 480, fps: 5, viewId: expect.any(String) }])
     expect(status()?.getAttribute('aria-label')).toBe('Live')
-    // It never asks for pictures itself.
-    expect(calls.some(([method, params]) => method === 'bots.browser.get' && params.frame === true)).toBe(false)
   })
 
   it('shows during a run before its reply', async () => {
@@ -294,12 +292,12 @@ describe('the bot browser preview', () => {
     await act(async () => useBotsStore.setState({ bots: [noobesh] }))
     expect(button('Show browser preview')?.textContent).toBe('Browser')
     browser = { ...browser, open: false }
-    await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
+    await act(async () => { await useBotBrowserStore.getState().load(noobesh.id) })
     expect(button('Show browser preview')).toBeUndefined()
     expect(button("Expand Noobesh's browser")).toBeUndefined()
     // Opened again, the dismissal still holds on this desktop until the side panel opens and closes.
     browser = { ...browser, open: true }
-    await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
+    await act(async () => { await useBotBrowserStore.getState().load(noobesh.id) })
     expect(button('Show browser preview')?.textContent).toBe('Browser')
   })
 
@@ -537,7 +535,7 @@ describe('what a page ran into', () => {
       if (method === 'bots.browser.unwatch') return { ok: true }
       return { browser }
     }) as never, (listener) => { pushes.add(listener); return () => pushes.delete(listener) })
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     const address = host.querySelector<HTMLInputElement>('.watched-browser-pane input')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -1030,7 +1028,7 @@ describe('the person\'s input in the split view', () => {
     browser = { ...browser, control: 'owner', holder: 'this-view', hold: HOLD, ...extra }
     await open()
     await click(button('Expand Noobesh\'s browser'))
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     return host.querySelector<HTMLElement>('.watched-browser-pane')!
   }
   const keys = () => host.querySelector<HTMLTextAreaElement>('.watched-browser-keys')!
@@ -1110,7 +1108,7 @@ describe('the person\'s input in the split view', () => {
       return { browser }
     }) as never, (listener) => { pushes.add(listener); return () => pushes.delete(listener) })
     // The transport changed: this window picks its hold up again from the daemon's answer.
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     // The browser runs on this computer: it is named as the app names this computer, not by its network name.
     act(() => useAppStore.setState({ appInfo: { platform: 'darwin', repoRoot: '/', llmProvider: 'claude', deviceName: 'Studio Desk' } }))
     await type('a', 'KeyA', 65)
@@ -1138,7 +1136,7 @@ describe('the person\'s input in the split view', () => {
       }
       return { browser }
     }) as never, (listener) => { pushes.add(listener); return () => pushes.delete(listener) })
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     const frame = pane.querySelector<HTMLElement>('.watched-browser-frame')!
     frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}) })
     await act(async () => {
@@ -1242,7 +1240,7 @@ describe('the person\'s input in the split view', () => {
       if (method === 'bots.browser.unwatch') return { ok: true }
       return { browser }
     }) as never, (listener) => { pushes.add(listener); return () => pushes.delete(listener) })
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     const renews = () => calls.filter(([method, params]) => method === 'bots.browser.hold' && (params as { request: { op: string } }).request.op === 'renew').length
     const before = renews()
     // Shown again: no wait for the next beat.
@@ -1262,66 +1260,6 @@ describe('the agent cursor over a live in-app page', () => {
     expect(cursor.style.left).toBe('75px')
     expect(cursor.style.top).toBe('30px')
     expect(host.querySelector('.agent-cursor-ripple')).not.toBeNull()
-  })
-})
-
-describe('the bot browser\'s pictures', () => {
-  it('an unchanged picture read again changes nothing, so nothing re-renders; a new one replaces it', async () => {
-    let views = 0
-    const stop = useBotBrowserStore.subscribe(() => { views += 1 })
-    const read = () => act(async () => { await useBotBrowserStore.getState().load('noobesh', true) })
-    await read()
-    const first = useBotBrowserStore.getState().views.noobesh
-    // The read, and the stream marked live.
-    expect(views).toBe(2)
-    // The same page read again (a fresh copy, read later): the state stays as it was.
-    browser = JSON.parse(JSON.stringify({ ...browser, frame: { ...FRAME, at: FRAME.at + 40 } })) as BotBrowserView
-    await read()
-    expect(views).toBe(2)
-    expect(useBotBrowserStore.getState().views.noobesh).toBe(first)
-    // The page painted something new: it shows.
-    browser = { ...browser, frame: { ...FRAME, data: '/9j/BBBB', at: FRAME.at + 80 } }
-    await read()
-    expect(views).toBe(3)
-    expect(useBotBrowserStore.getState().views.noobesh!.frame!.data).toBe('/9j/BBBB')
-    stop()
-  })
-
-  it('with a service that cannot push pictures, asks for one at a steady pace, only while seen', async () => {
-    vi.useFakeTimers()
-    try {
-      refuseWatch = Object.assign(new Error('Domain method is unavailable'), { code: 'method_not_available' })
-      const reads: number[] = []
-      setBotBrowserTransport((async (method: BotsBrowserMethod, params: Record<string, unknown>) => {
-        calls.push([method, params])
-        if (method === 'bots.browser.watch') throw refuseWatch
-        if (method === 'bots.browser.get' && params.frame) {
-          reads.push(Date.now())
-          // A read that takes 30 ms of the interval.
-          await new Promise((resolve) => setTimeout(resolve, 30))
-        }
-        return { browser }
-      }) as never, () => () => undefined)
-      useBotBrowserStore.setState({ views: { noobesh: browser } })
-      const Probe = ({ seen }: { seen: boolean }) => {
-        const element = useRef<HTMLDivElement>(null)
-        useBotBrowserWatch('noobesh', element, seen ? { width: 480, fps: 5 } : undefined)
-        return createElement('div', { ref: element })
-      }
-      await act(async () => root.render(createElement(Probe, { seen: true })))
-      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_BROWSER_FRAME_MS * 10) })
-      const gaps = reads.slice(1).map((at, index) => at - reads[index]!)
-      expect(gaps.length).toBeGreaterThanOrEqual(8)
-      expect(gaps.every((gap) => gap === BOT_BROWSER_FRAME_MS)).toBe(true)
-      // Not seen: it stops asking (after a moment's grace).
-      await act(async () => root.render(createElement(Probe, { seen: false })))
-      await act(async () => { await vi.advanceTimersByTimeAsync(STOP_GRACE_MS) })
-      const asked = reads.length
-      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_BROWSER_FRAME_MS * 10) })
-      expect(reads.length).toBeLessThanOrEqual(asked + 1)
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })
 
@@ -1419,7 +1357,7 @@ describe('the split view used as the thread browser is', () => {
   it('a right click opens Cut, Copy, Paste and Select all; Copy puts the page\'s selection on the clipboard and Paste sends the clipboard\'s text', async () => {
     browser = { ...browser, control: 'owner', holder: 'this-view', hold: HOLD }
     await expanded()
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     const frame = frameOf()
     await act(async () => {
       frame.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 420, clientY: 140, button: 2, buttons: 2 }))
@@ -1449,7 +1387,7 @@ describe('the split view used as the thread browser is', () => {
   it('the page menu takes the keyboard: arrows move between its items, and Escape or Tab gives the keyboard back to the page', async () => {
     browser = { ...browser, control: 'owner', holder: 'this-view', hold: HOLD }
     await expanded()
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     const openMenu = async () => {
       await act(async () => { keys()!.focus() })
       await act(async () => { frameOf().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 420, clientY: 140, button: 2 })) })
@@ -1479,7 +1417,7 @@ describe('the split view used as the thread browser is', () => {
   it('Paste from the menu sends nothing when its hold ends before the clipboard answers, even if a new one has begun', async () => {
     browser = { ...browser, control: 'owner', holder: 'this-view', hold: HOLD }
     await expanded()
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     let answer: (text: string) => void = () => {}
     clipboard.readText.mockImplementation(() => new Promise<string>((resolve) => { answer = resolve }))
     await act(async () => { frameOf().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 420, clientY: 140, button: 2 })) })
@@ -1505,7 +1443,7 @@ describe('the split view used as the thread browser is', () => {
     installPreload(fake, { zoom: { pageKeyboard } })
     browser = { ...browser, control: 'owner', holder: 'this-view', hold: HOLD }
     await expanded()
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     // The page has the keyboard: the app's own zoom keys stand aside.
     await act(async () => { keys()!.focus() })
     expect(pageKeyboard).toHaveBeenLastCalledWith(true)
@@ -1539,7 +1477,7 @@ describe('the app\'s zoom keys', () => {
     browser = { ...browser, control: 'owner', holder: 'this-view', hold: HOLD }
     await open()
     await click(button('Expand Noobesh\'s browser'))
-    await act(async () => useBotBrowserStore.getState().load('noobesh', false))
+    await act(async () => useBotBrowserStore.getState().load('noobesh'))
     await act(async () => { host.querySelector<HTMLTextAreaElement>('.watched-browser-keys')!.focus() })
     expect(pageKeyboard).toHaveBeenLastCalledWith(true)
     // Taken in another window: the page's field goes, focused, with no blur of its own.
@@ -1680,7 +1618,7 @@ describe('the browser of a bot on another computer', () => {
       if (method === 'bots.browser.unwatch') return { ok: true }
       return { browser }
     }) as never, (listener) => { pushes.add(listener); return () => pushes.delete(listener) })
-    await act(async () => useBotBrowserStore.getState().load(helper.id, false))
+    await act(async () => useBotBrowserStore.getState().load(helper.id))
     await takeOver(helper.id)
     expect(handBack()).toBeDefined()
     expect(useBotBrowserStore.getState().holds[helper.id]).toBeDefined()

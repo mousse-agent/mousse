@@ -603,13 +603,9 @@ export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width, messageI
 export async function readBotWebPicture(botId: string, messageId: string, src: string, width?: number): Promise<FileAsset> {
   // A bot of another computer: its copy kept on this computer (`bots.remote.webPicture`), read from there only when
   // there is none for this message yet, or the message now names other bytes (`hash`), so a window or app opened again
-  // shows it without asking. An older service lacks it: the pieces below, as before.
+  // shows it without asking.
   if (isRemoteBot(botId)) {
-    try {
-      return await readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
-    } catch (cause) {
-      if (!missingMethod(cause)) throw cause
-    }
+    return readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
   }
   // `width`: drawn as wide as its box by the computer that keeps it, when that computer draws one.
   const first = await bots().webPicture(botId, messageId, src, 0, width)
@@ -970,7 +966,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch || asked !== marksLatest || marksInFlight) return
         set({ marks })
       } catch {
-        // An older service keeps no marks; a missed read is read again on the next change.
+        // A missed read is retried on the next change.
       }
     },
 
@@ -985,8 +981,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const marks = await bots().setMark(botId, mark, on)
         if (owner === epoch && id === marksLatest) set({ marks })
       } catch (cause) {
-        // An older service keeps no marks: they last this session. Any other refusal puts them back as they were.
-        if (owner === epoch && id === marksLatest && !missingMethod(cause)) set({ marks: before, error: errorText(cause), errorBotId: null })
+        if (owner === epoch && id === marksLatest) set({ marks: before, error: errorText(cause), errorBotId: null })
       } finally {
         if (owner === epoch) marksInFlight = Math.max(0, marksInFlight - 1)
       }
@@ -1645,10 +1640,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const owner = epoch
       try {
         // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
-        // while it still takes them, and when that fails it is not made private. An older service has no such switch.
+        // while it still takes them, and when that fails it is not made private.
         // A bot of another computer is closed by its computer with the same call, first there too.
         const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
-        if (!remote) await bots().setOffers(botId, false).catch((cause: unknown) => { if (!missingMethod(cause)) throw cause })
+        if (!remote) await bots().setOffers(botId, false)
         await bots().setDevices(botId, { mode: 'this_computer' }, remote || undefined)
         if (owner !== epoch) return
         // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now
