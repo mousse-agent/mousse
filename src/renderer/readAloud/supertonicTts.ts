@@ -35,23 +35,10 @@ export function parseSupertonicConfig(json: string): SupertonicConfig {
   return { sampleRate, baseChunkSize, chunkCompress, latentDim }
 }
 
-const EMOJI = /[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]+/gu
-
-const SYMBOL_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
-  ['–', '-'], ['‑', '-'], ['—', '-'], ['_', ' '], ['“', '"'], ['”', '"'], ['‘', "'"], ['’', "'"],
-  ['´', "'"], ['`', "'"], ['[', ' '], [']', ' '], ['|', ' '], ['/', ' '], ['#', ' '], ['→', ' '], ['←', ' ']
-]
-
-/** Upstream's text cleaning, ending with the language tag the model expects around the text. */
+/** Wraps already-cleaned text in the language tag the model expects. */
 export function supertonicText(input: string, language = SUPERTONIC_ANY_LANGUAGE): string {
-  let text = input.normalize('NFKD').replace(EMOJI, '')
-  for (const [from, to] of SYMBOL_REPLACEMENTS) text = text.replaceAll(from, to)
-  text = text.replace(/[♥☆♡©\\]/g, '')
-  text = text.replaceAll('@', ' at ').replaceAll('e.g.,', 'for example, ').replaceAll('i.e.,', 'that is, ')
-  text = text.replace(/ ,/g, ',').replace(/ \./g, '.').replace(/ !/g, '!').replace(/ \?/g, '?').replace(/ ;/g, ';').replace(/ :/g, ':').replace(/ '/g, "'")
-  text = text.replace(/"{2,}/g, '"').replace(/'{2,}/g, "'").replace(/`{2,}/g, '`')
-  text = text.replace(/\s+/g, ' ').trim()
-  if (!/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text)) text += '.'
+  let text = input.normalize('NFKD').replace(/\s+/g, ' ').trim()
+  if (text && !/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text)) text += '.'
   return `<${language}>${text}</${language}>`
 }
 
