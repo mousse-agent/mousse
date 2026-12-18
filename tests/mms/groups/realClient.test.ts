@@ -64,10 +64,10 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           .filter((op) => op !== 'groups.invite')
           .sort()
       )
-      // The full version 2 list: what a window gets, plus hosted Groups and `groups.unwatch`, which MMS uses itself
-      // (they stay out of the window's list).
+      // The full version 2 list: what a window gets, plus hosted Groups, transfer ops, `groups.unwatch` and
+      // `groups.watch.mentions`, which MMS uses itself or does not forward yet (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(40)
+      expect(listed).toHaveLength(45)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
@@ -75,7 +75,12 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           'groups.invite',
           'groups.issuers.set',
           'groups.pass.supply',
-          'groups.unwatch'
+          'groups.transfer.accept',
+          'groups.transfer.offer',
+          'groups.transfer.pending',
+          'groups.transfer.status',
+          'groups.unwatch',
+          'groups.watch.mentions'
         ].sort()
       )
     } finally {

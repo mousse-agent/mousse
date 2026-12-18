@@ -218,7 +218,7 @@ export type GroupWatchInput = Group & { channelIds: string[] }
 export type GroupWatchReply = Group & { channels: { channelId: string; head: string }[] }
 /** A change the window reads again: a new message (`groups.open` with `after`), or the Group's details. */
 export type GroupWatchEvent =
-  | (Channel & { reason: 'message'; head: string })
+  | (Channel & { reason: 'message'; head: string; mentions?: string[] })
   | (Group & { reason: 'revision'; revision: string })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })

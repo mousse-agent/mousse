@@ -229,7 +229,11 @@ class Session {
     if (!capabilities.includes(GROUP_WATCH)) throw failure('unsupported')
     // A window that closed meanwhile must not take one of the client's slots.
     if (signal?.aborted) throw failure()
-    const { result: ack } = await this.exchange(GROUP_WATCH, input, (value) => validWatchAck(input, value), signal)
+    // Opt into live mention markers only when the child advertised `groups.watch.mentions`.
+    const request = (capabilities as string[]).includes('groups.watch.mentions')
+      ? { ...input, mentions: true }
+      : input
+    const { result: ack } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), signal)
     if (this.stopped) throw failure()
     return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}) }
   }

@@ -272,6 +272,32 @@ it('watches the open Group and reads again what changed', async () => {
   expect(host.textContent).toContain('Notes for design')
 })
 
+it('shows mention highlights on live-arrived messages', async () => {
+  const { open, push } = profileClient(undefined, [], { watch: true })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await settle()
+  open.mockResolvedValueOnce({
+    groupId: 'atlas',
+    channelId: 'design',
+    head: '2',
+    messages: [
+      {
+        messageId: 'second',
+        memberId: 'jo',
+        sequence: '2',
+        text: 'Build, please check this'
+      }
+    ]
+  })
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2', mentions: ['build'] })
+  const articles = [...host.querySelectorAll('article.chat-participant-message')]
+  expect(articles).toHaveLength(2)
+  expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
+  expect(articles[1].querySelector('.chat-network-mentions')?.textContent).toBe('Build')
+})
+
 it('closes the Group when its watch ends with lost access, and lets the watch go on leaving', async () => {
   const { request, push } = profileClient(undefined, [], { watch: true })
   await mount('profile')

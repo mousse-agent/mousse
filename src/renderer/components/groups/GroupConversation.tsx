@@ -12,6 +12,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
   const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
   const revision = useStore(chat.store, (s) => s.revision)
   const live = useStore(chat.store, (s) => s.live)
+  const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(chat.key(view)))
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const [messages, setMessages] = useState<GroupPage['messages']>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
@@ -84,6 +85,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
         {messages.map((message) => {
           const sender =
             group.members.find((m) => m.memberId === message.memberId)?.name ?? 'Former member'
+          const mentions = liveMentions?.get(message.sequence)
           return (
             <article key={message.messageId} className="chat-participant-message">
               <ChatAvatar name={sender} />
@@ -94,6 +96,18 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
                 <div style={{ whiteSpace: 'pre-wrap' }} dir="auto">
                   {message.text}
                 </div>
+                {!!mentions?.length && (
+                  <span className="chat-network-mentions">
+                    {mentions
+                      .map(
+                        (id) =>
+                          group.bots.find((b) => b.botId === id)?.name ??
+                          group.members.find((m) => m.memberId === id)?.name ??
+                          id
+                      )
+                      .join(', ')}
+                  </span>
+                )}
               </div>
             </article>
           )

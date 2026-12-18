@@ -37,6 +37,8 @@ function conversation(
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
     pending: new Map<string, Attempt>(),
+    // Live-arrived mention IDs per channel and message sequence (bounded to 240 per channel).
+    liveMentions: new Map<string, Map<string, readonly string[]>>(),
     revision: 0,
     // Live updates of the open Group: `paused` after its watch ended for a reason other than lost access.
     // `full`: the client already watches as many Groups as it can.
@@ -80,20 +82,43 @@ function conversation(
     },
     forgetDrafts(group?: GroupSummary, channelId?: string) {
       const drafts = new Map(store.getState().drafts)
-      if (!group) drafts.clear()
-      else if (channelId) drafts.delete(channelKey(group, channelId))
-      else for (const channel of group.channels) drafts.delete(channelKey(group, channel.channelId))
-      store.setState({ drafts })
+      const liveMentions = new Map(store.getState().liveMentions)
+      if (!group) {
+        drafts.clear()
+        liveMentions.clear()
+      } else if (channelId) {
+        const k = channelKey(group, channelId)
+        drafts.delete(k)
+        liveMentions.delete(k)
+      } else {
+        for (const channel of group.channels) {
+          const k = channelKey(group, channel.channelId)
+          drafts.delete(k)
+          liveMentions.delete(k)
+        }
+      }
+      store.setState({ drafts, liveMentions })
+    },
+    recordMentions(group: GroupSummary, channelId: string, sequence: string, mentions: readonly string[]) {
+      if (!mentions.length) return
+      const id = channelKey(group, channelId)
+      const liveMentions = new Map(store.getState().liveMentions)
+      const entries = new Map(liveMentions.get(id))
+      entries.set(sequence, mentions)
+      while (entries.size > 240) entries.delete(entries.keys().next().value!)
+      liveMentions.set(id, entries)
+      store.setState({ liveMentions })
     },
     reconcile(groups: GroupSummary[]) {
-      const { drafts, pending } = store.getState()
-      if (!drafts.size && !pending.size) return
+      const { drafts, pending, liveMentions } = store.getState()
+      if (!drafts.size && !pending.size && !liveMentions.size) return
       const allowed = new Set(
         groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
       )
       store.setState({
         drafts: new Map([...drafts].filter(([id]) => allowed.has(id))),
-        pending: new Map([...pending].filter(([id]) => allowed.has(id)))
+        pending: new Map([...pending].filter(([id]) => allowed.has(id))),
+        liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))
       })
     },
     interrupt() {
@@ -292,6 +317,13 @@ export function profileGroups(profile: string) {
     if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
     const view = state().view
     if (event.reason === 'message') {
+      if (event.mentions?.length) {
+        const group =
+          view?.group.groupId === event.groupId
+            ? view.group
+            : state().groups.find((g) => g.groupId === event.groupId)
+        if (group) chat.recordMentions(group, event.channelId, event.head, event.mentions)
+      }
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
     } else if (event.reason === 'revision') void state().refresh()
     else if (event.error === 'unwatched') chat.store.setState({ live: 'off' })
