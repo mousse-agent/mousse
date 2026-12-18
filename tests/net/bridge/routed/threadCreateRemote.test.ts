@@ -40,7 +40,7 @@ import type { PermissionMode } from '../../../../src/shared/permissionMode'
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
 let policy: SqliteNodePolicy
-let startTurn: ReturnType<typeof vi.fn>
+let handedToTurn: ReturnType<typeof vi.fn>
 let repo: { path: string; remote: string }
 let ownerProject: string
 let ownerCheckout: string
@@ -73,7 +73,7 @@ const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as {
 const launchesOf = (): RemoteThreadLaunches => (t.caller.orchestrator as unknown as { remoteLaunches: RemoteThreadLaunches }).remoteLaunches
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
   policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   repo = repository()
   ownerCheckout = clone(repo)
@@ -88,11 +88,9 @@ afterEach(() => {
 
 /** What the owner's turns are handed is recorded; no turn runs. */
 function standInForTurns(target = t.owner): void {
-  startTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
-  vi.spyOn(target.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) =>
-    startTurn({ input: request.input, permissionMode: request.permissionMode, agent: request.agent })) as never)
-  vi.spyOn(target.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
-    startTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
+  handedToTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
+  vi.spyOn(target.orchestrator as unknown as Loose, 'executeTurn').mockImplementation(((input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
+    handedToTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
 /**
@@ -143,8 +141,8 @@ describe('thread_create on another computer (issue #1160)', () => {
     // The first message runs there as the agent's: source mcp, the sender stored, in the narrowed mode.
     const run = t.owner.runEngine.getRun(out.body.runId)!
     expect(run).toMatchObject({ threadId: far!.id, source: 'mcp', outcome: { sentByAgent: true } })
-    await vi.waitFor(() => expect(startTurn).toHaveBeenCalled())
-    const handed = startTurn.mock.calls.at(-1)![0] as Loose
+    await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled())
+    const handed = handedToTurn.mock.calls.at(-1)![0] as Loose
     expect(handed.permissionMode).toBe('accept_edits')
     expect(handed.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: runId } })
     expect(String(handed.input.content)).toContain('Run the tests on Linux.')
@@ -417,7 +415,7 @@ async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads
 
 /** Who the turns there were handed messages from (the sender each message there is stored with), for the bot's chat. */
 const sendersThere = async (chatId: string, count: number): Promise<Loose[]> => {
-  const senders = () => startTurn.mock.calls.map(([handed]) => (handed as Loose).agent).filter((agent: Loose | undefined) => agent?.from?.thread === chatId)
+  const senders = () => handedToTurn.mock.calls.map(([handed]) => (handed as Loose).agent).filter((agent: Loose | undefined) => agent?.from?.thread === chatId)
   await vi.waitFor(() => expect(senders()).toHaveLength(count), { timeout: 20_000 })
   return senders()
 }
@@ -441,7 +439,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       expect(out.body).toMatchObject({ permissionMode: expected, firstMessage: 'sent' })
       expect(launchedBy(chat.id)[0]).toMatchObject({ permissionMode: expected })
       await sendersThere(chat.id, 1)
-      const handed = startTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
+      const handed = handedToTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
       expect(handed?.[0]).toMatchObject({ permissionMode: expected })
     } finally {
       t.owner.settings.set({ permissions } as never)
@@ -474,7 +472,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       expect(replay.body).toMatchObject({ threadId: out.body.threadId, permissionMode: 'accept_edits', firstMessage: 'sent', replayed: true })
       expect(launchedBy(chat.id)).toHaveLength(1)
       await sendersThere(chat.id, 1)
-      const handed = startTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
+      const handed = handedToTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
       expect(handed?.[0]).toMatchObject({ permissionMode: 'accept_edits' })
     } finally {
       t.owner.settings.set({ permissions } as never)
@@ -522,7 +520,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       const actor = { kind: 'agent' as const, threadId: chat.id, runId, toolCallId: 'saved-send' }
       await expect(host.remoteThreads!.send(target, { content: 'Check the project.' }, { actor, clientRequestId: key })).resolves.toMatchObject({ status: 'sent' })
       await sendersThere(chat.id, 2)
-      const modes = startTurn.mock.calls.map(([turn]) => turn as Loose)
+      const modes = handedToTurn.mock.calls.map(([turn]) => turn as Loose)
         .filter((turn) => turn.agent?.from?.thread === chat.id)
         .map((turn) => turn.permissionMode)
       expect(modes).toEqual(['full', 'ask'])

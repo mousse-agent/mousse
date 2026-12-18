@@ -48,7 +48,7 @@ beforeAll(async () => {
   git('add', 'file.txt')
   git('commit', '-q', '-m', 'one')
 
-  t = await linked()
+  t = await linked({ startDaemons: true })
   projectId = t.owner.projects.openProject(repo).id
   const models = t.owner.providerAuth.models
   const provider = models.getProviders().find((entry) => models.getModels(entry.id).some((model) => model.api === 'anthropic-messages'))!

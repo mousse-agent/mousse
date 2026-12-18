@@ -26,7 +26,7 @@ let t: Awaited<ReturnType<typeof linked>>
 let hold = Promise.withResolvers<void>()
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
   // The owner lets this device run turns in Ask at most.
   await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'ask' })
   t.owner.orchestrator.setHarness(testHarness({
