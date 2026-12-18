@@ -5,6 +5,7 @@
  * stopped, so each test moves the tasks along with `pass()`.
  */
 import { describe, expect, it } from 'vitest'
+import { ROUTED_AGENT_KEY } from '../../src/shared/bridge/routed'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RemoteComputer, RemoteComputersPort } from '../../src/mms/protocol/remoteComputersPort'
@@ -153,14 +154,16 @@ describe('remote subagents (issue #469)', () => {
   })
 
   it('keeps the selected model and effort when remote setup is retried', async () => {
-    const { d, steps, out, say, mac, service, startOnMac } = remoteWorld()
+    const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
     mac.snapshots = [snapshot({ models: { entries: [model('opus', { capabilities: { efforts: ['high'], images: false } })], source: 'live' } })]
     mac.refuse['threads.setModel'] = 'computer_offline'
     steps['go'] = async (tools) => {
       out.started = await startOnMac(tools, 'Mac reviewer', { instanceId: 'claude', model: 'opus', effort: 'high' })
     }
     await say('go')
-    const params = { threadId: 'far-thread-1', model: { instanceId: 'claude', model: 'opus', effort: 'high' } }
+    const mark = mac.calls.find((call) => call.method === 'threads.create')?.params[ROUTED_AGENT_KEY]
+    expect(mark).toMatchObject({ thread: parent.id })
+    const params = { threadId: 'far-thread-1', model: { instanceId: 'claude', model: 'opus', effort: 'high' }, [ROUTED_AGENT_KEY]: mark }
     expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params])
     expect(mac.methods()).not.toContain('orchestrator.send')
     const { delegationId } = out.started
