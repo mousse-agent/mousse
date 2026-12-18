@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import type { CreationResult, GroupCreateRequest } from '../../../shared/groups'
@@ -71,6 +71,8 @@ type Creation = {
   spaceId?: string
   /** A `reserve` may have reached Plus: ask `status` before any resend. */
   reserveSent?: boolean
+  /** When this computer first knew the Space ID (Unix ms): Plus reserved it before then. */
+  reservedAt?: number
   state: 'reserving' | 'created' | 'failed'
   errorCode?: string
   groupId?: string
@@ -80,6 +82,17 @@ type Creation = {
 type Journal = { v: 1; creations: Record<string, Creation>; issuerGeneration?: number; reportedGeneration?: number }
 
 const HEX = /^[0-9a-f]+$/u
+/**
+ * Plus initializes a reserved Space only before its provisioning deadline, 15 minutes after the reservation
+ * (mousse-plus `space_jobs.deadline_ms`); after it, `initialize` is refused for good. Two more minutes cover the
+ * clocks and the host's promotion of an initialize that committed just in time.
+ */
+const PROVISION_EXPIRED_MS = 17 * 60_000
+/**
+ * Plus stages a new Space on its host a moment after `reserve` and refuses `initialize` with `conflict` until then.
+ * The waits before asking again, kept well inside the window's 10-second bound on the whole create.
+ */
+const STAGING_WAITS_MS = [1000, 2000, 2000]
 const bytes = (hex: string) => Buffer.from(hex, 'hex')
 const hex = (value: CborValue | undefined, length: number) =>
   value instanceof Uint8Array && value.length === length ? Buffer.from(value).toString('hex') : undefined
@@ -143,7 +156,8 @@ export class ManagedHosted {
     /** The profile home, for a hosted-only `groups/profile.json`. */
     private readonly home?: string,
     /** Plus's current issuer public keys (SEC1 hex), through the helper. */
-    private readonly issuers?: () => Promise<PlusIssuers>
+    private readonly issuers?: () => Promise<PlusIssuers>,
+    private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
   }
@@ -491,7 +505,7 @@ export class ManagedHosted {
       if (creation.reserveSent) {
         const found = await this.plusStatus(opId)
         if ('spaceId' in found) {
-          creation = { ...creation, spaceId: found.spaceId }
+          creation = { ...creation, spaceId: found.spaceId, reservedAt: Date.now() }
           active = found.active
           this.save(opId, creation)
         } else if (found.result.state !== 'retry') return found.result
@@ -501,7 +515,7 @@ export class ManagedHosted {
         this.save(opId, creation)
         const reserved = await this.reserve(opId, creation.devicePublicKey!)
         if ('result' in reserved) return reserved.result
-        creation = { ...creation, spaceId: reserved.spaceId }
+        creation = { ...creation, spaceId: reserved.spaceId, reservedAt: Date.now() }
         active = false
         this.save(opId, creation)
       }
@@ -512,17 +526,66 @@ export class ManagedHosted {
       if (!('spaceId' in found)) return found.result.state === 'retry' ? { state: 'pending' } : found.result
       if (found.spaceId !== creation.spaceId) return { state: 'pending' }
       active = found.active
+      // Still reserved after Plus's provisioning deadline: Plus never initializes it now, so this create ends.
+      if (!active && Date.now() - this.reservedAt(opId, creation) > PROVISION_EXPIRED_MS) return this.expired(opId, creation)
     }
     // 3. The pass, supplied here in the same flow, then the same create again. The child answers `reserving`
     //    until it has the pass; one more round covers a pass it refused.
     for (let round = 0; round < 2; round++) {
-      await this.supply({ purpose: active ? 'open' : 'initialize', creationOpId: opId, spaceId: creation.spaceId })
+      const refused = await this.supplyCreation(opId, creation, active)
+      if (refused) return refused
       const second = await this.call('groups.create', input)
       const done = this.childCreated(opId, creation, second)
       if (done) return done
       if (second.state !== 'reserving') break
     }
     return { state: 'pending' }
+  }
+
+  /**
+   * The creation's pass. Right after `reserve` Plus may not have staged the Space yet and refuses `initialize` with
+   * `conflict`: asked again after a short wait, a few times. A plan without hosted Groups ends the create.
+   */
+  private async supplyCreation(opId: string, creation: Creation, active: boolean): Promise<CreationResult | undefined> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.supply({ purpose: active ? 'open' : 'initialize', creationOpId: opId, spaceId: creation.spaceId })
+        return undefined
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code
+        if (code === 'not_plus') {
+          this.save(opId, { ...creation, state: 'failed', errorCode: 'not_plus' })
+          return { state: 'failed', errorCode: 'not_plus' }
+        }
+        if (active || code !== 'conflict' || attempt >= STAGING_WAITS_MS.length) throw error
+        await this.wait(STAGING_WAITS_MS[attempt])
+      }
+    }
+  }
+
+  /**
+   * When Plus reserved the Space at the latest. A creation journaled before `reservedAt` existed takes the journal's
+   * last write, kept from then on so later writes (issuer keys) do not move it.
+   */
+  private reservedAt(opId: string, creation: Creation): number {
+    if (creation.reservedAt !== undefined) return creation.reservedAt
+    let written = Date.now()
+    try {
+      written = Math.min(written, statSync(this.path).mtimeMs)
+    } catch {
+      /* the time now: later than the reservation, so never an early ending */
+    }
+    this.save(opId, { ...creation, reservedAt: written })
+    return written
+  }
+
+  /** Past the deadline: unless the child initialized it after all, the creation fails as `expired`. */
+  private async expired(opId: string, creation: Creation): Promise<CreationResult> {
+    const reply = await this.call('groups.create.status', { opId })
+    const done = this.childCreated(opId, creation, reply)
+    if (done) return done
+    this.save(opId, { ...creation, state: 'failed', errorCode: 'expired' })
+    return { state: 'failed', errorCode: 'expired' }
   }
 
   private childCreated(opId: string, creation: Creation, reply: Record<string, unknown>): CreationResult | undefined {

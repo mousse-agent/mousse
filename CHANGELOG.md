@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Creating a Mousse Plus Group no longer sits on "Creating your Group": it finishes, says it is still being set up, or says why it could not be created.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Add one of your bots to a chat Group, and choose who can mention it there.
 - Transfer Group ownership to another member from Group info.
