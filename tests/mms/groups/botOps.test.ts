@@ -14,10 +14,14 @@ const botId = 'b'.repeat(32)
 const channelId = 'c'.repeat(32)
 const messageId = 'd'.repeat(32)
 const memberId = 'e'.repeat(32)
+const publicKey = '04' + '1'.repeat(128)
 const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS]
 
-// Shapes of mousse-spaces #60's stdio frames.
+// Shapes of mousse-spaces #60 and #65's stdio frames.
+const prepare = { groupId, opId: 'prep-1', name: 'Helper' }
 const register = { groupId, opId: 'bot-1', expectedRevision: '4', name: 'Helper' }
+const registerFor = { ...register, ownerMemberId: memberId, publicKey }
+const approve = { groupId, opId: 'app-1', expectedRevision: '5', botId, publicKey }
 const remove = { groupId, opId: 'bot-2', expectedRevision: '5', botId }
 const feed = { groupId, botId }
 const reply = { groupId, botId, opId: 'reply-1', channelId, text: 'On it' }
@@ -43,7 +47,10 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 describe('Group bot ops: inputs', () => {
   it('accepts each exact input and refuses anything more, including a key', () => {
     const good: [string, unknown][] = [
+      ['groups.bots.prepare', prepare],
       ['groups.bots.register', register],
+      ['groups.bots.register', registerFor],
+      ['groups.bots.approve', approve],
       ['groups.bots.remove', remove],
       ['groups.bots.list', { groupId }],
       ['groups.bots.pending', { groupId }],
@@ -54,9 +61,16 @@ describe('Group bot ops: inputs', () => {
     ]
     for (const [method, input] of good) expect(validInput(method as never, input), method).toBe(true)
     const bad: [string, unknown][] = [
+      ['groups.bots.prepare', { ...prepare, publicKey }],
+      ['groups.bots.prepare', { ...prepare, name: ' Helper' }],
       ['groups.bots.register', { ...register, key: 'f'.repeat(64) }],
+      ['groups.bots.register', { ...register, ownerMemberId: memberId }],
+      ['groups.bots.register', { ...register, publicKey }],
+      ['groups.bots.register', { ...register, ownerMemberId: memberId, publicKey: 'f'.repeat(64) }],
       ['groups.bots.register', { ...register, name: ' Helper' }],
       ['groups.bots.register', { ...register, opId: 'has space' }],
+      ['groups.bots.approve', { ...approve, publicKey: 'f'.repeat(64) }],
+      ['groups.bots.approve', { ...approve, secret: 'a'.repeat(64) }],
       ['groups.bots.remove', { ...remove, botId: 'B'.repeat(32) }],
       ['groups.bots.list', { groupId, botId }],
       ['groups.bots.mentions', { ...feed, after: '01' }],
@@ -71,8 +85,14 @@ describe('Group bot ops: inputs', () => {
 
 describe('Group bot ops: replies', () => {
   it('accepts the client replies and refuses any that carry a key or answer something else', () => {
+    expect(validReply('groups.bots.prepare', prepare, { groupId, name: 'Helper', publicKey })).toBe(true)
+    expect(validReply('groups.bots.prepare', prepare, { groupId, name: 'Other', publicKey })).toBe(false)
+    expect(validReply('groups.bots.prepare', prepare, { groupId, name: 'Helper', publicKey, secret: 'a'.repeat(64) })).toBe(false)
     expect(validReply('groups.bots.register', register, { revision: '5', botId })).toBe(true)
+    expect(validReply('groups.bots.register', registerFor, { revision: '5', botId })).toBe(true)
     expect(validReply('groups.bots.register', register, { revision: '5', botId, secret: 'x'.repeat(64) })).toBe(false)
+    expect(validReply('groups.bots.approve', approve, { revision: '6' })).toBe(true)
+    expect(validReply('groups.bots.approve', approve, { revision: '6', secret: 'x'.repeat(64) })).toBe(false)
     expect(validReply('groups.bots.remove', remove, { revision: '6' })).toBe(true)
     const listed = { groupId, bots: [{ botId, name: 'Helper' }] }
     expect(validReply('groups.bots.list', { groupId }, listed)).toBe(true)
@@ -207,7 +227,7 @@ describe('Group bot ops: review fixes', () => {
     expect(call).not.toHaveBeenCalled()
   })
 
-  it('leaves the bot ops out of what a window is offered', async () => {
+  it('offers bot management ops to windows while keeping runner-only ops out', async () => {
     const domains = new DomainHandlerRegistry()
     const groups = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => true)
     vi.spyOn(groups, 'capabilities').mockResolvedValue([...all, ...GROUP_BOT_METHODS])
@@ -216,6 +236,13 @@ describe('Group bot ops: review fixes', () => {
       connection: { id: 'w', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } }
     }
     const offered = (await domains.dispatch(local as never, 'groups.capabilities', {})) as { capabilities: string[] }
-    expect(offered.capabilities).toEqual(all)
+    expect(offered.capabilities).toEqual([
+      ...all,
+      'groups.bots.prepare',
+      'groups.bots.register',
+      'groups.bots.approve',
+      'groups.bots.remove',
+      'groups.bots.pending'
+    ])
   })
 })
