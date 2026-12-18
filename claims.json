@@ -29,6 +29,19 @@
       "expiresAt": "2026-12-17T22:48:06.365Z"
     },
     {
+      "task": "consolidate-redundant-paths",
+      "session": "animatrix-k-a3257d",
+      "machine": "animatrix-k",
+      "branch": "consolidate-redundant-paths",
+      "paths": [
+        "src",
+        "tests",
+        "scripts"
+      ],
+      "claimedAt": "2026-12-18T18:32:52.913Z",
+      "expiresAt": "2026-12-18T20:32:52.913Z"
+    },
+    {
       "task": "dictation-speed",
       "session": "animatrix-k-e922a8",
       "machine": "animatrix-k",
@@ -115,19 +128,6 @@
       ],
       "claimedAt": "2026-12-17T18:43:43.433Z",
       "expiresAt": "2026-12-17T20:43:43.433Z"
-    },
-    {
-      "task": "mousse/refactor-unify-act-loop-sidebar-chrome",
-      "session": "animatrix-k-5ae4a7",
-      "machine": "animatrix-k",
-      "branch": "mousse/refactor-unify-act-loop-sidebar-chrome",
-      "paths": [
-        "src/browser-worker/action/actStep.ts",
-        "src/main/browser/automation/session.ts",
-        "src/browser-worker/session/Session.ts"
-      ],
-      "claimedAt": "2026-12-17T16:11:33.361Z",
-      "expiresAt": "2026-12-17T18:11:33.361Z"
     },
     {
       "task": "mousse/transfer-group-ownership",
