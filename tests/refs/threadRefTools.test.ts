@@ -12,6 +12,7 @@ import { MousseMainService } from '../../src/mms/MousseMainService'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools'
 import { declaredThreadArgs, type ThreadHomes } from '../../src/mms/run/mcp/appTools/threadHomes'
+import type { ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
 import { parseThreadLink } from '../../src/shared/threadLink'
 import type { Ref } from '../../src/shared/ref'
 import { appToolRegistry, appTurn, refusalOf } from '../run/appToolsFixture'
@@ -30,7 +31,6 @@ afterAll(() => vi.unstubAllGlobals())
 
 const PAIRING = `nod_${'p'.repeat(26)}`
 const THERE = `cmp_${'b'.repeat(26)}`
-const UNKNOWN = `cmp_${'c'.repeat(26)}`
 
 describe('a copied reference in an agent tool', () => {
   let home: string
@@ -49,37 +49,56 @@ describe('a copied reference in an agent tool', () => {
     delete process.env.MOUSSE_HOME
   })
 
-  it('reads the thread here by the reference and the link Copy reference wrote, in every tool that names a thread', async () => {
+  it('returns a thread’s link naming this computer by its computer id while it has others, so a bot’s link opens on each of them', async () => {
     const services = mms as unknown as { orchestrator: { mcpToolHost(): AppToolHost }; runEngine: Parameters<typeof appToolRegistry>[0] }
     const caller = mms.threads.createThread('Caller', undefined, undefined, { started: true })
-    const target = mms.threads.createThread('Design notes', undefined, undefined, { started: true })
+    const target = mms.threads.createThread('CEO 2-page PDF', undefined, undefined, { started: true })
     const sent = await services.runEngine.dispatch({ kind: 'send', threadId: caller.id, clientRequestId: 'caller-send', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('caller run not accepted')
     services.runEngine.markStarting(sent.runId)
     services.runEngine.markRunning(sent.runId)
-    const { registry, turns, request } = appToolRegistry(services.runEngine, services.orchestrator.mcpToolHost())
+    const window = { mms, globalSequence: () => 0, connection: { id: 'c-gui', clientType: 'gui' } } as unknown as HandlerContext
+    const { link: copied } = (await dispatchMethod(window, 'refs.threadLink', { thread: target.id })) as { link: string }
+    const self = parseThreadLink(copied)!.split(':')[0]!
+    expect(self).toMatch(/^cmp_/)
+
+    // This computer with another of the user's computers, paired on the new networking (a pairing whose computer
+    // proved its id): its thread links carry it, by the old networking's id for itself (`homeId`), which that computer
+    // doesn't know it by (it names this one by an id of its own).
+    const orchestrator = services.orchestrator as unknown as { remoteComputers?: unknown; threadRefPlaces: ThreadRefPlaces; setThreadRefPlaces(places: ThreadRefPlaces): void }
+    orchestrator.remoteComputers = { computers: () => [{ node: PAIRING, name: 'Laptop', status: 'online' }] }
+    const places = orchestrator.threadRefPlaces
+    orchestrator.setThreadRefPlaces({ ...places, computers: () => ({ ...places.computers?.(), computerOf: (node: string) => (node === PAIRING ? THERE : undefined) }) as never })
+    const host = services.orchestrator.mcpToolHost()
+    const OLD_SELF = `nod_${'s'.repeat(26)}`
+    let paired = true
+    host.remoteThreads = {
+      self: () => OLD_SELF,
+      paired: () => paired,
+      homeId: (id: string) => (paired && !id.includes(':') ? `${OLD_SELF}:${id}` : id),
+      homes: () => [],
+      reach: () => ({ local: true })
+    } as unknown as AppToolHost['remoteThreads']
+    const { registry, turns, request } = appToolRegistry(services.runEngine, host)
     turns.register(appTurn({ threadId: caller.id, runId: sent.runId }))
     const tool = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: caller.id, runId: sent.runId }))
 
-    // What Copy reference puts on the clipboard.
-    const window = { mms, globalSequence: () => 0, connection: { id: 'c-gui', clientType: 'gui' } } as unknown as HandlerContext
-    const { link } = (await dispatchMethod(window, 'refs.threadLink', { thread: target.id })) as { link: string }
-    const ref = parseThreadLink(link)!
-    expect(ref).toMatch(/^cmp_/)
+    const read = await tool('thread_read', { threadId: target.id, view: 'summary' })
+    expect(refusalOf(read), read.text).toBeUndefined()
+    expect(JSON.parse(read.text).link).toBe(`mousse://thread/${self}:${target.id}`)
+    // An agent passes that link back, as its guidance says: it is the same thread.
+    const again = await tool('thread_read', { threadId: JSON.parse(read.text).link, view: 'summary' })
+    expect(JSON.parse(again.text)).toMatchObject({ threadId: target.id })
 
-    for (const given of [ref, link]) {
-      const read = await tool('thread_read', { threadId: given, view: 'summary' })
-      expect(refusalOf(read), read.text).toBeUndefined()
-      expect(JSON.parse(read.text)).toMatchObject({ threadId: target.id, view: 'summary' })
-    }
-    const queue = await tool("queue_list", { threadId: ref })
-    expect(refusalOf(queue), queue.text).toBeUndefined()
+    // With only computers of the old networking, which all name this one by its node, the link keeps it.
+    orchestrator.remoteComputers = { computers: () => [{ node: `nod_${'v'.repeat(26)}`, name: 'Old desk', status: 'online' }] }
+    const old = await tool('thread_read', { threadId: target.id, view: 'summary' })
+    expect(JSON.parse(old.text).link).toBe(`mousse://thread/${OLD_SELF}:${target.id}`)
 
-    // One that can't open says why, in `resolve`'s words.
-    const unknown = await tool('thread_read', { threadId: `${UNKNOWN}:t1` })
-    expect(refusalOf(unknown)?.message).toBe("This is on a computer this device isn't connected to.")
-    const deleted = await tool('thread_read', { threadId: `${ref.split(':')[0]}:never-here` })
-    expect(refusalOf(deleted)?.message).toBe('This thread was deleted.')
+    // A computer with no other computer keeps the plain link.
+    paired = false
+    const alone = await tool('thread_read', { threadId: target.id, view: 'summary' })
+    expect(JSON.parse(alone.text).link).toBe(`mousse://thread/${target.id}`)
   }, 60_000)
 })
 

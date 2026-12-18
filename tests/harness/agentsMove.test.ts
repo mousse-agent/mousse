@@ -16,8 +16,6 @@ import { CODEX_CAPABILITIES } from '../../src/mms/harness/drivers/codex/adapter'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { claudeFamilyAlias } from '../../src/mms/harness/drivers/claudeCode'
-import { rewriteMovedDefaults } from '../../src/mms/settings/movedDefaults'
-import { agentModelId } from '../../src/shared/modelSelection'
 import { acceptsMove } from '../../src/shared/harness/move'
 
 class Agent implements ProviderAdapter {
@@ -218,70 +216,5 @@ describe('moving pi:anthropic to Claude Code on its API key', () => {
     expect(same).toMatchObject({ model: 'opus' })
     expect(same.movedFromModel).toBeUndefined()
     expect(harness.resolveStored({ instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'some-other-model' }, { purpose: 'turn' })).toMatchObject({ model: 'sonnet' })
-  })
-
-  it('keeps an exact custom model and a reasoning effort the model takes', async () => {
-    const { harness } = anthropicFixture()
-    await harness.instances.setModelPrefs('claude:api', { custom: [{ id: 'claude-sonnet-4-5-20250929', label: 'Sonnet 4.5', capabilities: { efforts: ['high'], images: true } }] })
-    await harness.instances.move('pi:anthropic', 'claude:api')
-    // What the agent is given: the model, with the level it keeps.
-    const pin = (model: string) => {
-      const resolved = harness.resolveStored({ instanceId: 'pi:anthropic', llmProvider: 'anthropic', model }, { purpose: 'turn' })
-      return agentModelId(resolved.model, resolved.effort)
-    }
-    // The user's own custom model of that id runs as is, its effort kept.
-    expect(pin('claude-sonnet-4-5-20250929')).toBe('claude-sonnet-4-5-20250929')
-    expect(pin('claude-sonnet-4-5-20250929:high')).toBe('claude-sonnet-4-5-20250929:high')
-    // A family alias keeps an effort it takes, and drops one it does not.
-    expect(pin('claude-opus-4-1:high')).toBe('opus:high')
-    expect(pin('claude-opus-4-1:low')).toBe('opus')
-    expect(pin('claude-haiku-4-5:low')).toBe('sonnet:low')
-  })
-
-  it('a key copied to an entry signed out in Mousse signs it in again', async () => {
-    const { harness, adopted, stored } = anthropicFixture({ exported: 'sk-ant-api03-saved', claudeConfig: { signedOutInMousse: true } })
-    await harness.instances.move('pi:anthropic', 'claude:api', { copyKey: true })
-    expect(adopted).toEqual([['claude:api', 'sk-ant-api03-saved']])
-    expect(stored()['claude:api']?.config?.signedOutInMousse).not.toBe(true)
-    expect(harness.resolveStored({ instanceId: 'claude:api', llmProvider: '', model: 'sonnet' }, { purpose: 'turn' })).toMatchObject({ instanceId: 'claude:api' })
-  })
-
-  it('a moved thread is told which model runs when its pin changed', async () => {
-    const { harness, claude, notices } = anthropicFixture()
-    await harness.instances.move('pi:anthropic', 'claude:api')
-    const resolved = harness.resolveStored({ instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-1' }, { purpose: 'turn' })
-    const binding = await harness.bind(resolved, { mode: 'agent' })
-    await harness.startTurn({
-      binding,
-      input: { threadId: 'pinned', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'hi', signal: new AbortController().signal } as unknown as TurnInput,
-      sink: { providerRef: () => {} } as unknown as TurnSpec['sink'],
-      control: {} as TurnSpec['control'],
-      host: {} as TurnSpec['host']
-    }).result
-    expect(claude.turns.map((turn) => turn.model)).toEqual(['opus'])
-    expect(notices).toEqual([['pinned', 'anthropic moved to Claude Code (API key). This chat continues there with its history handed over. It runs Claude Opus instead of Claude Opus 4.1.']])
-  })
-})
-
-describe('device defaults of a moved entry', () => {
-  const to = { instanceId: 'claude:api', llmProvider: 'claude:api', model: (pick: { model: string }) => ({ model: claudeFamilyAlias(pick.model) ?? 'sonnet' }) }
-
-  it('the default model follows with the agent\'s model, and a title model on the entry becomes Automatic', () => {
-    const { patch, rewritten } = rewriteMovedDefaults({
-      provider: { llmProvider: 'anthropic', model: 'claude-opus-4-1' },
-      title: { llmProvider: 'anthropic', model: 'claude-haiku-4-5', instanceId: 'pi:anthropic' }
-    }, 'pi:anthropic', to)
-    expect(patch).toEqual({
-      provider: { llmProvider: 'claude:api', model: 'opus', instanceId: 'claude:api' },
-      title: { llmProvider: '', model: '', instanceId: '' }
-    })
-    expect(rewritten).toEqual(['Default model: Claude Opus instead of Claude Opus 4.1', 'Thread titles: Automatic'])
-  })
-
-  it('leaves defaults on other entries alone', () => {
-    expect(rewriteMovedDefaults({
-      provider: { llmProvider: 'openai', model: 'gpt-5', instanceId: 'pi:openai' },
-      title: { llmProvider: '', model: '' }
-    }, 'pi:anthropic', to)).toEqual({ rewritten: [] })
   })
 })

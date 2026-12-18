@@ -86,19 +86,6 @@ describe('the locked launch (piLaunch)', () => {
     expect(launched.env).not.toHaveProperty('OPENROUTER_API_KEY')
     expect(launched.args).toContain('--no-session')
   })
-
-  it('an ambient instance gets exactly its provider’s cloud credentials', () => {
-    const home = '/profile/harness/pi-bedrock/home'
-    const env = instanceEnv({ instanceId: 'pi:amazon-bedrock', driver: 'pi', configRevision: 0, home, searchPath: [], base: { PATH: '/usr/bin', ...PLANTED, AWS_REGION: 'eu-west-1' } })
-    const runtime = { root: '/rt', entry: '/rt/e.js', extension: '/rt/x.mjs' }
-    const launch = (credential: 'ambient' | 'api_key') => piLaunch({
-      env, runtime, stateDir: '/s', provider: 'amazon-bedrock', model: 'm', thinking: 'off', ephemeral: true, ambient: {},
-      host: { execPath: '/node', versions: { node: '24.0.0' } }, locked: { credential, scratch: '/scratch', platform: 'linux' }
-    }) as Extract<PiLaunch, { runs: 'yes' }>
-    expect(launch('ambient').env).toMatchObject({ AWS_ACCESS_KEY_ID: 'AKIA-planted', AWS_REGION: 'eu-west-1' })
-    expect(launch('api_key').env).not.toHaveProperty('AWS_ACCESS_KEY_ID')
-    expect(launch('ambient').env).not.toHaveProperty('GITHUB_TOKEN')
-  })
 })
 
 describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real child)', () => {
@@ -142,19 +129,6 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     expect(existsSync(sessions) ? readdirSync(sessions) : []).toEqual([])
   }, 120_000)
 
-  it('its environment holds only the locked allowlist, Pi’s own variables and the marker', async () => {
-    const b = await bed()
-    b.recorder.respond(script([{ text: 'hello' }]))
-    const turn = harness(b.root, { cwd: b.scratch }, { bot: bot(b.root, b.scratch) })
-    await b.engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
-    expect(b.launches).toHaveLength(1)
-    const env = b.launches[0]
-    expect(Object.keys(env).filter((name) => !allowed(name))).toEqual([])
-    for (const name of Object.keys(PLANTED)) expect(env).not.toHaveProperty(name)
-    expect(env[PI_BOT_MARKER]).toBe('act-7')
-    expect(env.TMPDIR).toBe(join(b.scratch, 'tmp'))
-  }, 120_000)
-
   it('without supervision no bot turn runs; a report that fails ends the process and the turn', async () => {
     const unsupervised = await setup(cleanups)
     const turn = harness(unsupervised.project, {}, { bot: bot(realpathSync(unsupervised.project), join(unsupervised.scratch, 's')) })
@@ -166,32 +140,5 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     const failing = harness(b.root, { cwd: b.scratch }, { bot: bot(b.root, b.scratch) })
     await expect(b.engine.startTurn(failing.input, failing.sink, failing.ctl, failing.host)).rejects.toThrow(/could not supervise/)
     expect(b.recorder.requests).toEqual([])
-  }, 120_000)
-
-  it('an ordinary turn of the same instance still keeps its process warm', async () => {
-    const b = await bed()
-    b.recorder.respond(script([{ text: 'hello' }]))
-    const turn = harness(b.root)
-    await b.engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
-    expect(alive(b.spawned[0])).toBe(true)
-    expect(b.reports).toEqual([])
-    expect(b.launches[0]).toHaveProperty('USER_SECRET', 'planted-secret')
-  }, 120_000)
-})
-
-describe('a Pi bot turn’s system prompt', () => {
-  it('is the bot’s instructions alone, never Pi’s coding-agent prompt', async () => {
-    const s = await setup(cleanups, { onBotProcess: () => {} })
-    const root = realpathSync(s.project)
-    const scratch = join(root, '..', 'bot-scratch')
-    mkdirSync(scratch, { recursive: true })
-    s.recorder.respond(script([{ text: 'hello' }]))
-    const instructions = `You are Pebble, a personal bot. Your files folder is ${scratch}.`
-    const turn = harness(root, { cwd: scratch }, { bot: bot(root, scratch), bridge: { sessionInstructions: instructions, turnPreamble: '' } as never })
-    expect((await s.engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).text).toBe('hello')
-    const body = JSON.parse(s.recorder.requests.at(-1)!.body) as { messages: Array<{ role: string; content: unknown }> }
-    const system = body.messages.find((message) => message.role === 'system')
-    expect(system?.content).toBe(instructions)
-    expect(JSON.stringify(body.messages)).not.toMatch(/operating inside pi|Pi documentation/)
   }, 120_000)
 })

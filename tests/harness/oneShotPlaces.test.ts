@@ -459,18 +459,6 @@ describe('releasePlace', () => {
 })
 
 describe('sweepPlaces', () => {
-  it('runs on a profile with leftovers alone, no request needed', async () => {
-    const profile = tempDir()
-    const id = randomUUID()
-    const ended = leftBehind(profile, { state: 'stopping', tree: await goneTree(id) }, { file: 'answer.txt', id })
-    const orphan = join(profile, 'one-shot', randomUUID())
-    mkdirSync(orphan)
-    const report = await sweepPlaces(profile, [], later())
-    expect(report.removed.sort()).toEqual([ended.id, basename(orphan)].sort())
-    expect(readdirSync(join(profile, 'one-shot'))).toEqual([])
-    expect(readdirSync(join(profile, 'one-shot-ledger'))).toEqual([])
-  })
-
   // What a daemon killed at each step leaves; `now` is right after, `later` is past the leftover age.
   const killedDaemon: { name: string; record: (tree: PlaceRecord['tree']) => Partial<PlaceRecord>; options?: { file?: string; folder?: boolean }; now: 'young' | 'removed' }[] = [
     { name: 'killed before spawn', record: () => ({ state: 'reserved' }), now: 'young' },

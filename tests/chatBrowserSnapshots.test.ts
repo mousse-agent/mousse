@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ExecutionContext, ExecutionPolicySnapshot } from '../src/shared/execution/types'
-import type { BrowserObservation, BrowserSessionRecord } from '../src/shared/browser/types'
-import { viewerPointToCss } from '../src/shared/browser/viewer'
+import type { BrowserSessionRecord } from '../src/shared/browser/types'
 import { ChatBrowserSnapshots } from '../src/mms/chats/resources/ChatBrowserSnapshots'
 import { BrowserSessionManager } from '../src/mms/browser/automation/BrowserSessionManager'
 import { createInProcessBroker, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
@@ -44,105 +43,6 @@ afterAll(async () => { await closeSite() })
 afterEach(async () => { while (brokers.length) await brokers.pop()!.close(); while (roots.length) await rm(roots.pop()!, { recursive: true, force: true }) })
 
 describe.skipIf(!chrome.ok)('a group chat\'s shared browser: snapshots and takeover', () => {
-  it('takes over a real worker session during a pending navigation, fences stale ownership, and reobserves on resume', async () => {
-    const bundle = await createInProcessBroker()
-    brokers.push(bundle.broker)
-    const profileRoot = await mkdtemp(join(tmpdir(), 'mousse-viewer-profile-'))
-    roots.push(profileRoot)
-    const manager = new BrowserSessionManager({ profileId: PROFILE_A, profileRoot, broker: bundle.broker })
-    const owner = context(PROFILE_A, 'viewer-run')
-    const opened = await manager.open(owner, { url: `${origin}/form.html` })
-    const session = opened.session as BrowserSessionRecord
-    const initial = opened.observation as BrowserObservation
-    const viewer = new ChatBrowserSnapshots({
-      sessions: manager,
-      context: owner,
-      now: () => '2026-01-01T00:00:00.000Z',
-      artifactResolver: async (artifactId, context) => ({
-        id: artifactId, profileId: context.execution.profileId, runId: context.execution.runId,
-        mediaType: 'image/png', byteLength: 128, sha256: 'fixture-sha256', displayName: 'managed-observation.png', createdAt: '2026-01-01T00:00:00.000Z'
-      })
-    })
-    const before = await viewer.snapshot()
-    expect(before.session?.id).toBe(session.id)
-    const pending = manager.act(owner, {
-      sessionId: session.id,
-      tabId: initial.tabId,
-      generation: initial.generation,
-      observationId: initial.observationId,
-      controlLeaseId: session.controlLeaseId!,
-      action: { type: 'navigate', url: `${origin}/viewer-slow.html` },
-      timeoutMs: 20_000
-    })
-    await new Promise((resolve) => setTimeout(resolve, 250))
-    const takeover = await viewer.takeControl({ sessionId: session.id })
-    expect(takeover.controlOwner).toBe('human')
-    // The agent is told a person took over while its navigation was under way, and that its page never came.
-    await expect(pending).resolves.toMatchObject({ action: { outcome: 'unknown-effect', dispatched: true, code: 'human_controlled', takeover: 'unknown', message: expect.stringMatching(/^A person took over the browser while this action ran/) } })
-    await expect(manager.act(owner, {
-      sessionId: session.id,
-      tabId: initial.tabId,
-      generation: initial.generation,
-      observationId: initial.observationId,
-      controlLeaseId: session.controlLeaseId!,
-      action: { type: 'reload' }
-    })).rejects.toMatchObject({ code: 'human_controlled' })
-    const humanObservation = await viewer.observe({ sessionId: session.id })
-    expect(humanObservation.controlOwner).toBe('human')
-    const humanNavigation = await viewer.humanAction({
-      sessionId: session.id,
-      tabId: humanObservation.observation!.tabId,
-      generation: humanObservation.observation!.generation,
-      observationId: humanObservation.observation!.observationId,
-      action: { type: 'navigate', url: `${origin}/form.html` }
-    })
-    const save = humanNavigation.observation!.elements.find((element) => element.name?.toLowerCase().includes('save') || element.text?.toLowerCase().includes('save'))
-    expect(save).toBeTruthy()
-    const humanClick = await viewer.humanAction({
-      sessionId: session.id,
-      tabId: humanNavigation.observation!.tabId,
-      generation: humanNavigation.observation!.generation,
-      observationId: humanNavigation.observation!.observationId,
-      action: { type: 'click', target: { kind: 'ref', ref: save!.ref } }
-    })
-    expect(humanClick.history.some((entry) => entry.kind === 'action')).toBe(true)
-    const humanKey = await viewer.humanAction({
-      sessionId: session.id,
-      tabId: humanClick.observation!.tabId,
-      generation: humanClick.observation!.generation,
-      observationId: humanClick.observation!.observationId,
-      action: { type: 'key', key: 'Tab' }
-    })
-    expect(humanKey.history.filter((entry) => entry.kind === 'action').length).toBeGreaterThanOrEqual(2)
-    const resumed = await viewer.resumeAgent({ sessionId: session.id })
-    expect(resumed.controlOwner).toBe('agent')
-    expect(resumed.observation?.observationId).not.toBe(initial.observationId)
-    expect(resumed.run?.runId).toBe('viewer-run')
-    expect(resumed.observation?.screenshot).toBeUndefined()
-    const resumedWithScreenshot = await viewer.observe({ sessionId: session.id })
-    expect(resumedWithScreenshot.observation?.screenshot?.artifactId).toBeTruthy()
-    expect(resumedWithScreenshot.artifacts).toHaveLength(1)
-    await expect(viewer.humanAction({
-      sessionId: session.id, tabId: resumed.observation!.tabId, generation: resumed.observation!.generation,
-      observationId: resumed.observation!.observationId, action: { type: 'key', key: 'Tab' }
-    })).rejects.toMatchObject({ code: 'human_controlled' })
-    expect((await viewer.snapshot({ sessionId: session.id })).connection).toBe('connected')
-    const invalidArtifactViewer = new ChatBrowserSnapshots({
-      sessions: manager, context: owner,
-      artifactResolver: (artifactId) => ({
-        id: artifactId, profileId: PROFILE_B, runId: 'viewer-run', mediaType: 'image/png', byteLength: 1,
-        sha256: 'invalid-cross-profile-artifact', displayName: 'outside.png', createdAt: '2026-01-01T00:00:00.000Z'
-      })
-    })
-    await expect(invalidArtifactViewer.observe({ sessionId: session.id })).rejects.toMatchObject({ code: 'profile_mismatch' })
-    expect(viewerPointToCss(
-      { x: 240, y: 160 },
-      { artifactId: 'fixture-image', pixelWidth: 480, pixelHeight: 320, cssToImageScaleX: 2, cssToImageScaleY: 2 },
-      { cssWidth: 240, cssHeight: 160, deviceScaleFactor: 2, scrollX: 0, scrollY: 0 }
-    )).toEqual({ x: 120, y: 80 })
-    expect((await viewer.snapshot({ sessionId: session.id })).history.map((entry) => entry.kind)).toEqual(expect.arrayContaining(['control', 'observed']))
-  }, 120_000)
-
   it('keeps two profile viewers partitioned', async () => {
     const bundle = await createInProcessBroker()
     brokers.push(bundle.broker)

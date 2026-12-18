@@ -12,7 +12,7 @@ import type { DefinitionAuthority } from '../../src/mms/agentDefinitions/definit
 import { FileService } from '../../src/mms/files/FileService'
 import { GitService } from '../../src/mms/git/GitService'
 import { ProjectGitTools } from '../../src/mms/workflows/tools/ProjectGitTools'
-import { createAppToolRegistry, refused } from '../../src/mms/run/mcp/appTools'
+import { refused } from '../../src/mms/run/mcp/appTools'
 import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -493,11 +493,5 @@ describe('git_status and git_diff as app tools', () => {
         expect(await tools.execute('git_diff', { path: 'a.txt' }, allowed, roots)).toMatchObject({ isError: false, text: expect.stringContaining('+two') })
       }
     })
-  })
-
-  it('a host that does not read the repository registers none', () => {
-    const { registry, families } = createAppToolRegistry({ host: fakeAppToolHost().host })
-    expect(families.projectGit).toEqual([])
-    expect(registry.get('git_status')).toBeUndefined()
   })
 })

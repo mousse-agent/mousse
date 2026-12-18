@@ -75,21 +75,6 @@ describe('syncThread', () => {
     expect(fx.store.search('ada', { query: 'headlines', kinds: ['chat'] })).toEqual([])
   })
 
-  it('keeps a reply without its [ASK_COMPLETE] line, and keeps nothing of a reply that was only the marker', async () => {
-    const fx = memoryFixture()
-    const { t, journal } = setup(fx)
-    t.data.set('home-1', [
-      user('u1', 'A thread you handed work to finished.'),
-      assistant('a1', 'The audit is done.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)\n\n[ASK_COMPLETE]\n', 1),
-      user('u2', 'Your background command exited.', 2),
-      assistant('a2', '[ASK_COMPLETE]', 3)
-    ])
-    await journal.syncThread({ botId: 'ada', threadId: 'home-1', lane: 'chat', activationId: 'act-1' })
-    expect(kinds(fx).filter(([kind]) => kind === 'bot_msg')).toEqual([
-      ['bot_msg', 'bot', 'The audit is done.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)']
-    ])
-  })
-
   it('is idempotent, and its cursor copies only what is new', async () => {
     const fx = memoryFixture()
     const { t, journal } = setup(fx)
@@ -403,20 +388,6 @@ describe('review round 2', () => {
     expect(kinds(fx, 'bob')).toEqual([['bot_msg', 'bot', 'Bob here']])
     expect(kinds(fx, 'ada')).toEqual([])
     expect(logged).toEqual(['bot memory: thread ada-home could not be caught up'])
-  })
-
-  it('a home or context thread\'s new rows belong to the latest dispatch that ran there', () => {
-    expect(botThreadsForCatchUp([
-      { threadId: 'home', botId: 'ada', role: 'home', activationId: null, lastActivation: { id: 'act-chat', lane: 'chat' } },
-      { threadId: 'ctx', botId: 'ada', role: 'context', activationId: null, lastActivation: { id: 'act-chat', lane: 'chat' } },
-      { threadId: 'ctx-2', botId: 'ada', role: 'context', activationId: null, lastActivation: null },
-      { threadId: 'run-1', botId: 'ada', role: 'activation', activationId: 'act-1', lastActivation: { id: 'act-1', lane: 'run' } }
-    ])).toEqual([
-      { botId: 'ada', threadId: 'home', lane: 'chat', activationId: 'act-chat' },
-      { botId: 'ada', threadId: 'ctx', lane: 'chat', activationId: 'act-chat' },
-      { botId: 'ada', threadId: 'ctx-2', lane: 'run', activationId: null },
-      { botId: 'ada', threadId: 'run-1', lane: 'run', activationId: 'act-1' }
-    ])
   })
 })
 

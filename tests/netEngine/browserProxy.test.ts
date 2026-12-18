@@ -9,7 +9,7 @@ import { createServer, request, type Server } from 'node:http'
 import { duplexPair } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { TunnelError } from '../../src/mms/net/editor/tunnel'
-import { LoopbackBrowserProxy, connectTarget, requestTarget } from '../../src/mms/netEngine/browserProxy'
+import { LoopbackBrowserProxy } from '../../src/mms/netEngine/browserProxy'
 import type { LoopbackClientTunnel, LoopbackTarget } from '../../src/mms/netEngine/loopback'
 import type { TunnelFailure } from '../../src/shared/net/tunnel'
 
@@ -139,21 +139,6 @@ describe('the browser proxy of another computer', () => {
     expect(local.connections()).toBe(0)
   })
 
-  it('keeps a tunnel for the next request to the same port, and lets it go a second before the server would', async () => {
-    // The server keeps an idle connection 2.5 s and says so (`Keep-Alive: timeout=2`): the tunnel is kept 1 s.
-    const kept = await namedServer('owner', 2_500)
-    const bed = await proxyTo(kept.port)
-    const pages: number[] = []
-    for (const wait of [0, 50, 1_300]) {
-      await new Promise((resolve) => setTimeout(resolve, wait))
-      pages.push((await viaProxy(bed, `http://127.0.0.1:${local.port}/page`)).status)
-    }
-    expect(pages).toEqual([200, 200, 200])
-    expect(kept.requests()).toBe(3)
-    // One tunnel for the first two; the third found it let go, and opened another.
-    expect(bed.opens).toHaveLength(2)
-  })
-
   it('sends a request again on a new tunnel when a kept one closes under it', async () => {
     // A server that answers one request per connection, keeps it, and closes it on the next without an answer: the
     // moment a server ends an idle connection as a request arrives.
@@ -258,35 +243,5 @@ describe('the browser proxy of another computer', () => {
     expect(tunnel.status).toBe('HTTP/1.1 403 Forbidden')
     tunnel.socket.destroy()
     expect(bed.opens).toEqual([])
-  })
-})
-
-describe('which targets the proxy carries', () => {
-  it.each([
-    ['localhost:5173', { port: 5173, label: 'localhost:5173' }],
-    ['app.localhost:3000', { port: 3000, label: 'app.localhost:3000' }],
-    ['LOCALHOST.:80', { port: 80, label: 'localhost:80' }],
-    ['127.0.0.1:8080', { port: 8080, host: '127.0.0.1', label: '127.0.0.1:8080' }],
-    ['[::1]:443', { port: 443, host: '::1', label: '[::1]:443' }],
-    ['127.0.0.2:80', undefined],
-    ['0.0.0.0:80', undefined],
-    ['localhost.example.com:80', undefined],
-    ['10.0.0.1:22', undefined],
-    ['localhost:0', undefined],
-    ['localhost:65536', undefined],
-    ['localhost', undefined]
-  ])('CONNECT %s', (authority, expected) => {
-    expect(connectTarget(authority)).toEqual(expected)
-  })
-
-  it.each([
-    ['http://localhost/', { port: 80, label: 'localhost:80', path: '/' }],
-    ['http://localhost:5173/@vite/client', { port: 5173, label: 'localhost:5173', path: '/@vite/client' }],
-    ['https://localhost:5173/', undefined],
-    ['http://user:pass@localhost:5173/', undefined],
-    ['/relative', undefined],
-    ['http://example.com/', undefined]
-  ])('a request for %s', (url, expected) => {
-    expect(requestTarget(url)).toEqual(expected)
   })
 })

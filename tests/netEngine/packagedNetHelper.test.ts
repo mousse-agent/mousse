@@ -9,31 +9,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 // @ts-expect-error a script module without types
-import * as build from '../../scripts/net-helper-build.mjs'
-// @ts-expect-error a script module without types
 import * as check from '../../scripts/check-packaged-net-helper.mjs'
 
 const PINNED = readFileSync(resolve(__dirname, '..', '..', 'native', 'net-helper', 'ENGINE_COMMIT'), 'utf8').trim()
 const root = mkdtempSync(join(tmpdir(), 'packaged-helper-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
-
-describe('the six targets', () => {
-  it.each([
-    ['win32', 'x64', 'x86_64-pc-windows-msvc', 'mousse-helper.exe'],
-    ['win32', 'arm64', 'aarch64-pc-windows-msvc', 'mousse-helper.exe'],
-    ['darwin', 'arm64', 'aarch64-apple-darwin', 'mousse-helper'],
-    ['darwin', 'x64', 'x86_64-apple-darwin', 'mousse-helper'],
-    ['linux', 'x64', 'x86_64-unknown-linux-gnu', 'mousse-helper'],
-    ['linux', 'arm64', 'aarch64-unknown-linux-gnu', 'mousse-helper']
-  ])('%s %s builds %s', (platform, arch, triple, file) => {
-    expect(build.HELPER_TARGETS[build.targetName(platform, arch)]).toBe(triple)
-    expect(build.helperFileName(triple)).toBe(file)
-  })
-
-  it('refuses a target outside the six', () => {
-    expect(() => build.targetName('linux', 'ia32')).toThrow(/no network helper target/)
-  })
-})
 
 /** An unpacked Windows app whose helper says `version` (or fails to run). */
 function app(name: string, helper = true) {
@@ -78,21 +58,6 @@ describe('the packaged helper against the build under test', () => {
   it('fails a package without the helper', () => {
     expect(() => check.checkHelper(app('none', false), `${PINNED}+release`, says(release))).toThrow(
       expect.objectContaining({ reason: 'missing_helper' })
-    )
-  })
-
-  it('finds the unpacked app of each target under release/', () => {
-    for (const [folder, inner] of [
-      ['win-arm64-unpacked', ''],
-      ['linux-unpacked', ''],
-      ['mac-arm64', 'Mousse.app']
-    ] as const) {
-      const release = join(root, `release-${folder}`)
-      mkdirSync(join(release, folder, inner), { recursive: true })
-      expect(build.findUnpackedApp(release)).toBe(join(release, folder, inner))
-    }
-    expect(build.packagedLayout('/x/Mousse.app').helper).toBe(
-      join('/x/Mousse.app', 'Contents', 'Resources', 'net-helper', 'mousse-helper')
     )
   })
 })

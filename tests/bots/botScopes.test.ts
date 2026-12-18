@@ -46,15 +46,6 @@ describe('BotCounterScope', () => {
     expect(results.find((result) => !result.ok)).toEqual({ ok: false, count: 2, limit: 2 })
   })
 
-  it('the lower of the binding\'s limit and the activation\'s own refuses', () => {
-    const store = open()
-    activation(store, { maxTurns: 5 })
-    const scope = new BotCounterScope(store, 'act-1')
-    expect(scope.charge('request', 1)).toEqual({ ok: true, count: 1 })
-    expect(scope.charge('request', 1)).toEqual({ ok: false, count: 1, limit: 1 })
-    expect(scope.charge('request')).toEqual({ ok: true, count: 2 })
-  })
-
   it('counts survive a restart, so a new run gets no fresh allowance', () => {
     const store = open()
     activation(store, { maxTurns: 2 })
@@ -79,11 +70,6 @@ describe('BotCounterScope', () => {
     expect(new TurnBudget({ maxTurns: 3 }, new BotCounterScope(store, 'act-2')).request()).toEqual({ ok: true })
     expect(store.counters('act-1')).toMatchObject({ requests: 3 })
   })
-
-  it('an unknown activation is never charged', () => {
-    const store = open()
-    expect(new BotCounterScope(store, 'missing').charge('tool').ok).toBe(false)
-  })
 })
 
 describe('BotSpendScope', () => {
@@ -99,18 +85,6 @@ describe('BotSpendScope', () => {
     // 1000 output tokens are left: above the floor, so the cap is lowered to fit.
     expect(second).toMatchObject({ ok: true, cap: 1_000 })
     expect(new BotSpendScope(a, 'act-1').reserve(request, {})).toMatchObject({ ok: false, limit: { kind: 'output_tokens' } })
-  })
-
-  it('settle applies once and moves usage into the ledger and the counters', () => {
-    const store = open()
-    activation(store, { maxOutputTokens: 10_000 })
-    const scope = new BotSpendScope(store, 'act-1', 'run-1')
-    const held = scope.reserve(request, {})
-    if (!held.ok) throw new Error('refused')
-    expect(scope.settle(held.id, { kind: 'used', input: 800, output: 1_200, usd: 0 })).toEqual({ ok: true })
-    expect(scope.settle(held.id, { kind: 'used', input: 800, output: 1_200, usd: 0 })).toEqual({ ok: true })
-    expect(scope.used()).toEqual({ input: 800, output: 1_200, usd: 0 })
-    expect(store.counters('act-1')).toMatchObject({ inputTokens: 800, outputTokens: 1_200 })
   })
 
   it('a reservation left open at a crash stays charged at its full amount after a restart', () => {

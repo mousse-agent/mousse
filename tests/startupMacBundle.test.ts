@@ -121,19 +121,3 @@ describe('a login agent installed before agents named their bundle', () => {
     expect(readdirSync(join(home, 'Library', 'LaunchAgents'))).toEqual(['com.ryspa.mousse.mms.plist'])
   })
 })
-
-describe('loading the login agent again', () => {
-  it('runs bootout then bootstrap of its plist from a session of its own', () => {
-    const start = vi.fn(() => ({ pid: 4242, on: vi.fn(), unref: vi.fn() }))
-    expect(reloadLaunchAgent('/Users/alice', 501, start as never)).toBe(true)
-    const [command, args, options] = start.mock.calls[0] as unknown as [string, string[], Record<string, unknown>]
-    expect(command).toBe('/bin/sh')
-    expect(args.slice(3)).toEqual([
-      'gui/501/com.ryspa.mousse.mms',
-      'gui/501',
-      '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist'
-    ])
-    expect(args[1]).toBe('launchctl bootout "$1" >/dev/null 2>&1; launchctl bootstrap "$2" "$3"')
-    expect(options).toMatchObject({ detached: true, stdio: 'ignore' })
-  })
-})

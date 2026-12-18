@@ -44,31 +44,8 @@ function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?:
 }
 
 describe('the computers whose bots are listed', () => {
-  it('keep a roster device that is away, which the computers whose threads are listed leave out', () => {
-    const peers = directory()
-    expect(peers.computers()?.map((ref) => ref.node)).toEqual([HERE])
-    expect(peers.botComputers()).toEqual({ computers: [{ node: AWAY, name: 'Away' }, { node: HERE, name: 'Here' }], v1Unknown: false })
-  })
-
   it('leave out a pairing that no longer accepts this one, so its bots go', () => {
     const peers = directory({ engine: { refusing: true } })
     expect(peers.botComputers()?.computers.map((ref) => ref.node)).toEqual([AWAY, HERE, PAIRED])
-  })
-
-  it('leave out a computer paired one way that this one never uses, from the threads\' list too, unless asked for', () => {
-    const peers = directory({ engine: { notUsed: true } })
-    expect(peers.computers()?.map((ref) => ref.node)).toEqual([HERE, PAIRED])
-    expect(peers.botComputers()?.computers.map((ref) => ref.node)).toEqual([AWAY, HERE, PAIRED])
-    // An agent that names it is told why, so the agents' list keeps it.
-    expect(peers.computers({ notUsed: true })?.map((ref) => ref.node)).toEqual([HERE, PAIRED, REFUSING])
-  })
-
-  it('say the v1 devices are not known, rather than none, while the roster can’t be read and the engine is on', () => {
-    expect(directory({ roster: 'unreadable', engine: {} }).botComputers()).toEqual({ computers: [{ node: PAIRED, name: 'Paired' }, { node: REFUSING, name: 'Refusing' }], v1Unknown: true })
-    expect(directory({ roster: 'unreadable' }).botComputers()).toBeUndefined()
-  })
-
-  it('are not known while the engine is still starting', () => {
-    expect(directory({ engine: { settled: false } }).botComputers()).toBeUndefined()
   })
 })

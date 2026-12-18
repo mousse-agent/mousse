@@ -26,7 +26,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   },
   {
     name: 'browser_tabs',
-    description: 'List or mutate tabs supported by the current browser session.',
+    description: 'List or change the tabs of a browser session. A subagent can take its parent thread\'s session (operation take: sessionId names it, default the parent\'s newest open session; the answer lists its tabs), use it with the other browser tools, and hand it back (operation hand_back). While a subagent holds it, the parent agent\'s calls on that session are refused; it goes back on hand_back or when the subagent\'s run ends or pauses.',
     capability: 'browser.session',
     vision: false,
     effect: 'external'
@@ -198,8 +198,8 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
       name: 'browser_tabs',
       description: BROWSER_TOOL_DESCRIPTORS[1]!.description,
       parameters: strictObject({
-        sessionId: Type.String(),
-        operation: Type.Optional(oneOf(capabilities.tabs, 'list (default), new, switch or close; the field is operation, not action.')),
+        sessionId: Type.Optional(Type.String({ description: 'The session; optional for take and hand_back.' })),
+        operation: Type.Optional(oneOf([...capabilities.tabs, 'take', 'hand_back'], `${capabilities.tabs.join(', ')}, take or hand_back (list is the default); the field is operation, not action.`)),
         tabId: Type.Optional(Type.String()),
         url: Type.Optional(Type.String())
       })

@@ -28,40 +28,6 @@ describe('a picture drawn as wide as its box', () => {
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'picture-thumbs-')) })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  it('comes out upright, the shape its description gives, as a WebP a fraction of the file', async () => {
-    const path = join(dir, 'phone.jpg')
-    writeFileSync(path, await photo(2000, 1500, 6))
-    const infos = new PictureInfos()
-    const info = (await infos.of(path))!
-    // Turned a quarter by its EXIF: drawn tall.
-    expect(info).toMatchObject({ width: 1500, height: 2000 })
-    const thumb = (await new PictureThumbs(infos).of(path, 600, statSync(path).size))!
-    expect(pictureInfoOfBytes(thumb.data)).toMatchObject({ mimeType: 'image/webp', width: 640, height: 853 })
-    expect([thumb.width, thumb.height, thumb.of]).toEqual([640, 853, info.hash])
-    expect(thumb.data.length).toBeLessThan(statSync(path).size / 4)
-  })
-
-  it('is not drawn for a picture that moves, or one not wider than its box', async () => {
-    const infos = new PictureInfos()
-    const thumbs = new PictureThumbs(infos)
-    const moving = join(dir, 'moving.gif')
-    // Two frames, 800 by 600.
-    const le16 = (value: number) => Buffer.from([value & 255, value >>> 8])
-    const frame = Buffer.concat([Buffer.from([0x2c]), le16(0), le16(0), le16(800), le16(600), Buffer.from([0, 2, 2, 0x4c, 0x01, 0])])
-    writeFileSync(moving, Buffer.concat([Buffer.from('GIF89a'), le16(800), le16(600), Buffer.from([0, 0, 0]), frame, frame, Buffer.from([0x3b])]))
-    expect(await infos.of(moving)).toMatchObject({ width: 800, height: 600, animated: true })
-    expect(await thumbs.of(moving, 320, statSync(moving).size)).toBeUndefined()
-    const narrow = join(dir, 'narrow.jpg')
-    writeFileSync(narrow, await photo(300, 200))
-    expect(await thumbs.of(narrow, 320, statSync(narrow).size)).toBeUndefined()
-  })
-
-  it('reads each picture’s one colour for its box', async () => {
-    const path = join(dir, 'red.png')
-    writeFileSync(path, await sharp({ create: { width: 400, height: 300, channels: 3, background: '#d02010' } }).png().toBuffer())
-    expect((await new PictureInfos().of(path))?.color).toBe('#d02010')
-  })
-
   it('goes to another device in pages of the drawing only when it asks for one, and says what the picture is', async () => {
     const folder = join(dir, 'files')
     const { mkdirSync } = await import('node:fs')

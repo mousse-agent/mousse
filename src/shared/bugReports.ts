@@ -21,7 +21,7 @@ const PREFILLED_URL_MAX = 7_500
 export interface ErrorReportSettings {
   /** Errors show a Report button, and agents may ask to file bugs (`report_bug`). On by default. */
   enabled: boolean
-  /** Files through Mousse's own relay account once it runs; until then the report opens on GitHub for the person to submit. Off: their own `gh` sign-in. On by default. */
+  /** Files through Mousse Plus's report service as Mousse's bot, without the person's name. Off: their own `gh` sign-in. On by default. */
   anonymous: boolean
 }
 
@@ -95,6 +95,8 @@ export interface FiledBugReport {
   browser?: boolean
   /** Closed by the person in Settings. */
   revokedAt?: string
+  /** False for an anonymous report sent before Mousse kept its revoke key: Revoke cannot close it from here. */
+  revocable?: false
 }
 
 /** A filed report with its issue's state now. */
@@ -290,15 +292,31 @@ export function finalDraft(draft: BugReportDraft, edited: { title: string; body:
   const marker = `<!-- ${draft.signature} -->`
   const base = edited.body.replace(marker, '').trimEnd()
   const body = [base, ...(diagnostics ? [diagnosticsSection(diagnostics)] : []), marker].join('\n\n')
-  return { title: edited.title.trim(), body: body.slice(0, BUG_REPORT_BODY_MAX), signature: draft.signature }
+  return { title: edited.title.trim(), body: sliceWhole(body, BUG_REPORT_BODY_MAX), signature: draft.signature }
 }
 
-/** A prefilled new-issue page, for when nothing here can file it. The body is cut to fit a URL. */
+/** The first `max` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair. */
+function sliceWhole(text: string, max: number): string {
+  if (text.length <= max) return text
+  const code = text.charCodeAt(max - 1)
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max)
+}
+
+const CUT_NOTE = '\n\n(cut to fit)'
+
+/**
+ * A prefilled new-issue page, for when nothing here can file it, under GitHub's URL length. A long body is cut by whole characters (never
+ * inside an emoji's surrogate pair, which `encodeURIComponent` refuses), and the URL stays under the limit with the
+ * cut note added.
+ */
 export function prefilledIssueUrl(draft: Pick<BugReportDraft, 'title' | 'body'>): string {
   const base = `${BUG_REPORT_ISSUES_URL}/new?title=${encodeURIComponent(draft.title)}&body=`
-  let body = draft.body
-  while (body.length > 0 && base.length + encodeURIComponent(body).length > PREFILLED_URL_MAX) body = body.slice(0, Math.floor(body.length * 0.8))
-  return base + encodeURIComponent(body === draft.body ? body : `${body}\n\n(cut to fit)`)
+  const whole = encodeURIComponent(draft.body)
+  if (base.length + whole.length <= PREFILLED_URL_MAX) return base + whole
+  const room = PREFILLED_URL_MAX - base.length - encodeURIComponent(CUT_NOTE).length
+  let chars = Array.from(draft.body)
+  while (chars.length > 0 && encodeURIComponent(chars.join('')).length > room) chars = chars.slice(0, Math.floor(chars.length * 0.8))
+  return base + encodeURIComponent(`${chars.join('')}${CUT_NOTE}`)
 }
 
 const CLOSING_KEYWORD = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)'

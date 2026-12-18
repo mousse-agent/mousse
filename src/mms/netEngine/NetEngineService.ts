@@ -142,7 +142,7 @@ import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
 import type { SshRequestStore } from './ssh/requests'
 
 export const NON_KEEPER_MESSAGE =
-  "This profile's network is managed by another computer. Turn its networking on, or Start over."
+  "This computer joined another computer's network, and its connection to it is off. Turn Networking off and on again to reconnect."
 
 export const KEY_LOCKED_MESSAGE =
   "Can't open this computer's network key: the system keyring is locked or can't be reached. Networking starts once it opens."
@@ -161,6 +161,15 @@ interface KeyRecovery {
   plus?: boolean
   /** Once done: the owner dismissed its notice. */
   dismissed?: boolean
+}
+
+/**
+ * What the switch says after a failed start: the reason when the owner can act on it (another computer keeps this
+ * profile's network, or networking needs a restart to come back), otherwise "Couldn't start".
+ */
+function startProblem(error: unknown): string {
+  const reason = error instanceof NetError ? (error.details as { reason?: unknown } | undefined)?.reason : undefined
+  return reason === 'not_keeper' || reason === 'restart_required' ? (error as Error).message : "Couldn't start"
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
@@ -209,8 +218,6 @@ interface Started {
   access: EngineAccess
   /** Each grant's role, following its device's level. */
   roles: EngineRoles
-  /** The host's owed rows being written from `grants.list`, while they are. */
-  reconciling?: Promise<void>
   /** The engine's own editor tunnels and SSH endpoint (Phase 1b §9.2). */
   editor: EngineEditor
   /** What reads a right for the editor refusal, live. */
@@ -596,6 +603,10 @@ export class NetEngineService implements EngineDirectoryPort {
   async enable(): Promise<void> {
     this.writeSettings(true)
     this.changed()
+    // Settings has one Networking switch, whose off turns v1 off too: on a profile that joined another computer's
+    // network its on turns v1 back on, which the engine needs there. Only the owner's switch does this, never a
+    // start on its own (a `net disable` stays), and before the engine's start, which a start-over waits on.
+    if (typeof this.options.net.resumeForEngine === 'function') await this.options.net.resumeForEngine()
     await this.start()
   }
 
@@ -607,8 +618,8 @@ export class NetEngineService implements EngineDirectoryPort {
     try {
       await this.enable()
     } catch (error) {
-      // A locked key is shown and tried again, as when the daemon starts networking.
-      if (error instanceof NetError && error.code === 'keystore_locked') this.startFailed(error)
+      // What the switch shows; a locked key is tried again, as when the daemon starts networking.
+      this.startFailed(error)
       throw error
     }
     const question = this.options.loginStart?.turnedOn().catch(() => false)
@@ -640,6 +651,8 @@ export class NetEngineService implements EngineDirectoryPort {
   status(): NetEngineStatus {
     // Opening Devices shows the refusals as the helper holds them now, not only as its last event left them.
     this.freshRefusals()
+    // This computer's name changed since the account heard it (the OS name answers late, a profile was renamed).
+    if (this.helper) void this.plus.account.tellLabel()
     const helper = this.helperStatus()
     const text = 'text' in helper ? helper.text : undefined
     const cloudflare = this.cloudflare.status()
@@ -2503,7 +2516,7 @@ export class NetEngineService implements EngineDirectoryPort {
     else if (rt.keys.state() === 'locked')
       throw new NetError('keystore_locked', KEY_LOCKED_MESSAGE, { details: { reason: 'keystore_locked' } })
     // A profile that joined another computer's network cannot renew its own delegation: v1 renews it through
-    // that computer, so the engine runs only while v1 is on.
+    // that computer, so the engine runs only while v1 is on (the switch turns it back on, in `enable`).
     else if (!net.featureEnabled('netBridge'))
       throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
     const peers = new EnginePeerStore(rt.db)
@@ -2772,7 +2785,9 @@ export class NetEngineService implements EngineDirectoryPort {
       role: (access) => grantRole(undefined, access),
       saveLevel: (identity, access) =>
         rt.policy.set(peers.byEndpoint(identity)?.localId ?? peers.pendingAccess(accountReservation(identity)), access),
-      allowed: () => void pairing.reconcileGrants().catch(() => undefined)
+      allowed: () => void pairing.reconcileGrants().catch(() => undefined),
+      // What the account's other computers and phones call this one (`account.label`, account trust §16).
+      label: () => this.selfName()
     })
     const access: EngineAccess = new EngineAccess({
       peers,
@@ -2921,7 +2936,7 @@ export class NetEngineService implements EngineDirectoryPort {
   /** A start failed (from the switch or `startHelper`): what the switch shows, and a later try when the key was locked. */
   private startFailed(error: unknown): void {
     const locked = error instanceof NetError && error.code === 'keystore_locked'
-    this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
+    this.problem = locked ? KEY_LOCKED_MESSAGE : startProblem(error)
     if (locked) {
       this.clearKeyRetry()
       this.retryForKey()
@@ -3203,11 +3218,7 @@ export class NetEngineService implements EngineDirectoryPort {
       profile: () => helperProfileId(this.options.profileId),
       // An inbound connection with a live grant and no row: the host may owe it one (§5.1 recovery).
       unclaimed: (_identity, inbound) => {
-        if (!inbound || started.reconciling || this.started !== started) return
-        started.reconciling = started.pairing
-          .reconcileGrants()
-          .catch(() => undefined)
-          .finally(() => (started.reconciling = undefined))
+        if (inbound && this.started === started) void started.pairing.reconcileSoon()
       }
     })
     this.helper = helper
@@ -3345,6 +3356,20 @@ export class NetEngineService implements EngineDirectoryPort {
       connection.close('unknown_peer')
       return Promise.reject(new NetError('forbidden'))
     }
+    // Inbound on a grant its row does not hold (the helper let an account phone in again under a new one): the row
+    // takes that grant first, so the phone's hello is served, not refused. Its streams wait on the connection.
+    if (connection.direction === 'inbound' && connection.grant !== row.grant)
+      return started.pairing.reconcileSoon().then(() => {
+        if (this.started !== started) throw new NetError('peer_offline')
+        // Its row was replaced meanwhile (the grant was a new pairing's): the replacement's reattach skipped this
+        // connection while it waited, so it is attached again now, under the new row.
+        if (!started.peers.serving(connection.peer)) {
+          connection.close('replaced')
+          if (connection.endpoint) this.helper?.reattach(connection.endpoint, true)
+          throw new NetError('forbidden')
+        }
+        return started.sessions.attach(connection)
+      })
     return started.sessions.attach(connection)
   }
 

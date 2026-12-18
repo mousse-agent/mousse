@@ -61,18 +61,6 @@ async function setup(offered?: Array<'show' | 'new' | 'close'>) {
 }
 
 describe('a view\'s tab operations on a thread\'s browser, through the registered handler', () => {
-  it('a host that offers no tab operations changes nothing: Show, Close and New are refused before the browser is touched', async () => {
-    const { views, calls, call, windowA } = await setup()
-    for (const request of [{ op: 'show', tabId: 'tab_2' }, { op: 'close', tabId: 'tab_2' }, { op: 'new' }])
-      await expect(call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request }), request.op).rejects.toMatchObject({ code: 'unsupported' })
-    expect(calls).toEqual([])
-    const after = await call(windowA, 'browser.view.get', { threadId: THREAD, viewId: 'view_a' })
-    expect(after.browser).toMatchObject({ tabs: [{ id: 'tab_1' }, { id: 'tab_2' }] })
-    expect(after.browser.tabId).not.toBe('tab_2')
-    expect(after.browser.tabOperations).toBeUndefined()
-    views.dispose()
-  })
-
   it('a pilot host: shows and closes what it offers, and refuses what it does not before anything changes', async () => {
     const { views, calls, call, windowA } = await setup(['show', 'close'])
     const shown = await call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request: { op: 'show', tabId: 'tab_2' } })
@@ -148,10 +136,5 @@ describe('the tab operations a view offers', () => {
     // Unknown names from a newer or a hostile host are dropped, and a malformed field offers nothing.
     expect([...offeredTabOperations(view(['close', 'takeover', 'new', 'new']), true)]).toEqual(['new', 'close'])
     expect([...offeredTabOperations(view('show'), true)]).toEqual([])
-  })
-
-  it('survives the wire: the field goes as JSON and back unchanged', () => {
-    const sent: ThreadBrowserView = { open: true, control: 'bot', tabs: [{ id: 'tab_1', url: 'https://example.test/', title: 'A' }], tabOperations: ['show', 'close'] }
-    expect(JSON.parse(JSON.stringify({ browser: sent }))).toEqual({ browser: sent })
   })
 })

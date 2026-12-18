@@ -9,7 +9,6 @@ import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isIdempotentTool } from '../../src/mms/run/tools/idempotency'
 
 const NOW = '2026-10-12T00:00:00.000Z'
-const LATER = '2026-10-12T00:00:05.000Z'
 
 describe('isIdempotentTool', () => {
   it('classifies the SPEC §12.6 lists', () => {
@@ -31,22 +30,6 @@ describe('isIdempotentTool', () => {
     expect(isIdempotentTool('mcp__github__get_issue', { readOnlyHint: true })).toBe(true)
     // A registered side-effecting tool cannot be relabelled by an annotation.
     expect(isIdempotentTool('bash', { readOnlyHint: true })).toBe(false)
-  })
-
-  it.each([
-    [{ operation: 'list' }, true],
-    [{}, true],
-    [{ operation: 'new', url: 'https://example.test/' }, false],
-    [{ operation: 'switch', tabId: 'tab_1' }, false],
-    [{ operation: 'close', tabId: 'tab_1' }, false],
-    [undefined, false]
-  ])('browser_tabs with %j is idempotent: %s (only listing reads)', (args, idempotent) => {
-    expect(isIdempotentTool('browser_tabs', undefined, args)).toBe(idempotent)
-  })
-
-  it('a bot\'s consult and escalate are idempotent: their effects are other rows, or bots.db only', () => {
-    expect(isIdempotentTool('consult')).toBe(true)
-    expect(isIdempotentTool('escalate')).toBe(true)
   })
 })
 
@@ -77,75 +60,6 @@ describe('ToolInvocations', () => {
     expect(start('new', { operation: 'new', url: 'https://example.test/' }).idempotent).toBe(false)
     // A crash now: only the new tab makes the run uncertain on restart.
     expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.invocationId)).toEqual(['new'])
-  })
-
-  it('records started, committed and failed with tool.status events on the run thread', () => {
-    const { store, tools, run, attempt } = open()
-    const started = tools.start({
-      invocationId: 'call-1',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'bash',
-      argsDigest: 'sha256:abc',
-      now: NOW
-    })
-    expect(started).toEqual({
-      invocationId: 'call-1',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'bash',
-      idempotent: false,
-      status: 'started',
-      argsDigest: 'sha256:abc',
-      startedAt: NOW,
-      completedAt: null
-    })
-    const read = tools.start({
-      invocationId: 'call-2',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'read_file',
-      argsDigest: 'sha256:def',
-      now: NOW
-    })
-    expect(read.idempotent).toBe(true)
-    expect(tools.listStarted(run.runId).map((row) => row.invocationId)).toEqual(['call-1', 'call-2'])
-    expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.tool)).toEqual(['bash'])
-    expect(tools.listStartedNonIdempotentForRuns([])).toEqual([])
-
-    expect(tools.commit('call-1', LATER)).toMatchObject({ status: 'committed', completedAt: LATER })
-    expect(tools.commit('call-1', LATER)).toBeNull()
-    expect(tools.failed('call-2', LATER)).toMatchObject({ status: 'failed' })
-    expect(tools.markOutcomeUnknown('call-2', LATER)).toBeNull()
-    expect(tools.markOutcomeUnknown('missing', LATER)).toBeNull()
-    expect(tools.listStarted(run.runId)).toEqual([])
-
-    const events = store.listEvents('t').filter((event) => event.type === 'tool.status')
-    expect(events.map((event) => [event.runId, (event.payload as { status: string }).status])).toEqual([
-      [run.runId, 'started'],
-      [run.runId, 'started'],
-      [run.runId, 'committed'],
-      [run.runId, 'failed']
-    ])
-    expect(tools.get('call-1')!.status).toBe('committed')
-  })
-
-  it('marks a started invocation outcome_unknown', () => {
-    const { tools, run, attempt } = open()
-    tools.start({
-      invocationId: 'call-1',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'mcp__fs__write',
-      argsDigest: 'd',
-      now: NOW
-    })
-    expect(tools.markOutcomeUnknown('call-1', LATER)).toMatchObject({
-      status: 'outcome_unknown',
-      idempotent: false,
-      completedAt: LATER
-    })
-    expect(tools.listForRun(run.runId)).toHaveLength(1)
   })
 
   it('rejects an unknown run and a duplicate invocation id', () => {

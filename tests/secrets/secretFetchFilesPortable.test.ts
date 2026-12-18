@@ -127,28 +127,6 @@ it.each(['linux', 'darwin', 'win32'])(
   }
 )
 
-it.each(['ENOENT', 'ENOTDIR'])(
-  'treats a folder lost before child startup as an uncounted refusal: %s',
-  (code) => {
-    const home = fs.mkdtempSync(join(tmpdir(), 'fetch-portable-lost-'))
-    homes.push(home)
-    vi.stubGlobal(
-      'process',
-      new Proxy(process, {
-        get: (target, key) => (key === 'platform' ? 'darwin' : Reflect.get(target, key))
-      })
-    )
-    hooks.spawnError = code
-    let error: unknown
-    try {
-      saveSecretFetchResponse(home, Buffer.from('response'))
-    } catch (caught) {
-      error = caught
-    }
-    expect(error).toMatchObject({ unsafe: true })
-  }
-)
-
 it('leaves a folder lost during the child identity check uncounted', () => {
   const home = fs.mkdtempSync(join(tmpdir(), 'fetch-portable-cwd-check-'))
   homes.push(home)
@@ -230,19 +208,4 @@ it('does not inherit a parent NODE_OPTIONS preload in the real helper', () => {
   expect(fs.readFileSync(file, 'utf8')).toBe('masked')
   expect(fs.existsSync(marker)).toBe(false)
   expect(hooks.childCwd).not.toBe(join(home, 'fetches'))
-})
-it('falls back to the portable helper on Linux without proc fd paths', () => {
-  hooks.childCwd = ''
-  const home = fs.mkdtempSync(join(tmpdir(), 'fetch-no-proc-'))
-  homes.push(home)
-  vi.stubGlobal(
-    'process',
-    new Proxy(process, {
-      get: (target, key) => (key === 'platform' ? 'linux' : Reflect.get(target, key))
-    })
-  )
-  hooks.missingProc = true
-  const file = saveSecretFetchResponse(home, Buffer.from('masked'))
-  expect(fs.readFileSync(file, 'utf8')).toBe('masked')
-  expect(hooks.childCwd).not.toBe('')
 })

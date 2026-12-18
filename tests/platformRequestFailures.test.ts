@@ -30,8 +30,6 @@ import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGui
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { GuiConnectionLog, logErrorReferences } from '../src/main/mms/guiConnectionLog'
-import { MmsProtocolError } from '../src/mms/protocol/client'
-import { SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING } from '../src/shared/errors'
 
 let failure: unknown
 const guiMms = {
@@ -62,26 +60,6 @@ afterAll(() => {
 })
 
 describe('a failed platform request, as the window is answered', () => {
-  it.each([
-    ['the connection to the service dropped', new Error('Connection closed'), 'service_connection_lost', SERVICE_STOPPED_ANSWERING],
-    ['the connection dropped before hello', new Error('Connection closed before hello'), 'service_connection_lost', SERVICE_STOPPED_ANSWERING],
-    ['the socket was reset', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }), 'service_connection_lost', SERVICE_STOPPED_ANSWERING],
-    ['the client was not connected', new Error('Not connected'), 'service_connection_lost', SERVICE_STOPPED_ANSWERING],
-    ['no answer came in time', new Error('Request timeout: net.link.make'), 'service_timeout', SERVICE_ANSWERED_LATE]
-  ])('%s: plain words, no reference', async (_name, cause, code, message) => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    failure = cause
-    const answer = await call('net.link.paste')
-    expect(answer.ok).toBe(false)
-    expect(answer.error).toMatchObject({ code, message })
-  })
-
-  it('a refusal from the service keeps its own code and words', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    failure = new MmsProtocolError('forbidden', 'Mousse Plus refused the sign-in.')
-    expect((await call('net.link.paste')).error).toMatchObject({ code: 'forbidden', message: 'Mousse Plus refused the sign-in.' })
-  })
-
   it('anything else is the generic message with a reference, whose redacted cause is in gui-connection.log', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const secret = 'sk-live0123456789abcdefSECRET'

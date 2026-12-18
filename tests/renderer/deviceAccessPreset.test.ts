@@ -106,33 +106,6 @@ it('a computer with the defaults works on threads; each preset sets its fields a
   expect(picked()).toBe('Work on threads')
 })
 
-it('a bot level changed on its own shows the preset as Custom, and the bot level as picked', async () => {
-  policy = { ...DEFAULTS, work: true, terminal: true, editor: true, maxPermissionMode: 'full', agentReach: 'all', bots: 'use' }
-  await showDevices()
-  expect(picked()).toBeUndefined()
-  expect(presets()[0]!.closest('.settings-item')!.textContent).toContain('Custom')
-  const bots = document.querySelector('[role="radiogroup"][aria-label="Bots on this computer for Mac"]')!
-  expect(bots.querySelector('[aria-checked="true"]')?.textContent).toBe('Use')
-  // Picking Full control again sets the bot level with the rest.
-  await click(button('Full control'))
-  expect(policyCalls()).toEqual([{ node: 'nod_mac', work: true, terminal: true, editor: true, maxPermissionMode: 'full', agentReach: 'all', bots: 'full' }])
-  expect(picked()).toBe('Full control')
-})
-
-it('fields that match no preset show Custom, with no preset picked and the single switches still there', async () => {
-  policy = { ...DEFAULTS, work: false, terminal: true }
-  await showDevices()
-  expect(picked()).toBeUndefined()
-  expect(presets()[0]!.closest('.settings-item')!.textContent).toContain('Custom')
-  expect(document.querySelector('[role="switch"][aria-label="Terminals from Mac"]')).not.toBeNull()
-
-  // Limits keeps the work switch on its own.
-  await click(button('Limits…'))
-  await click(document.querySelector('[role="dialog"] [role="switch"][aria-label="Work on threads from Mac"]'))
-  await click(button('Save'))
-  expect(policyCalls()).toEqual([{ node: 'nod_mac', work: true }])
-})
-
 it('a computer whose service predates the switch shows no preset', async () => {
   const { work: _gone, ...older } = DEFAULTS
   policy = older

@@ -1103,9 +1103,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const titleOf = (threadId: string): string | undefined => host.threadMeta?.(threadId)?.name
   /**
    * A thread's link as the tools return it: a thread here carries this computer while it has others, so the link finds
-   * it when it is pasted on another of the user's computers; a thread there keeps its qualified id.
+   * it when it is pasted on another of the user's computers, and a thread there carries its computer. Each names its
+   * computer by its computer id, the same on every device (`cmp_<computer>:<thread>`, as Copy link writes it): the id
+   * a computer names another by is its own, so a link with that one opens nowhere else. Until that computer's id is
+   * known here, the link names it as before.
    */
-  const linkOf = (threadId: string): string => threadLink(host.remoteThreads?.homeId?.(threadId) ?? threadId)
+  const linkOf = (threadId: string): string => {
+    const home = host.remoteThreads?.homeId?.(threadId) ?? threadId
+    if (!isQualifiedId(home)) return threadLink(home)
+    return host.threadRefLink?.(threadId) ?? threadLink(home)
+  }
   /**
    * `notify`: one watch for the message sent with `messageKey` (a retry keeps it), and what the result says next. The
    * sender's turn is told to end rather than poll; Mousse writes the notice into its queue (SPEC §15.1).

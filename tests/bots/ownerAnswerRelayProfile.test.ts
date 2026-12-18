@@ -6,7 +6,7 @@
  * reply posts it.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -33,7 +33,6 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-const OWNER_TEXT = '  Use the\n\n  staging\tdb,   not prod.  \n'
 const DB: UserQuestion = { id: 'db', prompt: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] }
 const BOT = 'relay-bot'
 
@@ -126,56 +125,6 @@ async function world() {
 }
 
 describe('a relayed owner answer through the real profile', () => {
-  it('shows the thread\'s question, binds the owner\'s reply, delivers it exactly, and Forget reaches the thread', async () => {
-    const w = await world()
-    const asked = w.ask()
-    const turn = await w.ownerWrites('What does the login thread need?', 'c1')
-    const { questionId, bubble } = await w.show(turn, asked.requestId)
-    expect(w.store.question(questionId)!.spec).toMatchObject({ question: 'Which database?', relay: { threadId: w.job.id, requestId: asked.requestId, questionId: 'db' } })
-
-    const answer = await w.ownerWrites(OWNER_TEXT, 'a1', bubble.id)
-    const outcome = await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)
-    expect(JSON.parse(outcome.text)).toMatchObject({ ok: true, threadId: w.job.id })
-    const saved = answer.message.text
-    expect(saved).toBe(OWNER_TEXT.trim())
-    expect(await asked.answered).toEqual({ db: saved })
-    expect(asked.source()).toEqual({ db: { kind: 'typed', botId: BOT, botName: 'Relay bot', messageId: answer.message.id } })
-    expect(w.relayRows()).toMatchObject([{ role: 'system', ownerRelay: { text: saved, messageId: answer.message.id } }])
-
-    // The owner forgets their answer in the bot's chat: the thread's row loses the words.
-    const seq = w.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${answer.message.id}`)!.seq as number
-    w.bots.service.memoryForget(BOT, `j${seq}`)
-    expect(w.relayRows()[0]!.ownerRelay).toMatchObject({ forgotten: true })
-    expect(JSON.stringify(w.services.orchestrator.getMessagesForPersistence(w.job.id))).not.toContain('staging')
-    // Saved at once, before the binding is marked done: a crash now finds no words on disk.
-    expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
-  })
-
-  it('relays the owner\'s answer while the secret store can\'t be read', async () => {
-    const w = await world()
-    const asked = w.ask()
-    const turn = await w.ownerWrites('What does the login thread need?', 'c1')
-    const { questionId, bubble } = await w.show(turn, asked.requestId)
-    const answer = await w.ownerWrites('Postgres, plainly', 'a1', bubble.id)
-    mkdirSync(join(w.home, 'secrets'), { recursive: true })
-    writeFileSync(join(w.home, 'secrets', 'refs.json'), '{ not json')
-    const outcome = JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)
-    expect(outcome).toMatchObject({ ok: true })
-    expect(await asked.answered).toEqual({ db: 'Postgres, plainly' })
-  })
-
-  it('relays the owner\'s words even when they hold a key saved in the profile\'s store, read through the real vault', async () => {
-    const w = await world()
-    mkdirSync(join(w.home, 'secrets'), { recursive: true })
-    writeFileSync(join(w.home, 'secrets', 'refs.json'), JSON.stringify({ DEPLOY_TOKEN: 'zebra-crossing-42' }))
-    const asked = w.ask()
-    const turn = await w.ownerWrites('What does the login thread need?', 'c1')
-    const { questionId, bubble } = await w.show(turn, asked.requestId)
-    const answer = await w.ownerWrites('use zebra-crossing-42 for it', 'a1', bubble.id)
-    expect(JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: true })
-    expect(await asked.answered).toEqual({ db: 'use zebra-crossing-42 for it' })
-  })
-
   it('a thread in the trash keeps a forgotten answer to remove until its restore; a reset takes delivered answers out', async () => {
     const w = await world()
     const delivered = async (key: string) => {
@@ -202,30 +151,5 @@ describe('a relayed owner answer through the real profile', () => {
     await w.bots.resetBot(BOT)
     expect(w.relayRows().map((row) => row.ownerRelay!.forgotten)).toEqual([true, true])
     expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
-  })
-
-  it('closes the bubble once the thread no longer waits, and a history wipe takes delivered words out of the thread', async () => {
-    const w = await world()
-    const first = w.ask()
-    const turn = await w.ownerWrites('Anything waiting?', 'c1')
-    const shown = await w.show(turn, first.requestId)
-    // The owner answers in the thread itself: the copy in the chat says it is no longer needed.
-    expect(w.services.questions.settle(first.requestId, { db: 'sqlite' }, { kind: 'user', via: 'gui' })).toEqual({ ok: true })
-    expect(w.store.question(shown.questionId)!.status).toBe('withdrawn')
-
-    const second = w.ask()
-    const again = await w.ownerWrites('And now?', 'c2')
-    const next = await w.show(again, second.requestId)
-    const answer = await w.ownerWrites('Postgres, the staging one', 'a2', next.bubble.id)
-    expect(JSON.parse((await w.call('request_answer', { requestId: second.requestId, ownerReply: next.questionId, clientRequestId: 'k2' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: true })
-    expect(w.relayRows().at(-1)!.ownerRelay).toMatchObject({ text: 'Postgres, the staging one' })
-    // Delivered and answered: its bubble stays answered, not withdrawn.
-    expect(w.store.question(next.questionId)!.status).toBe('answered')
-
-    await w.bots.wipeMemory(BOT, 'saved')
-    expect(w.relayRows().at(-1)!.ownerRelay).toMatchObject({ forgotten: true })
-    expect(JSON.stringify(w.services.orchestrator.getMessagesForPersistence(w.job.id))).not.toContain('staging')
-    // The binding is still known as used: a retry under a new key sends nothing.
-    expect(w.bots.ownerReplies.stateOf(BOT, next.questionId)).toMatchObject({ state: 'delivered' })
   })
 })

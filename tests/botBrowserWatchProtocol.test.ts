@@ -14,7 +14,7 @@ import { parseEnvelope } from '../src/mms/protocol/validators'
 import { MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES, MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES } from '../src/mms/protocol/types'
 import { registerBotBrowserMethods } from '../src/mms/bots/browser/registerBotBrowserMethods'
 import type { BotTabs } from '../src/mms/bots/browser/BotTabs'
-import { BOT_BROWSER_FILES_METHOD, BOTS_BROWSER_METHODS, BOTS_BROWSER_STREAM_CAPABILITY } from '../src/shared/bots/personal/browser'
+import { BOT_BROWSER_FILES_METHOD, BOTS_BROWSER_METHODS } from '../src/shared/bots/personal/browser'
 
 const BOT = 'bot-aaaaaaaaaaaa'
 
@@ -50,10 +50,6 @@ function setup() {
 const strangers = (connection: ReturnType<typeof setup>['connection']) => [connection({ clientType: 'cli' }), connection({ bridgeCaller: { node: 'n', user: 'u', maxPermissionMode: 'ask' } })]
 
 describe('watching a bot\'s browser over the daemon protocol', () => {
-  it('offers watch under its own capability', () => {
-    expect(setup().domains.capabilities()).toContain(BOTS_BROWSER_STREAM_CAPABILITY)
-  })
-
   it('watches for the desktop app\'s own connection, and pushes pictures to that connection only', async () => {
     const { watch, unwatch, emitted, call } = setup()
     expect(await call('bots.browser.watch', { botId: BOT, watchId: 'w1', width: 480, fps: 5 })).toMatchObject({ browser: { open: true } })

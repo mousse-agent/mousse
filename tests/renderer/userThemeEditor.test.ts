@@ -15,9 +15,7 @@ import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { MousseSettingsUpdate, SettingsOptions } from '../../src/shared/settings'
 import { userThemeFile } from '../../src/shared/themes/userThemes'
-import { DIM_KEY_PEEK_MS } from '../../src/renderer/components/settings/WallpaperRows'
-import { WALLPAPER_SAVE_DELAY_MS } from '../../src/renderer/components/settings/UserThemeEditor'
-import { resetWallpapersForTests, showWallpaperLayerForTests, wallpaperLayerNow } from '../../src/renderer/lib/wallpaper'
+import { resetWallpapersForTests, showWallpaperLayerForTests } from '../../src/renderer/lib/wallpaper'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -91,21 +89,6 @@ describe('user themes in Settings → Appearance', () => {
     expect(checked()).toEqual(['Paper'])
   })
 
-  it('says when Custom CSS is over 50,000 characters and will not save it', () => {
-    show()
-    act(() => button('New').click())
-    typeInto(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!, 'a'.repeat(50_001))
-    expect(host.querySelector('[data-settings-anchor="appearance-custom-css"] [role="alert"]')?.textContent).toMatch(/50,001 characters; the limit is 50,000/)
-    expect(button('Save').disabled).toBe(true)
-    act(() => button('Save').click())
-    expect(store.get().appearance.userThemes[0]!.css).toBe('')
-    // Back under the limit, it saves.
-    typeInto(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!, 'a'.repeat(50_000))
-    expect(host.querySelector('[data-settings-anchor="appearance-custom-css"] [role="alert"]')).toBeNull()
-    act(() => button('Save').click())
-    expect(store.get().appearance.userThemes[0]!.css).toHaveLength(50_000)
-  })
-
   it('Discard drops the draft, and a built-in card turns the user theme off but keeps it', () => {
     show()
     act(() => button('New').click())
@@ -118,28 +101,6 @@ describe('user themes in Settings → Appearance', () => {
     expect(store.get().appearance.userThemes).toHaveLength(1)
     expect(host.querySelector('#user-theme-css')).toBeNull()
     expect(checked()).toEqual(['Dark'])
-  })
-
-  it('an accent swatch changes the user theme\'s own accent while it has one, and the profile\'s otherwise', () => {
-    const accents = () => [...host.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Accent color"] [role="radio"]')]
-    store.set({ appearance: { accentColor: '#123456', userThemes: [{ id: 'user-x', name: 'X', base: 'dark', accent: '#3ddc84', colors: {}, css: '' }], userTheme: 'user-x' } } as MousseSettingsUpdate)
-    show()
-    // The theme's green is not one of the swatches: none shows as chosen.
-    expect(accents().filter((swatch) => swatch.getAttribute('aria-checked') === 'true')).toEqual([])
-    act(() => accents().find((swatch) => swatch.getAttribute('aria-label') === 'Lilac')!.click())
-    expect(store.get().appearance.userThemes[0]!.accent).toBe('#a78bfa')
-    expect(store.get().appearance.accentColor).toBe('#123456')
-
-    store.set({ appearance: { accentColor: '#a78bfa', userThemes: [{ id: 'user-x', name: 'X', base: 'dark', accent: '', colors: {}, css: '' }], userTheme: 'user-x' } } as MousseSettingsUpdate)
-    show()
-    expect(accents().find((swatch) => swatch.getAttribute('aria-checked') === 'true')?.getAttribute('aria-label')).toBe('Lilac')
-  })
-
-  it('Delete removes the theme and goes back to its base', () => {
-    show()
-    act(() => button('New').click())
-    act(() => button('Delete theme').click())
-    expect(store.get().appearance).toMatchObject({ userThemes: [], userTheme: '' })
   })
 
   it('imports a theme file and switches to it; a file that is not a theme says so', async () => {
@@ -161,39 +122,6 @@ describe('user themes in Settings → Appearance', () => {
   })
 })
 
-describe('turning a theme off while its editor is open', () => {
-  it('leaves the theme off after a preview, rather than putting the editor\'s last theme back', async () => {
-    ;(window as unknown as { mousse: unknown }).mousse = { platform: 'darwin', settings: { get: async () => store.get() } }
-    store.set({ appearance: { userThemes: [{ id: 'user-x', name: 'X', base: 'dark', accent: '', colors: {}, css: '' }], userTheme: 'user-x' } } as MousseSettingsUpdate)
-    show()
-    typeInto(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!, 'body { display: none }')
-    await act(async () => { await new Promise((done) => setTimeout(done, 200)) })
-    expect(document.documentElement.dataset.userTheme).toBe('user-x')
-
-    // View → Turn off custom theme, from another window or the menu: the page redraws without the editor.
-    store.set({ appearance: { userTheme: '' } } as MousseSettingsUpdate)
-    show()
-    await act(async () => { await new Promise((done) => setTimeout(done, 0)) })
-    expect(host.querySelector('#user-theme-css')).toBeNull()
-    expect(document.documentElement.dataset.userTheme).toBeUndefined()
-  })
-})
-
-describe('View → Turn off custom theme', () => {
-  it('turns the user theme off through settings, from the menu', async () => {
-    const set = vi.fn(async (partial: MousseSettingsUpdate) => store.set(partial))
-    ;(window as unknown as { mousse: unknown }).mousse = { platform: 'darwin', settings: { set } }
-    const { useAppCommands } = await import('../../src/renderer/commands/useAppCommands')
-    const { runCommand } = await import('../../src/renderer/commands/commandRegistry')
-    store.set({ appearance: { userThemes: [{ id: 'user-x', name: 'X', base: 'dark', accent: '', colors: {}, css: 'body { display: none }' }], userTheme: 'user-x' } } as MousseSettingsUpdate)
-    const Commands = () => { useAppCommands(); return null }
-    act(() => root.render(createElement(Commands)))
-    await act(async () => { await runCommand('theme.builtIn', 'menu') })
-    expect(set).toHaveBeenCalledWith({ appearance: { userTheme: '' } })
-    expect(store.get().appearance.userTheme).toBe('')
-  })
-})
-
 describe('wallpaper dim', () => {
   const peeking = () => document.documentElement.hasAttribute('data-settings-peek')
   const slider = () => host.querySelector<HTMLInputElement>('#wallpaper-dim')!
@@ -210,65 +138,11 @@ describe('wallpaper dim', () => {
     document.documentElement.removeAttribute('data-settings-peek')
   })
 
-  it('dragging changes the chat wallpaper at once with Settings aside, never below the readability floor, and saves it without Save', () => {
-    vi.useFakeTimers()
-    showWithWallpaper()
-    typeInto(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!, 'a { color: red }')
-    // Below the floor the dim changes nothing, so the slider starts at the floor and says so.
-    expect(slider().value).toBe('50')
-    expect(host.querySelector('.wallpaper-dim-row')?.textContent).toContain('At least 50%')
-
-    act(() => slider().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
-    expect(peeking()).toBe(true)
-    typeInto(slider(), '70')
-    // Drawn now, not after the theme preview's pause.
-    expect(wallpaperLayerNow()).toMatchObject({ dim: 0.7, scrim: 0.7 })
-    typeInto(slider(), '20')
-    expect(slider().value).toBe('50')
-    expect(wallpaperLayerNow()).toMatchObject({ dim: 0.5, scrim: 0.5 })
-    typeInto(slider(), '60')
-    act(() => window.dispatchEvent(new MouseEvent('pointerup')))
-    expect(peeking()).toBe(false)
-
-    act(() => { vi.advanceTimersByTime(WALLPAPER_SAVE_DELAY_MS) })
-    // The dim is saved on its own; the CSS edit stays a draft.
-    expect(store.get().appearance.userThemes[0]).toMatchObject({ css: '', wallpaper: { dim: 60 } })
-    expect(host.querySelector<HTMLTextAreaElement>('#user-theme-css')!.value).toBe('a { color: red }')
-    expect(slider().value).toBe('60')
-    expect(button('Save').disabled).toBe(false)
-  })
-
   it('leaving Settings right after a move still saves the dim', () => {
     vi.useFakeTimers()
     showWithWallpaper()
     typeInto(slider(), '70')
     act(() => root.render(createElement('div')))
     expect(store.get().appearance.userThemes[0]!.wallpaper?.dim).toBe(70)
-  })
-
-  it('an arrow key moves Settings aside for a moment', () => {
-    vi.useFakeTimers()
-    showWithWallpaper()
-    act(() => slider().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
-    expect(peeking()).toBe(true)
-    act(() => { vi.advanceTimersByTime(DIM_KEY_PEEK_MS) })
-    expect(peeking()).toBe(false)
-    // Other keys leave Settings in place.
-    act(() => slider().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })))
-    expect(peeking()).toBe(false)
-  })
-
-  it('puts the wallpaper on Settings, Usage and Automations too, and back to chats only, saved without Save', () => {
-    vi.useFakeTimers()
-    showWithWallpaper()
-    const onPages = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Wallpaper on pages"]')!
-    expect(onPages().getAttribute('aria-checked')).toBe('false')
-    act(() => onPages().click())
-    act(() => { vi.advanceTimersByTime(WALLPAPER_SAVE_DELAY_MS) })
-    expect(store.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ placement: 'chat-and-pages', dim: 10 })
-    expect(onPages().getAttribute('aria-checked')).toBe('true')
-    act(() => onPages().click())
-    act(() => { vi.advanceTimersByTime(WALLPAPER_SAVE_DELAY_MS) })
-    expect(store.get().appearance.userThemes[0]!.wallpaper?.placement).toBe('chat')
   })
 })

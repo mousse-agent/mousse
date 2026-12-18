@@ -76,7 +76,7 @@ describe('an element is made ready at the image point asked for', () => {
       'DOM.resolveNode': () => ({ object: { objectId: 'obj-1' } }),
       'Runtime.callFunctionOn': (params) => {
         const args = params.arguments as Array<{ value: number }> | undefined
-        if (!args) return { result: { value: { tag: 'IFRAME', type: '', disabled: false, readOnly: false, hidden: false, valueLength: 0 } } }
+        if (!args) return { result: { value: { tag: 'IFRAME', type: '', disabled: false, readOnly: false, hidden: false } } }
         // elementFromPoint is null outside the viewport.
         const [x, y] = args.map((arg) => arg.value)
         const inside = y >= 0 && y < VIEWPORT_HEIGHT && x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height

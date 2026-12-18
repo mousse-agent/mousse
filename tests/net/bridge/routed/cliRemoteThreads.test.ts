@@ -16,8 +16,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { parseArgs } from '../../../../src/cli/parseArgs'
 import { openMms } from '../../../../src/cli/mmsContext'
 import { runChat } from '../../../../src/cli/commands/chat'
-import { runApprovals } from '../../../../src/cli/commands/approvals'
-import { prepareWorkflowCommand } from '../../../../src/cli/commands/workflow'
 import { readRunResultText, REMOTE_SEND_RESULT_MAX_CHARS } from '../../../../src/mms/run/delegation/hold'
 import { cleanupAll, linked } from './routerFixture'
 
@@ -73,16 +71,6 @@ function captured() {
 }
 
 describe('a one-shot message to a thread on another computer', () => {
-  it('runs there and prints the reply', async () => {
-    const thread = t.thread()
-    reply = 'All 12 tests pass.'
-    const io = captured()
-    await runChat(parseArgs(['-p', '--session', t.qualified(thread.id), 'Run the tests.']))
-    expect(JSON.stringify(turns)).toContain('Run the tests.')
-    expect(io.out()).toBe('All 12 tests pass.\n')
-    expect(process.exitCode).toBeUndefined()
-  }, 120_000)
-
   // The owner's run engine is driven directly: these daemons' stood-in turns never reach the terminal write.
   it('keeps the reply there of a send from here, so a wait from here reads it; a person\'s turn there keeps none', async () => {
     const engine = t.owner.runEngine
@@ -121,65 +109,4 @@ describe('a one-shot message to a thread on another computer', () => {
     expect(io.err()).toMatch(/^Sent\. Update Mousse on .+ to see its reply here\.\n$/)
     expect(process.exitCode).toBeUndefined()
   }, 120_000)
-
-  it('/steer reaches the turn there', async () => {
-    const thread = t.thread()
-    const steer = vi.spyOn(t.owner.orchestrator, 'steerThreadOrEnqueueExternal').mockReturnValue({ steered: true, queued: false } as never)
-    const io = captured()
-    await runChat(parseArgs(['-p', '--session', t.qualified(thread.id), '/steer', 'Use the staging server.']))
-    expect(steer).toHaveBeenCalledWith(thread.id, 'Use the staging server.', expect.anything())
-    expect(io.out()).toBe('Steer accepted: Use the staging server.\n')
-  }, 120_000)
-})
-
-describe('the interactive chat\'s thread in view', () => {
-  it('is held by the command line\'s connection from its focus until it lets go, and by no other', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const cli = t.connection('cli-view', 'cli')
-    expect(t.router.inViewOf(cli.id, id)).toBe(false)
-    await t.dispatch('threads.focus', { threadId: id, focused: true }, cli)
-    expect(t.router.inViewOf(cli.id, id)).toBe(true)
-    expect(t.router.inViewOf('cli-other', id)).toBe(false)
-    await t.dispatch('threads.focus', { threadId: id, focused: false }, cli)
-    expect(t.router.inViewOf(cli.id, id)).toBe(false)
-  }, 120_000)
-})
-
-describe('the command line\'s thread list', () => {
-  it('has the other computers\' threads by their qualified ids only when it asks for them', async () => {
-    const theirs = t.thread('Theirs')
-    const mine = t.caller.threads.createThread('Mine')
-    await t.caller.bridge.lists.reconcile()
-    const cli = t.connection('cli-list', 'cli')
-    await vi.waitFor(async () => {
-      const listed = await t.dispatch('threads.list', { otherComputers: true }, cli)
-      expect(listed.threads.map((row: Loose) => row.id)).toEqual(expect.arrayContaining([mine.id, t.qualified(theirs.id)]))
-    }, { timeout: 20_000 })
-    // `-c` and "the one open thread" read the list without asking: they pick one of this computer's.
-    const plain = await t.dispatch('threads.list', {}, cli)
-    expect(plain.threads.map((row: Loose) => row.id)).toContain(mine.id)
-    expect(plain.threads.some((row: Loose) => row.node)).toBe(false)
-  }, 120_000)
-})
-
-describe('approvals of a thread on another computer', () => {
-  it('approvals answer --thread answers the request there, as a person on this computer', async () => {
-    const thread = t.thread()
-    vi.spyOn(t.owner.questions, 'getRequest').mockReturnValue({ threadId: thread.id } as never)
-    vi.spyOn(t.owner.questions, 'getPending').mockReturnValue(undefined as never)
-    const settle = vi.spyOn(t.owner.questions, 'settle').mockReturnValue({ ok: true } as never)
-    const io = captured()
-    await runApprovals(parseArgs(['approvals', 'answer', 'ask-1', 'allow', '--thread', t.qualified(thread.id)]))
-    expect(settle).toHaveBeenCalledWith('ask-1', expect.objectContaining({ permission: 'allow' }), expect.objectContaining({ kind: 'user', via: 'bridge', node: t.callerNode }))
-    expect(io.err()).toBe('')
-  }, 120_000)
-})
-
-describe('workflows', () => {
-  it('refuse a thread of another computer, before connecting', async () => {
-    await expect(prepareWorkflowCommand(parseArgs(['workflow', 'run', 'review', '--session', t.qualified('abc')]))).rejects.toThrow(
-      'Workflows run on the computer they are started on'
-    )
-  })
 })

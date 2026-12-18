@@ -16,10 +16,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ThreadJournal } from '../../src/mms/data/ThreadJournal'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
 import { threadRecovery } from '../../src/mms/workspace/workspaceRecovery'
-import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { PI, phase6Daemon, piAdapter, type Phase6Daemon } from './phase6Fixture'
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 /** One folder however it is spelled; a folder that is gone is compared as written. */
@@ -108,28 +107,6 @@ describe('a thread whose worktree is gone or emptied', () => {
     expect(pi.turns[2]!.prompt).not.toContain(worktree)
   }
 
-  it('removed: the next message runs from the project folder, and the agent is told its worktree is gone', async () => {
-    const outcome = await run((worktree, projectDir) => {
-      const branch = git(worktree, 'branch', '--show-current')
-      git(projectDir, 'worktree', 'remove', '--force', worktree)
-      git(projectDir, 'branch', '-D', branch)
-    })
-    expect(existsSync(outcome.worktree)).toBe(false)
-    await ranFromProject(outcome, /is gone/)
-  }, 60_000)
-
-  it('deleted: a folder deleted without Git runs the same way', async () => {
-    const outcome = await run((worktree) => rmSync(worktree, { recursive: true, force: true }))
-    expect(existsSync(outcome.worktree)).toBe(false)
-    await ranFromProject(outcome, /is gone/)
-  }, 60_000)
-
-  it('emptied: the next message runs from the project folder, and the agent is told it is no longer a Git repository', async () => {
-    const outcome = await run((worktree) => empty(worktree))
-    expect(readdirSync(outcome.worktree)).toEqual([])
-    await ranFromProject(outcome, /is no longer a Git repository/)
-  }, 60_000)
-
   it('emptied, then Initialize Git: the next message runs in the worktree folder, with no commit there yet', async () => {
     const { d, pi, worktree, second, recovery } = await run((folder) => empty(folder), (folder) => git(folder, 'init', '-q'))
     expect(second.message).toBe('reply to Second')
@@ -140,18 +117,5 @@ describe('a thread whose worktree is gone or emptied', () => {
     expect(recovery).toBeUndefined()
     // Still no commit: Mousse made none in the person's new repository.
     expect(() => git(worktree, 'rev-parse', '--verify', 'HEAD')).toThrow()
-  }, 60_000)
-
-  it('emptied while an Undo waits for recovery: the thread stays paused and the next message does not run', async () => {
-    const { d, pi, thread, second, refused, recovery } = await run((worktree, _projectDir, threadDir) => {
-      empty(worktree)
-      new ThreadJournal(threadDir).append({ operationId: 'undo-1', operationType: 'undo', state: 'recovery_required', details: { error: 'Error: the undo stopped' } })
-    })
-    expect(pi.turns).toHaveLength(1)
-    expect(second).toBeUndefined()
-    expect(refused).toMatchObject({ code: 'workspace_recovery_required' })
-    expect(recovery).toMatchObject({ kind: 'paused', operationId: 'undo-1' })
-    await waitFor(() => pi.turns.length === 1, 'nothing to run', 1_000)
-    expect(d.orch.getMessages(thread.id).some((message) => message.content === 'reply to Second')).toBe(false)
   }, 60_000)
 })

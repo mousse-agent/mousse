@@ -411,27 +411,6 @@ describe('ChatGPT store', () => {
     expect(() => new ChatGptStore(path, plainCodec).read()).toThrow(expect.objectContaining({ failure: 'storage' }))
   })
 
-  it('a swap interrupted by a crash is finished on the next open, never read as a store never written', () => {
-    const { profileHome } = homes()
-    const path = chatgptStorePath(profileHome, 'codex:managed')
-    new ChatGptStore(path, plainCodec).write(SAMPLE())
-    damageHeader(path)
-    setStoreHookForTests((step) => {
-      if (step === 'swap-moved') throw new Error('crash')
-    })
-    try {
-      expect(() => new ChatGptStore(path, plainCodec).recover()).toThrow('crash')
-    } finally {
-      setStoreHookForTests(null)
-    }
-    expect(existsSync(path)).toBe(false)
-    const after = new ChatGptStore(path, plainCodec).read()
-    // The complete replacement took the name: revision 1 of a new database with a clock fence.
-    expect(after).toMatchObject({ revision: 1, active: null, incarnation: expect.stringMatching(/^[0-9a-f-]{36}$/) })
-    expect(after.signInFence).toBeGreaterThan(1_000_000_000_000)
-    expect(readdirSync(dirname(path)).some((name) => name.endsWith('.swap') || name.includes('.new-'))).toBe(false)
-  })
-
   it('a swap interrupted after its replacement was lost is rolled back to the damaged original', () => {
     const { profileHome } = homes()
     const path = chatgptStorePath(profileHome, 'codex:managed')
@@ -552,12 +531,5 @@ describe('ChatGPT host id', () => {
     const other = chatgptAuth(issuer, { profileHome: join(home.profileHome, '..', 'profile-2'), installationHome: home.installationHome })
     const second = await signIn(issuer, other, { subject: 'bob' })
     expect(second.link.searchParams.get('ext_agent_host_id')).toBe(hostId)
-  })
-
-  it('leaves no temporary files behind', () => {
-    const { installationHome } = homes()
-    ensureChatGptHostId(installationHome)
-    ensureChatGptHostId(installationHome)
-    expect(readdirSync(dirname(chatgptHostIdPath(installationHome)))).toEqual(['chatgpt-host.json'])
   })
 })

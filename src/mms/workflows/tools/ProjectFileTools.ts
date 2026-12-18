@@ -134,8 +134,7 @@ export class ProjectFileTools {
       if (name === 'bash') {
         description =
           `${tool.description} Mousse always applies a timeout (default 120s, max 300s) and ` +
-          'blocks filesystem-wide searches from `/` or drive roots — stay inside the project/worktree ' +
-          '(use relative paths like `.` / `./src`). Prefer relative paths for file tools; ' +
+          'refuses searches from `/` or a drive root, which take hours. Prefer relative paths for file tools; ' +
           'Git Bash `/c/...` paths are normalized to Windows paths automatically.'
       }
       if (name === 'write' || name === 'edit') {

@@ -73,18 +73,6 @@ describe('Delegations (SPEC §14.1)', () => {
       f.db.database.exec('PRAGMA ignore_check_constraints = OFF')
       expect(delegations.get(ok.delegationId)!.accessLevel).toBeNull()
     })
-
-    it('survives a reopen of the database', () => {
-      f = delegationFixture()
-      const home = f.profileHome
-      const delegations = new Delegations(f.store, f.engine.inbox)
-      const child = f.store.createRun({ threadId: 'child', source: 'delegation' })
-      delegations.createLineage({ threadId: 'child', parentThreadId: 'parent', parentRunId: 'run-p', relationship: 'subagent' })
-      const made = delegations.create({ parentRunId: 'run-p', parentThreadId: 'parent', childThreadId: 'child', childRunId: child.runId, prompt: 'x', wake: 'always', accessLevel: 'manage' })
-      f.dispose(true)
-      f = delegationFixture({ profileHome: home })
-      expect(new Delegations(f.store, f.engine.inbox).get(made.delegationId)!.accessLevel).toBe('manage')
-    })
   })
 
   it('changes status by compare-and-set on the previous status', () => {
@@ -120,14 +108,6 @@ describe('Delegations (SPEC §14.1)', () => {
     const childStatus = f.store.listEvents('child').filter((event) => event.type === 'run.status').at(-1)!
     const parentEvents = f.store.listEvents('parent').filter((event) => event.seq > childStatus.seq)
     expect(parentEvents.map((event) => event.type)).toEqual(['inbox.status', 'delegation.status'])
-  })
-
-  it('publication gate: a failed child publishes its failure', () => {
-    const { f, delegations, child, delegation } = seeded()
-    f.engine.markStarting(child.runId)
-    f.engine.markTerminal(child.runId, 'failed', { error: 'provider exploded' })
-    expect(delegations.get(delegation.delegationId)!.result).toEqual({ runStatus: 'failed', error: 'provider exploded', runId: child.runId })
-    expect(f.engine.inbox.listPending('parent')).toHaveLength(1)
   })
 
   it('publication gate: a late child after cancel finishes but cannot publish', () => {

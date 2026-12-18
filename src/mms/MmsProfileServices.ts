@@ -1817,7 +1817,6 @@ export class MmsProfileServices {
       installationHome: this.installationHome,
       profileHome: homeDir,
       settings: () => normalizeErrorReportSettings(this.settings.get().errorReports),
-      secret: (name) => (vault.has(name) ? vault.value(name) : undefined),
       ghToken: async () => {
         try {
           const token = (await runner('gh', ['auth', 'token'], { timeoutMs: 10_000, userRequested: userAction('button', 'File a bug report') })).stdout.trim()
@@ -2229,6 +2228,8 @@ export class MmsProfileServices {
     // this event, not from how the thread stands.
     this.orchestrator.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
+      // A run paused until a usage limit resets gives back the browser sessions its thread took from its parent.
+      if (event.type === 'run.status' && run.status === 'paused') this.platform.browserLoansEnd(event.threadId)
       if (event.type !== 'run.status' || !TERMINAL_RUN_STATUSES.has(run.status)) return
       const ended = { status: run.status, runId: run.runId, ...(run.completedAt ? { endedAt: run.completedAt } : {}) }
       this.personalBots?.threadRunEnded(event.threadId, ended)

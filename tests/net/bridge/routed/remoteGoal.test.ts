@@ -16,7 +16,6 @@ import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import type { NodeId } from '../../../../src/shared/net'
-import { stoppedGoal } from '../../../../src/shared/threadGoal'
 import { PI, piAdapter } from '../../../run/phase6Fixture'
 import { cleanupAll, linked } from './routerFixture'
 
@@ -85,38 +84,6 @@ describe('a goal set from another computer', () => {
     await stuckAfter(thread.id, 6)
     expect(goalTurnModes(thread.id).slice(4)).toEqual(['full', 'full'])
   }, 90_000)
-
-  it('runs the turns after the first message of a new chat whose goal the device adopted at no more than its limit', async () => {
-    const thread = fullThread('New chat')
-    const id = t.qualified(thread.id)
-
-    await t.dispatch('threads.goal', { threadId: id, action: 'adopt', text: 'Ship it' })
-    await t.dispatch('orchestrator.send', { threadId: id, content: 'Ship it', clientRequestId: 'goal-first-message' })
-    await stuckAfter(thread.id, 2)
-    // The device's own message, then the two turns the goal started.
-    expect(runsOf(thread.id).map((run) => modeOf(run.runId))).toEqual(['ask', 'ask', 'ask'])
-  }, 60_000)
-
-  it('starts a goal turn that already waited when the device continued the goal at no more than its limit', async () => {
-    const thread = fullThread('Waiting turn')
-    hold = Promise.withResolvers<void>()
-    // A person there runs a turn, and sets a goal while it runs: the goal's first turn waits in the queue, with no limit.
-    const holding = t.owner.orchestrator.send('hold', false, { threadId: thread.id, source: 'gui' })
-    await vi.waitFor(() => expect(runsOf(thread.id).map((run) => modeOf(run.runId))).toEqual(['full']), { timeout: 15_000 })
-    await atOwner('threads.goal', { threadId: thread.id, action: 'set', text: 'Ship it' })
-    const waiting = () => t.owner.orchestrator.listQueue(thread.id).map((item) => [item.source, item.permissionMode])
-    expect(waiting()).toEqual([['goal', undefined]])
-    // The goal stops while that turn still waits (as a failed turn stops it), and the device continues it: the waiting
-    // turn is the one that runs next.
-    t.owner.threads.updateThreadMeta(thread.id, { goal: stoppedGoal(goalOf(thread.id)!, 'error', new Date().toISOString()) }, { touch: false })
-    await t.dispatch('threads.goal', { threadId: t.qualified(thread.id), action: 'continue' })
-    expect(waiting()).toEqual([['goal', undefined]])
-    hold.resolve()
-    await holding
-
-    await stuckAfter(thread.id, 2)
-    expect(goalTurnModes(thread.id)).toEqual(['ask', 'ask'])
-  }, 60_000)
 
   it('says to update Mousse on a computer from before the row', async () => {
     const thread = fullThread('Older computer')

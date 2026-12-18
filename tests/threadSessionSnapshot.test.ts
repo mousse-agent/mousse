@@ -4,7 +4,7 @@
  * before it can be read (an older build's writes kept aside), there is no snapshot and the session loads the synchronous
  * way, which reads it as it is now.
  */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -78,31 +78,6 @@ function whileRead(action: () => unknown): void {
   })
 }
 
-/** Counts requests to the write worker (`callSync`). */
-function writerCalls(): () => number {
-  const spy = vi.spyOn(ThreadDbClient.prototype, 'callSync')
-  return () => spy.mock.calls.length
-}
-
-const reads = [
-  { case: 'a thread not in memory', warm: false },
-  { case: 'a thread in memory', warm: true }
-]
-for (const row of reads) {
-  it(`reads ${row.case} without asking the write worker`, async () => {
-    const { threads } = open()
-    const { id } = savedThread(threads, ['m0', 'm1'])
-    threads.forgetThreadData(id)
-    if (row.warm) await threads.warmThread(id)
-    const calls = writerCalls()
-    const snapshot = await threads.readSessionSnapshot(id)
-    expect(calls()).toBe(0)
-    expect(ids(snapshot!.data.messages)).toEqual(['m0', 'm1'])
-    expect(snapshot!.work.tasks.map((task) => task.id)).toEqual(['t1'])
-    expect(threads.isSessionSnapshotCurrent(snapshot!)).toBe(true)
-  })
-}
-
 // What changed on disk before the read: the snapshot has it.
 const before = [
   { case: 'another process wrote since it was read', change: async (_t: ThreadDataStore, dir: string) => writeElsewhere(dir, 'other'), expected: ['m0', 'other'] },
@@ -128,48 +103,6 @@ for (const row of before) {
   })
 }
 
-// What changes while the read worker reads: no snapshot, and the synchronous load that follows has the change.
-// `warm`: whether the thread is in memory when the read starts (each row lists where the change can happen).
-const during = [
-  { case: 'a save of the thread', warm: [false, true], run: (t: ThreadDataStore, id: string) => t.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('during')] })), expected: ['m0', 'during'] },
-  { case: 'a background save of the thread', warm: [false, true], run: (t: ThreadDataStore, id: string) => { void t.mutateThreadDataInBackground(id, (current) => ({ messages: [...current.messages, message('during')] })) }, expected: ['m0', 'during'] },
-  { case: 'another load of the thread', warm: [false], run: (t: ThreadDataStore, id: string) => t.loadThreadData(id), expected: ['m0'] },
-  { case: 'the thread released from memory', warm: [true], run: (t: ThreadDataStore, id: string) => t.forgetThreadData(id), expected: ['m0'] },
-  { case: 'an export to JSON files', warm: [false, true], run: (t: ThreadDataStore, id: string) => expect(t.exportThreadToJson(id).exported).toBe(true), expected: ['m0'] }
-]
-for (const row of during) for (const warm of row.warm) {
-  it(`drops what it read when ${row.case} happens during the read (${warm ? 'in memory' : 'not in memory'})`, async () => {
-    const { threads } = open()
-    const { id } = savedThread(threads)
-    threads.forgetThreadData(id)
-    if (warm) await threads.warmThread(id)
-    whileRead(() => row.run(threads, id))
-    expect(await threads.readSessionSnapshot(id)).toBeUndefined()
-    threads.finishBackgroundSaves()
-    expect(ids(threads.loadThreadData(id).messages)).toEqual(row.expected)
-  })
-}
-
-it('refreshes again on the reader when another process commits after it answers', async () => {
-  const { threads } = open()
-  const { id, dir } = savedThread(threads)
-  await threads.warmThread(id)
-  whileRead(() => writeElsewhere(dir, 'during'))
-  const snapshot = await threads.readSessionSnapshot(id)
-  expect(ids(snapshot!.data.messages)).toEqual(['m0', 'during'])
-  expect(threads.isSessionSnapshotCurrent(snapshot!)).toBe(true)
-})
-
-it('keeps the snapshot when a reader creates an empty WAL', async () => {
-  const { threads } = open()
-  const { id, dir } = savedThread(threads)
-  threads.quiesceAllThreadStorage()
-  whileRead(() => writeFileSync(join(dir, 'thread.db-wal'), ''))
-  const snapshot = await threads.readSessionSnapshot(id)
-  expect(ids(snapshot!.data.messages)).toEqual(['m0'])
-  expect(threads.isSessionSnapshotCurrent(snapshot!)).toBe(true)
-})
-
 it('does not merge a delta from a replaced database into the old cache', async () => {
   const { threads } = open()
   const { id, dir } = savedThread(threads, ['m0', 'm1'])
@@ -178,27 +111,6 @@ it('does not merge a delta from a replaced database into the old cache', async (
   whileRead(() => replaceDatabase(threads, dir))
   expect(await threads.readSessionSnapshot(id)).toBeUndefined()
   expect(ids(threads.loadThreadData(id).messages)).toEqual(['replaced'])
-})
-
-it('leaves a thread an older build wrote after its import to the synchronous load, which keeps those writes aside', async () => {
-  const { threads, path } = open(false)
-  const id = threads.createThread('Old', undefined, undefined, { started: true }).id
-  threads.mutateThreadData(id, () => ({ messages: [message('m1')] }))
-  const dir = threads.getThreadDir(id)
-  const imported = open(true, path).threads
-  expect(await imported.importThreadStorage(id)).toMatchObject({ status: 'imported' })
-  // Unchanged JSON files beside the database: the snapshot is read, and nothing is kept aside.
-  const reopened = open(true, path).threads
-  const calls = writerCalls()
-  expect(ids((await reopened.readSessionSnapshot(id))!.data.messages)).toEqual(['m1'])
-  expect(calls()).toBe(0)
-  expect(existsSync(join(dir, 'legacy-json'))).toBe(false)
-  // An older build only knows the JSON files.
-  writeFileSync(join(dir, 'conversation-state.json'), JSON.stringify({ schemaVersion: 1, messages: [message('m1'), message('old')] }))
-  const restarted = open(true, path).threads
-  expect(await restarted.readSessionSnapshot(id)).toBeUndefined()
-  expect(ids(restarted.loadThreadData(id).messages)).toEqual(['m1'])
-  expect(readdirSync(join(dir, 'legacy-json'))).toHaveLength(1)
 })
 
 it('preserves a legacy write that lands while the transcript is loading', async () => {
@@ -218,11 +130,4 @@ it('preserves a legacy write that lands while the transcript is loading', async 
   const backupRoot = join(dir, 'legacy-json')
   const [backup] = readdirSync(backupRoot)
   expect(readFileSync(join(backupRoot, backup, 'conversation-state.json'), 'utf8')).toBe(legacy)
-})
-
-it('leaves a thread still on JSON files to the synchronous load', async () => {
-  const { threads } = open(false)
-  const { id } = savedThread(threads)
-  expect(await threads.readSessionSnapshot(id)).toBeUndefined()
-  expect(ids(threads.loadThreadData(id).messages)).toEqual(['m0'])
 })

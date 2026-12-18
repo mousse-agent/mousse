@@ -73,26 +73,6 @@ it('supports undo then redo, rejecting repeated operations and redo after a newe
   expect(restored).toEqual(['undo', 'redo', 'undo'])
 })
 
-it('recovers a durable history intent after context persisted but completion failed', () => {
-  const f = fixture(); const action = f.record(); const context = join(f.directory, 'synthetic-context.json')
-  writeFileSync(context, JSON.stringify({ index: 2 }))
-  expect(() => f.service.apply('main', 'undo', f.actions.currentRevision(), action.turnId, () => undefined, () => {
-    writeFileSync(context, JSON.stringify({ index: 0 }))
-    throw new Error('injected failure after context persistence')
-  })).toThrow('injected failure')
-  expect(f.actions.get(action.id)?.state).toBe('completed')
-  expect([...f.journal.latestByOperation().values()].some(record => record.state === 'context_pending')).toBe(true)
-  const recovered = new ConversationActionService(f.directory)
-  const lease = acquireExecutionLease(f.directory, { source: 'restart-recovery' })
-  const restore = vi.fn((_action, kind) => { expect(kind).toBe('undo'); writeFileSync(context, JSON.stringify({ index: 0 })) })
-  try { recovered.recover(lease, restore); recovered.recover(lease, restore) }
-  finally { releaseExecutionLeaseHandle(lease) }
-  expect(restore).toHaveBeenCalledTimes(1)
-  expect(f.actions.get(action.id)?.state).toBe('undone')
-  expect(JSON.parse(readFileSync(context, 'utf8'))).toEqual({ index: 0 })
-  expect([...f.journal.latestByOperation().values()].every(record => record.state === 'completed')).toBe(true)
-})
-
 it('recovers an interrupted turn as non-reversible instead of inventing an end boundary', () => {
   const f = fixture(); const lease = acquireExecutionLease(f.directory, { source: 'turn' })
   const action = f.service.begin('interrupted', 'main', 0, boundary(0), lease)

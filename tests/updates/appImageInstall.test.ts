@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { appImageDestination, installAppImage, startAfterExit } from '../../src/main/updates/appImageInstall'
+import { installAppImage, startAfterExit } from '../../src/main/updates/appImageInstall'
 import { shLauncherText } from '../../src/mms/netEngine/ssh/launcherShims'
 
 let root: string
@@ -17,13 +17,6 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(root, { recursive: true, force: true })
-})
-
-describe('appImageDestination', () => {
-  it('keeps a name without a version and takes the release name otherwise', () => {
-    expect(appImageDestination('/a/Mousse.AppImage', '/c/Mousse-0.1.3.AppImage')).toBe('/a/Mousse.AppImage')
-    expect(appImageDestination('/a/Mousse-0.1.2.AppImage', '/c/Mousse-0.1.3.AppImage')).toBe('/a/Mousse-0.1.3.AppImage')
-  })
 })
 
 describe('installAppImage', () => {
@@ -62,15 +55,6 @@ describe('installAppImage', () => {
     expect(existsSync(current)).toBe(false)
     expect(existsSync(downloaded)).toBe(false)
     expect(seen).toEqual([[destination, current, true]])
-  })
-
-  it('replaces a file named without a version in place', () => {
-    const current = join(root, 'apps', 'Mousse.AppImage')
-    const downloaded = join(root, 'cache', 'Mousse-0.1.3.AppImage')
-    writeFileSync(current, 'old')
-    writeFileSync(downloaded, 'new')
-    expect(installAppImage({ current, downloaded })).toBe(current)
-    expect(readFileSync(current, 'utf8')).toBe('new')
   })
 
   it('keeps the running file when the download is missing', () => {

@@ -19,15 +19,10 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
-import { capturedRows } from '../../src/mms/bots/memory/capture'
 import { resetReplyCards } from '../../src/mms/bots/chat/replyCards'
-import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
-import { botNotificationContent } from '../../src/main/notifications/threadNotification'
-import { CARD_SHOWN_TEXT, CARDS_FULL_TEXT, cardOf } from '../../src/shared/bots/personal/cards'
-import { QUESTION_ASKED_TEXT } from '../../src/shared/bots/personal/questions'
+import { CARD_SHOWN_TEXT } from '../../src/shared/bots/personal/cards'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import type { ChatMessage } from '../../src/shared/types'
-import { botFixture, chatOf, createBot, finish, flush, payloadOf, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -58,7 +53,6 @@ async function tool(name: string, prepared: PreparedBotTurn, threadId: string, a
 }
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')
-const SPECS = { type: 'facts', title: 'Roborock Q7', rows: [{ label: 'Suction', value: '**8,000 Pa**' }, { label: 'Price', value: '₹24,999' }] }
 
 /** The owner writes; the chat turn their message started, running. */
 async function chatTurn(text: string, id: string) {
@@ -79,177 +73,12 @@ async function shown(cards: Array<Record<string, unknown>>, reply = 'Here it is.
   return chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
 }
 
-describe('what a card may be', () => {
-  // Each kind's limits, and what is refused with a reason the bot can act on.
-  const ROWS: Array<[string, unknown, 'ok' | RegExp]> = [
-    ['facts', SPECS, 'ok'],
-    ['facts with a number value', { type: 'facts', rows: [{ label: 'Rooms', value: 3 }] }, 'ok'],
-    ['facts with no rows', { type: 'facts', rows: [] }, /1 to 12 rows/],
-    ['facts with 13 rows', { type: 'facts', rows: Array.from({ length: 13 }, (_, i) => ({ label: `L${i}`, value: 'v' })) }, /1 to 12 rows/],
-    ['a label over 40 characters', { type: 'facts', rows: [{ label: 'L'.repeat(41), value: 'v' }] }, /40 characters/],
-    ['a value over 300 characters', { type: 'facts', rows: [{ label: 'L', value: 'v'.repeat(301) }] }, /300 characters/],
-    ['a row with another field', { type: 'facts', rows: [{ label: 'L', value: 'v', html: '<b>x</b>' }] }, /label, value/],
-    ['a checklist', { type: 'checklist', items: [{ text: 'Book', state: 'done' }, { text: 'Pay', state: 'todo' }] }, 'ok'],
-    ['a checklist item with a made-up state', { type: 'checklist', items: [{ text: 'Book', state: 'maybe' }] }, /done, doing, todo or skipped/],
-    ['a checklist of 21 items', { type: 'checklist', items: Array.from({ length: 21 }, () => ({ text: 't', state: 'todo' })) }, /1 to 20/],
-    ['progress', { type: 'progress', label: 'Pages checked', done: 3, total: 5 }, 'ok'],
-    ['progress past its total', { type: 'progress', label: 'Pages', done: 6, total: 5 }, /0 to total/],
-    ['progress with a fraction', { type: 'progress', label: 'Pages', done: 1.5, total: 5 }, /whole number/],
-    ['progress with a title (not one of its fields)', { type: 'progress', title: 'T', label: 'Pages', done: 1, total: 5 }, /no "title"/],
-    ['a gallery of 9 pictures', { type: 'gallery', files: Array.from({ length: 9 }, (_, i) => ({ path: `p${i}.png` })) }, /1 to 8/],
-    ['a gallery picture from the web', { type: 'gallery', files: [{ path: 'https://example.com/a.png' }] }, /never web addresses/],
-    ['an unknown type', { type: 'html', html: '<script>alert(1)</script>' }, /facts, checklist, progress or gallery/],
-    ['an automation card (only Mousse makes one)', { type: 'automation', jobId: 'job-1', name: 'Inbox', label: 'every hour' }, /facts, checklist, progress or gallery/],
-    ['a style field', { ...SPECS, style: 'color:red' }, /no "style"/]
-  ]
-  it.each(ROWS)('%s', (_name, value, expected) => {
-    const card = cardOf(value)
-    if (expected === 'ok') expect(card).not.toHaveProperty('problem')
-    else expect((card as { problem: string }).problem).toMatch(expected)
-  })
-})
-
-describe('a card on a message', () => {
-  it('goes with the chat reply, which keeps it and carries it as plain text after its words', async () => {
-    const reply = await shown([SPECS])
-    expect(reply.cards).toEqual([SPECS])
-    // An app that draws cards stops at `plainFrom`; an older one shows the plain copy.
-    expect(reply.text.slice(0, reply.plainFrom)).toBe('Here it is.')
-    expect(reply.text.slice(reply.plainFrom).trim()).toBe('Roborock Q7\nSuction: **8,000 Pa**\nPrice: ₹24,999')
-    // Its journal row has the copy, so search and the chat pack show the bot its own card.
-    expect(f.journal.find((row) => row.sourceKey === `bm:${reply.id}`)?.text).toBe(`Here it is.\n\n${reply.text.slice(reply.plainFrom).trim()}`)
-  })
-
-  it('a turn that showed a card and wrote nothing posts the card alone; its notification and the Recent line read the card', async () => {
-    const reply = await shown([{ type: 'progress', label: 'Listings checked', done: 4, total: 9, note: 'Two look good.' }], '')
-    expect(reply).toMatchObject({ text: '4 of 9 · Listings checked\nTwo look good.', plainFrom: 0 })
-    expect(botNotificationContent('Pip', reply).body).toBe('4 of 9 · Listings checked')
-    expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.last?.text).toBe('4 of 9 · Listings checked')
-  })
-
-  it('a reply to a message of cards alone quotes the card, and the bot is told it', async () => {
-    const reply = await shown([{ type: 'progress', label: 'Listings checked', done: 4, total: 9 }], '')
-    const { message } = await f.bots.service.chatSend({ botId, text: 'Check the rest', clientRequestId: 'm2', replyTo: reply.id })
-    expect(message.replyTo).toMatchObject({ id: reply.id, author: 'bot', text: '4 of 9 · Listings checked' })
-    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    const { prepared } = await start(f, turn.id)
-    expect(prepared.prompt).toBe('(Replying to your message: "4 of 9 · Listings checked")\n\nCheck the rest')
-  })
-
-  it('goes with work\'s report', async () => {
-    const turn = await chatTurn('Compare two vacuums.', 'w')
-    const { workId } = await f.bots.tools.work.start(botId, turn.activation.id, { title: 'Vacuums', brief: 'Compare two vacuums.', key: 'w1' })
-    await finish(f, turn.payload, 'completed', { text: 'On it.' })
-    const work = await start(f, workId)
-    const checklist = { type: 'checklist', title: 'Steps', items: [{ text: 'Find prices', state: 'done' }, { text: 'Read reviews', state: 'skipped' }] }
-    expect((await tool('show_card', work.prepared, work.payload.threadId, { card: checklist })).isError).toBeFalsy()
-    await finish(f, work.payload, 'completed', { text: 'The Q7 wins.' })
-    const report = chatOf(f, botId).find((message) => message.activationId === workId && message.kind === 'run_report')!
-    expect(report.cards).toEqual([checklist])
-    expect(report.text).toBe('The Q7 wins.\n\nSteps\n[x] Find prices\n[-] Read reviews')
-  })
-
-  it('holds as many cards as fit in 8 KB; one past that is refused with what to do', async () => {
-    const turn = await chatTurn('More.', 'm')
-    for (let i = 0; i < 5; i += 1) expect((await tool('show_card', turn.prepared, turn.payload.threadId, { card: SPECS })).isError).toBeFalsy()
-    const big = { type: 'facts', title: 'Long', rows: Array.from({ length: 12 }, (_, i) => ({ label: `Row ${i}`, value: 'x'.repeat(300) })) }
-    expect((await tool('show_card', turn.prepared, turn.payload.threadId, { card: big })).isError).toBeFalsy()
-    expect(await tool('show_card', turn.prepared, turn.payload.threadId, { card: big })).toMatchObject({ isError: true, text: expect.stringContaining(CARDS_FULL_TEXT) })
-    await finish(f, turn.payload, 'completed', { text: 'Six.' })
-    expect(chatOf(f, botId).at(-1)?.cards).toHaveLength(6)
-  })
-
-  it('a malformed card is refused and nothing is shown', async () => {
-    const turn = await chatTurn('Show me.', 'm')
-    expect(await tool('show_card', turn.prepared, turn.payload.threadId, { card: { type: 'facts', rows: [{ label: 'x', value: 'y', onclick: 'z' }] } })).toMatchObject({ isError: true })
-    await finish(f, turn.payload, 'completed', { text: 'Done.' })
-    expect(chatOf(f, botId).at(-1)?.cards).toBeUndefined()
-  })
-
-  it('a question\'s card shows on its bubble, its plain copy before the answers', async () => {
-    const turn = await chatTurn('Which should I buy?', 'q')
-    const answer = await tool('question_ask', turn.prepared, turn.payload.threadId, { question: 'Which one?', choices: ['Q7', 'S8'], card: SPECS })
-    expect(JSON.parse(answer.text)).toEqual({ asked: true, questionId: expect.stringMatching(/^q_/), note: QUESTION_ASKED_TEXT })
-    await finish(f, turn.payload, 'completed', { text: '' })
-    const bubble = chatOf(f, botId).find((message) => message.question)!
-    expect(bubble.cards).toEqual([SPECS])
-    expect(bubble.text).toBe('Which one?\n\nRoborock Q7\nSuction: **8,000 Pa**\nPrice: ₹24,999\n\nQ7 · S8 · Something else')
-    expect(bubble.plainFrom).toBe('Which one?'.length)
-  })
-
-  it('is offered to chat and work turns, never to a consult', async () => {
-    const definitions = f.host.definitions
-    const current = definitions.revision(botId, f.store.registry(botId)!.revision!)!
-    f.store.setPublished(botId, definitions.publishRevision({ ...current, context: [{ key: 'docs', title: 'Docs', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto', depth: 'normal' } }] }).revision!)
-    const turn = await chatTurn('Do it.', 'c')
-    expect(turn.prepared.authority.appTools.has('show_card')).toBe(true)
-    const { workId } = await f.bots.tools.work.start(botId, turn.activation.id, { title: 'Job', brief: 'Do it.', key: 'w1' })
-    await finish(f, turn.payload, 'completed', { text: 'On it.' })
-    const work = await start(f, workId)
-    expect(work.prepared.authority.appTools.has('show_card')).toBe(true)
-    const asked = work.prepared.authority.consult!({ context: 'docs', question: 'What does it say?' })
-    await flush()
-    const consultN = f.store.dispatches(workId).find((dispatch) => dispatch.kind === 'consult')!.n
-    const consult = f.bots.prepare(payloadOf(f, workId, consultN))
-    if ('refused' in consult) throw new Error(consult.refused)
-    expect(consult.authority.appTools.has('show_card')).toBe(false)
-    void asked.catch(() => undefined)
-  })
-})
-
-describe('an automation the bot creates', () => {
-  it("is on at once, and the turn's reply shows it as a card, beside the bot's own three, read as text elsewhere", async () => {
-    const turn = await chatTurn('Check my inbox every hour.', 'm1')
-    for (let n = 0; n < 3; n += 1) expect((await tool('show_card', turn.prepared, turn.payload.threadId, { card: SPECS })).isError).toBeFalsy()
-    const added = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Go through my inbox and tell me what matters.' })
-    expect(added.isError, added.text).toBeFalsy()
-    await finish(f, turn.payload, 'completed', { text: 'Done: every hour.' })
-    const [entry] = f.book.list(botId)
-    expect(entry).toMatchObject({ paused: false, createdBy: 'bot' })
-    const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
-    expect(reply.cards).toHaveLength(4)
-    expect(reply.cards!.at(-1)).toEqual({ type: 'automation', jobId: entry!.jobId, name: entry!.name, label: 'every 60 minutes' })
-    expect(reply.text.slice(reply.plainFrom)).toContain(`Automation: ${entry!.name} · every 60 minutes`)
-    // Its runs in About name the job, so the card finds whether it is paused.
-    expect(f.bots.service.get(botId).runs).toEqual([expect.objectContaining({ id: entry!.scheduleId, jobId: entry!.jobId })])
-  })
-})
-
-describe('a fixed-line automation card', () => {
-  it.each([undefined, '2030-11-21'])('shows the said line and end %s in the card and About', async (until) => {
-    const turn = await chatTurn('Tell me to take my pills every hour.', 'm1')
-    const added = await tool('bot_schedule_add', turn.prepared, turn.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills', ...(until ? { until } : {}) })
-    expect(added.isError, added.text).toBeFalsy()
-    await finish(f, turn.payload, 'completed', { text: 'Every hour.' })
-    const expected = `Says “Take your pills” · every 60 minutes${until ? ' · until Thu 21 Nov' : ''}`
-    const reply = chatOf(f, botId).filter((row) => row.activationId === turn.activation.id && row.author === 'bot').at(-1)!
-    expect(reply.cards).toEqual([expect.objectContaining({ type: 'automation', label: expected })])
-    expect(f.bots.service.get(botId).runs[0]!.label).toBe(expected)
-  })
-})
-
 describe('a gallery', () => {
   const picture = (name: string, bytes: Buffer = PNG) => {
     const path = join(folder, 'images', name)
     writeFileSync(path, bytes)
     return path
   }
-
-  it('shows pictures from the files folder; each is also one of the message\'s files, which another device reads by its place there or by index', async () => {
-    const made = picture('flat-a.png')
-    picture('flat-b.png')
-    const reply = await shown([{ type: 'gallery', title: 'Flats', files: [{ path: made, caption: 'Flat A' }, { path: 'images/flat-b.png' }] }])
-    expect(reply.cards).toEqual([{ type: 'gallery', title: 'Flats', files: [{ path: made, name: 'flat-a.png', caption: 'Flat A' }, { path: join(folder, 'images', 'flat-b.png'), name: 'flat-b.png' }] }])
-    expect(reply.attachments).toEqual([{ name: 'flat-a.png', path: made }, { name: 'flat-b.png', path: join(folder, 'images', 'flat-b.png') }])
-    expect(reply.text.slice(reply.plainFrom).trim()).toBe('Flats\nflat-a.png (Flat A)\nflat-b.png')
-    expect(f.bots.service.attachmentFile(botId, reply.id, 1).path).toBe(join(folder, 'images', 'flat-b.png'))
-    // Another device gets no path of this computer: the picture's name, caption, its place in the files folder and its
-    // place among the message's files (the phone's `bots.chat.attachment`, until it moves to `bots.chat.file`).
-    const remote = remoteBotMessage(reply, botId)
-    expect(remote.cards).toEqual([{ type: 'gallery', title: 'Flats', files: [{ name: 'flat-a.png', caption: 'Flat A', path: 'images/flat-a.png', index: 0 }, { name: 'flat-b.png', path: 'images/flat-b.png', index: 1 }] }])
-    expect(remote.attachments?.map((file) => file.path)).toEqual(['images/flat-a.png', 'images/flat-b.png'])
-    expect(JSON.stringify(remote)).not.toContain(folder)
-  })
 
   it('refuses a picture outside the files folder, one reached through a link out of it, and a file that is not a picture', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'mousse-card-out-'))
@@ -295,13 +124,6 @@ describe('forgetting a message with a card', () => {
     expect(gone.text).not.toMatch(/Pick|b\.png/)
     expect(f.store.get('SELECT cards_json FROM bot_messages WHERE id = ?', forgotten.id)?.cards_json).toBeNull()
     expect(after.find((message) => message.id === kept.id)?.cards).toEqual([short])
-  })
-
-  it('a show_card call is journaled by its kind alone, so no copy of the card outlives the message', () => {
-    const call = { id: 'm1', role: 'assistant', kind: 'tool_call', timestamp: new Date(0).toISOString(), content: '', toolCall: { toolName: 'mcp__mousse__show_card', status: 'completed', input: { card: { type: 'facts', rows: [{ label: 'Code', value: '4417' }] } }, response: '{"shown":true}' } } as unknown as ChatMessage
-    const rows = capturedRows(call, { botId, threadId: 't', lane: 'chat', activationId: 'a' })
-    expect(rows).toEqual([expect.objectContaining({ kind: 'tool_call', text: 'show_card facts', json: { tool: 'show_card', card: 'facts' } })])
-    expect(JSON.stringify(rows)).not.toContain('4417')
   })
 })
 

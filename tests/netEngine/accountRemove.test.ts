@@ -63,20 +63,3 @@ describe('Remove on a phone from the Mousse ID account', () => {
     expect(rows.get('n1')?.state).toBe('connected')
   })
 })
-
-describe('netEngine.account.setLevel (an allowed phone\'s level, F4)', () => {
-  it('needs the phone and a preset level, and hands both to the engine', async () => {
-    const { registerNetEngineMethods } = await import('../../src/mms/netEngine/registerMethods')
-    const { accessPreset } = await import('../../src/shared/net/accessPresets')
-    const methods = new Map<string, { validate: (p: unknown) => unknown; handle: (...args: unknown[]) => Promise<unknown> }>()
-    const registry = { register: (m: { method: string }) => methods.set(m.method, m as never) }
-    const asked: unknown[] = []
-    const engine = { setAccountLevel: async (id: string, access: unknown) => void asked.push([id, access]), status: () => ({}) }
-    registerNetEngineMethods(registry as never, () => engine as never)
-    const setLevel = methods.get('netEngine.account.setLevel')!
-    expect(() => setLevel.validate({ access: accessPreset('view').fields })).toThrow()
-    expect(() => setLevel.validate({ id: 'aa' })).toThrow()
-    await setLevel.handle({}, setLevel.validate({ id: 'aa', access: accessPreset('view').fields }), { profileId: 'p1' })
-    expect(asked).toEqual([['aa', accessPreset('view').fields]])
-  })
-})

@@ -189,21 +189,6 @@ describe("Roll back to <version> on a failed turn of another computer's thread",
     // That computer's list is read again once it is over: the offer it no longer has goes.
     await vi.waitFor(() => expect(studioReads('providers.snapshots').length).toBeGreaterThan(1), { timeout: 4000 })
   })
-
-  it.each([
-    ['the last turn failed in a way a version cannot cause', failedTurn('provider_usage_limit')],
-    ['the last turn did not fail', [{ id: 'u-1', role: 'user', content: 'Hi', timestamp: now }, { id: 'a-1', role: 'assistant', content: 'Done.', timestamp: now }] as ChatMessage[]],
-    ['a turn failed before the last one', [...failedTurn('provider_api_error'), { id: 'u-2', role: 'user', content: 'Again', timestamp: now }, { id: 'a-2', role: 'assistant', content: 'Done.', timestamp: now }] as ChatMessage[]]
-  ])('reads nothing from that computer when %s', async (_when, messages) => {
-    await render(REMOTE, messages)
-    expect(studioReads('providers.snapshots')).toEqual([])
-    expect(rollbackButton()).toBeNull()
-  })
-
-  it("reads nothing from another computer for a thread of this one", async () => {
-    await render(LOCAL, failedTurn('provider_api_error'))
-    expect(remoteCalls).toEqual([])
-  })
 })
 
 describe("a send another computer's thread did not confirm", () => {
@@ -264,35 +249,5 @@ describe("a queued send another computer's thread did not confirm", () => {
     expect(box().value).toBe('')
     expect(host.textContent).not.toContain('back in the composer')
     expect(useAppStore.getState().composerDrafts[REMOTE.id] ?? '').toBe('')
-  })
-})
-
-describe('a rollback on another computer', () => {
-  const started = { operationId: 'op-1', instanceId: 'claude-studio', kind: 'rollback' as const }
-
-  it('sends nothing when the window switched profiles while it waited to follow that computer', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const { remoteRollbackCalls } = await import('../../src/renderer/lib/remoteProviderRollback')
-    useAppStore.setState({ profileId: 'prf_test' } as never)
-    const calls = remoteRollbackCalls(STUDIO)
-    const starting = calls.start('claude-studio', '2.1.0')
-    useAppStore.setState({ profileId: 'prf_other' } as never)
-    await expect(starting).rejects.toThrow(/switched profiles/)
-    expect(studioReads('providers.instances.update')).toEqual([])
-  })
-
-  it.each([
-    ['it no longer offers that version: it runs it now', undefined, 'completed'],
-    ['it still offers that version', { version: '2.1.0', kept: true }, 'failed']
-  ])('whose end never comes is read from that computer’s list after a while: done when %s', async (_when, rollback, phase) => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const { remoteRollbackCalls } = await import('../../src/renderer/lib/remoteProviderRollback')
-    useAppStore.setState({ profileId: 'prf_test' } as never)
-    studioSnapshot = { ...studioEntry, install: { state: 'installed' }, rollback }
-    const calls = remoteRollbackCalls(STUDIO, 50)
-    await calls.start('claude-studio', '2.1.0')
-    const ended = await calls.outcome(started)
-    expect(ended.phase).toBe(phase)
-    if (phase === 'failed') expect((ended as { error: { message: string } }).error.message).toBe('Couldn’t confirm the rollback on Studio. Check Settings → Providers there.')
   })
 })

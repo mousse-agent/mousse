@@ -13,6 +13,8 @@ export type GroupSummary = {
   membersCanAddChannels: boolean
   membersCanInvite: boolean
   channels: ChannelSummary[]
+  // Listed by MMS for a Group hosted by Mousse Plus. Its edits follow the hosted provider, not the chat client.
+  hosted?: true
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
@@ -65,7 +67,8 @@ export type GroupCalls = {
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & { after?: string }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
-} & GroupEditCalls
+} & GroupEditCalls &
+  GroupBotCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
   'groups.list',
@@ -110,7 +113,10 @@ export type GroupEditCalls = {
   'groups.invite': [InviteRequest, InviteResult]
   'groups.pending.list': [Group & { cursor?: string }, Group & { requests: PendingRequest[]; next?: string }]
   'groups.pending.decide': [PendingDecision, Revision]
-  'groups.commands.status': [Group & Operation, Operation & { state: 'committed'; result: InviteResult | SavedChannel }]
+  'groups.commands.status': [
+    Group & Operation,
+    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot }
+  ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
   'groups.history': [Channel & { before: string }, GroupPage]
@@ -134,8 +140,76 @@ export const GROUP_EDIT_METHODS = [
   'groups.join.status',
   'groups.join.cancel'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
-/** What the profile's chat Group client advertised: only these methods may be offered in the UI. */
-export type GroupCapabilities = { capabilities: GroupMethod[] }
+/** A bot a member registered for itself: the client made and keeps its key; MMS sees only the ID. */
+export type RegisteredBot = Revision & { botId: string }
+/** A person's mention of a bot this profile runs. Only people's mentions are listed, never a bot's. */
+export type BotMention = {
+  cursor: string
+  channelId: string
+  messageId: string
+  memberId: string
+  sequence: string
+  text: string
+  /** The text was shortened to fit one reply frame; read the whole message with `groups.history`. */
+  truncated?: true
+}
+/** Where a bot's reply stands, read without sending it. */
+export type BotReplyStatus =
+  | { state: 'committed' | 'purged'; messageId: string; sequence: string }
+  | { state: 'not_committed'; messageId: string }
+/**
+ * The chat Group client's bot operations (mousse-spaces #59 and #60, version 2, private server only). Bot keys stay in
+ * the client: no call or reply carries one. A member registers only its own bots.
+ */
+export type GroupBotCalls = {
+  'groups.bots.register': [Group & Operation & { expectedRevision: string; name: string }, RegisteredBot]
+  'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+  'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
+  'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
+  /**
+   * Mentions after `after` and never before the bot's recorded `start`; the first read records the start and lists
+   * none, so earlier mentions are never invocations.
+   */
+  'groups.bots.mentions': [
+    Group & { botId: string; after?: string },
+    Group & { botId: string; start: string; head: string; mentions: BotMention[] }
+  ]
+  /** Kept under its `opId` before it is sent; a retry reads its status and sends again only if it never committed. */
+  'groups.bots.reply': [
+    Channel & Operation & { botId: string; text: string },
+    { messageId: string; sequence: string }
+  ]
+  'groups.bots.reply.status': [Group & Operation & { botId: string }, BotReplyStatus]
+}
+export const GROUP_BOT_METHODS = [
+  'groups.bots.register',
+  'groups.bots.remove',
+  'groups.bots.list',
+  'groups.bots.pending',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+] as const satisfies readonly (keyof GroupBotCalls)[]
+/**
+ * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
+ * keeps the client's watch and sends its changes only to the local windows that asked for them.
+ */
+export const GROUP_WATCH = 'groups.watch'
+export type GroupCapability = GroupMethod | typeof GROUP_WATCH
+export type GroupWatchInput = Group & { channelIds: string[] }
+/**
+ * The channels the watch covers, each with the head it was watched from: every later message is pushed. A Group
+ * already watched keeps the channels it was first watched with. A window reads up to these heads after the reply.
+ */
+export type GroupWatchReply = Group & { channels: { channelId: string; head: string }[] }
+/** A change the window reads again: a new message (`groups.open` with `after`), or the Group's details. */
+export type GroupWatchEvent =
+  | (Channel & { reason: 'message'; head: string })
+  | (Group & { reason: 'revision'; revision: string })
+  // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
+  | (Group & { reason: 'ended'; error: string })
+/** What the profile's chat Group client advertised: only these may be offered in the UI. */
+export type GroupCapabilities = { capabilities: GroupCapability[] }
 
 export type MemberInvite = Group & {
   inviteId: string
@@ -155,6 +229,14 @@ export interface GroupsAdapter {
   creation?: GroupCreationAdapter
   join?: GroupJoinAdapter
   'groups.invite'?: Method<InviteRequest, InviteResult>
+  // Join requests waiting for an owner or admin. Optional: only a client that advertises them.
+  'groups.pending.list'?: Method<GroupEditCalls['groups.pending.list'][0], GroupEditCalls['groups.pending.list'][1]>
+  'groups.pending.decide'?: Method<PendingDecision, Revision>
+  // Reads a journaled edit's receipt by its opId, so a lost reply is never resent under a new ID.
+  'groups.commands.status'?: Method<
+    GroupEditCalls['groups.commands.status'][0],
+    GroupEditCalls['groups.commands.status'][1]
+  >
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<

@@ -218,6 +218,9 @@ export function offlineLabel(computer: Pick<Computer, 'lastSeenAt'> | undefined,
 /** The name this computer shows for a computer it has no record of. */
 export const UNKNOWN_COMPUTER_NAME = 'Another computer'
 
+/** What a link whose computer can't be told (`unplacedNode`) says when it is clicked. */
+export const UNPLACED_THREAD_TEXT = 'Couldn’t tell which of your computers has this thread. Ask for a new link to it.'
+
 const request = <T>(method: Parameters<typeof window.mousse.platformRequest.request>[0], params: unknown) =>
   window.mousse.platformRequest.request<T>(method, params)
 
@@ -428,6 +431,41 @@ export function threadIdOfHere(id: string, computers = useComputersStore.getStat
   if (!qualified) return id
   const here = qualified.node === computers.selfNode || computers.devices.some((device) => device.self && device.node === qualified.node)
   return here ? qualified.id : id
+}
+
+/**
+ * Whether a link's `<node>:<id>` names its computer by an id this window doesn't know, once the computers are read: not
+ * this computer, none of its devices, and no thread it lists. An older link names its computer that way: written there
+ * with that computer's old networking id for itself, which none of the user's other computers on the new networking
+ * names it by (each names the computers it pairs with by ids of its own, `docs/plans/computer-ids.md`).
+ */
+export function unplacedNode(
+  id: string,
+  computers: Pick<ComputersState, 'loaded' | 'selfNode' | 'listed' | 'devices' | 'byNode'>,
+  threads: readonly Pick<Thread, 'node'>[]
+): boolean {
+  const node = parseQualifiedId(id)?.node
+  if (!node || !computers.loaded || node === computers.selfNode || computers.byNode[node]) return false
+  return !computers.listed.some((device) => device.node === node) && !computers.devices.some((device) => device.node === node)
+    && !threads.some((thread) => thread.node === node)
+}
+
+/**
+ * The thread a link names, as this window reads it (`threadIdOfHere`). An older link that names its computer by an id
+ * this window doesn't know (`unplacedNode`) is read by its thread's id: the one thread this window lists with that id
+ * there, on whichever computer (or this one), since thread ids are unique. With none, or more than one, it stays as
+ * written, and its chip says that its computer can't be told.
+ */
+export function linkedThreadIdHere(
+  linked: string,
+  computers: ComputersState,
+  threads: readonly Pick<Thread, 'id' | 'node'>[]
+): string {
+  const threadId = threadIdOfHere(linked, computers)
+  if (!unplacedNode(threadId, computers, threads)) return threadId
+  const id = parseQualifiedId(threadId)!.id
+  const found = threads.filter((thread) => (parseQualifiedId(thread.id)?.id ?? thread.id) === id)
+  return found.length === 1 ? found[0]!.id : threadId
 }
 
 /**

@@ -1,6 +1,6 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
-import { ArrowDown, Brain, ChevronRight, CircleAlert, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
@@ -336,9 +336,18 @@ function ReplyButton({ onReply }: { onReply(): void }) {
   return <button type="button" className="bot-reply-button" aria-label="Reply" title="Reply" onClick={onReply}><Reply size={14} aria-hidden /></button>
 }
 
-/** The time in a bubble's corner; "Sending…" while the message is on its way. */
+/** The time in a bubble's corner; while the message is on its way, a small clock beside it, as in a messaging app. */
 function BubbleTime({ message, pending = false }: { message: BotChatMessage; pending?: boolean }) {
-  return pending ? <span className="bot-bubble-time">Sending…</span> : <time className="bot-bubble-time" dateTime={message.action?.askedAt ?? message.at}>{message.action?.status === 'open' && 'Asked · '}{botGroupTime(message.action?.askedAt ?? message.at)}</time>
+  const at = message.action?.askedAt ?? message.at
+  return <time className="bot-bubble-time" dateTime={at}>
+    {message.action?.status === 'open' && 'Asked · '}{botGroupTime(at)}
+    {pending && <Clock size={10} strokeWidth={1.5} className="bot-bubble-sending" role="img" aria-label="Sending" />}
+  </time>
+}
+
+/** Under a bubble whose send failed on its way, after its quiet retries: "Not sent · Retry". */
+function NotSentLine({ onRetry }: { onRetry(): void }) {
+  return <p className="bot-not-sent" role="status">Not sent · <button type="button" onClick={onRetry}>Retry</button></p>
 }
 
 /**
@@ -363,10 +372,10 @@ function WorkedToggle({ ms, open, onToggle }: { ms?: number; open: boolean; onTo
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
-interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
-const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botName, quote, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
+const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} />}
@@ -380,7 +389,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} pictures={message.pictures} />}
         {message.text && <div data-mousse="user-message" className="bot-you-bubble">
           <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
-            foot={(time || pending) ? <BubbleTime message={message} pending={pending} /> : undefined}>
+            foot={(time || pending) ? <BubbleTime message={message} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
               <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
             </div>
@@ -388,9 +397,10 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
         </div>}
         {!!message.attachments?.length && <BotFilePreviews files={previewFiles([], message.attachments)} messageId={message.id} />}
-        {!message.text && (time || pending) && <BubbleTime message={message} pending={pending} />}
+        {!message.text && (time || pending) && <BubbleTime message={message} pending={pending && !unsent} />}
       </div>
     </div>
+    {unsent && onRetrySend && <NotSentLine onRetry={() => onRetrySend(message.id)} />}
     {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
     {/* A tag of a bot of another computer that was not delivered: a quiet mark, never a line in the chat. */}
     {delivery && <DeliveryMark delivery={delivery} />}
@@ -1190,6 +1200,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const chat = useBotsStore((s) => s.chats[bot.id])
   const load = useBotsStore((s) => s.chatLoad[bot.id])
   const pending = useBotsStore((s) => s.pending[bot.id] ?? EMPTY)
+  const unsent = useBotsStore((s) => s.unsent)
+  const retrySend = useCallback((bubbleId: string) => void useBotsStore.getState().retryUnsent(bot.id, bubbleId), [bot.id])
   const happy = useBotsStore((s) => s.happy[bot.id])
   const storedDraft = useBotsStore((s) => s.drafts[bot.id] ?? '')
   const pasted = usePastedBotSecret(bot, storedDraft)
@@ -1806,7 +1818,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>

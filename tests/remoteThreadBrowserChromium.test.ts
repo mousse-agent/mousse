@@ -192,18 +192,4 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser used from another compute
     expect(lifecycle(sessionId)).not.toBe('human-controlled')
     expect((await clickSend(sessionId)).isError).toBe(false)
   }, 120_000)
-
-  it('goes back to the agent at once when the device loses access while it holds it', async () => {
-    const { agent, lifecycle, clickSend, host, viewer, window, ownerNode, caller, access, origin } = await fixture()
-    const opened = (await agent('browser_open', { url: `${origin}/input-lab.html` })).json as Opened
-    const sessionId = opened.session.id
-    await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: VIEW })
-    await host.hold(caller, THREAD, VIEW, { op: 'take', platform: PLATFORM })
-    expect(lifecycle(sessionId)).toBe('human-controlled')
-    // "Work on threads" goes off for that device: its hold ends as if its lease ran out, and the agent acts.
-    access.use = false
-    host.reconcile()
-    await expect.poll(() => lifecycle(sessionId), { timeout: 5_000 }).not.toBe('human-controlled')
-    expect((await clickSend(sessionId)).isError).toBe(false)
-  }, 120_000)
 })

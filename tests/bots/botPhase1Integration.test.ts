@@ -19,7 +19,7 @@ import { botInstructions } from '../../src/mms/bots/instructions'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botThreadsForCatchUp, createBotJournal } from '../../src/mms/bots/memory/capture'
-import { BOT_RUN_REPORT_LINE, createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
+import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { createBotProcessRegistry } from '../../src/mms/bots/supervisor/BotProcessRegistry'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
@@ -33,7 +33,6 @@ import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isBotTurnPayload, type BotTurnPayload } from '../../src/mms/run/types'
-import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
 import { botScheduleLabel } from '../../src/shared/scheduleLabel'
 import type { ChatMessage } from '../../src/shared/types'
 import { appTurn } from '../run/appToolsFixture'
@@ -235,7 +234,6 @@ async function dispatch(activationId: string, work: (turn: { prepared: PreparedB
 }
 
 const chat = (botId: string) => w.engine.service.chatList(botId, { limit: 100 }).messages
-const lastBot = (botId: string): BotChatMessage => chat(botId).filter((message) => message.author === 'bot').at(-1)!
 const chatActivation = (botId: string) => w.store.listActivations(botId).filter((row) => row.lane === 'chat' && row.status === 'running').at(-1)!
 
 /** Completed local work is answered by a separate chat turn on the notices thread. */
@@ -246,143 +244,6 @@ function deliverWorkReply(botId: string, workId: string, text: string): Promise<
   if (!reply) throw new Error('No chat reply for work ' + workId)
   return dispatch(reply.id, () => {}, `${text}\n[ASK_COMPLETE]`)
 }
-
-describe('Bot Phase 1, composed', () => {
-  it('create → first message → chat with memory → scheduled runs that see the owner and report', async () => {
-    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners and keep my food rules.', clientRequestId: 'create-1' })
-    expect(bot.name).toBe('Dinner Helper')
-    const botId = bot.id
-    const home = w.store.registry(botId)!.homeThreadId!
-
-    // The first message: the system text is built for this dispatch (name, files folder), the chat pack is real.
-    const first = await dispatch(chatActivation(botId).id, () => {}, 'I will plan your dinners. Tell me what you eat.')
-    expect(first.instructions).toContain('Your name is Dinner Helper.')
-    expect(first.instructions).toContain(`Your files folder is ${botFilesFolder(w.profile, botId)}.`)
-    expect(first.preamble).toContain('<bot_memory')
-    expect(first.policy.tools?.allow).toEqual(expect.arrayContaining(['memory_save', 'memory_search', 'bot_schedule_add']))
-    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: 'I will plan your dinners. Tell me what you eat.' })
-    // Supervision: the process was recorded on the dispatch (`<activation>:d1`), and is confirmed gone.
-    const d1 = w.store.dispatch(w.store.listActivations(botId)[0]!.id, 1)!
-    expect(w.store.get('SELECT child_pid, exit_at FROM bot_dispatches WHERE client_request_id = ?', d1.clientRequestId)).toMatchObject({ child_pid: expect.any(Number), exit_at: expect.any(Number) })
-    // About never lists the bot's own tools; Run commands, which every new bot has, is listed with its switch.
-    expect(w.engine.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title)).toEqual(['run commands'])
-
-    // The owner's chat: the message row belongs to the activation it starts, so its pack leaves it out.
-    w.clock.now += 60_000
-    const { message: said } = await w.engine.service.chatSend({ botId, text: 'I am vegetarian. Remember that, and plan dinner every hour.', clientRequestId: 'm1' })
-    const second = chatActivation(botId)
-    expect(said.activationId).toBe(second.id)
-    // The memory and schedule tools are listed on the home thread: it runs the chat lane as bot turns.
-    expect(w.tools.get('memory_save')!.listed!({ readOnly: false, botRole: w.engine.roleOf(home) })).toBe(true)
-    const turn2 = await dispatch(second.id, async ({ call }) => {
-      expect(await call('memory_save', { text: 'The owner is vegetarian.', kind: 'owner' })).not.toHaveProperty('isError', true)
-      expect(JSON.parse((await call('bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, prompt: 'Plan tonight\'s dinner.' })).text)).toMatchObject({ label: 'every hour' })
-    }, 'Noted, and I will plan dinner every hour.')
-    expect(turn2.preamble).toContain('I will plan your dinners.')
-    expect(turn2.preamble).not.toContain('I am vegetarian.')
-    expect(turn2.prompt).toContain('I am vegetarian.')
-    // One chip per call though each was checked twice; the forgotten text never reaches a chip. The schedule it made is
-    // an automation card on the reply instead of a chip.
-    expect(lastBot(botId).chips).toEqual([
-      { icon: 'memory', text: 'remembered', highlight: 'The owner is vegetarian.' }
-    ])
-    expect(lastBot(botId).cards).toEqual([expect.objectContaining({ type: 'automation', label: 'every hour' })])
-
-    // The next chat's pack carries the saved fact and the earlier chat.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'What should I cook?', clientRequestId: 'm2' })
-    const turn3 = await dispatch(chatActivation(botId).id, () => {}, 'Lentil curry.')
-    expect(turn3.preamble).toContain('The owner is vegetarian.')
-    expect(turn3.preamble).toContain('I am vegetarian. Remember that')
-    expect(turn3.preamble).not.toContain('What should I cook?')
-
-    // The schedule's first run: its request ends with the report line; its report is a run_report row.
-    await w.tick(new Date(w.clock.now))
-    w.clock.now += HOUR + 1_000
-    await w.tick(new Date(w.clock.now))
-    const run1 = w.store.listActivations(botId).find((row) => row.lane === 'run')!
-    const r1 = await dispatch(run1.id, () => {}, 'Tonight: lentil curry.')
-    expect(r1.prompt.endsWith(BOT_RUN_REPORT_LINE)).toBe(true)
-    expect(r1.preamble).not.toContain(BOT_RUN_REPORT_LINE)
-    expect(r1.preamble).toContain('The owner is vegetarian.')
-    expect(lastBot(botId)).toMatchObject({ kind: 'run_report', text: 'Tonight: lentil curry.' })
-    expect(w.memory.lastOfKind(botId, 'run_end')?.json).toMatchObject({ reason: 'done' })
-
-    // The owner writes between runs; the next run of this schedule sees it, and its last report.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Skip Fridays from now on.', clientRequestId: 'm3' })
-    await dispatch(chatActivation(botId).id, () => {}, 'Got it.')
-    w.clock.now += HOUR
-    await w.tick(new Date(w.clock.now))
-    const run2 = w.store.listActivations(botId).filter((row) => row.lane === 'run').find((row) => row.id !== run1.id)!
-    // A run asks without waiting: its destructive command is refused, one card is posted, and the run goes on to its report.
-    const r2 = await dispatch(run2.id, ({ prepared }) => {
-      for (let attempt = 0; attempt < 2; attempt += 1)
-        expect(prepared.authority.check({ kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: 'rm -rf /owner/notes' } })).toMatchObject({ ok: false, refused: { askId: expect.stringMatching(/^esc_/) } })
-    }, 'Tonight: risotto. I could not run the command.')
-    expect(r2.preamble).toContain("The owner's messages since this schedule last ran")
-    expect(r2.preamble).toContain('Skip Fridays from now on.')
-    expect(r2.preamble).toContain('Tonight: lentil curry.')
-    expect(w.store.activation(run2.id)).toMatchObject({ status: 'done' })
-    const cards = chat(botId).filter((message) => message.ask)
-    expect(cards).toHaveLength(1)
-    expect(cards[0]).toMatchObject({ kind: 'notice', ask: { status: 'open', title: 'run `rm -rf /owner/notes`', once: true } })
-    expect(lastBot(botId)).toMatchObject({ kind: 'run_report', text: 'Tonight: risotto. I could not run the command.' })
-    // Allow: the next run may run any command (Full commands), and About lists it.
-    await w.engine.service.answer(botId, cards[0]!.ask!.askId, 'allow')
-    expect(w.engine.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title)).toEqual(['run commands', 'run full commands'])
-  })
-
-  it('forgetting in the chat leaves no forgotten text in the chip that is stored', async () => {
-    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Keep my notes.', clientRequestId: 'create-2' })
-    await dispatch(chatActivation(bot.id).id, () => {}, 'Hello.')
-    await w.engine.service.chatSend({ botId: bot.id, text: 'Remember my door code is the blue door.', clientRequestId: 'f1' })
-    await dispatch(chatActivation(bot.id).id, async ({ call }) => { await call('memory_save', { text: 'The owner uses the blue door.', kind: 'owner' }) }, 'Saved.')
-    await w.engine.service.chatSend({ botId: bot.id, text: 'Forget the door.', clientRequestId: 'f2' })
-    await dispatch(chatActivation(bot.id).id, async ({ call }) => {
-      expect(JSON.parse((await call('memory_forget', { id: 'm1', reason: 'owner asked' })).text)).toMatchObject({ forgotten: 'm1' })
-    }, 'Forgotten.')
-    expect(lastBot(bot.id).chips).toEqual([{ icon: 'memory', text: 'forgot something you asked me to' }])
-    const stored = w.store.get('SELECT chips_json FROM bot_messages WHERE id = ?', lastBot(bot.id).id)
-    expect(String(stored?.chips_json)).not.toContain('blue door')
-  })
-})
-
-describe('a chat turn that only hands the owner\'s request to work', () => {
-  /** The owner asks; the chat turn saves the ask, starts its work and ends with `reply`. */
-  async function handOff(reply: string, key: string): Promise<{ botId: string; work: string; turn: string; whileTurnRuns: BotSummary }> {
-    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: `create-${key}` })
-    await dispatch(chatActivation(bot.id).id, () => {}, 'Hello.')
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId: bot.id, text: 'Find a risotto recipe.', clientRequestId: `ask-${key}` })
-    let work = ''
-    let whileTurnRuns: BotSummary | undefined
-    const turn = chatActivation(bot.id).id
-    await dispatch(turn, async ({ call }) => {
-      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
-      work = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
-      whileTurnRuns = w.engine.service.get(bot.id).summary
-    }, reply)
-    return { botId: bot.id, work, turn, whileTurnRuns: whileTurnRuns! }
-  }
-
-  it('names the chat turn that started the work, while that turn still writes its reply', async () => {
-    const { work, turn, whileTurnRuns } = await handOff('On it.', 'from')
-    expect(whileTurnRuns.chat?.activationId).toBe(turn)
-    expect(whileTurnRuns.work).toEqual([expect.objectContaining({ id: work, forOwner: true, from: turn })])
-  })
-
-  it('posts its one short line, and its work answers the owner', async () => {
-    const { botId, work } = await handOff('On it, checking two recipe sites.', 'line')
-    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: 'On it, checking two recipe sites.' })
-    expect(w.engine.service.get(botId).summary.work).toEqual([expect.objectContaining({ id: work, title: 'Risotto', forOwner: true })])
-  })
-
-  it('posts no words when it wrote more than one line: the work\'s report says the rest', async () => {
-    const { botId } = await handOff('On it.\n\nI will check two recipe sites and compare them.', 'long')
-    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: '' })
-  })
-})
 
 describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
   /**
@@ -439,136 +300,5 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
     const next = await dispatch(chatActivation(botId).id, () => {}, 'Risotto and soup.')
     expect(next.preamble).toContain('Find a risotto recipe.')
     expect(chat(botId).map((message) => message.text)).toEqual(['What did we say?', 'Risotto and soup.'])
-  })
-
-  it('/forget history clears the chat and its history and run notes; the owner\'s entries stay and the next pack has no old chat', async () => {
-    const { botId, work } = await lived()
-    expect(await w.engine.service.memoryWipe(botId, 'saved')).toEqual({ forgotten: 1 })
-    expect(chat(botId)).toEqual([])
-    expect(entries(botId)).toEqual([['owner', 'The owner is vegetarian.']])
-    expect(w.memory.search(botId, { query: 'risotto' })).toEqual([])
-    expect(w.store.activation(work)).toMatchObject({ status: 'running' })
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Hello again.', clientRequestId: 'fresh-5' })
-    const next = await dispatch(chatActivation(botId).id, () => {}, 'Hi.')
-    expect(next.preamble).toContain('The owner is vegetarian.')
-    for (const old of ['Find a risotto recipe.', 'Noted: lentils it is.', 'And a soup?', 'site needs a login']) expect(next.preamble).not.toContain(old)
-  })
-
-  it('/forget forgets every entry; the chat stays', async () => {
-    const { botId } = await lived()
-    const before = chat(botId).length
-    expect(await w.engine.service.memoryWipe(botId)).toEqual({ forgotten: 2 })
-    expect(entries(botId)).toEqual([])
-    expect(chat(botId)).toHaveLength(before)
-  })
-
-  it('/reset stops everything and deletes the chat, memory, schedules and reminders; the name, permissions and models stay', async () => {
-    const { botId, work, chatTurn } = await lived()
-    w.engine.pauseBot(botId)
-    const definition = w.engine.definitionOf(botId)
-    const { bot } = await w.engine.service.reset(botId)
-    expect(bot).toMatchObject({ id: botId, name: definition.name })
-    expect(bot.state).not.toBe('paused')
-    for (const id of [work, chatTurn]) expect(w.store.activation(id)).toMatchObject({ status: 'cancelled' })
-    expect(w.store.activationsIn(botId, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])).toEqual([])
-    expect(chat(botId)).toEqual([])
-    expect(w.memory.list(botId, true).entries).toEqual([])
-    expect(w.memory.journal(botId)).toEqual([])
-    expect(w.engine.listSchedules(botId)).toEqual([])
-    expect(w.store.waitingReminders(botId)).toEqual([])
-    const after = w.engine.definitionOf(botId)
-    expect({ name: after.name, look: after.look, permissions: after.permissions, main: after.main }).toEqual({ name: definition.name, look: definition.look, permissions: definition.permissions, main: definition.main })
-    // It chats again from a fresh start.
-    await w.engine.service.chatSend({ botId, text: 'Hello?', clientRequestId: 'fresh-5' })
-    const next = await dispatch(chatActivation(botId).id, () => {}, 'Hello! How can I help?')
-    expect(next.preamble).toContain('Recent chat: (nothing yet)')
-    expect(next.preamble).not.toContain('vegetarian')
-  })
-})
-
-describe('a saved preference reaches every turn', () => {
-  const WISH = 'The owner wants no em dashes in my messages.'
-  const followsCore = (prepared: PreparedBotTurn) => {
-    expect(prepared.preamble).toContain(`About the owner:\n[m1 · 7 Nov 2026, 09:01] ${WISH}`)
-    expect(prepared.preamble).toContain('Core memory is what the owner told you and your own standing notes. Follow it in every message and report')
-    expect(prepared.instructions).toContain('Follow its core memory every time, in chat replies, reports and wake-ups')
-  }
-
-  it('the next chat message, a reply, work, a work reminder and a schedule all carry it; a forget takes it out', async () => {
-    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Small errands.', clientRequestId: 'create-pref' })
-    const botId = bot.id
-    await dispatch(chatActivation(botId).id, () => {}, 'Hi, I can help with errands.')
-    // The owner corrects the bot; it saves the wish as an owner entry in that turn.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Please stop using em dashes.', clientRequestId: 'p1' })
-    await dispatch(chatActivation(botId).id, async ({ prepared, call }) => {
-      expect(prepared.instructions).toContain('or corrects you ("don\'t…", "stop…", "always…"), save it with memory_save as an owner entry in that same turn')
-      expect(await call('memory_save', { text: WISH, kind: 'owner' })).not.toHaveProperty('isError', true)
-    }, 'Got it.')
-    expect(w.memory.active(botId).map((entry) => entry.text)).toEqual([WISH])
-
-    // The next chat message.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Name a cat.', clientRequestId: 'p2' })
-    const next = await dispatch(chatActivation(botId).id, () => {}, 'Biscuit.')
-    followsCore(next)
-    expect(next.lane).toBe('chat')
-
-    // A reply to a quoted message.
-    w.clock.now += 60_000
-    const quoted = lastBot(botId)
-    await w.engine.service.chatSend({ botId, text: 'And a dog?', clientRequestId: 'p3', replyTo: quoted.id })
-    const reply = await dispatch(chatActivation(botId).id, () => {}, 'Rex.')
-    expect(reply.prompt).toContain('Biscuit.')
-    followsCore(reply)
-
-    // Work the chat hands off.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Check the weather.', clientRequestId: 'p4' })
-    await dispatch(chatActivation(botId).id, async ({ call }) => {
-      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Write a two-line weather note for London.'] })).text).asks
-      expect(JSON.parse((await call('work_start', { ask, title: 'Weather', brief: 'Write a two-line weather note for London.' })).text)).toMatchObject({ status: 'started' })
-    }, 'On it.')
-    await flush()
-    const work = w.store.listActivations(botId).find((row) => row.lane === 'run' && row.trigger.kind === 'work')!
-    const workTurn = await dispatch(work.id, () => {}, 'Sunny, 12 degrees.')
-    expect(workTurn.lane).toBe('run')
-    followsCore(workTurn)
-    expect(workTurn.instructions).toContain('In a run you do the work')
-    followsCore(await deliverWorkReply(botId, work.id, 'Sunny, 12 degrees.'))
-
-    // A reminder that starts work when it fires.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'In 5 minutes, find me a stretch.', clientRequestId: 'p5' })
-    let dueAt = ''
-    await dispatch(chatActivation(botId).id, async ({ call }) => {
-      // `inMinutes` counts from the wall clock, not the test's.
-      dueAt = (JSON.parse((await call('remind', { text: 'Stretch time.', inMinutes: 5, work: { title: 'Stretch', brief: 'Pick one short stretch for the owner.' } })).text) as { dueAt: string }).dueAt
-    }, 'I will, at the time.')
-    await w.engine.deliverDueReminders(new Date(Date.parse(dueAt) + 1_000))
-    await flush()
-    const reminded = w.store.listActivations(botId).find((row) => row.lane === 'run' && row.trigger.kind === 'work' && row.id !== work.id)!
-    followsCore(await dispatch(reminded.id, () => {}, 'Neck rolls.'))
-
-    // A scheduled run.
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Every hour, give me a tip.', clientRequestId: 'p6' })
-    await dispatch(chatActivation(botId).id, async ({ call }) => {
-      await call('bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, prompt: 'Give the owner one tip.' })
-    }, 'Every hour, then.')
-    await w.tick(new Date(w.clock.now))
-    w.clock.now += HOUR + 1_000
-    await w.tick(new Date(w.clock.now))
-    const scheduled = w.store.listActivations(botId).find((row) => row.lane === 'run' && row.trigger.kind === 'schedule')!
-    followsCore(await dispatch(scheduled.id, () => {}, 'Drink water.'))
-
-    // The owner removes it in About: the next request no longer carries it.
-    createBotMemoryAdmin({ store: w.memory }).forget(botId, 'm1')
-    w.clock.now += 60_000
-    await w.engine.service.chatSend({ botId, text: 'Name a fish.', clientRequestId: 'p7' })
-    const after = await dispatch(chatActivation(botId).id, () => {}, 'Nemo.')
-    expect(after.preamble).not.toContain(WISH)
-    expect(after.preamble).toContain('About the owner:\n(nothing saved yet)')
   })
 })

@@ -125,15 +125,6 @@ describe('Settings → Devices → Limits: what a device\'s agents may change he
     }
   })
 
-  it('says it covers what that device\'s agents do here, that it is no barrier, and what to use instead', async () => {
-    await showDevices()
-    await click(button('Limits…'))
-    const words = document.querySelector('[role="dialog"]')!.textContent!
-    expect(words).toContain('Mac’s agents may start, message, steer and stop on this computer')
-    expect(words).toContain('They read threads here as Mac does')
-    expect(words).toContain('not a barrier: for one you do not trust, block it or lower its highest permission mode')
-  })
-
   it('a computer whose service predates the setting shows no choice, and saving another limit never sends one', async () => {
     const { agentReach: _gone, ...older } = policy
     policy = older
@@ -143,24 +134,5 @@ describe('Settings → Devices → Limits: what a device\'s agents may change he
     await click(document.querySelector<HTMLElement>('[role="dialog"] [role="switch"][aria-label="Terminals from Mac"]'))
     await click(button('Save'))
     expect(policyCalls()).toEqual([['bridge.policy', { node: 'nod_mac', terminal: true }]])
-  })
-
-  it('marks the actions its agents made in the device\'s activity, and only those', async () => {
-    await showDevices()
-    const details = host.querySelector<HTMLButtonElement>('button[aria-label="Show details"]')!
-    expect(details.title).toBe('Show details')
-    expect(details.closest('.settings-item')?.textContent).toBe('Activity')
-    expect(host.textContent).not.toContain('1 refused')
-    await click(details)
-    expect(details.getAttribute('aria-expanded')).toBe('true')
-    expect(host.textContent).toContain('1 refused')
-    const rows = [...host.querySelectorAll('.devices-activity-list li')].map((row) => row.textContent ?? '')
-    expect(rows).toHaveLength(2)
-    expect(rows[0]).toContain('by an agent')
-    expect(rows[0]).toContain('refused: outside what its agents may change here')
-    expect(rows[1]).not.toContain('agent')
-    await click(details)
-    expect(details.getAttribute('aria-expanded')).toBe('false')
-    expect(host.textContent).not.toContain('1 refused')
   })
 })

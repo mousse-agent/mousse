@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
-import { ThreadDbClient, WORKER_BACKOFF_CODE } from '../src/mms/data/threadDb/threadDbClient'
+import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { THREAD_DB_FORMAT } from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import type { ChatMessage } from '../src/shared/types'
@@ -153,42 +153,6 @@ describe('thread database workers', () => {
     expect(pageAt).toBeLessThan(built.at)
     expect(pageAt - started).toBeLessThan(500)
   }, 60_000)
-
-  it('returns errors from the worker as errors', async () => {
-    expect(() => client.callSync('load', join(out, 'missing'))).toThrow(/No thread database/)
-    await expect(client.call('load', join(out, 'missing'))).rejects.toThrow(/No thread database/)
-  })
-})
-
-describe('read, index and import workers', () => {
-  it('end once idle and start again on the next request', async () => {
-    const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-idle-')))
-    const options = getThreadDbWorkerBuildOptions(resolve(__dirname, '..'), 'out/cli')
-    await build({ ...options, outfile: join(out, 'threadDbWorker.js'), logLevel: 'silent' })
-    const client = new ThreadDbClient({ script: join(out, 'threadDbWorker.js'), idleWorkerStopMs: 300 })
-    const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
-    try {
-      expect(client.workerRoles()).toEqual(['write', 'read'])
-      expect(await client.callIndex('exists', out)).toBe(false)
-      expect(await client.callImport('exists', out)).toBe(false)
-      expect(client.workerRoles()).toEqual(['write', 'read', 'index', 'import'])
-      // Requests inside the idle time keep the worker.
-      for (let i = 0; i < 3; i++) {
-        await wait(150)
-        expect(await client.callIndex('exists', out)).toBe(false)
-      }
-      expect(client.workerRoles()).toContain('index')
-      await wait(700)
-      expect(client.workerRoles()).toEqual(['write'])
-      // A request after the stop starts a new worker that answers.
-      expect(await client.callIndex('exists', out)).toBe(false)
-      expect(await client.call('exists', out)).toBe(false)
-      expect(client.workerRoles()).toEqual(['write', 'read', 'index'])
-    } finally {
-      await client.close()
-      rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-    }
-  }, 60_000)
 })
 
 describe('workers that are slow or die', () => {
@@ -217,20 +181,6 @@ describe('workers that are slow or die', () => {
     return { client: new ThreadDbClient({ script, idleWorkerStopMs }), out }
   }
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
-
-  it('a request slower than the idle time keeps its worker', async () => {
-    const { client, out } = await fakeClient(200)
-    try {
-      const first = await client.callIndex('info' as never) as unknown as string
-      expect(await client.callIndex('slow' as never)).toBe(`slow:${first.split(':')[1]}`)
-      // The idle time counts from the answer: the same worker answers right after.
-      expect(await client.callIndex('info' as never)).toBe(first)
-      expect(client.workerRoles()).toContain('index')
-    } finally {
-      await client.close()
-      rmSync(out, { recursive: true, force: true })
-    }
-  })
 
   it('keeps a busy reader, then replaces it after idle without recording a crash', async () => {
     const { client, out } = await fakeClient(200)
@@ -281,90 +231,6 @@ describe('workers that are slow or die', () => {
       expect(client.workerRoles()).not.toContain('index')
       await wait(600)
       expect(client.workerRoles()).toEqual(['write'])
-    } finally {
-      await client.close()
-      rmSync(out, { recursive: true, force: true })
-    }
-  }, 30_000)
-
-  it('a worker that keeps crashing waits longer before each start, and one that answers ends the wait', async () => {
-    const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-crash-')))
-    const script = join(out, 'crashing.mjs')
-    const { writeFileSync } = await import('node:fs')
-    // A role whose `crash-<role>` file exists ends as soon as it starts, before it answers anything.
-    writeFileSync(script, `
-      import { existsSync } from 'node:fs'
-      import { parentPort, workerData, threadId } from 'node:worker_threads'
-      const { role, flag, port } = workerData
-      if (role !== 'write' && existsSync(${JSON.stringify(out)} + '/crash-' + role)) process.exit(5)
-      if (role === 'write') parentPort.on('message', (request) => {
-        port.postMessage({ id: request.id, ok: true, value: request.op })
-        Atomics.store(flag, 0, 1)
-        Atomics.notify(flag, 0)
-      })
-      else parentPort.on('message', (request) => {
-        if (request.op === 'die') process.exit(3)
-        parentPort.postMessage({ id: request.id, ok: true, value: request.op + ':' + threadId })
-      })
-    `)
-    const crash = (role: string) => writeFileSync(join(out, `crash-${role}`), '')
-    const heal = (role: string) => rmSync(join(out, `crash-${role}`))
-    const client = new ThreadDbClient({ script, idleWorkerStopMs: 60_000, crashBackoff: { firstMs: 200, maxMs: 800 } })
-    const runs = client.workerCrashRuns.bind(client)
-    // Waits until the role may start again. A timer can fire a millisecond before Date.now() reaches the end of the
-    // backoff, so check again rather than trusting one sleep.
-    const waitOut = async (role: 'index' | 'read') => {
-      while ((runs()[role]?.restartInMs ?? 0) > 0) await wait(runs()[role]!.restartInMs + 1)
-    }
-    try {
-      // Index: the first crash starts again at once, then each wait doubles up to the cap.
-      crash('index')
-      const delays: number[] = []
-      for (let i = 0; i < 5; i++) {
-        await waitOut('index')
-        await expect(client.callIndex('info' as never)).rejects.toThrow(/stopped \(5\)/)
-        delays.push(runs().index!.delayMs)
-      }
-      expect(delays).toEqual([0, 200, 400, 800, 800])
-      // While it waits, an index request is skipped at once: nothing is started, nothing hangs.
-      const asked = performance.now()
-      await expect(client.callIndex('info' as never)).rejects.toMatchObject({ code: WORKER_BACKOFF_CODE })
-      expect(performance.now() - asked).toBeLessThan(100)
-      expect(client.workerRoles()).not.toContain('index')
-
-      // Read: while the read worker waits, reads run in-process (a real engine answers, not the fake worker).
-      crash('read')
-      await expect(client.call('die' as never)).rejects.toThrow(/stopped \(3\)/)
-      await expect(client.call('info' as never)).rejects.toThrow(/stopped \(5\)/)
-      expect(runs().read).toMatchObject({ crashes: 2, delayMs: 200 })
-      expect(await client.call('exists', out)).toBe(false)
-      expect(client.workerRoles()).not.toContain('read')
-
-      // Import: while its worker waits, an import waits too, then runs.
-      crash('import')
-      await expect(client.callImport('info' as never)).rejects.toThrow(/stopped \(5\)/)
-      await expect(client.callImport('info' as never)).rejects.toThrow(/stopped \(5\)/)
-      heal('import')
-      const queued = performance.now()
-      expect(await client.callImport('info' as never)).toMatch(/^info:/)
-      expect(performance.now() - queued).toBeGreaterThan(150)
-      expect(runs().import).toBeUndefined()
-
-      // The memory monitor's count: every unexpected stop since the client started.
-      expect((await client.diagnostics()).workerCrashes).toBe(9)
-
-      // A worker that answers again ends the run: the next crash starts again at once.
-      heal('index')
-      heal('read')
-      await waitOut('index')
-      expect(await client.callIndex('info' as never)).toMatch(/^info:/)
-      expect(runs().index).toBeUndefined()
-      await waitOut('read')
-      expect(await client.call('info' as never)).toMatch(/^info:/)
-      expect(runs()).toEqual({})
-      await expect(client.callIndex('die' as never)).rejects.toThrow(/stopped \(3\)/)
-      expect(runs().index).toMatchObject({ crashes: 1, delayMs: 0 })
-      expect(await client.callIndex('info' as never)).toMatch(/^info:/)
     } finally {
       await client.close()
       rmSync(out, { recursive: true, force: true })

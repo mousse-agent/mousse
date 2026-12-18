@@ -1,7 +1,7 @@
-import type { KeyboardEvent } from 'react'
-import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus } from '../../lib/icons'
+import { useEffect, type KeyboardEvent } from 'react'
+import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
 import { useChatsStore } from '../../stores/chatsStore'
-import { canCreate, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { canApprove, canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
 import '../../styles/groups.css'
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
@@ -37,7 +37,15 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 }
 
 export function GroupsTree({ active }: { active: boolean }) {
-  const { groups, expanded, toggle, target, error, online, refresh, chat } = useGroupsStore()
+  const { groups, expanded, toggle, target, error, online, refresh, edits, requests, approvals, loadRequests } =
+    useGroupsStore()
+  // Read each Group's join requests once per connection, so a waiting one shows a count here without asking again.
+  useEffect(() => {
+    if (!approvals || !online) return
+    for (const group of groups)
+      if (canApprove(group) && !useGroupsStore.getState().requests.has(group.groupId))
+        void loadRequests(group.groupId)
+  }, [approvals, online, groups, loadRequests])
   const open = useChatsStore((s) => s.openGroup)
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
@@ -46,12 +54,17 @@ export function GroupsTree({ active }: { active: boolean }) {
         const unfolded = expanded.has(groupId)
         const Toggle = unfolded ? ChevronDown : ChevronRight
         const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
+        const waiting = canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
             <div className="group-line">
               <button
                 className="group-link"
-                aria-label={'Group info for ' + name}
+                aria-label={
+                  'Group info for ' +
+                  name +
+                  (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
+                }
                 onClick={() => void open(groupId, undefined, 'group')}
               >
                 <span className="group-symbol">
@@ -59,6 +72,16 @@ export function GroupsTree({ active }: { active: boolean }) {
                 </span>
                 <span className="chat-list-name">{name}</span>
                 {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+                {waiting > 0 && (
+                  <small
+                    className="group-requests-count"
+                    title="Join requests"
+                    aria-label={waiting + (waiting === 1 ? ' join request' : ' join requests')}
+                  >
+                    <User size={12} />
+                    {waiting}
+                  </small>
+                )}
               </button>
               <button
                 className="settings-icon-btn"
@@ -106,7 +129,7 @@ export function GroupsTree({ active }: { active: boolean }) {
                     </div>
                   )
                 })}
-                {!chat && canCreate(group) && (
+                {offers({ edits, groups }, 'groups.channels.create', groupId) && canCreate(group) && (
                   <button
                     className="group-link"
                     disabled={!online}

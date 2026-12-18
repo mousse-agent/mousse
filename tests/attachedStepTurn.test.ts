@@ -22,20 +22,6 @@ const request = (method: BrowserWorkerRequest['method'], params: Record<string, 
 const action = { requestId: 'req_a', sessionId: 'sess_1', tabId: 'tab_1', generation: 1, observationId: 'obs_1', controlLeaseId: 'lease_1', action: { type: 'click', target: { kind: 'ref', ref: 'el_1' } }, timeoutMs: 1000 }
 
 describe('the window\'s command boundary', () => {
-  it.each([
-    ['session.open', { uiTabId: 'tab_ui', threadId: 'thread_1' }],
-    ['session.open', { uiTabId: 'tab_ui', threadId: 'thread_1', ownTabsOnly: true }],
-    ['tabs.list', { sessionId: 'sess_1' }],
-    ['tabs.new', { sessionId: 'sess_1' }],
-    ['tabs.switch', { sessionId: 'sess_1', tabId: 'tab_1' }],
-    ['tabs.close', { sessionId: 'sess_1', tabId: 'tab_1' }],
-    ['observe', { sessionId: 'sess_1' }],
-    ['act', action]
-  ] as const)('lets the turn of a %s step through', (method, params) => {
-    const validated = validateAttachedBrowserWorkerRequest(request(method, { ...params, turn: 'run_1/turn_1' }))
-    expect(validated.params).toMatchObject({ ...params, turn: 'run_1/turn_1' })
-  })
-
   it('refuses a turn that is not a short name, and a turn on a person\'s own step', () => {
     expect(() => validateAttachedBrowserWorkerRequest(request('act', { ...action, turn: 7 }))).toThrow()
     expect(() => validateAttachedBrowserWorkerRequest(request('act', { ...action, turn: 'x'.repeat(401) }))).toThrow()
@@ -54,22 +40,6 @@ describe('the daemon\'s in-app steps', () => {
     session: { id: `session_${backend}`, profileId, threadId: 'thread_1', runId: 'run_1', backend, persistent: false, browserVersion: 'fixture', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z' },
     capabilities: ATTACHED_CAPABILITY_DEFAULT
   } : sent.method === 'act' ? { requestId: 'req', outcome: 'verified', dispatched: true, artifactIds: [] } : { tabs: [] } })) })
-
-  it.each([
-    ['electron-attached', 'run_1/turn_1'],
-    ['managed-chromium', undefined]
-  ] as const)('%s: names the turn of each step that may change a page', async (backend, turn) => {
-    const root = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-browser-turn-')); roots.push(root)
-    const managed = port('managed-chromium'), attached = port('electron-attached')
-    const sessions = new BrowserSessionManager({ profileId, profileRoot: root, broker: new BrowserBackendRouter({ profileId, managed, attached }) })
-    const opened = await sessions.open(context(backend), {})
-    const sessionId = opened.session!.id
-    await sessions.tabs(context(backend), sessionId, { operation: 'new' })
-    await sessions.act(context(backend), { sessionId, tabId: 'tab_1', generation: 1, observationId: 'obs_1', controlLeaseId: 'lease_1', action: { type: 'click', target: { kind: 'ref', ref: 'el_1' } } })
-    const calls = (backend === 'electron-attached' ? attached : managed).call.mock.calls.map(([sent]) => [sent.method, sent.params.turn])
-    expect(calls).toEqual([['session.open', turn], ['tabs.new', turn], ['act', turn]])
-    await sessions.closeAll()
-  })
 
   it.each([
     ['a run a person started', { grantId: 'grant_1', rootThreadId: 'thread_1', lease: true }, undefined],

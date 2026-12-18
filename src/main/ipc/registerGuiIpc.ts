@@ -114,6 +114,7 @@ import {
 import { LocalModelManager, defaultLocalModelsRoot } from '../localModels/LocalModelManager'
 import { NativeTtsSlots } from '../readAloud/NativeTtsSlots'
 import { registerMicrophoneIpc } from './microphoneIpc'
+import { registerSpeechWorkIpc } from './speechWorkIpc'
 import { registerMeetingIpc } from './meetingIpc'
 import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/voiceEngineProcess'
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
@@ -330,6 +331,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_CHAT_METHODS,
   ...GROUP_EDIT_METHODS,
   'groups.capabilities',
+  'groups.watch',
+  'groups.unwatch',
   ...HOSTED_GROUP_METHODS,
   ...CHAT_RESOURCE_METHODS,
   ...CHAT_NETWORK_METHODS,
@@ -950,6 +953,8 @@ export function registerGuiIpc(
   // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
   // in, so that conversation's replies, which it speaks, do not alert as well.
   const microphones = registerMicrophoneIpc(registerHandler)
+  // A window doing speech work for another device keeps normal priority while it works, even when hidden.
+  registerSpeechWorkIpc(registerHandler)
   const voiceChatQuiet = new VoiceChatQuiet(() => {
     const running = microphones.voiceChat()
     if (!running || running.owner.isDestroyed()) return undefined

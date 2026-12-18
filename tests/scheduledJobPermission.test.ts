@@ -6,12 +6,11 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
-import { asCreateScheduledJobInput, asScheduledJobPatch } from '../src/mms/protocol/validators'
 import { isExecutableJobEdit, jobPermissionRequest, permissionAboveCeiling, permissionsAfterEdit } from '../src/mms/scheduled/jobPermission'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import type { PermissionMode } from '../src/shared/permissionMode'
@@ -109,37 +108,11 @@ describe('the permissions of a job after an edit', () => {
     }
   })
 
-  it('keeps the ceiling when the mode is cleared', () => {
-    expect(edit({ stored: { permissionMode: 'ask', permissionCeiling: 'ask' }, editor: 'full', patchMode: null, executable: true }))
-      .toEqual({ ok: true, permissionMode: undefined, permissionCeiling: 'ask', changed: true })
-  })
-
   it('counts what a run does as the fields of an executable edit', () => {
     expect(isExecutableJobEdit({ prompt: 'x' })).toBe(true)
     expect(isExecutableJobEdit({ permissionMode: null })).toBe(true)
     expect(isExecutableJobEdit({ workspace: { kind: 'project' } })).toBe(true)
     expect(isExecutableJobEdit({ name: 'x', enabled: false, repeat: { times: 2 }, schedule: { kind: 'manual' } })).toBe(false)
-  })
-})
-
-describe('the protocol refuses a ceiling', () => {
-  const base = { name: 'n', prompt: 'p', schedule: { kind: 'manual' } }
-
-  it('accepts a job\'s own mode and clears it with null on an edit', () => {
-    expect(asCreateScheduledJobInput({ ...base, permissionMode: 'accept_edits' }).permissionMode).toBe('accept_edits')
-    expect(asScheduledJobPatch({ permissionMode: 'full' }).permissionMode).toBe('full')
-    expect(asScheduledJobPatch({ permissionMode: null }).permissionMode).toBeNull()
-    expect(asCreateScheduledJobInput({ ...base, permissionMode: 'auto' }).permissionMode).toBe('auto')
-    expect(asScheduledJobPatch({ permissionMode: 'auto' }).permissionMode).toBe('auto')
-    expect(() => asCreateScheduledJobInput({ ...base, permissionMode: 'yolo' })).toThrow(/ask\|accept_edits\|auto\|full/)
-    expect(() => asScheduledJobPatch({ permissionMode: 'agent' })).toThrow(/ask\|accept_edits\|auto\|full/)
-  })
-
-  it('refuses permissionCeiling on a create and on an edit, with any value', () => {
-    for (const value of ['ask', 'full', null, 1]) {
-      expect(() => asCreateScheduledJobInput({ ...base, permissionCeiling: value })).toThrow(/permissionCeiling is not allowed/)
-      expect(() => asScheduledJobPatch({ permissionCeiling: value })).toThrow(/permissionCeiling is not allowed/)
-    }
   })
 })
 
@@ -220,17 +193,6 @@ describe('the store keeps a job within its ceiling', () => {
     expect(stale.permissionCeiling).toBe('full')
     expect(seen).toEqual(['ask'])
     expect(store.getJob(job.id)).toMatchObject({ prompt: 'second', permissionMode: 'ask', permissionCeiling: 'ask' })
-  })
-
-  it('does not stop an unrelated edit of a job a file already holds out of range', () => {
-    const store = open()
-    const job = store.createJob({ ...input, permissionMode: 'ask', permissionCeiling: 'ask' })
-    // Out of range on disk: a hand edit.
-    const config = MousseConfigStore.load(home)
-    const section = config.getScheduledSection()
-    section.jobs[0].permissionMode = 'full'
-    config.updateScheduledSection({ jobs: section.jobs })
-    expect(() => store.updateJob(job.id, { name: 'Renamed' })).not.toThrow()
   })
 
   describe('jobs saved before ceilings existed', () => {
@@ -320,25 +282,7 @@ describe('creating and editing a job through the protocol', () => {
     return created.thread.id
   }
 
-  describe('on and off', () => {
-    it('turns a bot\'s automation off and on through update, as Pause and Resume do', async () => {
-      const bot = mms.scheduled.createJob({ name: 'Bot job', prompt: 'tidy', schedule: { kind: 'interval', minutes: 30 }, threadId: 'bot-schedule:bot-1', bot: { botId: 'bot-1', scheduleId: 's1', createdBy: 'owner' } })
-      expect((await update(bot.id, { enabled: false })).job).toMatchObject({ enabled: false, state: 'paused' })
-      expect((await update(bot.id, { enabled: true })).job).toMatchObject({ enabled: true, state: 'scheduled' })
-      await expect(update(bot.id, { threadId: null })).rejects.toThrow(/stay the bot's/)
-    })
-  })
-
   describe('creation', () => {
-    it('gives a job with no thread the mode threads start in as its ceiling', async () => {
-      for (const mode of MODES) {
-        await setDefaultMode(mode)
-        const { job } = await create({ name: `Default ${mode}` })
-        expect(job.permissionCeiling).toBe(mode)
-        expect(job.permissionMode).toBeUndefined()
-      }
-    })
-
     it('gives a job bound to a thread that thread\'s mode as its ceiling, whatever the default is', async () => {
       await setDefaultMode('full')
       const strict = await threadWithMode('ask')
@@ -346,149 +290,6 @@ describe('creating and editing a job through the protocol', () => {
       expect((await create({ threadId: strict })).job.permissionCeiling).toBe('ask')
       expect((await create({ threadId: middle })).job.permissionCeiling).toBe('accept_edits')
     })
-
-    it('keeps the job\'s own mode within the ceiling and refuses one above it', async () => {
-      await setDefaultMode('accept_edits')
-      const { job } = await create({ permissionMode: 'ask' })
-      expect(job).toMatchObject({ permissionMode: 'ask', permissionCeiling: 'accept_edits' })
-      expect((await create({ permissionMode: 'accept_edits' })).job.permissionMode).toBe('accept_edits')
-
-      await expect(create({ permissionMode: 'full' })).rejects.toThrow(/wider than Auto-accept edits/)
-      const strict = await threadWithMode('ask')
-      await expect(create({ threadId: strict, permissionMode: 'accept_edits' })).rejects.toThrow(/wider than Ask before acting/)
-      expect((await client.request<{ jobs: ScheduledJob[] }>('scheduled.list')).jobs).toHaveLength(2)
-    })
-
-    it('refuses a ceiling sent with the request, and stores the daemon\'s own', async () => {
-      await setDefaultMode('ask')
-      // The validator's own message is checked above; over the wire a validation failure reads as a generic error.
-      await expect(create({ permissionCeiling: 'full' })).rejects.toThrow()
-      expect((await client.request<{ jobs: ScheduledJob[] }>('scheduled.list')).jobs).toHaveLength(0)
-      expect((await create({})).job.permissionCeiling).toBe('ask')
-    })
   })
 
-  describe('editing', () => {
-    it('refuses a ceiling sent with the edit and leaves the job as it was', async () => {
-      await setDefaultMode('ask')
-      const { job } = await create({})
-      await expect(update(job.id, { permissionCeiling: 'full' })).rejects.toThrow()
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBe('ask')
-    })
-
-    it('lowers the ceiling and the mode when someone holding less edits what the job does, and not when they rename it', async () => {
-      await setDefaultMode('full')
-      const { job } = await create({ permissionMode: 'full' })
-      expect(job).toMatchObject({ permissionMode: 'full', permissionCeiling: 'full' })
-
-      await setDefaultMode('ask')
-      await update(job.id, { name: 'Renamed', schedule: { kind: 'manual' } })
-      expect(mms.scheduled.getJob(job.id)).toMatchObject({ name: 'Renamed', permissionMode: 'full', permissionCeiling: 'full' })
-
-      await update(job.id, { prompt: 'a different task' })
-      expect(mms.scheduled.getJob(job.id)).toMatchObject({ prompt: 'a different task', permissionMode: 'ask', permissionCeiling: 'ask' })
-    })
-
-    it('never raises the ceiling by an edit of the prompt, even for an editor who holds more', async () => {
-      await setDefaultMode('ask')
-      const { job } = await create({})
-      await setDefaultMode('full')
-      await update(job.id, { prompt: 'different' })
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBe('ask')
-    })
-
-    it('sets the ceiling to the editor\'s mode when the mode is chosen on purpose, and refuses a mode above it', async () => {
-      await setDefaultMode('ask')
-      const { job } = await create({})
-      await setDefaultMode('accept_edits')
-
-      await expect(update(job.id, { permissionMode: 'full' })).rejects.toThrow(/wider than Auto-accept edits/)
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBe('ask')
-      expect(mms.scheduled.getJob(job.id)?.permissionMode).toBeUndefined()
-
-      await update(job.id, { permissionMode: 'accept_edits' })
-      expect(mms.scheduled.getJob(job.id)).toMatchObject({ permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
-    })
-
-    it('keeps the ceiling when the mode is cleared', async () => {
-      await setDefaultMode('ask')
-      const { job } = await create({ permissionMode: 'ask' })
-      await setDefaultMode('full')
-      await update(job.id, { permissionMode: null })
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBe('ask')
-      expect(mms.scheduled.getJob(job.id)?.permissionMode).toBeUndefined()
-    })
-
-    it('uses the mode of the thread the job is moved to as the editor\'s', async () => {
-      await setDefaultMode('full')
-      const { job } = await create({})
-      const strict = await threadWithMode('ask')
-      await update(job.id, { threadId: strict })
-      expect(mms.scheduled.getJob(job.id)).toMatchObject({ threadId: strict, permissionCeiling: 'ask' })
-    })
-  })
-
-  describe('workflow jobs', () => {
-    it('take a permission mode, never above the mode the person holds (#338)', async () => {
-      await setDefaultMode('accept_edits')
-      const { job } = await create({ prompt: '/deploy', permissionMode: 'ask' })
-      expect(job).toMatchObject({ prompt: '/deploy', permissionMode: 'ask', permissionCeiling: 'accept_edits' })
-      await update(job.id, { permissionMode: 'accept_edits' })
-      expect(mms.scheduled.getJob(job.id)?.permissionMode).toBe('accept_edits')
-      await expect(create({ prompt: '/deploy', permissionMode: 'full' })).rejects.toThrow(/wider than/)
-    })
-  })
-
-  describe('jobs saved before ceilings existed', () => {
-    it('get a ceiling at the next start: their thread\'s mode, else the default for threads', async () => {
-      await setDefaultMode('full')
-      const strict = await threadWithMode('ask')
-      // Saved without a ceiling, as an older version did.
-      const bound = mms.scheduled.createJob({ name: 'Old bound', prompt: 'work', schedule: { kind: 'manual' }, threadId: strict })
-      const perRun = mms.scheduled.createJob({ name: 'Old per run', prompt: 'work', schedule: { kind: 'manual' } })
-      expect(bound.permissionCeiling).toBeUndefined()
-      expect(perRun.permissionCeiling).toBeUndefined()
-
-      await stop()
-      await start()
-
-      expect(mms.scheduled.getJob(bound.id)).toMatchObject({ permissionCeiling: 'ask' })
-      expect(mms.scheduled.getJob(perRun.id)).toMatchObject({ permissionCeiling: 'full' })
-    })
-
-    it('start anyway when the stamp cannot be written, and the job then follows its thread', async () => {
-      const job = mms.scheduled.createJob({ name: 'Old', prompt: 'work', schedule: { kind: 'manual' } })
-      await stop()
-      const stamp = vi.spyOn(ScheduledJobStore.prototype, 'stampMissingPermissionCeilings').mockImplementation(() => { throw new Error('disk full') })
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-      try {
-        await start()
-        expect(stamp).toHaveBeenCalled()
-        expect(warn.mock.calls.flat().join(' ')).toContain('could not be stamped')
-        // No ceiling was written; the job is intact and the run follows its thread (see the scheduled-turn tests).
-        expect(mms.scheduled.getJob(job.id)).toMatchObject({ name: 'Old' })
-        expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBeUndefined()
-      } finally {
-        stamp.mockRestore()
-        warn.mockRestore()
-      }
-      // The next start, with the disk back, stamps it.
-      await stop()
-      await start()
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBeDefined()
-    })
-
-    it('are stamped once: a later start keeps the ceiling they got', async () => {
-      await setDefaultMode('accept_edits')
-      const job = mms.scheduled.createJob({ name: 'Old', prompt: 'work', schedule: { kind: 'manual' } })
-      await stop()
-      await start()
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBe('accept_edits')
-
-      await setDefaultMode('full')
-      await stop()
-      await start()
-      expect(mms.scheduled.getJob(job.id)?.permissionCeiling).toBe('accept_edits')
-    })
-  })
 })

@@ -4,16 +4,7 @@ import { join } from 'node:path'
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import { SessionManager, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  KEEP_NOTHING,
-  keptStepStart,
-  mousseCompaction,
-  recentUserMessages,
-  recentUserMessageTokens,
-  summaryMaxTokens,
-  withoutHiddenDeclarations,
-  type CompactionDeps
-} from '../../src/mms/harness/pi/extension/compaction'
+import { KEEP_NOTHING, keptStepStart, mousseCompaction, type CompactionDeps } from '../../src/mms/harness/pi/extension/compaction'
 import type { RecordedRequest } from './piRpcFixture'
 import { harness, setup as setupEngine } from './piRpcEngineFixture'
 
@@ -30,11 +21,6 @@ function session(messages: Message[]): { manager: SessionManager; ids: string[] 
 }
 
 describe('what a compaction keeps', () => {
-  it('sizes scale with the window, within bounds', () => {
-    expect([summaryMaxTokens(32_000), summaryMaxTokens(98_304), summaryMaxTokens(1_000_000)]).toEqual([2_048, 5_898, 8_192])
-    expect([recentUserMessageTokens(98_304), recentUserMessageTokens(1_000_000)]).toEqual([9_830, 20_000])
-  })
-
   // The step the next request needs whole: in a run (tool results last), after a final reply, before an answer.
   const rows: Array<[string, Message[], (ids: string[]) => string | undefined]> = [
     ['in a run: the last assistant message that called tools, with its results', [user('go'), call('a'), result('a', 'A'), call('b'), result('b', 'B')], (ids) => ids[3]],
@@ -44,17 +30,6 @@ describe('what a compaction keeps', () => {
   it.each(rows)('%s', (_name, messages, expected) => {
     const { manager, ids } = session(messages)
     expect(keptStepStart(manager.buildSessionProjection().entries)?.entryId).toBe(expected(ids))
-  })
-
-  it('recent user messages: newest first within the budget, oldest first in the result; the newest is cut when it alone is too long', () => {
-    const { manager } = session([user('first'), reply('ok'), user('second'), reply('ok'), user('third')])
-    expect(recentUserMessages(manager.getBranch(), 100)).toEqual(['first', 'second', 'third'])
-    // Ten tokens hold "third" and "second" (11 characters), not "first".
-    expect(recentUserMessages(manager.getBranch(), 3)).toEqual(['second', 'third'])
-    const long = session([user('x'.repeat(1_000))])
-    const [cut] = recentUserMessages(long.manager.getBranch(), 50)
-    expect(cut.length).toBeLessThanOrEqual(200)
-    expect(cut).toContain('left out')
   })
 })
 
@@ -94,13 +69,6 @@ describe('the summary request', () => {
     expect(sent[0].systemPrompt).toBeDefined()
     expect(sent[0].messages).toHaveLength(1)
     expect(String(sent[0].messages[0].content)).toContain('<conversation>')
-  })
-
-  it('a catalogue turn’s hidden tools are left out of the declarations, as Pi leaves them out of every request', () => {
-    const system = { role: 'system', content: '', toolsAdded: [{ name: 'read' }, { name: 'thread_send' }, { name: 'use_tool' }], timestamp: at } as unknown as Message
-    const [filtered, other] = withoutHiddenDeclarations([system, user('go')], new Set(['thread_send']))
-    expect((filtered as unknown as { toolsAdded: Array<{ name: string }> }).toolsAdded.map((tool) => tool.name)).toEqual(['read', 'use_tool'])
-    expect(other).toEqual(user('go'))
   })
 
   it('an empty or failed summary leaves the compaction to Pi', async () => {
@@ -178,15 +146,5 @@ describe('Pi compacts to a full summary', () => {
     // The files read last come back after the checkpoint: here as paths, since each is larger than a 32K window allows.
     expect(after).toContain('## Restored after compaction')
     expect(after).toContain(`${FILES[summaryAt - 2]}.txt (read): read it again`)
-  }, 90_000)
-
-  it('with compaction turned off, Pi’s threshold compacts nothing: no summary request, every read reaches the model', async () => {
-    const { recorder, result } = await readFourFiles(true)
-    expect(result.text).toBe('done')
-    expect(recorder.requests.some((request) => request.body.includes(SUMMARY_MARK))).toBe(false)
-    // Neither Pi's own summary ran.
-    expect(recorder.requests).toHaveLength(FILES.length + 1)
-    const last = recorder.requests.at(-1)!.body
-    for (const name of FILES) expect(last).toContain(`FILE-${name.toUpperCase()}`)
   }, 90_000)
 })

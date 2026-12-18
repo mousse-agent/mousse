@@ -737,6 +737,10 @@ html.platform-darwin .overlay-titlebar {
 }
 
 /* A prompt: 12px padding, at most 80% of the column, text at 14px on a 22.75px line. */
+/* A prompt on its way: a small clock where its time shows on hover (the toolbar row under it), gone once it is saved. */
+.chat-user-sending { position: absolute; right: 4px; bottom: 9px; display: inline-flex; color: var(--text-secondary); opacity: .8; pointer-events: none; transition: opacity .12s; }
+[data-prompt-id]:hover > .chat-user-sending { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .chat-user-sending { transition: none; } }
 .chat-user-bubble {
   min-width: 0;
   display: flex;

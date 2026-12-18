@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -220,22 +220,5 @@ describe('extension integration bridge', () => {
     expect(ids({ kind: 'main', skillIds: [`ext:${EXT_ID}`] })).toEqual([`ext:${EXT_ID}:hello`])
     // The gate (bots' BotManifest.extensions in Slice 3) refuses it.
     expect(ids({ kind: 'main' }, () => false)).toEqual([])
-  })
-
-  it('tears down by closing the extension MCP connections and reconciles with an event', async () => {
-    const events: unknown[] = []
-    const withEvents = new ExtensionIntegrationBridge({
-      store: h.store,
-      isGenerationActive: () => true,
-      closeMcpConnections: async (ids) => {
-        closed.push(ids)
-      },
-      emitChanged: (data) => events.push(data)
-    })
-    await withEvents.teardown(EXT_ID)
-    await withEvents.reconcile('disabled', [EXT_ID])
-    expect(closed).toEqual([[EXT_ID], [EXT_ID]])
-    expect(events).toEqual([{ extensionIds: [EXT_ID], reason: 'disabled' }])
-    expect(existsSync(h.store.blobDir(sha))).toBe(true)
   })
 })

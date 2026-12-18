@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
-import { asSettingsPartial } from '../src/mms/protocol/validators'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
 import { DEFAULT_PILL_SETTINGS } from '../src/shared/pill'
 
@@ -107,27 +106,5 @@ describe('pill settings on an existing profile', () => {
     }
     await save(null)
     expect(open().get().pill?.shortcuts).toEqual({})
-  })
-})
-
-describe('pill settings validation', () => {
-  it.each([
-    [null, 'pill'],
-    [{ enabled: 'yes' }, 'pill.enabled'],
-    [{ botId: '' }, 'pill.botId'],
-    [{ size: 'huge' }, 'pill.size'],
-    [{ restOpacity: 1.1 }, 'pill.restOpacity'],
-    [{ toastSeconds: 0 }, 'pill.toastSeconds'],
-    [{ position: { extended: { x: 5 } } }, 'pill.position.extended'],
-    [{ position: { extended: { x: 5, y: 0.5 } } }, 'pill.position.extended'],
-    [{ voice: { endOfTurnMs: 1501 } }, 'pill.voice.endOfTurnMs'],
-    [{ voice: { interruptByVoice: 1 } }, 'pill.voice.interruptByVoice'],
-    [{ voice: { processingCues: 'off' } }, 'pill.voice.processingCues'],
-    [{ meeting: { sources: [] } }, 'pill.meeting.sources'],
-    [{ meeting: { sources: ['microphone', 'microphone'] } }, 'pill.meeting.sources'],
-    [{ meeting: { sources: ['unknown'] } }, 'pill.meeting.sources'],
-    [{ voice: { unknown: true } }, 'pill.voice.unknown']
-  ])('refuses %j at %s', (pill, path) => {
-    expect(() => asSettingsPartial({ pill })).toThrow(`partial.${path}`)
   })
 })

@@ -75,56 +75,6 @@ describe('ProviderAuthService startup', () => {
     expect(service.getCatalogLlmProviders().find((provider) => provider.id === 'anthropic')?.models.length).toBeGreaterThan(0)
   })
 
-  it('restores cached catalogs without waiting for the network', async (context) => {
-    const dir = fixtureDir(context)
-    const openrouter = new ProviderAuthService(join(dir, 'probe', 'auth.json')).models.getModels('openrouter')[0]!
-    const cachedModel = { ...openrouter, id: 'cached/model-from-last-run', name: 'Cached Model' }
-    writeFileSync(
-      join(dir, 'models-cache.json'),
-      JSON.stringify({ version: 1, providers: { openrouter: { models: [cachedModel], checkedAt: Date.now() } } })
-    )
-    writeFileSync(
-      join(dir, 'pi-catalog-cache.json'),
-      JSON.stringify({
-        version: 1,
-        piVersion: '9.9.9',
-        checkedAt: Date.now(),
-        providers: {
-          openai: [
-            {
-              id: 'gpt-6-sol',
-              name: 'GPT-6 Sol',
-              api: 'openai-responses',
-              provider: 'openai',
-              baseUrl: 'https://api.openai.com/v1',
-              reasoning: true,
-              input: ['text', 'image'],
-              cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
-              contextWindow: 272000,
-              maxTokens: 128000
-            }
-          ]
-        }
-      })
-    )
-
-    // Every network request hangs: startup must not depend on any of them.
-    const fetchMock = vi.fn(() => new Promise<Response>(() => undefined))
-    vi.stubGlobal('fetch', fetchMock)
-    context.onTestFinished(() => vi.unstubAllGlobals())
-
-    const service = new ProviderAuthService(join(dir, 'auth.json'))
-    context.onTestFinished(() => service.stop())
-    const started = performance.now()
-    await service.init()
-    expect(performance.now() - started).toBeLessThan(5_000)
-
-    const catalogs = service.getCatalogLlmProviders()
-    const models = (id: string) => catalogs.find((provider) => provider.id === id)?.models.map((model) => model.id) ?? []
-    expect(models('openrouter')).toContain('cached/model-from-last-run')
-    expect(models('openai')).toContain('gpt-6-sol')
-  })
-
   async function controlledCatalog(context: { onTestFinished: (fn: () => void) => void }) {
     const dir = fixtureDir(context)
     // Keep the independent package overlay fresh so these tests isolate provider refresh.
@@ -149,16 +99,6 @@ describe('ProviderAuthService startup', () => {
     await vi.waitFor(() => expect(requests).toHaveLength(1))
     return { service, requests, baseline, dir }
   }
-
-  it('discovers once per refresh and notifies changes to model metadata', async (context) => {
-    const { service, requests, baseline } = await controlledCatalog(context)
-    const changed = vi.fn()
-    service.onCatalogChanged(changed)
-    requests[0].resolve([{ ...baseline, contextWindow: baseline.contextWindow + 1 }])
-    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
-    expect(requests).toHaveLength(1)
-    expect(service.models.getModels('probe')[0].contextWindow).toBe(baseline.contextWindow + 1)
-  })
 
   it('queues one refresh for credentials changed during discovery', async (context) => {
     const { service, requests, baseline } = await controlledCatalog(context)

@@ -322,9 +322,9 @@ export class ElectronAttachedBrowserBackend {
       } else if (record.profileId !== request.profileId || record.threadId !== boundThread || record.runId !== runId) {
         fail('human_controlled', 'This browser tab is in use by another agent execution')
       } else {
-        const session = await existing.reopen(url, uiTabId, { signal, turn })
+        const { session, navigation } = await existing.reopen(url, uiTabId, { signal, turn })
         const observation = await existing.observe({ includeScreenshot: false })
-        return { session, observation, capabilities: this.capabilities() }
+        return { session, observation, capabilities: this.capabilities(), ...(navigation ? { navigation } : {}) }
       }
     }
     const session = new AttachedPageSession(this.config.registry, guest, {
@@ -348,14 +348,14 @@ export class ElectronAttachedBrowserBackend {
       ...(this.config.sleep ? { sleep: this.config.sleep } : {})
     })
     try {
-      const record = await session.start(url, { signal, turn })
+      const { session: record, navigation } = await session.start(url, { signal, turn })
       if (signal?.aborted) {
         await session.close()
         fail('cancelled', 'Attached session open cancelled')
       }
       this.sessions.set(session.id, session)
       const observation = await session.observe({ includeScreenshot: false })
-      return { session: record, observation, capabilities: this.capabilities() }
+      return { session: record, observation, capabilities: this.capabilities(), ...(navigation ? { navigation } : {}) }
     } catch (error) {
       await session.close().catch(() => undefined)
       throw error

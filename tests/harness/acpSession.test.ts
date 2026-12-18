@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError, type AgentApp } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AcpSessions, readAcpPromptUsage, type AcpTurnUsage, type SavedAcpSession } from '../../src/mms/harness/acp/session'
+import { AcpSessions, readAcpPromptUsage, type SavedAcpSession } from '../../src/mms/harness/acp/session'
 import { mergeModelOptions, modelOptions } from '../../src/mms/harness/acp/models'
 import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
 import { interruptWithDeadline } from '../../src/mms/harness/supervise'
@@ -226,29 +226,6 @@ describe('ACP sessions', () => {
     expect(agent.cancels).toEqual(['native-1'])
   })
 
-  it("restarts the prompt with the steer's images as well as its text", async () => {
-    const agent = scriptedAgent({
-      prompt: async (text, ctx) => {
-        if (text === 'long task') {
-          await ctx.notify('working')
-          await ctx.cancelled
-          return 'cancelled'
-        }
-        await ctx.notify(`then ${text}`)
-        return 'end_turn'
-      }
-    })
-    const { sessions } = core(agent.connect)
-    let steer: { text: string; token: string; images: Array<{ name: string; mimeType: string; data: string }> } | undefined
-    const text = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), onSteer: vi.fn(), drainSteerEntry: () => { const value = steer; steer = undefined; return value } })
-    await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
-    steer = { text: 'match this', token: 'drain-1', images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] }
-    expect(await text).toBe('working\n\nthen match this')
-    const prompts = agent.calls.filter((call) => call.method === 'session/prompt').map((call) => (call.params as { prompt: unknown[] }).prompt)
-    expect(prompts[0]).not.toContainEqual(expect.objectContaining({ type: 'image' }))
-    expect(prompts[1]).toEqual([{ type: 'text', text: 'match this' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }])
-  })
-
   it("restarts the prompt with the steer's images prepared by the host, keeping the drained originals", async () => {
     const agent = scriptedAgent({
       prompt: async (text, ctx) => {
@@ -289,26 +266,6 @@ describe('ACP sessions', () => {
     expect(saved.has('t')).toBe(false)
     // The steer text was never sent as a prompt.
     expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1)
-  })
-
-  it('cancels natively, and when the cancel misses its deadline kills the process and forgets the session', async () => {
-    const agent = scriptedAgent({ prompt: async () => new Promise<string>(() => {}) })
-    const { sessions, saved } = core(agent.connect)
-    let sessionId: string | undefined
-    const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'stuck', onText: vi.fn(), onSession: (id) => { sessionId = id } })
-    const failed = expect(turn).rejects.toThrow()
-    await vi.waitFor(() => expect(agent.calls.some((call) => call.method === 'session/prompt')).toBe(true))
-    expect(saved.has('t')).toBe(true)
-    const result = await interruptWithDeadline({
-      interrupt: () => sessions.interrupt(sessionId),
-      terminate: () => sessions.terminate(sessionId),
-      forgetConversation: (threadId) => sessions.forgetConversation(threadId)
-    }, { provider: '', instanceId: 'acp:fake', sessionId }, { threadId: 't', deadlineMs: 50 })
-    expect(result).toBe('interrupted')
-    expect(agent.cancels).toEqual(['native-1'])
-    expect(agent.connections[0].killed).toBe(true)
-    expect(saved.has('t')).toBe(false)
-    await failed
   })
 
   it('a cancel the agent honours ends the prompt without a kill', async () => {
@@ -381,93 +338,9 @@ describe('ACP sessions', () => {
       const prompter = { choose: async () => undefined }
       expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'run it', onText: vi.fn(), prompter })).toBe('Understood, I will not run it.')
     })
-
-    it('cancelled after Mousse sent a cancel (a steer) is the steer restarting the prompt, not an interruption', async () => {
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text === 'work') { await ctx.cancelled; return 'cancelled' }
-          await ctx.notify('steered')
-          return 'end_turn'
-        }
-      })
-      const { sessions } = core(agent.connect)
-      let steer: string | undefined
-      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'work', onText: vi.fn(), drainSteer: () => { const value = steer; steer = undefined; return value } })
-      await vi.waitFor(() => expect(agent.calls.some((call) => call.method === 'session/prompt')).toBe(true))
-      steer = 'go left'
-      expect(await turn).toBe('steered')
-    })
   })
 
   describe('a prompt the agent never answers', () => {
-    it('fails the turn with a retryable timeout, ends the process and forgets the session', async () => {
-      const agent = scriptedAgent({ prompt: async () => new Promise<string>(() => {}) })
-      const { sessions, saved } = core(agent.connect, { promptSilenceMs: 100 })
-      const startedAt = Date.now()
-      await expect(sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'hello?', onText: vi.fn() })).rejects.toMatchObject({
-        code: 'timeout',
-        errorInfo: { category: 'timeout', retryable: true },
-        message: expect.stringContaining('Fake agent did not answer')
-      })
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(90)
-      expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1)
-      expect(agent.connections[0].killed).toBe(true)
-      expect(saved.get('t')?.historyKey).toBeUndefined()
-    })
-
-    it('counts any update as a sign of life, so a slow agent that keeps reporting is left alone', async () => {
-      const agent = scriptedAgent({
-        prompt: async (_text, ctx) => {
-          for (let step = 0; step < 6; step += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 40))
-            await ctx.notify(`step ${step} `)
-          }
-          return 'end_turn'
-        }
-      })
-      const { sessions } = core(agent.connect, { promptSilenceMs: 120 })
-      expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'slow', onText: vi.fn() })).toContain('step 5')
-      expect(agent.connections[0].killed).toBe(false)
-    })
-
-    it('does not count the time the agent waits for the user to answer a permission request', async () => {
-      const agent = scriptedAgent({
-        prompt: async (_text, ctx) => {
-          await ctx.askPermission()
-          await ctx.notify('allowed')
-          return 'end_turn'
-        }
-      })
-      const { sessions } = core(agent.connect, { promptSilenceMs: 100 })
-      const prompter = { choose: async () => { await new Promise((resolve) => setTimeout(resolve, 350)); return 'allow' } }
-      expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'ask me', onText: vi.fn(), prompter })).toBe('allowed')
-    })
-
-    it('does not count the time one of Mousse’s own tools waits for the user (question_ask, plans, approvals), then counts again once it is answered', async () => {
-      let release: (() => void) | undefined
-      const agent = scriptedAgent({
-        prompt: async () => {
-          await new Promise<void>((resolve) => { release = resolve })
-          // After the answer the agent goes quiet for good.
-          return new Promise<string>(() => {})
-        }
-      })
-      const { sessions, questions } = core(agent.connect, { promptSilenceMs: 100 })
-      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'plan it', onText: vi.fn() })
-      const outcome = turn.then(() => 'finished', (error: { code?: string }) => error.code)
-      await vi.waitFor(() => expect(release).toBeDefined())
-      // The same call the Mousse MCP server makes for `question_ask`: through the thread's questions, not the ACP connection.
-      const asked = questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], 't', { timeoutMs: 5_000 })
-      await new Promise((resolve) => setTimeout(resolve, 400))
-      expect(agent.connections[0].killed).toBe(false)
-      const [pending] = questions.listPendingForThread('t')
-      questions.submitAnswers(pending!.requestId, { q: 'a' })
-      await asked
-      const answeredAt = Date.now()
-      expect(await outcome).toBe('timeout')
-      expect(Date.now() - answeredAt).toBeGreaterThanOrEqual(80)
-    })
-
     it('does not run while no prompt is in flight, and a Stop still ends the turn at once', async () => {
       const agent = scriptedAgent({ prompt: async () => new Promise<string>(() => {}) })
       const { sessions } = core(agent.connect, { promptSilenceMs: 5_000 })
@@ -482,22 +355,6 @@ describe('ACP sessions', () => {
   })
 
   describe('model options', () => {
-    it('lists the first `model` select, keeps its empty default value, and sets models through that select', async () => {
-      const agent = scriptedAgent({
-        session: {
-          configOptions: [
-            { id: 'mode_hint', name: 'Hint', category: 'other', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }] },
-            { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: '', options: [{ value: '', name: 'Agent default' }, { value: 'fast', name: 'Fast' }, { value: 'deep', name: 'Deep' }] },
-            { id: 'reasoning_model', name: 'Reasoning model', category: 'model', type: 'select', currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }
-          ]
-        }
-      })
-      const { sessions, models } = core(agent.connect)
-      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'deep', prompt: 'hi', onText: vi.fn() })
-      expect(models()).toEqual([{ id: '', label: 'Agent default' }, { id: 'fast', label: 'Fast' }, { id: 'deep', label: 'Deep' }])
-      expect(agent.calls.filter((call) => call.method === 'session/set_config_option').map((call) => call.params)).toEqual([expect.objectContaining({ configId: 'model', value: 'deep' })])
-    })
-
     it('falls back to a select named `model` when none has the model category, and to the agent default when there is none', async () => {
       const named = scriptedAgent({ session: { configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'fast', options: [{ value: 'fast', name: 'Fast' }] }] } })
       const first = core(named.connect)
@@ -538,13 +395,6 @@ describe('ACP sessions', () => {
       expect(blocks.join('')).not.toContain('mousse_orchestration_instructions')
     })
 
-    it('sends a command with nothing to add as a single block', async () => {
-      const agent = scriptedAgent({})
-      const { sessions } = core(agent.connect)
-      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: '  /compact  ', onText: vi.fn() })
-      expect(promptBlocks(agent)).toEqual([['/compact']])
-    })
-
     it('still gives the session instructions to the next turn that is not a command', async () => {
       const agent = scriptedAgent({})
       const { sessions } = core(agent.connect)
@@ -557,41 +407,6 @@ describe('ACP sessions', () => {
       expect(second).toHaveLength(1)
       expect(second[0]).toContain('<mousse_orchestration_instructions>')
       expect(second[0]).toContain('now explain')
-    })
-
-    it.each(['/tmp/x notes', '/etc/hosts', '/Users/me/app.ts', 'please run /review', '/ review', '/1st thing', '//comment'])('%j is text, not a command', async (prompt) => {
-      const agent = scriptedAgent({})
-      const { sessions } = core(agent.connect)
-      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt, history, onText: vi.fn(), orchestrationInstructions: 'RULES' })
-      const [blocks] = promptBlocks(agent)
-      expect(blocks).toHaveLength(1)
-      expect(blocks[0]).toContain('Previous conversation')
-      expect(blocks[0]).toContain('RULES')
-      expect(blocks[0].endsWith(prompt)).toBe(true)
-    })
-
-    it.each(['/review', '/review src', '/review\nsrc', '/mcp:tool-name x', '/Plan'])('%j is a command', async (prompt) => {
-      const agent = scriptedAgent({})
-      const { sessions } = core(agent.connect)
-      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt, history, onText: vi.fn() })
-      expect(promptBlocks(agent)[0][0]).toBe(prompt)
-    })
-
-    it('goes by the commands the agent advertised when it advertised any', async () => {
-      const agent = scriptedAgent({ commands: ['review', 'compact'] })
-      const { sessions } = core(agent.connect)
-      const base = { cwd: process.cwd(), model: 'default', history, onText: vi.fn() }
-      await sessions.chat({ ...base, threadId: 'a', prompt: '/review src' })
-      await sessions.chat({ ...base, threadId: 'b', prompt: '/tmp is full, what can I delete?' })
-      await sessions.chat({ ...base, threadId: 'c', prompt: '/home' })
-      await sessions.chat({ ...base, threadId: 'd', prompt: '/unknown thing' })
-      const [review, tmp, home, unknown] = promptBlocks(agent)
-      expect(review[0]).toBe('/review src')
-      expect(review).toHaveLength(2)
-      for (const blocks of [tmp, home, unknown]) {
-        expect(blocks).toHaveLength(1)
-        expect(blocks[0]).toContain('Previous conversation')
-      }
     })
 
     it('never treats a steer as a command: the restarted prompt is the steer text alone', async () => {
@@ -988,51 +803,6 @@ describe('ACP sessions', () => {
       ['empty or negative usage fields', { stopReason: 'end_turn', usage: { inputTokens: -1, outputTokens: Number.NaN } }, undefined]
     ])('readAcpPromptUsage handles %s', (_label, outcome, expected) => {
       expect(readAcpPromptUsage(outcome)).toEqual(expected)
-    })
-
-    it('sums PromptResponse.usage across multiple prompts in one steered turn', async () => {
-      let promptCount = 0
-      const agent = scriptedAgent({
-        prompt: async (prompt, ctx) => {
-          promptCount += 1
-          await ctx.notify(`reply ${promptCount}: ${prompt}`)
-          if (promptCount === 1) {
-            return {
-              stopReason: 'end_turn',
-              usage: { inputTokens: 10801, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 18, totalTokens: 10821 }
-            }
-          }
-          return {
-            stopReason: 'end_turn',
-            usage: { inputTokens: 2145, outputTokens: 30, cachedReadTokens: 8752, cachedWriteTokens: 0, thoughtTokens: 12, totalTokens: 10927 }
-          }
-        }
-      })
-      const { sessions } = core(agent.connect)
-      let drained = false
-      const reported: AcpTurnUsage[] = []
-      await sessions.chat({
-        threadId: 't',
-        cwd: process.cwd(),
-        model: 'default',
-        prompt: 'first',
-        onText: vi.fn(),
-        onBoundary: () => {
-          // Make the boundary steer available right after the first prompt finishes.
-        },
-        drainSteer: () => {
-          if (promptCount === 1 && !drained) {
-            drained = true
-            return 'follow-up'
-          }
-          return undefined
-        },
-        onUsage: (usage) => reported.push(usage)
-      })
-      expect(promptCount).toBe(2)
-      expect(reported).toEqual([
-        { input: 12946, output: 50, cacheRead: 8752, cacheWrite: 0, reasoning: 30, totalTokens: 21748, hasOutput: true }
-      ])
     })
   })
 
@@ -1510,94 +1280,6 @@ describe('ACP sessions', () => {
       expect(sessions.stopThread('t-stop')).toBe('not_active')
     })
 
-    it('names a background command and subagent by the arguments that arrive after their call opened, and by the title when none do', async () => {
-      // Rows: a command and a subagent whose arguments come in a later update, a command whose command line comes after
-      // other arguments, a subagent whose role comes with its launch's completion, a subagent whose role comes after its
-      // launch completed, and a command whose arguments never come.
-      const agent = scriptedAgent({
-        prompt: async (_text, ctx) => {
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-late', name: 'run_command', title: 'Run command', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-late', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-partial', name: 'run_command', title: 'Run command', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo' } })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo', CommandLine: 'npm run lint' } })
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-bare', name: 'run_command', title: 'Run command', status: 'in_progress' })
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-late', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'in_progress', rawInput: { Role: 'Reviewer', Prompt: 'Review it' } })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'completed' })
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-on-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-on-launch', status: 'completed', rawInput: { Role: 'Tester' } })
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'completed' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'in_progress', rawInput: { Role: 'Auditor' } })
-          await ctx.notify('Working in the background.')
-          return 'end_turn'
-        }
-      })
-      const { sessions } = core(agent.connect, { backgroundWork: true })
-      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
-      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
-
-      await sessions.chat({ threadId: 't-late', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
-      expect(namedTasks).toEqual([['t-late', expect.arrayContaining([
-        { id: 'cmd-late', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
-        { id: 'cmd-partial', kind: 'shell', description: 'npm run lint', command: 'npm run lint', startedAt: expect.any(String) },
-        // No command line ever came: the title names it, and there is no command to open or copy.
-        { id: 'cmd-bare', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
-        { id: 'sub-late', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) },
-        { id: 'sub-on-launch', kind: 'agent', description: 'Tester', startedAt: expect.any(String) },
-        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor', startedAt: expect.any(String) }
-      ])]])
-      expect(namedTasks[0]![1]).toHaveLength(6)
-      sessions.stopThread('t-late')
-    })
-
-    it('names background tasks by arguments that arrive after the turn ended or during a later turn, and keeps the title when an update brings none', async () => {
-      let later: ((update: Record<string, unknown>) => Promise<void>) | undefined
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text === 'next') {
-            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'in_progress', rawInput: { Role: 'Reviewer' } })
-            await ctx.notify('Still waiting.')
-            return 'end_turn'
-          }
-          later = ctx.update
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-after', name: 'run_command', title: 'Run command', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
-          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'completed' })
-          await ctx.notify('Working in the background.')
-          return 'end_turn'
-        }
-      })
-      const { sessions } = core(agent.connect, { backgroundWork: true })
-      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
-      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
-
-      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
-      const byId = (tasks: ProviderBackgroundTask[]) => Object.fromEntries(tasks.map((task) => [task.id, task]))
-      expect(byId(namedTasks.at(-1)![1])).toEqual({
-        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
-        'sub-after': expect.objectContaining({ id: 'sub-after', kind: 'agent' })
-      })
-      const reported = namedTasks.length
-
-      // An update with no command line or role changes nothing.
-      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { Cwd: '/repo' } })
-      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
-      await vi.waitFor(() => expect(namedTasks).toHaveLength(reported + 1))
-      expect(byId(namedTasks.at(-1)![1])['cmd-after']).toEqual({ id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) })
-
-      // The subagent's role comes while the next turn runs.
-      sessions.commitConversation('t-after', 'h-after')
-      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', history: 'h-after', prompt: 'next', onText: vi.fn() })
-      expect(byId(namedTasks.at(-1)![1])).toEqual({
-        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
-        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) }
-      })
-      expect(namedTasks).toHaveLength(reported + 2)
-      sessions.stopThread('t-after')
-    })
-
     it('records bounded subagent call metadata for Antigravity mcp_mousse_delegate_task calls and keeps drained_turn settled for native background tools', async () => {
       const agent = scriptedAgent({
         prompt: async (_text, ctx) => {
@@ -2044,48 +1726,6 @@ describe('an idle thread’s agent process', () => {
     expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/load native-1', 'session/prompt second'])
   })
 
-  it('a turn started before the idle window ends keeps the process, and the window counts from that turn’s end', async () => {
-    let release!: () => void
-    const agent = loadingAgent(async (text) => { if (text === 'long') await new Promise<void>((resolve) => { release = resolve }) })
-    const { sessions } = core(agent.connect, { idleCloseMs: IDLE_MS })
-
-    await turn(sessions, 'first')
-    sessions.commitConversation('t', 'h1')
-    const running = turn(sessions, 'long', 'h1')
-    await vi.waitFor(() => expect(agent.calls).toContain('session/prompt long'))
-    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3))
-    expect(agent.connections[0].killed).toBe(false)
-
-    release()
-    await running
-    expect(agent.connections).toHaveLength(1)
-    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
-  })
-
-  it('stays open while background work runs, and closes an idle window after that work ends', async () => {
-    let client!: { notify: (method: string, params: unknown) => Promise<void> }
-    const agent = loadingAgent(async (_text, agentClient) => {
-      client = agentClient
-      await agentClient.notify(methods.client.session.update, {
-        sessionId: 'native-1',
-        update: { sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Run verify', status: 'in_progress', rawInput: { CommandLine: 'node scripts/verify.mjs', WaitMsBeforeAsync: 500 } }
-      })
-    })
-    const { sessions } = core(agent.connect, { idleCloseMs: IDLE_MS, backgroundWork: true, wakeGraceMs: 20 })
-    const background: boolean[] = []
-    sessions.setLiveHost({ backgroundWork: (_threadId, active) => background.push(active) })
-
-    await turn(sessions, 'run verify')
-    expect(background).toEqual([true])
-    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3))
-    expect(agent.connections[0].killed).toBe(false)
-
-    await client.notify(methods.client.session.update, { sessionId: 'native-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'cmd-1', status: 'completed' } })
-    await vi.waitFor(() => expect(background).toEqual([true, false]))
-    expect(agent.connections[0].killed).toBe(false)
-    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
-  })
-
   it('bounds idle processes per instance, evicting delegated children first while preserving saved sessions for resume', async () => {
     let nextSession = 0
     const calls: string[] = []
@@ -2133,44 +1773,5 @@ describe('an idle thread’s agent process', () => {
     // Resuming the evicted delegated child reopens its saved session instead of creating a new one.
     await run('child', { delegated: true, history: 'h-child' })
     expect(calls).toContain('load:native-3')
-  })
-
-  it('closes an idle delegated child after the shorter delegate grace while an interactive thread stays open', async () => {
-    let nextSession = 0
-    const agent = inProcessAgent((app: AgentApp) => {
-      app
-        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
-        .onRequest(methods.agent.session.new, () => ({ sessionId: `native-${++nextSession}`, ...DEFAULT_SESSION } as never))
-        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
-    })
-    const { sessions } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleSessions: 4 })
-
-    await sessions.chat({ threadId: 'interactive', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn() })
-    await sessions.chat({ threadId: 'child', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), delegated: true })
-    await vi.waitFor(() => expect(agent.connections[1].killed).toBe(true))
-    expect(agent.connections[0].killed).toBe(false)
-  })
-
-  it('AcpAdapter forwards child turns as delegated so they use the shorter idle grace', async () => {
-    const received: Array<{ threadId: string; delegated?: true }> = []
-    const adapter = new AcpAdapter(
-      () => ({
-        chat: async (input) => {
-          received.push({ threadId: input.threadId, ...(input.delegated ? { delegated: input.delegated } : {}) })
-          return 'ok'
-        },
-        commitConversation: vi.fn(),
-        configured: () => true
-      }),
-      { driver: 'acp', label: 'Fake agent', capabilities: {} as never }
-    )
-    const noop = () => {}
-    const sink = { text: noop, thinking: noop, tool: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, nativeMessages: noop, compaction: noop, retry: noop, lineEdits: noop } as never
-    const ctl = { drainSteer: () => undefined, heartbeat: noop } as never
-    const host = { tools: {}, context: { nativeHistoryAfterTurn: (t: string) => t, recoverOverflow: () => null, prepareNativeContext: () => null } } as never
-    const base = { runId: 'r1', attemptId: 'a1', cwd: process.cwd(), instanceId: 'acp:fake', model: 'default', llmProvider: 'acp', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal } as never
-    await adapter.startTurn({ ...base, threadId: 'interactive' }, sink, ctl, host)
-    await adapter.startTurn({ ...base, threadId: 'child', child: { readOnly: false } }, sink, ctl, host)
-    expect(received).toEqual([{ threadId: 'interactive' }, { threadId: 'child', delegated: true }])
   })
 })

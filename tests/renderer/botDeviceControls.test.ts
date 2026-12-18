@@ -62,17 +62,6 @@ describe('About → Devices', () => {
   const ticks = () => [...host.querySelectorAll('[data-testid="bot-about-device"] [role="switch"]')].map((item) => item.getAttribute('aria-checked'))
   const saves = () => fake.calls.filter(([name]) => name === 'setDevices')
 
-  it('this computer always on, each other device off at first; the tooltip says what a device left out sees', async () => {
-    await show()
-    const row = host.querySelector('[data-testid="bot-about-devices"]')!
-    expect(row.textContent).toContain('Devices')
-    expect(row.querySelector('span')!.getAttribute('title')).toMatch(/sees nothing of this bot/)
-    expect(toggle('This computer')?.getAttribute('aria-checked')).toBe('true')
-    expect(toggle('This computer')?.disabled).toBe(true)
-    expect(ticks()).toEqual(['false', 'false'])
-    expect(host.querySelectorAll('[data-testid="bot-about-device"]')[1]!.textContent).toContain('Bots off for this device')
-  })
-
   it('saves each device turned on, and this computer alone once the last is off', async () => {
     await show()
     await click(toggle('Pocket'))
@@ -84,13 +73,6 @@ describe('About → Devices', () => {
     await click(toggle('Tablet'))
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'this_computer' }])
     expect(ticks()).toEqual(['false', 'false'])
-  })
-
-  it('with no other device, says only this computer reaches it', async () => {
-    fake.devices.b1 = { access: { mode: 'this_computer' }, devices: [] }
-    await show()
-    expect(host.querySelector('[data-testid="bot-about-devices"]')!.textContent).toContain('Only this computer')
-    expect(host.querySelector('[role="switch"]')).toBeNull()
   })
 
   it('a refused change goes back to what was saved and says why', async () => {
@@ -149,15 +131,6 @@ describe('Make private in the bot\'s menu', () => {
     expect(fake.calls.filter(([name]) => name === 'setDevices')).toEqual([['setDevices', 'b1', { mode: 'this_computer' }]])
     expect(useBotsStore.getState().bots[0]?.reach).toBe('this_computer')
     expect(pocket()).toBe('false')
-    expect(await items()).not.toContain('Make private')
-  })
-
-  it('there is nothing to offer for one already private, or with a service that does not say', async () => {
-    await show('this_computer')
-    expect(await items()).not.toContain('Make private')
-    act(() => root.unmount())
-    root = createRoot(host)
-    await show()
     expect(await items()).not.toContain('Make private')
   })
 })

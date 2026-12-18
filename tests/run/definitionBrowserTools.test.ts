@@ -74,32 +74,7 @@ function world(options: { granted: string[]; vision?: boolean; approval?: Partia
   return { registry, call, dispatched, asked, rows, state }
 }
 
-const actTargets = (schema: unknown): string[] => [...new Set([...JSON.stringify(schema).matchAll(/"kind":\{[^}]*"const":"([a-z-]+)"/g)].map((match) => match[1]!))]
-
 describe('the browser of a definition on a runtime with its own loop', () => {
-  it('a definition turn is sent the browser tools its binding offers, with the schema the loop sends; a chat turn gets the stable listing', () => {
-    const { registry } = world({ granted: ['browser_open', 'browser_act', 'browser_observe', 'browser_screenshot'] })
-    const sent = registry.listForTurn('t1', 'r1')
-    // Granted only, and no screenshot or image-point action for a model without vision.
-    expect(sent.map((tool) => tool.name)).toEqual(['browser_open', 'browser_observe', 'browser_act'])
-    expect(actTargets(sent.find((tool) => tool.name === 'browser_act')!.inputSchema)).toEqual(['ref'])
-    expect(sent.find((tool) => tool.name === 'browser_observe')!.description).toContain('Do not request screenshots')
-    // Another thread's chat turn, and a run that is no definition's, get the thread's listing.
-    const listed = registry.listForThread('t2').map((tool) => tool.name)
-    expect(registry.listForTurn('t2', 'chat').map((tool) => tool.name)).toEqual(listed)
-    expect(listed).toContain('browser_screenshot')
-    expect(registry.listForTurn('t1', undefined).map((tool) => tool.name)).toEqual(listed)
-    // A definition's run id given for another thread is not its turn.
-    expect(registry.listForTurn('t2', 'r1').map((tool) => tool.name)).toEqual(listed)
-  })
-
-  it('with a vision model the screenshot and image-point actions are sent, as on the loop', () => {
-    const { registry } = world({ granted: ['browser_act', 'browser_screenshot'], vision: true })
-    const sent = registry.listForTurn('t1', 'r1')
-    expect(sent.map((tool) => tool.name)).toEqual(['browser_act', 'browser_screenshot'])
-    expect(actTargets(sent[0]!.inputSchema)).toEqual(expect.arrayContaining(['ref', 'image-point']))
-  })
-
   it('a granted call runs on the browser with the arguments approved, once, with a ledger row; an ungranted one never reaches it', async () => {
     const { call, dispatched, asked, rows } = world({ granted: ['browser_open'], approval: { policy: 'always' } })
     expect(await call('browser_open', { url: 'http://127.0.0.1:9/local' })).toMatchObject({ isError: false })

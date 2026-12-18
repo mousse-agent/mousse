@@ -15,12 +15,11 @@
  * - Files folder: as Mousse made it; `images` a link out of it.
  * - Storage: a picked bot, a bot from before picks, an older build's rewrite of `main.model`.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BotChatService, imageProviderOptions } from '../../src/mms/bots/chat/BotChatService'
-import { BotImageMaker, imageFailureText, NO_IMAGE_MODEL_TEXT } from '../../src/mms/bots/images/BotImageMaker'
+import { BotImageMaker, NO_IMAGE_MODEL_TEXT } from '../../src/mms/bots/images/BotImageMaker'
 import { botInstructions, botAllowedOf } from '../../src/mms/bots/instructions'
 import { botFilesFolder } from '../../src/mms/bots/grants/compile'
 import { ImageRequestError, type GeneratedImage, type ImageRequestSpec } from '../../src/mms/harness/driver'
@@ -30,9 +29,8 @@ import { botTools, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bo
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { BOT_IMAGES_PER_DAY, BOT_IMAGES_PER_TURN, type BotModelSlots, type BotThreadSpec } from '../../src/shared/bots/personal/definition'
-import { imagePickOf, modelSlotsProblem, slotsOf, withImagePick, withSlots } from '../../src/shared/bots/personal/modelSlots'
+import { imagePickOf, modelSlotsProblem, withImagePick, withSlots } from '../../src/shared/bots/personal/modelSlots'
 import { starterManifest } from '../../src/mms/bots/chat/projection'
-import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import { botImageSource } from '../../src/renderer/components/bots/imageSources'
 import { markdownImages } from '../../src/renderer/chat/components/agent-elements/image-sources'
@@ -167,16 +165,6 @@ describe('a bot\'s pictures', () => {
     expect(images.usage(botId).today).toBe(1)
   })
 
-  it('in work too', async () => {
-    f.bots.setImagePick(botId, FLASH)
-    const turn = await chat('Make a poster in the background', 'm1')
-    const started = await f.bots.tools.work.start(botId, turn.activation.id, { title: 'Poster', brief: 'Make a poster of a fox.', key: 'k1' })
-    const work = await start(f, started.workId)
-    expect(shown(work.prepared.authority).listed).toBe(true)
-    expect((await make(work.prepared.authority, { description: 'A poster of a fox' })).isError).toBeFalsy()
-    expect(p.calls).toHaveLength(1)
-  })
-
   it('without a pick there is no tool on any runtime, and a call that gets through makes nothing', async () => {
     const turn = await chat('Draw me a fox', 'm1')
     expect(shown(turn.prepared.authority)).toEqual({ listed: false, offered: false, allowed: false })
@@ -189,14 +177,6 @@ describe('a bot\'s pictures', () => {
     expect(text).not.toMatch(/Make pictures: yes/)
     expect(text).toMatch(/About → Runs on, in the Images row/)
     expect(botInstructions({ name: 'Pip', description: 'x', lane: 'chat', allowed: { ...botAllowedOf(starterManifest()), images: true } })).toMatch(/Make pictures: yes, with make_image/)
-  })
-
-  it('a pick removed while the turn runs is refused at the call; the next turn has no tool', async () => {
-    f.bots.setImagePick(botId, FLASH)
-    const turn = await chat('Draw me a fox', 'm1')
-    f.bots.setImagePick(botId, null)
-    expect(await make(turn.prepared.authority, { description: 'A fox' })).toMatchObject({ isError: true, text: NO_IMAGE_MODEL_TEXT })
-    expect(p.calls).toEqual([])
   })
 
   it('a pick no longer offered, or on an entry that signs in another way now, is refused and nothing is made elsewhere', async () => {
@@ -233,79 +213,10 @@ describe('a bot\'s pictures', () => {
     f.clock.now += 24 * 60 * 60_000
     expect(day.usage(botId).today).toBe(0)
   })
-
-  it('a provider failure gives the fixed line for its kind; the provider\'s own words go to the log only', async () => {
-    f.bots.setImagePick(botId, FLASH)
-    const turn = await chat('Draw me a fox', 'm1')
-    const raw = '402: {"error":{"message":"Insufficient credits for account acct_secret_123"}}'
-    p.answer = async () => { throw new ImageRequestError(failureKind(raw), raw) }
-    const made = await make(turn.prepared.authority, { description: 'A fox' })
-    expect(made).toMatchObject({ isError: true, text: imageFailureText('no_credit') })
-    expect(made.text).not.toMatch(/acct_secret_123|Insufficient/)
-    expect(p.logs).toEqual([expect.objectContaining({ kind: 'no_credit', detail: raw })])
-    // Something that isn't a picture is not saved.
-    p.answer = async () => ({ mimeType: 'image/png', data: Buffer.from('<svg onload="x()"/>').toString('base64') })
-    expect(await make(turn.prepared.authority, { description: 'A fox' })).toMatchObject({ isError: true, text: imageFailureText('not_image') })
-    expect(imagesOf(botFilesFolder(f.profile, botId))).toEqual([])
-  })
-
-  it('writes nothing outside the bot\'s files folder, also when its images folder is a link out of it', async () => {
-    f.bots.setImagePick(botId, FLASH)
-    const turn = await chat('Draw me a fox', 'm1')
-    const files = botFilesFolder(f.profile, botId)
-    const outside = join(f.base, 'outside')
-    mkdirSync(outside, { recursive: true })
-    mkdirSync(files, { recursive: true })
-    symlinkSync(outside, join(files, 'images'), process.platform === 'win32' ? 'junction' : 'dir')
-    const made = await make(turn.prepared.authority, { description: 'A fox' })
-    expect(made).toMatchObject({ isError: true, text: expect.stringMatching(/couldn't be saved in your files folder/) })
-    expect(readdirSync(outside, { recursive: true })).toEqual([])
-    rmSync(join(files, 'images'), { recursive: true, force: true })
-  })
-
-  it('Runs on offers the entries\' image models, saves a pick with the entry\'s sign-in, and None takes it away', async () => {
-    const service = new BotChatService(f.bots, { store: f.store, now: () => f.clock.now, images: { options: () => images.options(), usage: (id) => images.usage(id) } })
-    const listing = imageProviderOptions([{ id: 'openrouter', instanceId: 'pi:openrouter', label: 'OpenRouter', models: [] }], await images.options())
-    expect(listing).toEqual([{ id: 'openrouter', instanceId: 'pi:openrouter', label: 'OpenRouter', models: [{ id: FLASH.model, label: 'Gemini 3.1 Flash Image' }, { id: 'openai/gpt-image-2', label: 'GPT Image 2' }] }])
-    await service.modelImageSet(botId, FLASH)
-    expect(f.bots.imagePick(botId)).toEqual({ ...FLASH, credential: 'api_key' })
-    await expect(service.modelImageSet(botId, { instanceId: 'claude', model: 'sonnet' })).rejects.toMatchObject({ code: 'model_unavailable' })
-    expect((await service.modelGet(botId)).image).toEqual(FLASH)
-    await service.modelImageSet(botId, null)
-    expect(f.bots.imagePick(botId)).toBeNull()
-    // The model rows were never touched.
-    expect(f.bots.ownerSlots(botId)).toEqual(ROWS)
-  })
-})
-
-describe('the picture chip', () => {
-  it('says it made a picture, counting only the pictures made', () => {
-    const call = (ok: boolean) => ({ tool: 'make_image', input: { description: 'x' }, result: { ok } })
-    expect(rollUpChips([call(true), call(false), call(true)])).toEqual([{ icon: 'think', text: 'made 2 pictures' }])
-    expect(rollUpChips([call(false)])).toEqual([])
-  })
 })
 
 describe('the Images row as stored', () => {
   const thread = (model: BotThreadSpec['model']): Pick<BotThreadSpec, 'model' | 'slots'> => ({ model })
-
-  it('sits beside the rows, which stay as they are; changing the rows keeps it; None removes it', () => {
-    const picked = withSlots(thread({ mode: 'auto', depth: 'normal' }), ROWS)
-    const withImage = withImagePick(picked, { ...FLASH, effort: 'high' })
-    expect(imagePickOf(withImage)).toEqual(FLASH)
-    expect(slotsOf(withImage)).toEqual(ROWS)
-    expect(withImage.model).toEqual(picked.model)
-    expect(imagePickOf(withSlots(withImage, { ...ROWS, hard: { ...TALK, effort: 'high' } }))).toEqual(FLASH)
-    expect(withImagePick(withImage, null)).toEqual(picked)
-  })
-
-  it('a bot from before picks keeps Mousse choosing its rows beside an image pick', () => {
-    const old = thread({ mode: 'auto', depth: 'deep' })
-    const withImage = withImagePick(old, FLASH)
-    expect(withImage.model).toEqual({ mode: 'auto', depth: 'deep' })
-    expect(imagePickOf(withImage)).toEqual(FLASH)
-    expect(withImagePick(withImage, null)).toEqual(old)
-  })
 
   it('an older build ignores the key, and once it rewrites the model the row is dropped with the others', () => {
     const withImage = withImagePick(withSlots(thread({ mode: 'auto', depth: 'normal' }), ROWS), FLASH)

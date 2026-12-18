@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { groupClientInstalled } from '../../../src/mms/groups/pipe'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
 
 // Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
 // The profile is provisioned offline only: hello loads it, and nothing connects to a server.
@@ -57,11 +57,79 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
     const groups = new GroupService('smoke', home, vi.fn())
     try {
       const capabilities = await groups.capabilities()
-      expect([...capabilities].sort()).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS].sort())
+      // `groups.watch` and the bot ops too: this smoke profile has a private server.
+      expect([...capabilities].sort()).toEqual(
+        [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS, 'groups.watch'].sort()
+      )
+      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and `groups.unwatch`, which
+      // MMS uses itself or does not forward from this client yet (they stay out of the window's list).
+      const listed = await groups.listed()
+      expect(listed).toHaveLength(35)
+      const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
+      expect(unforwarded).toEqual(
+        [
+          'groups.confirm',
+          'groups.connect',
+          'groups.create',
+          'groups.create.status',
+          'groups.devices',
+          'groups.issuers.set',
+          'groups.pass.supply',
+          'groups.protect',
+          'groups.status',
+          'groups.unwatch'
+        ].sort()
+      )
     } finally {
       await groups.close()
     }
   }, 20000)
+
+  it('answers the bot ops with its own codes, never a malformed frame, and keeps the pipe open', async () => {
+    const botHome = mkdtempSync(join(tmpdir(), 'spaces-bots-'))
+    provision(botHome)
+    const groups = new GroupService('bots', botHome, vi.fn())
+    try {
+      const groupId = randomBytes(16).toString('hex')
+      const botId = randomBytes(16).toString('hex')
+      const code = (call: Promise<unknown>) => call.then(() => 'answered', (error: { code?: string }) => error.code)
+      // Nothing listens at this profile's server, and these Groups are not its own: refusals, not protocol faults.
+      expect(await code(groups.call('groups.bots.list', { groupId }))).toBe('access_denied')
+      expect(['access_denied', 'unavailable', 'trust_failed']).toContain(
+        await code(groups.call('groups.bots.mentions', { groupId, botId }))
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed']).toContain(
+        await code(groups.call('groups.bots.reply.status', { groupId, botId, opId: 'r1' }))
+      )
+      // Still the same client: it answers again without a restart.
+      await expect(groups.capabilities()).resolves.toContain('groups.bots.register')
+    } finally {
+      await groups.close()
+      rmSync(botHome, { recursive: true, force: true })
+    }
+  }, 30000)
+
+  it('answers a watch and an unwatch in shapes MMS accepts, without closing the pipe', async () => {
+    const watchHome = mkdtempSync(join(tmpdir(), 'spaces-watch-'))
+    provision(watchHome)
+    const groups = new GroupService('watch', watchHome, vi.fn())
+    try {
+      const groupId = randomBytes(16).toString('hex')
+      // Nothing listens at this profile's server: the client refuses with one of its own codes, not a malformed frame.
+      const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
+        () => 'watched',
+        (error: { code?: string }) => error.code
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+      // The real `groups.unwatch` reply parses (`{groupId, unwatched: false}`: nothing to end), on the same client.
+      const session = (groups as unknown as { session?: { unwatch(id: string): Promise<boolean | null> } }).session
+      await expect(session?.unwatch(groupId)).resolves.toBe(false)
+      await expect(groups.capabilities()).resolves.toContain('groups.watch')
+    } finally {
+      await groups.close()
+      rmSync(watchHome, { recursive: true, force: true })
+    }
+  }, 30000)
 })
 
 // A build of the previous pin (version 1 only), when one is at hand: MOUSSE_SPACES_V1_CLIENT names the executable.

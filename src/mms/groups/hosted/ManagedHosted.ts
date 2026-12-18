@@ -272,6 +272,11 @@ export class ManagedHosted {
     return !!this.load().creations[opId]
   }
 
+  /** Whether the chat Group client hosts this Group for a creation of this journal. Throws when it can't be read. */
+  hostsGroup(groupId: string): boolean {
+    return Object.values(this.load().creations).some((creation) => creation.groupId === groupId)
+  }
+
   private load(): Journal {
     if (this.journal) return this.journal
     try {

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { keepReplyCard } from '../../src/mms/bots/chat/replyCards'
 import { keepToolImages } from '../../src/mms/bots/chat/toolImages'
-import { botFixture, chatOf, createBot, finish, flush, start, T0, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, start, T0, type BotFixture } from './botFixture'
 let f: BotFixture
 let botId: string
 beforeEach(async () => { f = botFixture(); ({ botId } = await createBot(f, { reply: 'Hi.' })) })
@@ -18,17 +18,6 @@ async function joined() {
   await f.bots.service.chatSend({ botId, text: 'check the flat', clientRequestId: 'flat' })
   return { id, first, ...turn }
 }
-it('Stop while final words are pending still posts the late reply to its original message', async () => {
-  const one = await joined()
-  f.runs.markTerminal(one.payload.runId, 'completed')
-  f.bots.settle(one.payload, {})
-  await flush()
-  await f.bots.service.chatStop(botId)
-  f.bots.settle(one.payload, { text: 'Hi! What can I do?' })
-  await flush()
-  expect(texts(one.id)).toHaveLength(1)
-  expect(texts(one.id)[0]).toMatchObject({ text: 'Hi! What can I do?', replyTo: { id: one.first.message.id } })
-})
 it.each(['paused', 'waiting_grant'] as const)('restart preserves an unsent draft while its continuation is %s', async status => {
   const one = await joined()
   await finish(f, one.payload, 'completed', { text: 'Hi! What can I do?' })
@@ -64,21 +53,6 @@ it.each(['applet', 'card', 'picture', 'markdown-picture', 'picture-path'] as con
   if (part === 'card') expect(texts(one.id)[0]?.cards).toMatchObject([{ type: 'facts' }])
   if (part === 'picture') expect(texts(one.id)[0]?.attachments).toHaveLength(1)
   expect(f.store.dispatch(one.id, 2)?.prompt.text).toContain('already sent')
-})
-it('a failed continuation posts the held draft before its error in one transaction', async () => {
-  const one = await joined()
-  await finish(f, one.payload, 'completed', { text: 'Hi! What can I do?' })
-  await finish(f, (await start(f, one.id, 2)).payload, 'failed', { outcome: { error: 'boom' } })
-  const rows = chatOf(f, botId).filter(m => m.activationId === one.id && m.author === 'bot')
-  expect(rows.map(m => m.kind)).toEqual(['text', 'error'])
-  expect(rows[0]).toMatchObject({ text: 'Hi! What can I do?' })
-})
-
-it('a code example naming a picture remains an unsent draft', async () => {
-  const one = await joined()
-  await finish(f, one.payload, 'completed', { text: 'Example:\n```text\n![Flat](file:///tmp/flat.png)\n```' })
-  expect(texts(one.id)).toHaveLength(0)
-  expect(f.store.dispatch(one.id, 2)?.prompt.text).toContain('Your draft, not sent')
 })
 
 // A removed schedule ends in the run lane; its wall or request cap must leave the

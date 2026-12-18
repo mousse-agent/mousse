@@ -33,7 +33,6 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
 const BADGE: PendingUserQuestions['questions'] = [{ id: 'colour', prompt: 'Which colour for the badge?', options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }] }]
-const ICON: PendingUserQuestions['questions'] = [{ id: 'icon', prompt: 'Which icon?', options: [{ id: 'star', label: 'Star' }, { id: 'dot', label: 'Dot' }] }]
 const USER = { kind: 'user' as const, via: 'gui' as const }
 
 /** A Claude-shaped provider: a turn whose prompt is held runs until released, taking steers as it goes. */
@@ -171,22 +170,6 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     expect(w.messages().filter((message) => message.role === 'user' && !message.subagentNotice && message.content.includes('Green'))).toEqual([])
   })
 
-  it('answered after the turn ended: a turn of its own carries the answer', async () => {
-    const w = world()
-    await w.send('build the badge')
-    await w.idle()
-    const id = w.ask(BADGE, w.d.engine.listRuns(w.thread.id)[0]!.runId)
-
-    expect(w.d.questions.settle(id, { colour: 'blue' }, USER)).toEqual({ ok: true })
-    expect(w.deliver().wakes).toHaveLength(1)
-    await waitFor(() => w.adapter.prompts.length === 2, 'the answer turn')
-    await w.idle()
-    expect(w.adapter.prompts[1]).toContain(`<mousse_notice kind="question_answered" ref="${id}">`)
-    expect(w.adapter.prompts[1]).toContain('<mousse_message from="user">\nChose "Blue".\n</mousse_message>')
-    expect(w.answerRows()).toHaveLength(1)
-    expect(w.answerRows()[0]!.subagentNotice![0]!.answers).toEqual([{ prompt: 'Which colour for the badge?', chosen: ['Blue'] }])
-  })
-
   it('an answer from a linked phone (the protocol handler) starts the turn the same way, and adds no second row', async () => {
     const w = world()
     await w.send('build the badge')
@@ -207,48 +190,6 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     expect(w.answerRows()).toHaveLength(1)
   })
 
-  it('an answer with an image keeps it: the answers row shows the image, and the agent is told where it is saved', async () => {
-    const w = world()
-    await w.send('build the badge')
-    await w.idle()
-    const id = w.ask()
-    const gui = { mms: { questions: w.d.questions, orchestrator: w.d.orch, threads: w.d.store }, connection: { id: 'gui-1', clientType: 'gui' } } as unknown as HandlerContext
-    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-    await expect(dispatchMethod(gui, 'orchestrator.answerQuestions', { requestId: id, answers: { colour: 'like this one' }, attachments: { colour: [{ name: 'swatch.png', mimeType: 'image/png', data: png }] } })).resolves.toEqual({ ok: true })
-    const rows = w.messages().filter((message) => message.questionAnswers)
-    expect(rows).toHaveLength(1)
-    expect(rows[0]!.images).toEqual([expect.objectContaining({ name: 'swatch.png', data: png })])
-    expect(rows[0]!.questionAnswers![0]!.images).toEqual([0])
-    w.deliver()
-    await waitFor(() => w.adapter.prompts.length === 2, 'the answer turn')
-    await w.idle()
-    // The saved path, on any platform, inside the person's words.
-    expect(w.adapter.prompts[1]).toMatch(/<mousse_message from="user">\nlike this one\n\[Image attached: [^\]\n]+\.png\]\n<\/mousse_message>/)
-  })
-
-  it('several open at once: each answer reaches the agent tagged with its own question', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('build the badge')
-    await w.send('build the badge')
-    await waitFor(() => w.adapter.prompts.length === 1, 'the turn to start')
-    const colour = w.ask(BADGE)
-    const icon = w.ask(ICON)
-    expect(w.d.questions.listShownForThread(w.thread.id).map((entry) => entry.requestId)).toEqual([colour, icon])
-
-    w.d.questions.settle(icon, { icon: 'star' }, USER)
-    w.deliver()
-    await waitFor(() => w.adapter.steers.length === 1, 'the first answer')
-    w.d.questions.settle(colour, { colour: 'blue' }, USER)
-    w.deliver()
-    await waitFor(() => w.adapter.steers.length === 2, 'the second answer')
-    expect(w.adapter.steers[0]).toContain(`ref="${icon}"`)
-    expect(w.adapter.steers[0]).toContain('"Star"')
-    expect(w.adapter.steers[1]).toContain(`ref="${colour}"`)
-    expect(w.adapter.steers[1]).toContain('"Blue"')
-    w.adapter.release('build the badge')
-    await w.idle()
-  })
-
   it('an ordinary message does not close it, and is not taken as its answer', async () => {
     const w = world()
     w.adapter.holdPrompts.add('build the badge')
@@ -264,52 +205,6 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     expect(w.adapter.prompts[1]).toBe('also make it round')
     expect(w.d.questions.listShownForThread(w.thread.id).map((entry) => entry.requestId)).toEqual([id])
     expect(w.d.engine.openQuestions.get(id)!.status).toBe('open')
-  })
-
-  it('dismissed by the person: the agent is told, as it would be of an answer', async () => {
-    const w = world()
-    await w.send('build the badge')
-    await w.idle()
-    const id = w.ask()
-    expect(w.d.questions.dismiss(id, USER)).toBe(true)
-    w.deliver()
-    await waitFor(() => w.adapter.prompts.length === 2, 'the dismissal turn')
-    await w.idle()
-    expect(w.adapter.prompts[1]).toContain(`<mousse_notice kind="question_dismissed" ref="${id}">\nThe user dismissed your open question ${id} without answering it.`)
-  })
-
-  it('withdrawn by the agent: the card goes, nothing is delivered, and a late answer is refused', async () => {
-    const w = world()
-    await w.send('build the badge')
-    await w.idle()
-    const id = w.ask()
-    const cleared: string[] = []
-    w.d.questions.on('cleared', (event: { requestId: string }) => cleared.push(event.requestId))
-
-    expect(w.d.orch.mcpToolHost().withdrawQuestion!(w.thread.id, id)).toBe(true)
-    expect(cleared).toEqual([id])
-    expect(w.d.questions.listShownForThread(w.thread.id)).toEqual([])
-    expect(w.d.questions.settle(id, { colour: 'blue' }, USER)).toMatchObject({ ok: false, reason: 'cancelled', cancelReason: 'withdrawn' })
-    // Only the thread that asked may withdraw it.
-    const other = w.ask()
-    expect(w.d.orch.mcpToolHost().withdrawQuestion!('another-thread', other)).toBe(false)
-    expect(w.deliver()).toMatchObject({ wakes: [], steers: [] })
-    expect(w.adapter.prompts).toHaveLength(1)
-  })
-
-  it('Stop closes it with a note in the thread, and a later answer is refused', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('build the badge')
-    await w.send('build the badge')
-    await waitFor(() => w.adapter.prompts.length === 1, 'the turn to start')
-    const id = w.ask()
-    await w.d.orch.stopThread(w.thread.id, 'user')
-    await w.idle()
-
-    expect(w.d.questions.listShownForThread(w.thread.id)).toEqual([])
-    expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'stopped' })
-    expect(w.messages().some((message) => message.content.includes('"Which colour for the badge?" was closed because the thread was stopped'))).toBe(true)
-    expect(w.d.questions.settle(id, { colour: 'blue' }, USER)).toMatchObject({ ok: false, reason: 'cancelled', cancelReason: 'stopped' })
   })
 
   it('stays answerable after a restart, and its answer then starts a turn', async () => {

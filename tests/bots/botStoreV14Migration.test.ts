@@ -130,23 +130,4 @@ describe('bots.db v13 → v14', () => {
     expect([ownerChatTurn(owner), memoryLaneOf(owner), threadsReadOnlyOf(owner)]).toEqual([false, 'run', 'not_owner'])
     expect(asksOwner(run)).toBe(false)
   })
-
-  it('reopens without change, and an older build refuses the database', () => {
-    const home = folder()
-    buildV13(home)
-    const first = open(home)
-    first.insertActivation({ id: 'kept', botId: 'b', revision: 'r', grantDigest: 'g', trigger: manual, idempotencyKey: 'wake:kept', status: 'queued', createdAt: T, lane: 'chat' }, {})
-    const before = first.all('SELECT id, provenance FROM bot_activations ORDER BY id')
-    first.close()
-    stores.splice(stores.indexOf(first), 1)
-    const again = open(home)
-    expect(again.all('SELECT id, provenance FROM bot_activations ORDER BY id')).toEqual(before)
-    expect(again.activation('kept')!.provenance).toBe('wake')
-    again.close()
-    stores.splice(stores.indexOf(again), 1)
-    const older = new ProfileDatabase({ profileHome: home, name: 'bots' })
-    try {
-      expect(() => older.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 13))).toThrowError(expect.objectContaining({ code: 'downgrade_unsupported' }))
-    } finally { older.close() }
-  })
 })

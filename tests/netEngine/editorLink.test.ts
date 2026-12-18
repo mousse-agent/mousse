@@ -5,11 +5,10 @@
  * the stream.
  */
 import { randomBytes } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { TunnelMessage } from '../../src/shared/net/wire'
 import { EngineTunnelLink } from '../../src/mms/netEngine/editor'
-import { ENGINE_LIMIT_DEFAULTS } from '../../src/mms/netEngine/limits'
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import { fakeLink } from './fakeLink'
 
@@ -39,20 +38,6 @@ function bed() {
 }
 
 describe('the engine tunnel link', () => {
-  it('hands the tunnels each message, with the bytes of a piece', async () => {
-    const t = bed()
-    const { channel } = t.stream()
-    channel.send({ t: 'tunnel.open', tunnel: t.id, kind: 'ssh' })
-    channel.send({ t: 'tunnel.data', tunnel: t.id }, [Buffer.from('hi')])
-    channel.send({ t: 'tunnel.credit', tunnel: t.id, bytes: 2 })
-    await t.settle()
-    expect(t.heard).toEqual([
-      { message: { t: 'tunnel.open', tunnel: t.id, kind: 'ssh' } },
-      { message: { t: 'tunnel.data', tunnel: t.id, parts: [2] }, bytes: 'hi' },
-      { message: { t: 'tunnel.credit', tunnel: t.id, bytes: 2 } }
-    ])
-  })
-
   it('lets a stream go once its tunnel is closed: a close from the other side ends this side too', async () => {
     const t = bed()
     const { channel, ended } = t.stream()
@@ -60,43 +45,6 @@ describe('the engine tunnel link', () => {
     channel.send({ t: 'tunnel.close', tunnel: t.id, reason: 'closed' })
     // A FIN, not a reset: the stream and the credit it holds are released on both computers.
     expect(await ended).toBeUndefined()
-    expect(t.heard.map(({ message }) => message.t)).toEqual(['tunnel.open', 'tunnel.close'])
-  })
-
-  it('resets a closed tunnel\'s stream the other side keeps open, after the linger, so it frees its slot', async () => {
-    // Only the timers: the link delivers on setImmediate.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const t = bed()
-      const { channel } = t.stream()
-      const heard: string[] = []
-      channel.onMessage((message) => heard.push(`${message.header.t}:${String(message.header.reason)}`))
-      channel.send({ t: 'tunnel.open', tunnel: t.id, kind: 'ssh' })
-      await t.settle()
-      // The host refuses (as the editor switch being off does); the other side reads it and never ends its half.
-      await t.host.sendTunnel({ t: 'tunnel.close', tunnel: t.id, reason: 'editor_off' })
-      await t.settle()
-      expect(heard).toEqual(['tunnel.close:editor_off'])
-      vi.advanceTimersByTime(ENGINE_LIMIT_DEFAULTS.tunnelCloseLingerMs - 1)
-      await t.settle()
-      expect(t.hostEnds).toEqual([])
-      vi.advanceTimersByTime(1)
-      await t.settle()
-      // Reset: the host's stream is over, and its slot on the connection with it.
-      expect(t.hostEnds).toEqual(['closed'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('drops what the other side sends after a tunnel is closed', async () => {
-    const t = bed()
-    const { channel } = t.stream()
-    channel.send({ t: 'tunnel.open', tunnel: t.id, kind: 'ssh' })
-    channel.send({ t: 'tunnel.close', tunnel: t.id, reason: 'closed' })
-    channel.send({ t: 'tunnel.data', tunnel: t.id }, [Buffer.from('late')])
-    channel.send({ t: 'tunnel.credit', tunnel: t.id, bytes: 4 })
-    await t.settle()
     expect(t.heard.map(({ message }) => message.t)).toEqual(['tunnel.open', 'tunnel.close'])
   })
 

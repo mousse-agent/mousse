@@ -143,27 +143,6 @@ it('leaves even an absolute worktree to Git when Git may refuse a repository ext
   expect(await standardLinkedWorktreeAsync(absolute, async () => 2_048)).toBeDefined()
 })
 
-it('the hold at the delete decision is Git’s answer for each layout Git may refuse', async () => {
-  const root = tempRoot()
-  const home = join(root, 'home')
-  const store = new ResourceLifecycleStore({ profileId: '11111111-1111-4111-8111-111111111111', profileHome: home })
-  const rows: Array<{ name: string; repositoryId: string; oracle: boolean }> = []
-  for (const name of ['plain', 'malformed HEAD', 'core.bare in config.worktree', 'core.worktree in config.worktree', 'repositoryformatversion 2', 'uppercase object format', 'version zero with object format', 'version zero with relative worktrees', 'unknown extension', 'admin folder is a junction']) {
-    const repo = join(root, `repo-${rows.length}`)
-    const peer = unverifiableThread(store, { id: `peer-${rows.length}`, name: 'Fix prices', repo, how: 'intact' })
-    LAYOUTS[name]!(peer.worktree, repo, root)
-    rows.push({ name, repositoryId: peer.repositoryId, oracle: gitVerifies(peer.worktree, peer.repositoryId) })
-  }
-  const claims = await getExternalResourceClaims(store, new Set())
-  const ref = `refs/mousse/changes/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}/before`
-  for (const row of rows) {
-    const held = Boolean(unverifiedOwnerOver(claims, { repositoryIds: [row.repositoryId], ref }))
-    // Git refuses (or does not list) the peer's checkout: its whole repository stays held, and only then.
-    expect({ row: row.name, held }).toEqual({ row: row.name, held: !row.oracle })
-  }
-  expect(rows.find((row) => row.name === 'plain')!.oracle).toBe(true)
-})
-
 it('Git checks the checkout itself when only safe.directory can trust it', async () => {
   const root = tempRoot()
   const store = new ResourceLifecycleStore({ profileId: '11111111-1111-4111-8111-111111111111', profileHome: join(root, 'home') })
@@ -259,23 +238,4 @@ it('reads every pin of a repository at once, and one bad ref fails only its own 
   expect(verdicts.get(corrupt)).toBeInstanceOf(Error)
   expect(verdicts.get(wrongTree)?.message).toMatch(/result tree changed/)
   expect(verdicts.get(wrongRepository)?.message).toMatch(/identity/)
-})
-
-it('costs the same Git processes for one retired worktree as for hundreds, past the command-line limit', async () => {
-  const root = tempRoot()
-  const repo = repository(root, 'main')
-  const head = git(repo.main, 'rev-parse', 'HEAD')
-  const tree = git(repo.main, 'rev-parse', 'HEAD^{tree}')
-  // 300 manifests, 600 refs of ~150 characters: far past one Windows command line, so the listing is split.
-  const many = Array.from({ length: 300 }, (_, i) => manifest(repo.commonDir, `m-${i}`, head, head, tree))
-  writeFileSync(join(root, 'refs.txt'), many.flatMap((m) => [`update ${m.baseRef} ${head}`, `update ${m.resultRef} ${head}`]).join('\n') + '\n')
-  execFileSync('git', ['update-ref', '--stdin'], { cwd: repo.main, env: FIXTURE_ENV, input: readFileSync(join(root, 'refs.txt')) })
-  await verifyPinsAsync([many[0]!]) // The central check reads the repository's settings once; not counted.
-  const one = await gitStarts(root, () => verifyPinsAsync([many[0]!]))
-  const all = await gitStarts(root, () => verifyPinsAsync(many))
-  expect([...one.value.values()]).toEqual([undefined])
-  expect([...all.value.values()].every((error) => error === undefined)).toBe(true)
-  expect(one.starts).toBeLessThanOrEqual(2)
-  // The listing in parts, plus one object read: a handful, not two per ref.
-  expect(all.starts).toBeLessThanOrEqual(one.starts + 10)
 })

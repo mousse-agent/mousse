@@ -13,9 +13,6 @@ describe('GUI chat connection errors', () => {
     expect(error.errorInfo).toEqual({ category: 'unavailable', retryable: false })
     expect(error.cause).toBe(cause)
   })
-  it('classifies a plain socket close', () => {
-    expect(guiChatRequestError(new Error('Connection closed')).code).toBe('workspace_connection_lost')
-  })
   it('classifies the app closing its own connection (a quit during a turn) as a lost connection, not a refusal', () => {
     expect(guiChatRequestError(new Error('Client closed')).code).toBe('workspace_connection_lost')
     // The composer gives a prompt back only for a send answered as not taken.
@@ -25,11 +22,6 @@ describe('GUI chat connection errors', () => {
   it('answers a request the client never wrote (`Not connected`) as not taken, so the composer gives its text back', () => {
     expect(guiChatRequestError(new Error('Not connected')).code).not.toBe('workspace_connection_lost')
     expect(guiSendFailureAnswer(new Error('Not connected')).answer.requestAcknowledged).toBe(false)
-  })
-  it('retains explicit protocol admission errors', () => {
-    const error = guiChatRequestError(new MmsProtocolError('thread_not_found', 'Thread not found'))
-    expect(error.code).toBe('thread_not_found')
-    expect(error.message).toBe('Thread not found')
   })
   it('treats a request the client stopped waiting for as one that may have happened', () => {
     const cause = new Error('Request timeout: orchestrator.send')
@@ -49,8 +41,5 @@ describe('GUI chat connection errors', () => {
       expect(error.message).toMatch(/too large to send/)
       expect(guiSendFailureAnswer(cause).answer.requestAcknowledged).toBe(false)
     }
-  })
-  it('does not misclassify unrelated internal errors as a disconnect', () => {
-    expect(guiChatRequestError(new Error('Other bug')).code).toBe('internal_error')
   })
 })

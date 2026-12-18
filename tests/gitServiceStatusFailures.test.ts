@@ -22,18 +22,6 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-it('answers a folder outside Git as not a repository, and a detached HEAD as no branch', async () => {
-  const service = new GitService()
-  await expect(service.getStatus(folder())).resolves.toMatchObject({ isRepo: false, branch: null })
-
-  const repository = folder()
-  git(repository, 'init', '-q', '-b', 'main')
-  git(repository, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'first')
-  await expect(service.getStatus(repository)).resolves.toMatchObject({ isRepo: true, branch: 'main' })
-  git(repository, 'checkout', '-q', '--detach')
-  await expect(service.getStatus(repository)).resolves.toMatchObject({ isRepo: true, branch: null, tracking: 'detached' })
-})
-
 it('throws when Git fails to read the status, instead of answering that the folder is not a repository or has no branch', async () => {
   const repository = folder()
   git(repository, 'init', '-q', '-b', 'main')

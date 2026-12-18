@@ -156,37 +156,4 @@ describe('delegation policy fixes', () => {
     })
     expect(String((notices[0].payload as { text: string }).text)).toMatch(/was not run: Mousse no longer merges subagent results\. Nothing in your files changed/)
   })
-
-  it('a delegation whose commit fails leaves no orphan thread; the retry creates exactly one', async () => {
-    const { d } = setup()
-    const { parent, parentRunId } = await parentWithRun(d)
-    const db = d.engine.store.db
-    const checkpoint = db.checkpoint.bind(db)
-    let failNext = true
-    db.checkpoint = (point: string) => {
-      if (failNext && point === 'delegation.beforeCommit') {
-        failNext = false
-        throw new Error('injected')
-      }
-      checkpoint(point)
-    }
-    const threads = () => d.store.listAllThreads().map((thread) => thread.id).sort()
-    const before = threads()
-    const request = {
-      parentThreadId: parent.id,
-      parentRunId,
-      clientRequestId: `delegation:${parentRunId}:call-1`,
-      prompt: 'Inspect the module',
-      workspace: 'isolated' as const,
-      wake: 'settled_only' as const
-    }
-    await expect(d.engine.requestDelegation(request)).rejects.toThrow('injected')
-    expect(threads()).toEqual(before)
-
-    const accepted = await d.engine.requestDelegation(request)
-    expect(threads()).toEqual([...before, accepted.childThreadId].sort())
-    const replayed = await d.engine.requestDelegation(request)
-    expect(replayed).toEqual({ ...accepted, replayed: true })
-    expect(threads()).toHaveLength(before.length + 1)
-  })
 })

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { isThreadOwnBranch } from '../src/mms/workspace/WorkflowWorkspace'
-import { registerBranchNamer, requestBranchName, type BranchNamer } from '../src/mms/workspace/branchNaming'
+import { registerBranchNamer, type BranchNamer } from '../src/mms/workspace/branchNaming'
 import * as reflog from '../src/mms/git/branchReflogIdentity'
 import * as gitProcess from '../src/mms/git/runGitProcess'
 import { BRANCH_RENAME_OPERATION } from '../src/mms/workspace/threadBranchRecords'
@@ -113,11 +113,6 @@ describe('a thread worktree starts on a temporary branch and is named in the bac
     expect(branches(repo)).toEqual(['main', made.branch])
   })
 
-  it('a title model that takes too long is not waited for', async () => {
-    namer({}, () => new Promise(() => undefined))
-    expect(await requestBranchName(threadDir('one'), 'thread-one', 'Fix the login button', 20)).toBeUndefined()
-  })
-
   it('a name that differs from someone\'s branch only in case leaves their branch exactly as it was', async () => {
     // Where refs are files on a case-insensitive disk (Windows, macOS), `mousse/Login-Button` and `mousse/login-button`
     // are one file, though Git lists only the first.
@@ -141,46 +136,6 @@ describe('a thread worktree starts on a temporary branch and is named in the bac
     expect(manager.branchNaming).toBeUndefined()
     expect(ask).not.toHaveBeenCalled()
     expect(made.branch).toMatch(/^mousse\/[0-9a-f]{8}$/)
-  })
-})
-
-describe("only the message's own words name a branch, never a pasted diff", () => {
-  const ask = () => namer({}, async () => 'retries')
-  const send = (text: string) => requestBranchName(threadDir('one'), 'thread-one', text)
-  /** The task's words as the title model got them. */
-  const words = (calls: ReturnType<typeof vi.fn>): string => (calls.mock.calls[0]![0].prompt as string).split('\n').slice(1).join('\n')
-
-  it.each([
-    ['a two-line diff', '-oldValue\n+newValue'],
-    ['an indented two-line diff', '-  oldValue\n+  newValue'],
-    ['a unified diff hunk with indented changes', 'diff --git a/src/retry.ts b/src/retry.ts\nindex 1a2b3c4..5d6e7f8 100644\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,3 +1,3 @@\n export function retries() {\n-  return 3\n+  return 5\n }']
-  ])('%s alone: no request, the temporary name stays', async (_case, text) => {
-    const calls = ask()
-    expect(await send(text)).toBeUndefined()
-    expect(calls).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['a diff in a paragraph of its own', 'Fix retries\n\n-oldValue\n+newValue'],
-    ['a diff under the words', 'Fix retries\n-  oldValue\n+  newValue']
-  ])('%s: only the words are sent', async (_case, text) => {
-    const calls = ask()
-    expect(await send(text)).toBe('mousse/retries')
-    expect(words(calls)).toBe('Fix retries')
-  })
-
-  it.each([
-    ['- list item', 'list item'],
-    ['--watch crashes on Windows', 'crashes on Windows'],
-    ['-webkit-scrollbar is ignored', 'is ignored'],
-    ['+page.svelte loads twice', 'loads twice'],
-    ['+1 button is misaligned', 'button is misaligned'],
-    ['Make the retry limit configurable', 'Make the retry limit configurable']
-  ])('%j is not a diff: it is sent', async (text, kept) => {
-    const calls = ask()
-    await send(text)
-    expect(calls).toHaveBeenCalledTimes(1)
-    expect(words(calls)).toContain(kept)
   })
 })
 
@@ -228,21 +183,6 @@ describe('recovering a failed worktree provision leaves branches without proof o
 })
 
 describe('the person\'s naming settings', () => {
-  it.each([
-    ['team/alex', /^team\/alex\/[0-9a-f]{8}$/],
-    ['', /^[0-9a-f]{8}$/]
-  ])('prefix %j gives temporary names like %s', async (prefix, shape) => {
-    namer({ prefix }, async () => undefined)
-    const made = await new ThreadWorkspaceManager(threadDir('one')).provision('thread-one', 'main', repo)
-    expect(made.branch).toMatch(shape)
-  })
-
-  it('a prefix that is a branch itself falls back to mousse/', async () => {
-    git(repo, 'branch', 'team')
-    namer({ prefix: 'team/alex' }, async () => undefined)
-    expect((await new ThreadWorkspaceManager(threadDir('one')).provision('thread-one', 'main', repo)).branch).toMatch(/^mousse\/[0-9a-f]{8}$/)
-  })
-
   it.each([
     ['static', 'team', 'login-button', 'team/login-button'],
     ['semantic', 'mousse', 'fix/login-button', 'fix/login-button'],

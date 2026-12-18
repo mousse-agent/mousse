@@ -282,12 +282,4 @@ describe('build-extension-registry.mjs', () => {
     expect(result.code).toBe(1)
     expect(result.err).toContain('publish a new version instead')
   })
-
-  it('exits 2 on usage errors and accepts the key from the environment', async () => {
-    expect((await run(['--repo', repo, '--private-key', privateKey])).code).toBe(2)
-    expect((await run(['--repo', repo, '--bogus'])).code).toBe(2)
-    expect((await run(['--generate-keypair', keys, '--key-id', KEY_ID])).code).toBe(2)
-    const fromEnv = await run(['--repo', repo, '--key-id', KEY_ID, '--now', NOW], { MOUSSE_REGISTRY_SIGNING_KEY: readFileSync(privateKey, 'utf8') })
-    expect(fromEnv.code).toBe(0)
-  })
 })

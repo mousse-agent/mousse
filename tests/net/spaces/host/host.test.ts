@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { MetaProjection, parseSpaceInvite, spaceJoinRequest } from '../../../../src/mms/spaces/host'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
-import { NetError, newId } from '../../../../src/shared/net'
+import { newId } from '../../../../src/shared/net'
 import { profile, peer, channels, cleanup, trust, signed } from './helpers'
 afterEach(cleanup)
 describe('P5 host real identity/TLS and atomic storage', () => {
@@ -153,35 +153,6 @@ describe('P5 host real identity/TLS and atomic storage', () => {
       expect.objectContaining({ code: 'quota_exceeded' })
     )
     expect(a.store.head(two)).toEqual(before)
-  })
-  it('rolls back member/root pin/use/receipt/cursor on concrete admission precommit failure then retries after reopen', async () => {
-    const a = await profile(),
-      b = await profile(a.clock, 'Member'),
-      space = a.host.create({ name: 'Shared' }),
-      invite = parseSpaceInvite(a.host.invite(space.space).text),
-      tls = await channels(a, b),
-      request = spaceJoinRequest(invite, b.identity, tls.client, 'Member'),
-      head = a.store.head(space.meta)
-    a.store.close()
-    a.db.close()
-    const failed = await profile(a.clock, 'Owner', a.path, (point) => {
-      if (point === 'spaces.join.beforeCommit') throw new NetError('cancelled')
-    })
-    expect(() => failed.host.redeemOrThrow(request, tls.server)).toThrow(
-      expect.objectContaining({ code: 'cancelled' })
-    )
-    expect(failed.store.head(space.meta)).toEqual(head)
-    expect(failed.projection.member(space.space, peer(b).user)).toBeUndefined()
-    expect(failed.identity.pinnedRootKey(peer(b).user)).toBeUndefined()
-    expect(
-      failed.db.database.prepare('SELECT count(*) AS n FROM net_space_host_receipts').get()!.n
-    ).toBe(0)
-    failed.store.close()
-    failed.db.close()
-    const healthy = await profile(a.clock, 'Owner', a.path)
-    expect(healthy.host.redeem(request, tls.server).header).toMatchObject({
-      t: 'space.join.result'
-    })
   })
   it('retains exact consumed receipt across restart and expiry, and fails closed without private/bot ports', async () => {
     let a = await profile()

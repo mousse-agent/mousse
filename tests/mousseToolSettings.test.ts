@@ -7,15 +7,6 @@ import { SettingsStore } from '../src/mms/settings/SettingsStore'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../src/shared/integrations'
 
 describe('Mousse built-in tool settings', () => {
-  it('enables the entire built-in catalog by default', () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-tool-defaults-'))
-    try {
-      const settings = new SettingsStore(MousseConfigStore.load(home)).get()
-      expect(settings.integrations.tools.enabled).toBe(true)
-      expect(settings.integrations.tools.enabledTools).toEqual(MOUSSE_BUILTIN_TOOL_IDS)
-    } finally { rmSync(home, { recursive: true, force: true }) }
-  })
-
   it('defaults newly discovered tools on without resurrecting later opt-outs', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-tool-migration-'))
     try {

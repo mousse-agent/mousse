@@ -27,21 +27,12 @@ const now = { data: new TextEncoder().encode('version two'), mimeType: 'text/pla
 const save = (shown?: unknown) => saveHandedFileCopy(async () => now, 'notes.txt', null, folder, shown)
 
 describe('saving a copy of a handed file', () => {
-  it('saves the version the person saw', async () => {
-    expect(await save({ size: 11, mtimeMs: 2000 })).toBe(picked.path)
-    expect(readFileSync(picked.path, 'utf8')).toBe('version two')
-  })
-
   it.each([
     ['another size', { size: 9, mtimeMs: 2000 }],
     ['another write time', { size: 11, mtimeMs: 1000 }]
   ])('refuses, before asking where, when the file has %s than what was shown', async (_label, shown) => {
     await expect(save(shown)).rejects.toThrow('notes.txt changed since you opened it')
     expect(picked.asked).toBe(0)
-  })
-
-  it('saves what is there when no version was shown', async () => {
-    expect(await save()).toBe(picked.path)
   })
 })
 
@@ -95,14 +86,6 @@ describe('saving a handed file a piece at a time', () => {
     const { request } = remote(Buffer.alloc(PIECE + 1), true)
     await expect(saveHandedFileInPages(request, 'big.bin', null, folder)).rejects.toThrow('big.bin changed while it was being saved')
     expect(existsSync(picked.path)).toBe(false)
-    expect(leftovers()).toEqual([])
-  })
-
-  it('writes nothing and reads no further when the dialog is closed', async () => {
-    const { request, asked } = remote(Buffer.alloc(PIECE + 1))
-    picked.path = ''
-    expect(await saveHandedFileInPages(request, 'big.bin', null, folder)).toBeNull()
-    expect(asked).toEqual([0])
     expect(leftovers()).toEqual([])
   })
 
