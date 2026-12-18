@@ -268,11 +268,11 @@ async function start(id: string): Promise<void> {
     // The new shell has no size yet, whatever an earlier one (or a fit before it ran) was told.
     views.get(id)?.newShell()
     route(id, created.ptyId)
-    patch(id, { state: 'live', ptyId: created.ptyId, folder: created.folder })
+    patch(id, { state: 'live', previous: undefined, ptyId: created.ptyId, folder: created.folder })
     views.get(id)?.fit()
     if (typing.has(id)) window.setTimeout(() => { if (attempts.get(id) === attempt) typeOnce(id) }, TYPE_AFTER_MS)
   } catch (error) {
-    if (!stale()) patch(id, failedState(error))
+    if (!stale()) patch(id, { ...failedState(error), previous: undefined })
   }
 }
 
@@ -292,14 +292,15 @@ export const useBotTerminals = create<BotTerminalsState>((set, get) => {
       const terminal = get().terminals[id]
       if (!terminal || terminal.state === 'live' || terminal.node === node) return
       attempts.set(id, (attempts.get(id) ?? 0) + 1)
-      patch(id, { node, previous: terminal.node, folder: undefined })
+      const previous = terminal.previous === undefined ? terminal.node : terminal.previous
+      patch(id, { node, previous, folder: undefined })
       run(id)
     },
     cancel(id) {
       const terminal = get().terminals[id]
       if (!terminal || terminal.state !== 'starting') return
       attempts.set(id, (attempts.get(id) ?? 0) + 1)
-      patch(id, { node: terminal.previous ?? botTerminalHome(terminal.botId), previous: undefined, folder: undefined })
+      patch(id, { node: terminal.previous === undefined ? botTerminalHome(terminal.botId) : terminal.previous, previous: undefined, folder: undefined })
       run(id)
     },
     restart(id) {
