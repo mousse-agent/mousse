@@ -104,9 +104,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       p.look = look(p.look)
       if (!text(p.description, MAX_BOT_DESCRIPTION_CHARS)) throw new DomainRpcError('invalid_params', `Say what the bot should do in 1 to ${MAX_BOT_DESCRIPTION_CHARS} characters`)
       if (p.name !== undefined && (typeof p.name !== 'string' || p.name.length > MAX_BOT_NAME_CHARS)) throw new DomainRpcError('invalid_params', `A name is at most ${MAX_BOT_NAME_CHARS} characters`)
-      if (p.model !== undefined && !text(p.model, MAX_BOT_MODEL_CHARS)) throw new DomainRpcError('invalid_params', MODEL_NAME_TEXT)
       if (p.slots !== undefined) slots(p.slots, { all: true })
-      if (p.slots !== undefined && p.model !== undefined) throw new DomainRpcError('invalid_params', 'Give the models as slots or as one model, not both')
       if (p.image !== undefined) imagePick(p.image)
       // New bot's Devices step: this computer alone, or with the devices ticked (`all`, from an older app, is this computer).
       if (p.access !== undefined && !isNewBotAccess(p.access)) throw new DomainRpcError('invalid_params', 'A new bot reaches this computer, and the devices picked for it')
@@ -209,9 +207,6 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.model !== undefined && !text(p.model, MAX_BOT_MODEL_CHARS)) throw new DomainRpcError('invalid_params', MODEL_NAME_TEXT)
       break
     }
-    case 'bots.model.set':
-      if (p.model !== null && !text(p.model, MAX_BOT_MODEL_CHARS)) throw new DomainRpcError('invalid_params', `${MODEL_NAME_TEXT}, or null`)
-      break
     case 'bots.schedules.remove':
       if (typeof p.scheduleId !== 'string' || !SCHEDULE_ID.test(p.scheduleId)) throw new DomainRpcError('invalid_params', 'A schedule id is required')
       break
@@ -293,7 +288,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
   const botId = p.botId as string
   switch (method) {
     case 'bots.personal.list': return bots.list()
-    case 'bots.create': return bots.create({ look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(typeof p.model === 'string' ? { model: p.model.trim() } : {}), ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.access !== undefined ? { access: p.access as NewBotAccess } : {}), ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}), ...(p.extensions !== undefined ? { extensions: p.extensions as string[] } : {}) })
+    case 'bots.create': return bots.create({ look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.access !== undefined ? { access: p.access as NewBotAccess } : {}), ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}), ...(p.extensions !== undefined ? { extensions: p.extensions as string[] } : {}) })
     case 'bots.get': return bots.get(botId)
     case 'bots.update': return bots.update(botId, { ...(p.name !== undefined ? { name: p.name as string } : {}), ...(p.look !== undefined ? { look: p.look as BotLook } : {}), ...(p.description !== undefined ? { description: p.description as string | null } : {}) })
     case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
@@ -330,7 +325,6 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.model.get': return bots.modelGet(botId)
     case 'bots.model.choices': return bots.modelChoices()
     case 'bots.reach.list': return bots.reachList(botId)
-    case 'bots.model.set': return bots.modelSet(botId, typeof p.model === 'string' ? p.model.trim() : null)
     case 'bots.model.setSlots': return bots.modelSlotsSet(botId, p.oneWork === true ? { oneWork: true } : { slots: p.slots as Partial<BotModelSlots> })
     case 'bots.model.setImage': return bots.modelImageSet(botId, p.pick as BotModelPick | null)
     case 'bots.model.setCustom': return bots.modelCustomSet(botId, p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)

@@ -17,8 +17,6 @@ import { Select, type SelectOption } from '../ui/Select'
  * person's other computers listed but greyed. These pickers are the only bot screens that name models.
  */
 
-/** Said on the model control of a single picker (an older service, before rows). */
-export const BY_USAGE_TITLE = 'By usage picks a ready model each run'
 /** A row with no pick yet. */
 export const PICK_A_MODEL = 'Pick a model'
 
@@ -32,18 +30,6 @@ export function botComputerOptions(computers: readonly BotComputerChoice[]): Sel
     label: computer.offline ? `${computer.name} · offline` : computer.name,
     ...(computer.unavailable ? { disabled: true, description: computer.unavailable } : {})
   }))
-}
-
-/** By usage (value ''), then the choices; a picked model that is no longer among them stays, marked as not available now. */
-export function botModelOptions(models: BotRunsOnChoices['models'], picked: string | null): SelectOption[] {
-  const options: SelectOption[] = [{ value: '', label: 'By usage' }, ...models.map((choice) => ({ value: choice.model, label: choice.label }))]
-  if (picked && !models.some((choice) => choice.model === picked)) options.push({ value: picked, label: `${picked} (not available now)` })
-  return options
-}
-
-/** The single model picker of an older service (before rows): '' is By usage, passed on as null. */
-export function BotModelSelect({ ariaLabel, models, value, onChange }: { ariaLabel: string; models: BotRunsOnChoices['models']; value: string | null; onChange: (model: string | null) => void }) {
-  return <Select ariaLabel={ariaLabel} size="small" value={value ?? ''} options={botModelOptions(models, value)} title={BY_USAGE_TITLE} onChange={(model) => onChange(model || null)} />
 }
 
 /** The computer picker, shown once there are two or more computers; picking another opens the move confirmation. */
