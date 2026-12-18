@@ -697,9 +697,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(cloudflare ? { cloudflare } : {}),
       ...(this.relayView ? { relays: relaysStatus(this.relayView) } : {}),
       ...(this.keyNotice() ? { keyReplaced: this.keyNotice() } : {}),
-      ...(this.options.net.v1On()
-        ? {}
-        : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
+      workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false,
       ...(this.helper ? this.plus.view((identity) => this.peerName(identity), mousseRelayInUse) : {}),
       plusAddress: this.plusAddress(),
       ...(enginePlusOn() ? {} : { plusOff: true as const })
@@ -707,8 +705,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * "Work on threads" from this group (v1 off): the same setting and the same switch as v1's, so turning it off ends
-   * the open editor tunnels and private streams with `setting_off`.
+   * Turning off "Work on threads" ends open editor tunnels and private streams with `setting_off`.
    */
   setWorkOnThreads(enabled: boolean): void {
     this.options.net.setWorkOnThreads(enabled)

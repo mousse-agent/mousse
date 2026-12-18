@@ -8,7 +8,7 @@ import { SettingsPageTitle } from './settings/SettingsRow'
 import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
 import { DelayedLoader } from './ui/DelayedLoader'
-import { landOnSettingsAnchor, searchIndex, searchSettings, settingsSectionFor, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
+import { landOnSettingsAnchor, searchIndex, searchSettings, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
 import type {
   FrostedComposerSlider,
   MousseSettings,
@@ -24,7 +24,7 @@ import { SpeechSettings } from '../speech/SpeechSettings'
 import { DevicesSettings } from './netEngine/DevicesSettings'
 import { ThisComputerSection } from './netEngine/ThisComputerSection'
 import { ActivitySection } from './ActivitySection'
-import { ACCOUNT_SECTION, takePendingSettingsAnchor, takePendingSettingsSection } from '../lib/settingsNavigation'
+import { takePendingSettingsRequest } from '../lib/settingsNavigation'
 import { StorageSettings } from './StorageSettings'
 import { AgentsSettings } from './settings/AgentsSettings'
 import { GuardrailsSettings } from './settings/GuardrailsSettings'
@@ -66,37 +66,14 @@ const SETTINGS_SECTIONS = [
   { id: 'labs', label: 'Labs', icon: FlaskConical, hue: 3, group: 'System', keywords: ['experimental', 'profiler', 'memory', 'ram', 'cpu', 'diagnostics', 'heap', 'leak'] }
 ] as const satisfies ReadonlyArray<{ id: SettingsSectionId; label: string; icon: unknown; hue: number; group: string; keywords: readonly string[] }>
 
-const VISIBLE_SETTINGS_SECTIONS = SETTINGS_SECTIONS
-
 /** Words that find Devices, where Mousse Plus sign-in sits at the top. */
 const PLUS_KEYWORDS = ['mousse plus', 'sign in', 'login', 'account', 'phone']
-
-/** Section ids from before the redesign, still sent by links and other surfaces. */
-const LEGACY_SETTINGS_SECTIONS: Record<string, SettingsSectionId> = {
-  notifications: 'general',
-  updates: 'general',
-  context: 'agents',
-  orchestrator: 'agents',
-  tools: 'integrations',
-  skills: 'integrations'
-}
-
-const settingsSectionId = (value: unknown): SettingsSectionId | undefined => {
-  // The Account page is gone: the account is Mousse Plus, at the top of Devices.
-  if (value === 'account' || value === 'profile') return ACCOUNT_SECTION
-  return SETTINGS_SECTIONS.find((section) => section.id === value)?.id ??
-    (typeof value === 'string' && Object.hasOwn(LEGACY_SETTINGS_SECTIONS, value) ? LEGACY_SETTINGS_SECTIONS[value] : undefined)
-}
-
-const CONTEXT_COMPACTION_HASH = '#settings-context-compaction'
-/** Where the old 'context' section and the compaction link land. */
-const CONTEXT_COMPACTION_ANCHOR = 'agents-context-compaction'
 
 /** A setting to bring into view once its page shows it; `seq` makes picking the same result again count. */
 interface PendingAnchor { anchor: string; seq: number }
 
 /** The pages the search lists; Devices also answers to account words, for Mousse Plus. */
-const SEARCH_PAGES = VISIBLE_SETTINGS_SECTIONS.map((section) =>
+const SEARCH_PAGES = SETTINGS_SECTIONS.map((section) =>
   section.id === 'connections' ? { ...section, keywords: [...section.keywords, ...PLUS_KEYWORDS] } : section)
 
 export function SettingsPage() {
@@ -119,39 +96,27 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
   const [restartRequired, setRestartRequired] = useState(false)
 
-  // Opening at the old 'context' section, or with the compaction hash, focuses the compaction select on Agents.
-  const [initial] = useState(() => {
-    const request = window.location.hash === CONTEXT_COMPACTION_HASH ? 'context' : takePendingSettingsSection()
-    return { request, anchor: request === 'context' ? CONTEXT_COMPACTION_ANCHOR : takePendingSettingsAnchor() }
-  })
-  // A setting that moved, asked for by its old page and anchor, opens the page it is on now.
-  const [selectedSection, setActiveSection] = useState<SettingsSectionId>(() => settingsSectionFor(settingsSectionId(initial.request) ?? 'general', initial.anchor))
+  const [initial] = useState(takePendingSettingsRequest)
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initial?.section ?? 'general')
   const anchorSeq = useRef(0)
-  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(() => initial.anchor ? { anchor: initial.anchor, seq: 0 } : null)
+  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(() =>
+    initial?.anchor ? { anchor: initial.anchor, seq: 0 } : null
+  )
   /** Why a search result's setting is not on its page; `focus` when nothing else took focus. */
   const [anchorNote, setAnchorNote] = useState<{ text: string; focus: boolean } | null>(null)
-  const activeSection: SettingsSectionId = selectedSection
   useEffect(() => {
-    const openSection = (event: Event) => {
-      const requested = (event as CustomEvent).detail
-      const section = settingsSectionId(requested)
-      if (section) {
-        takePendingSettingsSection()
-        const anchor = takePendingSettingsAnchor()
-        setAnchorNote(null)
-        if (requested === 'context' || window.location.hash === CONTEXT_COMPACTION_HASH) {
-          setPendingAnchor({ anchor: CONTEXT_COMPACTION_ANCHOR, seq: ++anchorSeq.current })
-        } else if (anchor) {
-          setPendingAnchor({ anchor, seq: ++anchorSeq.current })
-        }
-        setActiveSection(settingsSectionFor(section, anchor))
-      }
+    const openSection = () => {
+      const request = takePendingSettingsRequest()
+      if (!request) return
+      setAnchorNote(null)
+      setPendingAnchor(request.anchor ? { anchor: request.anchor, seq: ++anchorSeq.current } : null)
+      setActiveSection(request.section)
     }
     window.addEventListener('mousse:settings-section', openSection)
     return () => window.removeEventListener('mousse:settings-section', openSection)
   }, [])
 
-  // A search result (or the compaction link) lands on its setting once the page shows it. A setting
+  // A search result lands on its setting once the page shows it. A setting
   // the page does not show (it needs a model, a sign-in…) lands on what it needs, with a line saying why.
   const contentRef = useRef<HTMLDivElement>(null)
   const noteRef = useRef<HTMLParagraphElement>(null)
@@ -164,9 +129,6 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       onFound: () => setAnchorNote(null),
       onDone: () => {
         setPendingAnchor((current) => (current === pendingAnchor ? null : current))
-        if (pendingAnchor.anchor === CONTEXT_COMPACTION_ANCHOR && window.location.hash === CONTEXT_COMPACTION_HASH) {
-          window.history.replaceState(null, '', window.location.pathname + window.location.search)
-        }
       }
     })
   }, [pendingAnchor, activeSection, settingsReady])
@@ -467,7 +429,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           })}
         </div>
       )}
-      {!searching && VISIBLE_SETTINGS_SECTIONS.map((section, index, visible) => {
+      {!searching && SETTINGS_SECTIONS.map((section, index, visible) => {
         const Icon = section.icon
         const active = activeSection === section.id
         const startsGroup = index === 0 || visible[index - 1].group !== section.group
