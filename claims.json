@@ -57,17 +57,17 @@
       "expiresAt": "2026-12-18T20:32:52.913Z"
     },
     {
-      "task": "dictation-speed",
-      "session": "animatrix-k-e922a8",
+      "task": "fix/bot-terminal-cancel",
+      "session": "animatrix-k-40bb48",
       "machine": "animatrix-k",
-      "branch": "dictation-speed",
+      "branch": "fix/bot-terminal-cancel",
       "paths": [
-        "src/renderer/speechRelay",
-        "src/main/ipc/speechWorkIpc.ts",
-        "src/preload/index.ts"
+        "src/renderer/stores/botTerminalsStore.ts",
+        "tests/renderer/botChatView.test.ts",
+        "CHANGELOG.md"
       ],
-      "claimedAt": "2026-12-17T18:31:05.584Z",
-      "expiresAt": "2026-12-17T20:31:05.584Z"
+      "claimedAt": "2026-12-18T20:36:35.180Z",
+      "expiresAt": "2026-12-18T22:36:35.180Z"
     },
     {
       "task": "groups-hosted-create-stall",
