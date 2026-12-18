@@ -195,12 +195,6 @@ export interface BotChatMessage {
    * components. Absent from older services.
    */
   cards?: BotChatCard[]
-  /**
-   * Where `text`'s plain copy of the message's cards and its question's answers starts ("Flat A · Flat B"), for an app
-   * that doesn't draw them: an app that does shows `text` up to here, then the cards and the buttons. Absent when the
-   * text has none.
-   */
-  plainFrom?: number
 }
 
 /**

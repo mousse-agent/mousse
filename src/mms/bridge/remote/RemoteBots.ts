@@ -742,15 +742,13 @@ export type RemoteBotMessage = Omit<BotChatMessage, 'attachments' | 'applets' | 
 /**
  * A chat row as another device sees it: a file's name and type and its place in the bot's files folder, without its
  * path on this computer; an error without an instance id; each applet by its reference alone (never the bot's thread
- * here), which a Mousse window opens through the bot by this message (`bots.applets.*`), and as one plain line naming
- * it after `plainFrom`, for an app that doesn't run applets; and a gallery card's pictures by their places. A place is
+ * here), which a Mousse window opens through the bot by this message (`bots.applets.*`); and a gallery card's pictures
+ * by their places. A place is
  * only ever in the files folder of `botId`, the bot whose chat the message is in. An offer (`bot_offer`) names no
  * device, and says `forYou` to `reader` when it is that device's (`offerCardFor`); with no reader, to nobody.
  */
 export function remoteBotMessage(message: BotChatMessage, botId: string, reader?: string): RemoteBotMessage {
   const { attachments, error, applets, cards, pictures, ...rest } = message
-  // The title is the bot's words: plain, so it can't add a link or an image to the line.
-  const named = applets?.length ? applets.map((applet) => `_Applet: ${applet.reference.title.replace(/[\\`*_[\]()<>!#|~]/g, '').trim()}. It opens on the computer._`).join('\n') : undefined
   const ref = (path: string): { path?: string } => {
     const inside = botFileRef(path, botId)
     return inside ? { path: inside } : {}
@@ -765,8 +763,6 @@ export function remoteBotMessage(message: BotChatMessage, botId: string, reader?
   })
   return {
     ...rest,
-    // An app that runs applets shows the words up to `plainFrom`, then the applets themselves.
-    ...(named ? { text: rest.text ? `${rest.text}\n\n${named}` : named, plainFrom: rest.plainFrom ?? rest.text.length } : {}),
     ...(applets?.length ? { applets: applets.map((applet) => ({ reference: applet.reference })) } : {}),
     ...(error ? { error: remoteBotError(error) } : {}),
     ...(attachments ? { attachments: attachments.map((file) => ({ name: file.name, ...remoteFileType(file.path || file.name), ...ref(file.path) })) } : {}),

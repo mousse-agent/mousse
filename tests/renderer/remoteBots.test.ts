@@ -719,7 +719,7 @@ describe('its reply as it is written', () => {
 
 describe('a bot whose computer is offline', () => {
   it('opens read only from the copy: one line in the composer\'s place, no typing, no answers', async () => {
-    const question = message(2, { id: 'qb', text: 'Which one?\n\nA · B', plainFrom: 'Which one?'.length, question: { questionId: 'q_1', choices: [{ label: 'A' }, { label: 'B' }], other: false, status: 'open' } })
+    const question = message(2, { id: 'qb', text: 'Which one?', question: { questionId: 'q_1', choices: [{ label: 'A' }, { label: 'B' }], other: false, status: 'open' } })
     await open(away({ state: 'working', chat: { activationId: 'act1' }, unread: 1 }), [message(0, { id: 'o0', author: 'owner', text: 'Any invoices?' }), message(1, { text: 'Three new invoices.' }), question])
     expect(transcript().textContent).toContain('Three new invoices.')
     expect(box()).toBeNull()
@@ -748,8 +748,8 @@ describe('a bot whose computer is offline', () => {
 
 describe('its applets', () => {
   const reference = { appletId: 'ap1', revisionId: 'rev1', sourceHash: 'h1', title: 'Chart', description: '' }
-  /** A reply showing Chart, as another computer sends it: its words, then the plain line an app without applets reads. */
-  const withApplet = message(1, { text: 'Here is the chart.\n\n_Applet: Chart. It opens on the computer._', plainFrom: 'Here is the chart.'.length, applets: [{ reference }] })
+  /** A reply showing Chart, as another computer sends it. */
+  const withApplet = message(1, { text: 'Here is the chart.', applets: [{ reference }] })
   /** The window's applet bridge: each mount answers `mounted`, and the page's events reach the card. */
   const applets = (mounted: { readOnly?: true } = {}) => {
     let listener: ((event: { runtimeId: string; type: string; text?: string }) => void) | undefined
@@ -815,7 +815,7 @@ describe('what it keeps on its own computer, done from here', () => {
     installPreload(fake, { scheduled: { pause, resume } })
     const bot = remote()
     fake.details[bot.id] = { summary: bot, permissions: [], runs: [{ id: 's1', label: 'every hour', kind: 'schedule', jobId: 'job-1' }] }
-    await open(bot, [message(1, { id: 'c1', text: `Set up.\n\n${plainCards(cards)}`, plainFrom: 'Set up.'.length, cards })])
+    await open(bot, [message(1, { id: 'c1', text: 'Set up.', cards })])
     expect(transcript().querySelector('[data-testid="bot-automation-card"]')?.textContent).toContain('Inbox digest')
     expect(transcript().querySelector('dl')?.textContent).toContain('Unread')
     await click([...transcript().querySelectorAll('button')].find((element) => element.getAttribute('aria-label') === 'Pause Inbox digest'))

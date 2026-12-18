@@ -1773,10 +1773,6 @@ export class MmsProtocolServer {
   private deliverEventToClient(session: ClientSession, event: DaemonProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
     if (!this.sendRaw(session, this.messageFormFor(session, event))) return
-    if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
-      const services = this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)
-      try { services?.personalBots?.noteLegacyTelling(event.data) } catch { /* A best-effort receipt cannot undo a sent frame. */ }
-    }
     session.lastSeq = event.sequence
   }
 

@@ -45,11 +45,11 @@ const card = () => host.querySelector<HTMLElement>('.bot-offer')
 const sendButton = () => [...card()!.querySelectorAll('button')].find((button) => /^(Send|Sending…)$/.test(button.textContent ?? ''))
 const stateLine = () => card()!.querySelector('.bot-offer-state')?.textContent
 
-/** A row with an offer, as the service sends it: its line, then the offer as text from `plainFrom`. */
+/** A row with an offer, as the service sends it. */
 function offerRow(offer: Partial<BotOfferCard> = {}): BotChatMessage {
   const full: BotOfferCard = { type: 'offer', offerId: OFFER, message: WORDS, to: 'alpha', computer: 'ANIMATRIX', ...offer }
   const words = offerRowText(full.computer)
-  return message(7, { id: `bm_offer_${OFFER}`, kind: 'notice', text: `${words}\n\n${plainOffer(full)}`, plainFrom: words.length, cards: [full] })
+  return message(7, { id: `bm_offer_${OFFER}`, kind: 'notice', text: words, cards: [full] })
 }
 
 async function open(bot: typeof loki, rows: BotChatMessage[]) {

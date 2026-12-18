@@ -37,7 +37,7 @@ export interface TellingItem {
   heading(): { message: TellingWords; asks: boolean }
 }
 
-export type TellingWords = Pick<BotChatMessage, 'text' | 'ask' | 'error' | 'question' | 'plainFrom' | 'replyTo' | 'action'>
+export type TellingWords = Pick<BotChatMessage, 'text' | 'ask' | 'error' | 'question' | 'replyTo' | 'action'>
 
 /**
  * The words of one notification of `items`, for this computer's bots and the other computers' alike: what needs the

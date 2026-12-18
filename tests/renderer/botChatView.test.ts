@@ -333,7 +333,7 @@ describe('while it works', () => {
   it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
     fake.live.inbox = { activationId: 'act1' }
-    await open({ ...inbox, state: 'working', stateText: 'Working…' })
+    await open({ ...inbox, state: 'working', stateText: 'Working…', chat: { activationId: 'act1' } })
     let answer: ((row: ReturnType<typeof message>) => void) | undefined
     vi.mocked(fake.client.send).mockImplementationOnce((_botId, text, clientRequestId) => new Promise((resolve) => { answer = (row) => resolve({ ...row, text, clientRequestId }) }))
     await type(box(), 'and this')

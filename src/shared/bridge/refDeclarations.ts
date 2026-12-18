@@ -136,7 +136,7 @@ export const ROUTED_KEY_RULE = Object.freeze({
  * - `bots`: a field that holds the bot's id; `objects`: an object under one of these keys is a bot, its `id` is.
  * - `threads`: a field that holds a thread of the bot's computer.
  * - `pointer`: a thread beside this key (`BotLaunchedThread.computerKey`) runs on a further computer, named by it.
- * - `text`: a message the bot wrote has its thread links in this field (`plainFrom` marks where its plain text starts).
+ * - `text`: a message the bot wrote has its thread links in this field.
  * - `plain`: text, never read for ids.
  */
 export const BOT_KEY_RULE = Object.freeze({

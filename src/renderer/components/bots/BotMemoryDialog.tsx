@@ -76,7 +76,7 @@ function withLinks(text: string): ReactNode {
   return parts
 }
 
-function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry: BotMemoryEntry; focused: boolean; canEdit: boolean }) {
+function MemoryEntry({ bot, entry, focused }: { bot: BotSummary; entry: BotMemoryEntry; focused: boolean }) {
   // A bot of another computer is read from here at Use; editing or forgetting an entry needs Full bot access there.
   const blocked = botSetupBlock(bot)
   const [mode, setMode] = useState<'view' | 'edit' | 'forget'>('view')
@@ -132,8 +132,8 @@ function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry:
       {error && <p className="bot-memory-error" role="alert">{error}</p>}
     </div>
     {mode === 'view' && <div className="bot-memory-actions">
-      {canEdit && <button type="button" className="bot-memory-icon" aria-label="Edit" title={blocked ?? 'Edit'} disabled={Boolean(blocked)}
-        onClick={() => { setMode('edit'); setError(null) }}><Pencil size={14} /></button>}
+      <button type="button" className="bot-memory-icon" aria-label="Edit" title={blocked ?? 'Edit'} disabled={Boolean(blocked)}
+        onClick={() => { setMode('edit'); setError(null) }}><Pencil size={14} /></button>
       <button type="button" className="bot-memory-icon" aria-label={ask} title={ask} onClick={() => store().askAboutMemory(bot.id, entry.text ?? '')}><MessageSquare size={14} /></button>
       <button type="button" className="bot-memory-icon is-danger" aria-label="Forget" title={blocked ?? 'Forget'} disabled={Boolean(blocked)}
         onClick={() => { setMode('forget'); setError(null) }}><Trash2 size={14} /></button>
@@ -150,7 +150,6 @@ function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry:
 export function BotMemoryDialog({ bot, focus }: { bot: BotSummary; focus?: string }) {
   const entries = useBotsStore((s) => s.memory[bot.id])
   const error = useBotsStore((s) => s.memoryError[bot.id])
-  const canEdit = useBotsStore((s) => !s.memoryEditMissing)
   const [query, setQuery] = useState('')
   const all = useMemo(() => memorySplit([...(entries ?? NO_ENTRIES)].reverse()), [entries])
   const shown = useMemo(() => {
@@ -185,7 +184,7 @@ export function BotMemoryDialog({ bot, focus }: { bot: BotSummary; focus?: strin
     <div className="bot-memory-list">
       {list.length
         ? <ul aria-label={side === 'wishes' ? 'Your wishes' : notesName}>
-          {list.map((entry) => <MemoryEntry key={entry.id} bot={bot} entry={entry} canEdit={canEdit} focused={Boolean(target) && matches(entry, target!)} />)}
+          {list.map((entry) => <MemoryEntry key={entry.id} bot={bot} entry={entry} focused={Boolean(target) && matches(entry, target!)} />)}
         </ul>
         : <p className="bot-memory-empty">
           {!entries ? (error ?? 'Loading…') : query.trim() ? 'Nothing matches.' : side === 'wishes' ? 'Nothing yet. Tell it what to remember.' : 'Nothing yet.'}

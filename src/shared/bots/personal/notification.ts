@@ -26,7 +26,7 @@ export function botNotificationKind(
 /** The words of a bot notification: the bot's name as the title, then what it wants or said. */
 export function botNotificationContent(
   botName: string | undefined,
-  message: Pick<BotChatMessage, 'text' | 'ask' | 'error' | 'question' | 'plainFrom' | 'replyTo' | 'action'>
+  message: Pick<BotChatMessage, 'text' | 'ask' | 'error' | 'question' | 'replyTo' | 'action'>
 ): { title: string; body: string } {
   const title = botName?.trim() || 'Your bot'
   if (message.action) return { title, body: `Wants to ${message.action.title[0]?.toLowerCase() ?? ''}${message.action.title.slice(1)}` }
@@ -36,7 +36,7 @@ export function botNotificationContent(
   // from the bubble it replies to as that is now: "Still need your answer: Which flat? — Flat A / Flat B".
   if (message.question) {
     const reminds = message.question.nudge && message.replyTo && !message.replyTo.gone && message.replyTo.text.trim() ? nudgeNotificationText(message.replyTo.text) : undefined
-    const asked = reminds ?? (message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/\s+/g, ' ').trim()
+    const asked = reminds ?? message.text.replace(/\s+/g, ' ').trim()
     const answers = message.question.choices.map((choice) => choice.label).join(' / ')
     const body = answers ? `${asked} — ${answers}` : asked
     return { title, body: body.length > 140 ? `${body.slice(0, 139)}…` : body || 'New message' }

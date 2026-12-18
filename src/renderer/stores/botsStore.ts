@@ -219,11 +219,6 @@ interface BotsState {
   references: Record<string, ChatReference[]>
   /** The message each bot's composer replies to (Reply on a message), shown above the box until sent or dismissed. */
   replyingTo: Record<string, BotChatQuote>
-  /** The service has no `bots.chat.react` (an older one): messages show no reaction bar. */
-  reactionsMissing: boolean
-  snoozeMissing: boolean
-  /** The service has no `bots.questions.answer`: questions show no buttons, and the owner answers with Reply. */
-  questionsMissing: boolean
   error: string | null
   /** The bot `error` is about; null when it is about none (a new bot). Only that bot's chat shows it. */
   errorBotId: string | null
@@ -248,8 +243,6 @@ interface BotsState {
   memoryError: Record<string, string>
   /** The Memory dialog: whose, and the words of an entry to show first (a reply's "Saved to memory"). */
   memoryOpen: { botId: string; focus?: string } | null
-  /** The service has no `bots.memory.edit` (an older one): entries show no Edit. */
-  memoryEditMissing: boolean
   /** Each chat's own lines from `/` commands, oldest first; kept in this window only. */
   notes: Record<string, BotLocalNote[]>
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
@@ -921,8 +914,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, unsent: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
+    memory: {}, memoryError: {}, memoryOpen: null, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -945,8 +938,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
       resetRemotePictures()
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, unsent: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+        error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
+    memory: {}, memoryError: {}, memoryOpen: null, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -1396,8 +1389,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return true
       } catch (cause) {
         if (owner !== epoch) return false
-        if (missingMethod(cause)) set({ snoozeMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
         void get().loadChat(botId)
         return false
       }
@@ -1440,9 +1432,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return true
       } catch (cause) {
         if (owner !== epoch) return false
-        // An older service has no buttons for questions: they go, and the owner answers with Reply.
-        if (missingMethod(cause)) set({ questionsMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
         // Answered meanwhile (on another device) or no longer open: the chat reads the question as it is now.
         const code = String((cause as { code?: unknown } | null)?.code ?? '')
         if (code === 'question_answered' || code === 'question_closed') void get().loadChat(botId)
@@ -1478,9 +1468,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch || entry.latest !== pick) return
         reactions.delete(key)
         shown(entry.confirmed)
-        // An older service has no reactions: the bar goes, with nothing to read.
-        if (missingMethod(cause)) set({ reactionsMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
       }
     },
 
@@ -1521,10 +1509,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner === epoch) set((state) => ({ memory: { ...state.memory, [botId]: (state.memory[botId] ?? []).map((item) => (item.id === entry.id ? entry : item)) } }))
         return null
       } catch (cause) {
-        if (missingMethod(cause)) {
-          set({ memoryEditMissing: true })
-          return 'This computer’s Mousse can’t edit memory yet.'
-        }
         return errorText(cause)
       }
     },

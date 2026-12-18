@@ -76,14 +76,12 @@ export type ChooseFiles = (request: { key: string; viewId: string; holdId: strin
 
 export interface WatchedBrowserState<V extends WatchedBrowserView> {
   views: Record<string, V>
-  /** Per browser being watched (or polled): whether pictures can arrive now. */
+  /** Per browser being watched: whether pictures can arrive now. */
   streams: Record<string, WatchedBrowserStream>
   /** The browser open in its larger view (a bot's split view, a thread's view in its Browser panel). */
   pane: string | null
-  /** Set when the service has none of these methods (an older one): nothing polls or shows. */
+  /** Set when the service has none of these methods (an older one): nothing shows. */
   unavailable: boolean
-  /** Set when the service cannot push pictures (no `watch`): they are asked for each time. */
-  polling: boolean
   busy: boolean
   error: string | null
   /** The error's details (Chromium's code for a page that failed), for its tooltip. */
@@ -172,8 +170,6 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     resume?: string
     /** The person's Close of the whole browser (every session its agents opened): a thread's only. */
     close?: string
-    /** What a service that predates holds takes instead (`control`, `input`): a bot's only. */
-    legacy?: { control: string; input: string }
   }
   /** Where pushed pictures come from in the app. */
   frames: WatchedBrowserFrames<E>
@@ -184,9 +180,6 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
 /** The service (or this app's bridge) does not know the method. */
 const missingMethod = (cause: unknown) => /method not allowed|not allowlisted|unknown method|domain method is unavailable/i.test(errorText(cause))
   || ['platform_method_not_allowed', 'method_not_available', 'unknown_method'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-
-/** An older service refuses a page size (it lays every page out at one size). */
-const refusesPage = (cause: unknown) => /unexpected field: page/i.test(errorText(cause))
 
 /** An older service refuses a view's id (it predates holds). */
 /** Why a browser on another computer stopped picturing for this window (`RemoteBotViews`): a hold there is gone. */
@@ -200,7 +193,6 @@ const holdGone = (cause: unknown): boolean => {
   const reason = (cause as { details?: { reason?: unknown } } | null)?.details?.reason
   return code === 'hold_ended' || (code === 'conflict' && reason === 'hold_ended') || ['forbidden', 'computer_forbidden', 'stream_unknown', 'computer_offline'].includes(code) || /don't hold this browser/i.test(errorText(cause))
 }
-const refusesViewId = (cause: unknown) => String((cause as { code?: unknown } | null)?.code ?? '') === 'unknown_field' || /unexpected field: viewId/i.test(errorText(cause))
 
 const samePage = (a: WatchedBrowserPageSize | undefined, b: WatchedBrowserPageSize | undefined) =>
   a === b || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
@@ -315,9 +307,6 @@ function windowShown(): boolean {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden'
 }
 
-/** A hold a service that predates holds gave this window (`control`): its inputs go one at a time, unnumbered. */
-const LEGACY_HOLD = 'legacy'
-
 interface Watch {
   watchId: string
   width: number
@@ -325,8 +314,6 @@ interface Watch {
   page?: WatchedBrowserPageSize
   renew?: ReturnType<typeof setTimeout>
   retryMs: number
-  /** A service that cannot push: pictures are asked for each time instead. */
-  poll?: ReturnType<typeof setTimeout>
   /** Nothing is seen any more: the watch ends unless something is seen again first. */
   stopping?: ReturnType<typeof setTimeout>
   stopped: boolean
@@ -335,10 +322,6 @@ interface Watch {
 export function createWatchedBrowserStore<V extends WatchedBrowserView, E extends WatchedBrowserUpdate & { watchId: string }>(config: WatchedBrowserStoreConfig<E>) {
   let transport: WatchedBrowserCall | null = null
   let frameSource: WatchedBrowserFrames<E> | null = null
-  /** Whether the service predates holds and views: set when it says so (a bot's only). */
-  let legacyService = false
-  /** Whether the service lays every page out at one size (it refused a view's size). */
-  let fixedPage = false
   const channels = new Map<string, BrowserInputChannel>()
   const beats = new Map<string, { timer: ReturnType<typeof setInterval>; stop(): void }>()
   const needs = new Map<string, Map<number, WatchedBrowserNeed>>()
@@ -432,7 +415,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       streams: {},
       pane: null,
       unavailable: false,
-      polling: false,
       busy: false,
       error: null,
       errorDetail: null,
@@ -442,16 +424,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       inputNote: {},
       async load(key, frame) {
         if (get().unavailable) return
-        const read = () => call(config.methods.get, params(key, { ...(frame ? { frame: true } : {}), ...(legacyService ? {} : { viewId: viewId() }) }))
         const at = generation(key)
         const stamp = ++clock
         try {
-          const answer = (await read().catch((cause: unknown) => {
-            // An older service knows no views: asked again without.
-            if (legacyService || !config.methods.legacy || !refusesViewId(cause)) throw cause
-            legacyService = true
-            return read()
-          })).browser
+          const answer = (await call(config.methods.get, params(key, { ...(frame ? { frame: true } : {}), viewId: viewId() }))).browser
           // An answer read before what this window may do there changed says nothing now; the next read does.
           // A read sent before a newer state was taken here says nothing now either (nor whether pictures arrive).
           const taken = generation(key) === at && put(key, answer, stamp)
@@ -467,29 +443,15 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         set({ pane: null, error: null, errorDetail: null })
         if (closing) void handBack(closing)
       },
-      takeOver: (key, force, keep) => act(key, async () => {
-        const legacy = config.methods.legacy
-        if (!legacyService) {
-          try {
-            return await call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'take', ...(force ? { force: true } : {}), platform: viewerPlatform() } }))
-          } catch (cause) {
-            if (!legacy || !missingMethod(cause)) throw cause
-            legacyService = true
-          }
-        }
-        // An older service: its own Take over, with this window's input sent one at a time.
-        const answer = await call(legacy!.control, params(key, { control: 'owner' }))
-        adoptHold(key, { id: LEGACY_HOLD, lastSeq: 0, computer: 'this computer' })
-        return answer
-      }).then(() => { if (keep) keepHold(key) }),
+      takeOver: (key, force, keep) => act(key, () =>
+        call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'take', ...(force ? { force: true } : {}), platform: viewerPlatform() } }))
+      ).then(() => { if (keep) keepHold(key) }),
       giveBack: (key) => act(key, async () => {
         const hold = get().holds[key]
         // What the person did before Give back reaches the page first.
         await channels.get(key)?.drain(1_500)
-        if (hold && hold.id !== LEGACY_HOLD) givenBack.add(hold.id)
+        if (hold) givenBack.add(hold.id)
         dropHold(key)
-        const legacy = config.methods.legacy
-        if (legacy && (!hold || hold.id === LEGACY_HOLD)) return call(legacy.control, params(key, { control: 'bot' }))
         if (!hold) return { browser: get().views[key]! }
         return call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'release', holdId: hold.id } }))
       }),
@@ -527,10 +489,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       },
       open: (key, url) => act(key, () => {
         if (!config.methods.open) throw new Error('This browser opens when its agent uses it.')
-        return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
+        return call(config.methods.open, params(key, { ...(url ? { url } : {}), viewId: viewId(), platform: viewerPlatform() }))
       }),
       tab: async (key, request) => {
-        if (!config.methods.tab || legacyService) {
+        if (!config.methods.tab) {
           set({ error: 'Update Mousse where this browser runs to use its tabs.', errorDetail: null })
           return
         }
@@ -595,7 +557,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         const view = start.views[key]
         const hold = start.holds[key]
         // Only this window's hold of the shown page, with that page's own ask; one Resume at a time.
-        if (!method || legacyService || resuming.has(key) || !view?.ask || !hold || hold.id === LEGACY_HOLD || view.holder !== 'this-view' || view.ask.tabId !== view.tabId) return
+        if (!method || resuming.has(key) || !view?.ask || !hold || view.holder !== 'this-view' || view.ask.tabId !== view.tabId) return
         const { requestId } = view.ask
         const tabId = view.tabId
         const holdId = hold.id
@@ -644,7 +606,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       chooseFiles: (key, chooser) => pausingIdle(key, async () => {
         const hold = get().holds[key]
         const choose = config.chooseFiles()
-        if (!hold || hold.id === LEGACY_HOLD || !choose) return
+        if (!hold || !choose) return
         try {
           // The picker as shown now, taken before the dialog opens: the files go to it alone.
           const answer = await choose({ key, viewId: viewId(), holdId: hold.id, multiple: chooser.multiple, ...(chooser.site ? { site: chooser.site } : {}), ...(chooser.id !== undefined ? { chooserId: chooser.id } : {}) })
@@ -709,7 +671,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (armed) clearTimeout(armed)
     idle.delete(key)
     const hold = useStore.getState().holds[key]
-    if (!hold || hold.id === LEGACY_HOLD || hold.kept || idlePaused.has(key)) return
+    if (!hold || hold.kept || idlePaused.has(key)) return
     idle.set(key, setTimeout(() => {
       idle.delete(key)
       if (useStore.getState().holds[key]?.id !== hold.id) return
@@ -738,10 +700,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // A hold that moves to another of its pages (a tab the person opens or shows) stays kept, if it was.
     const kept = known?.kept === true
     dropHold(key)
-    const legacy = hold.id === LEGACY_HOLD
     const channel = new BrowserInputChannel({
       lastSeq: hold.lastSeq,
-      send: legacy ? (inputs) => sendOneByOne(key, inputs) : (inputs) => call(config.methods.send, params(key, { viewId: viewId(), holdId: hold.id, inputs })),
+      send: (inputs) => call(config.methods.send, params(key, { viewId: viewId(), holdId: hold.id, inputs })),
       health: (health) => setInput(key, { health }),
       answered: (ack, input) => {
         // Nothing selected copies nothing: the clipboard keeps what it had, as in a browser.
@@ -752,7 +713,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     })
     channels.set(key, channel)
     useStore.setState((state) => ({ holds: { ...state.holds, [key]: { id: hold.id, computer: hold.computer, ...(kept ? { kept: true as const } : {}) } } }))
-    if (legacy) return
     // Taken, or picked up after a reload with nothing done yet: it goes back unless the person uses it.
     armIdle(key)
     // Said every 5 seconds while this window holds it, whatever is on screen: a window that goes away lets it go after 2 minutes.
@@ -798,25 +758,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     })
   }
 
-  /** An older service takes one input per call: answered as applied when it went, refused when it did not. */
-  async function sendOneByOne(key: string, inputs: WatchedBrowserSent[]): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {
-    const acks: WatchedBrowserAck[] = []
-    for (const sent of inputs) {
-      // An older service counts nothing: a skip is answered here.
-      if ('skip' in sent) {
-        acks.push({ seq: sent.seq, status: 'refused', reason: 'skipped' })
-        continue
-      }
-      try {
-        put(key, (await call(config.methods.legacy!.input, params(key, { input: sent.input }))).browser)
-        acks.push({ seq: sent.seq, status: 'applied' })
-      } catch (cause) {
-        acks.push({ seq: sent.seq, status: 'refused', reason: 'failed', text: errorText(cause) })
-      }
-    }
-    return { acks, lastSeq: inputs.at(-1)?.seq ?? 0 }
-  }
-
   /** Puts a view read from the service: a view without a picture keeps the last one, and nothing new re-renders nothing. */
   /** Takes a view the service answered; `stamp`: a read's number, taken only if no newer state was taken since. */
   /**
@@ -845,7 +786,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       })
     }
     // This window holds it (a window that reloaded picks its hold up again, at the service's last number).
-    if (view.holder === 'this-view' && view.hold && !legacyService) adoptHold(key, view.hold)
+    if (view.holder === 'this-view' && view.hold) adoptHold(key, view.hold)
     useStore.setState((state) => {
       const previous = state.views[key]
       const incoming = view.frame
@@ -1121,7 +1062,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // the computer the browser is on stopped picturing it for this one (its access lowered, it went offline): a hold
     // there ends with it.
     const held = useStore.getState().holds[key]
-    if (held && held.id !== LEGACY_HOLD && (event.holdEnded || (event.holder && event.holder !== 'this-view') || (event.stalled && REMOTE_STALLS.has(event.stalled)))) {
+    if (held && (event.holdEnded || (event.holder && event.holder !== 'this-view') || (event.stalled && REMOTE_STALLS.has(event.stalled)))) {
       dropHold(key, event.holdEnded === 'taken' || event.holder === 'another-view' ? 'Taken over in another window' : 'You don\'t hold the browser now')
     }
   }
@@ -1165,8 +1106,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     watch.fps = need.fps
     if (need.page) watch.page = need.page
     else delete watch.page
-    if (store.polling) startPolling(key, watch)
-    else void renew(key, watch)
+    void renew(key, watch)
   }
 
   async function renew(key: string, watch: Watch): Promise<void> {
@@ -1185,23 +1125,13 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       const before = useStore.getState().views[key]
       const passive = !before || before.tabOperations !== undefined
       const at = generation(key)
-      const ask = () => call(config.methods.watch, params(key, { watchId: watch.watchId, width: watch.width, fps: watch.fps, ...(legacyService ? {} : { viewId: viewId() }), ...(watch.page && !fixedPage && !passive ? { page: watch.page } : {}) }))
-      const { browser } = await ask().catch((cause: unknown) => {
-        // An older service lays every page out at one size: the view shows it whole, scaled.
-        if (!fixedPage && watch.page && refusesPage(cause)) {
-          fixedPage = true
-          return ask()
-        }
-        if (legacyService || !config.methods.legacy || !refusesViewId(cause)) throw cause
-        legacyService = true
-        return ask()
-      }) as { browser: V }
+      const { browser } = (await call(config.methods.watch, params(key, { watchId: watch.watchId, width: watch.width, fps: watch.fps, viewId: viewId(), ...(watch.page && !passive ? { page: watch.page } : {}) }))) as { browser: V }
       clearTimeout(unanswered)
       if (watch.stopped) return
       // Renewed either way; only a renewal sent after the newest state taken here says what the browser and stream are.
       if (generation(key) === at) put(key, browser, stamp)
       // A host that offers no tab operations lays the page out at this view's size, as before, once that is known.
-      const sizeNow = passive && watch.page && !fixedPage && browser.tabOperations === undefined && !legacyService && useStore.getState().views[key] !== undefined && useStore.getState().views[key]!.tabOperations === undefined
+      const sizeNow = passive && watch.page && browser.tabOperations === undefined && useStore.getState().views[key] !== undefined && useStore.getState().views[key]!.tabOperations === undefined
       if (sizeNow) {
         watch.renew = setTimeout(() => { void renew(key, watch) }, 0)
         if (generation(key) === at && streamFresh(key, stamp)) setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
@@ -1215,32 +1145,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       clearTimeout(unanswered)
       if (watch.stopped) return
       if (missingMethod(cause)) {
-        if (!config.methods.legacy) {
-          useStore.setState({ unavailable: true })
-          stopWatch(key)
-          return
-        }
-        // An older service: it answers a picture each time it is asked.
-        useStore.setState({ polling: true })
-        startPolling(key, watch)
+        useStore.setState({ unavailable: true })
+        stopWatch(key)
         return
       }
       if (streamFresh(key, stamp)) setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
       watch.renew = setTimeout(() => { void renew(key, watch) }, watch.retryMs)
       watch.retryMs = Math.min(WATCHED_BROWSER_RENEW_MS, watch.retryMs * 2)
     }
-  }
-
-  function startPolling(key: string, watch: Watch): void {
-    if (watch.poll || watch.stopped) return
-    const tick = async () => {
-      const started = Date.now()
-      await useStore.getState().load(key, true)
-      if (watch.stopped) return
-      // Start to start: the time a read takes is not added to the wait.
-      watch.poll = setTimeout(() => { void tick() }, Math.max(0, WATCHED_BROWSER_FRAME_MS - (Date.now() - started)))
-    }
-    watch.poll = setTimeout(() => { void tick() }, 0)
   }
 
   function stopWatch(key: string): void {
@@ -1252,9 +1164,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     streamTab.delete(key)
     pageAt.delete(key)
     if (watch.renew) clearTimeout(watch.renew)
-    if (watch.poll) clearTimeout(watch.poll)
     if (watch.stopping) clearTimeout(watch.stopping)
-    if (!useStore.getState().polling) void call(config.methods.unwatch, params(key, { watchId: watch.watchId })).catch(() => undefined)
+    void call(config.methods.unwatch, params(key, { watchId: watch.watchId })).catch(() => undefined)
     useStore.setState((state) => {
       if (!state.streams[key]) return state
       const streams = { ...state.streams }
@@ -1361,8 +1272,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     unseen.clear()
     shown.clear()
     idlePaused.clear()
-    legacyService = false
-    fixedPage = false
     unsubscribeFrames?.()
     unsubscribeFrames = null
   }

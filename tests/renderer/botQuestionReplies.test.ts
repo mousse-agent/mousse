@@ -32,10 +32,9 @@ const botsInitial = useBotsStore.getInitialState()
 
 const flats = summary('flats', { name: 'Flat finder' })
 const QUESTION_TEXT = 'Which flat should I book a viewing for?'
-const PLAIN = 'Flat A · Flat B · Something else'
-/** A question's bubble as the service sends it: its words, then its answers as text from `plainFrom`. */
+/** A question's bubble as the service sends it. */
 const bubble = (over: Partial<BotChatMessage> = {}, status: 'open' | 'moved_on' | 'answered' | 'withdrawn' = 'open'): BotChatMessage => message(2, {
-  id: 'qb', text: `${QUESTION_TEXT}\n\n${PLAIN}`, plainFrom: QUESTION_TEXT.length,
+  id: 'qb', text: QUESTION_TEXT,
   question: { questionId: 'q_1', choices: [{ label: 'Flat A', detail: '2 bed, Hackney, £1,900' }, { label: 'Flat B' }], other: true, status },
   ...over
 })
@@ -86,15 +85,5 @@ describe('a question in the bot chat', () => {
     finish!()
     await settle()
     expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
-  })
-
-  it('a service that lacks the method: the buttons go, and the question shows its answers as text to reply to', async () => {
-    await open([bubble()])
-    fake.client.answerQuestion = vi.fn(async () => { throw Object.assign(new Error('Method not found'), { code: 'method_not_found' }) })
-    await click(button('Flat A'))
-    await settle()
-    expect(answers()).toEqual([])
-    expect(transcript().querySelector('[data-message-id="qb"] .bot-bubble')?.textContent).toContain(PLAIN)
-    expect(host.querySelector('.bot-input-area .composer-notice[data-tone="error"]')).toBeNull()
   })
 })

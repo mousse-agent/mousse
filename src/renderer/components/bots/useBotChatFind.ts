@@ -17,16 +17,12 @@ const ROW_WAIT_FRAMES = 30
 /** Space kept above a message the find bar scrolls to. */
 const ROW_MARGIN = 16
 
-/**
- * The words a message shows in its bubble, which find reads. A question's answers and a reply's cards are drawn under
- * its words, which then stop where their plain copy starts (as BotChatView draws them).
- */
+/** The words a message shows in its bubble, which find reads. */
 export function botFindText(message: BotChatMessage): string {
   // Only the always-visible title and status are indexed; arguments and the replaced fallback never count.
   const action = message.action
   if (action) return [actionTitle(action), actionStatus(action)].filter(Boolean).join('\n\n')
   if (message.actionSentAt) return `Sent · ${botGroupTime(message.actionSentAt)}`
-  if (message.plainFrom !== undefined && (message.question || message.cards?.length || shownApplets(message.applets))) return message.text.slice(0, message.plainFrom).trimEnd()
   return message.text
 }
 

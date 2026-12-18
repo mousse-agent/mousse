@@ -363,7 +363,7 @@ function attentionOf(row: BotFeedRow): BotAttention[] {
   )
 }
 
-function itemOf(ref: string, name: string, entry: BotAttention, message: Pick<RemoteBotMessage, 'id' | 'text' | 'ask' | 'error' | 'question' | 'plainFrom' | 'replyTo' | 'action'>): TellingItem {
+function itemOf(ref: string, name: string, entry: BotAttention, message: Pick<RemoteBotMessage, 'id' | 'text' | 'ask' | 'error' | 'question' | 'replyTo' | 'action'>): TellingItem {
   const action = entry.id.startsWith('bm_action_')
   return {
     botId: ref,

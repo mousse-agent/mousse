@@ -43,10 +43,9 @@ const bubbleOf = (id: string) => transcript().querySelector<HTMLElement>(`[data-
 /** A key-value card's rows, as label and value text. */
 const rowsOf = (card: Element) => [...card.querySelectorAll('dt')].map((label) => [label.textContent, label.nextElementSibling?.textContent])
 
-/** A message with cards as the service sends it: its words, then the cards as text from `plainFrom`. */
+/** A message with cards as the service sends it. */
 function carded(seq: number, words: string, cards: BotChatCard[], over: Partial<BotChatMessage> = {}): BotChatMessage {
-  const plain = plainCards(cards)
-  return message(seq, { id: `c${seq}`, text: words ? `${words}\n\n${plain}` : plain, plainFrom: words.length, cards, ...over })
+  return message(seq, { id: `c${seq}`, text: words, cards, ...over })
 }
 
 async function open(rows: BotChatMessage[]) {

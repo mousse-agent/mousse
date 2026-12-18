@@ -6,11 +6,6 @@ import { errorText } from '../../services/personalBotsClient'
 import { Switch } from '../settings/SettingsRow'
 import '../../styles/botDevices.css'
 
-/** The service (or this app's bridge) does not know the methods: an older one, which has no such choice. */
-const missingMethod = (cause: unknown): boolean =>
-  /method not allowed|not allowlisted|unknown method|domain method is unavailable/i.test(errorText(cause)) ||
-  ['platform_method_not_allowed', 'method_not_available', 'method_not_found', 'unknown_method'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-
 /** The devices ticked, as a choice: none ticked is this computer alone. */
 export function accessOf(nodes: readonly string[]): BotDeviceAccess {
   return nodes.length ? { mode: 'chosen', nodes: [...nodes] } : { mode: 'this_computer' }
@@ -62,7 +57,6 @@ export function BotDeviceSwitches({ name, devices, chosen, onTick, home }: { nam
 export function BotDevicesRow({ botId, name, reach, home }: { botId: string; name: string; reach?: BotDeviceAccessMode | undefined; home?: string }) {
   const [view, setView] = useState<BotDevicesView | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [missing, setMissing] = useState(false)
   const client = botsClient()
   // Another bot: nothing of the last one's choice shows while its own is read.
   useEffect(() => { setView(null) }, [botId])
@@ -71,16 +65,11 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
     let live = true
     client.devices(botId).then(
       (next) => { if (live) setView(next) },
-      (cause) => {
-        if (!live) return
-        if (missingMethod(cause)) setMissing(true)
-        else setError(errorText(cause))
-      }
+      (cause) => { if (live) setError(errorText(cause)) }
     )
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, reach])
-  if (missing) return null
   if (!view) return error ? <p className="bot-about-empty" role="alert">{error}</p> : null
   const save = async (access: BotDeviceAccess) => {
     const before = view

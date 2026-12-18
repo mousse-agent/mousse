@@ -1531,10 +1531,9 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       tx.statement('UPDATE bot_messages SET cards_json = NULL, attachments_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, messageId, botId)
     }
   }
-  // A forgotten message keeps neither a reaction nor its legacy notification receipt.
+  // A forgotten message keeps no reaction.
   const reactions = Boolean(tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'owner_reaction'").get())
   const clearMessageState = (id: string) => {
-    if (has('bot_memory_state')) tx.statement('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?').run(botId, `cursor:telling-legacy:${id}`)
     if (reactions) tx.statement('UPDATE bot_messages SET owner_reaction = NULL, owner_reaction_at = NULL WHERE id = ? AND bot_id = ?').run(id, botId)
   }
   clearMessageState(messageId)

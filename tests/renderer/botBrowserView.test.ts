@@ -27,7 +27,7 @@ const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPan
 const chatWithPanel = () => createElement(Fragment, null, createElement(ChatWorkspace), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
-const { setBotBrowserTransport, useBotBrowserStore, useBotBrowserWatch, BOT_BROWSER_FRAME_MS, STOP_GRACE_MS } = await import('../../src/renderer/stores/botBrowserStore')
+const { setBotBrowserTransport, useBotBrowserStore, useBotBrowserWatch, STOP_GRACE_MS } = await import('../../src/renderer/stores/botBrowserStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
 const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
@@ -1285,43 +1285,6 @@ describe('the bot browser\'s pictures', () => {
     expect(views).toBe(3)
     expect(useBotBrowserStore.getState().views.noobesh!.frame!.data).toBe('/9j/BBBB')
     stop()
-  })
-
-  it('with a service that cannot push pictures, asks for one at a steady pace, only while seen', async () => {
-    vi.useFakeTimers()
-    try {
-      refuseWatch = Object.assign(new Error('Domain method is unavailable'), { code: 'method_not_available' })
-      const reads: number[] = []
-      setBotBrowserTransport((async (method: BotsBrowserMethod, params: Record<string, unknown>) => {
-        calls.push([method, params])
-        if (method === 'bots.browser.watch') throw refuseWatch
-        if (method === 'bots.browser.get' && params.frame) {
-          reads.push(Date.now())
-          // A read that takes 30 ms of the interval.
-          await new Promise((resolve) => setTimeout(resolve, 30))
-        }
-        return { browser }
-      }) as never, () => () => undefined)
-      useBotBrowserStore.setState({ views: { noobesh: browser } })
-      const Probe = ({ seen }: { seen: boolean }) => {
-        const element = useRef<HTMLDivElement>(null)
-        useBotBrowserWatch('noobesh', element, seen ? { width: 480, fps: 5 } : undefined)
-        return createElement('div', { ref: element })
-      }
-      await act(async () => root.render(createElement(Probe, { seen: true })))
-      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_BROWSER_FRAME_MS * 10) })
-      const gaps = reads.slice(1).map((at, index) => at - reads[index]!)
-      expect(gaps.length).toBeGreaterThanOrEqual(8)
-      expect(gaps.every((gap) => gap === BOT_BROWSER_FRAME_MS)).toBe(true)
-      // Not seen: it stops asking (after a moment's grace).
-      await act(async () => root.render(createElement(Probe, { seen: false })))
-      await act(async () => { await vi.advanceTimersByTimeAsync(STOP_GRACE_MS) })
-      const asked = reads.length
-      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_BROWSER_FRAME_MS * 10) })
-      expect(reads.length).toBeLessThanOrEqual(asked + 1)
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })
 

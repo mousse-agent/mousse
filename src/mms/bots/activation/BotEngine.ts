@@ -15938,17 +15938,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The soonest due time for one bot, or the profile when omitted. Schedules remain the scheduler's to claim. */
-  noteLegacyTelling(data: unknown): void {
-    const event = data as { botId?: unknown; message?: BotChatMessage; quiet?: unknown } | null
-    if (typeof event?.botId !== 'string' || typeof event.message?.id !== 'string') return
-    this.tellings.noteLegacy(event.botId, event.message, event.quiet === true)
-    if (!botAsksFirst(this.host.settings?.get())) return
-    const messageId = event.message.id
-    const id = actionNudgeId(messageId) ?? (messageId.startsWith('bm_action_') ? messageId.slice(3) : undefined)
-    if (!id || this.actions.get(id)?.status !== 'open' || !this.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', event.botId, `cursor:telling-legacy:${messageId}`)) return
-    this.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT DO NOTHING', event.botId, `cursor:action-told:${messageId}`, this.store.now())
-    this.armDue()
-  }
 
   /** Settings were saved: asks-first switched off withdraws the open action cards. */
   settingsChanged(): void {

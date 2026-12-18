@@ -461,8 +461,7 @@ export class BotChatProjection {
     const expiredRun = expiredAction ? this.store.activation(String(expiredAction.activation_id)) : undefined
     const escalation = row.askId ? this.store.escalation(row.askId) : undefined
     const question = row.questionId ? this.store.question(row.questionId) : undefined
-    // A question's bubble, or a nudge of it (any other bot row that carries it): its words, then its answers as plain text
-    // for an app that doesn't draw them (`plainFrom`).
+    // A question's bubble, or a nudge of it (any other bot row that carries it).
     const asks = question && row.author === 'bot' && question.messageId ? question : undefined
     const relay = asks?.spec.relay
     const direct = row.kind === 'text' && row.id.startsWith(`${WAKE_LINE_PREFIX}threadmsg_`)
@@ -476,11 +475,7 @@ export class BotChatProjection {
     const fromThread = relay ? { threadId: relay.threadId, title: relay.title }
       : direct && activation?.trigger.kind === 'manual' ? activation.trigger.fromThread
       : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
-    // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards, (id) => this.watcherResult(row, id)) : []
-    // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
-    const listed = asks ? threadOptionsOf(asks.spec) : undefined
-    const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
     // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
     const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
@@ -503,8 +498,7 @@ export class BotChatProjection {
       ...(row.kind === 'notice' && row.id.startsWith(BOT_FOLD_LINE_PREFIX) ? { systemTitle: BOT_FOLD_LINE_TITLE } : {}),
       // Secrets shared with /secform: the chat shows the form's chip instead of the words the bot reads.
       ...(row.kind === 'notice' && row.id.startsWith(SECFORM_LINE_PREFIX) ? { secretShare: { shareId: row.id.slice(SECFORM_LINE_PREFIX.length) } } : {}),
-      text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
-      ...(plain ? { plainFrom: said.length } : {}),
+      text: said,
       ...(cards.length ? { cards } : {}),
       ...(asks ? { question: questionView(asks, asks.lane === 'run' && asks.status === 'open' && this.store.activation(asks.activationId)?.endReason === 'question', row.id) } : {}),
       ...(question && row.author === 'owner' && question.answerMessage === row.id && question.status === 'answered'
