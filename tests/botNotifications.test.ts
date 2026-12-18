@@ -39,7 +39,7 @@ it('keeps an owner MCP review readable in its sidebar summary, card and notifica
     f.bots.setTellingWindows(1)
     await f.bots.deliverDueReminders()
     const banner = tellings.find(telling => telling.rows.some(row => row.messageId === message.id))
-    expect(banner).toMatchObject({ title: summary.name, body: 'Wants to send email', kind: 'question' })
-    for (const internal of ['send_email', 'mail_send_email', 'Mail__', 'private@example.test', 'Private content']) expect(`${summary.stateText}\n${banner?.body}`).not.toContain(internal)
+    expect(banner).toMatchObject({ title: expect.stringContaining(summary.name), body: 'Wants to send email', kind: 'question' })
+    for (const internal of ['send_email', 'mail_send_email', 'Mail__', 'private@example.test', 'Private content']) expect(`${summary.stateText}\n${banner?.title}\n${banner?.body}`).not.toContain(internal)
   } finally { f.close() }
 })
