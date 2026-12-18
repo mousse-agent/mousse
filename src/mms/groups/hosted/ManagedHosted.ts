@@ -83,11 +83,13 @@ type Journal = { v: 1; creations: Record<string, Creation>; issuerGeneration?: n
 
 const HEX = /^[0-9a-f]+$/u
 /**
- * Plus initializes a reserved Space only before its provisioning deadline, 15 minutes after the reservation
- * (mousse-plus `space_jobs.deadline_ms`); after it, `initialize` is refused for good. Two more minutes cover the
- * clocks and the host's promotion of an initialize that committed just in time.
+ * When a Space still reserved can no longer become a Group. Plus refuses `initialize` after the provisioning deadline,
+ * 15 minutes after the reservation (mousse-plus `space_jobs.deadline_ms`). But a host that initialized it before the
+ * deadline is still promoted to active for up to an hour after it (migration 0039 `local_pending_activations`,
+ * `activate_local_space` with `initialized_ms < deadline_ms`), even when the child lost its receipt. So 15 + 60
+ * minutes, and two more for the clocks.
  */
-const PROVISION_EXPIRED_MS = 17 * 60_000
+const PROVISION_EXPIRED_MS = 77 * 60_000
 /**
  * Plus stages a new Space on its host a moment after `reserve` and refuses `initialize` with `conflict` until then.
  * The waits before asking again, kept well inside the window's 10-second bound on the whole create.
@@ -526,13 +528,14 @@ export class ManagedHosted {
       if (!('spaceId' in found)) return found.result.state === 'retry' ? { state: 'pending' } : found.result
       if (found.spaceId !== creation.spaceId) return { state: 'pending' }
       active = found.active
-      // Still reserved after Plus's provisioning deadline: Plus never initializes it now, so this create ends.
+      // Still reserved after the last time Plus could initialize or promote it: this create ends.
       if (!active && Date.now() - this.reservedAt(opId, creation) > PROVISION_EXPIRED_MS) return this.expired(opId, creation)
     }
     // 3. The pass, supplied here in the same flow, then the same create again. The child answers `reserving`
     //    until it has the pass; one more round covers a pass it refused.
     for (let round = 0; round < 2; round++) {
-      const refused = await this.supplyCreation(opId, creation, active)
+      // Only the first round waits for staging, so the whole create stays inside the window's bound.
+      const refused = await this.supplyCreation(opId, creation, active, round === 0)
       if (refused) return refused
       const second = await this.call('groups.create', input)
       const done = this.childCreated(opId, creation, second)
@@ -546,7 +549,12 @@ export class ManagedHosted {
    * The creation's pass. Right after `reserve` Plus may not have staged the Space yet and refuses `initialize` with
    * `conflict`: asked again after a short wait, a few times. A plan without hosted Groups ends the create.
    */
-  private async supplyCreation(opId: string, creation: Creation, active: boolean): Promise<CreationResult | undefined> {
+  private async supplyCreation(
+    opId: string,
+    creation: Creation,
+    active: boolean,
+    waitForStaging: boolean
+  ): Promise<CreationResult | undefined> {
     for (let attempt = 0; ; attempt++) {
       try {
         await this.supply({ purpose: active ? 'open' : 'initialize', creationOpId: opId, spaceId: creation.spaceId })
@@ -557,7 +565,7 @@ export class ManagedHosted {
           this.save(opId, { ...creation, state: 'failed', errorCode: 'not_plus' })
           return { state: 'failed', errorCode: 'not_plus' }
         }
-        if (active || code !== 'conflict' || attempt >= STAGING_WAITS_MS.length) throw error
+        if (active || !waitForStaging || code !== 'conflict' || attempt >= STAGING_WAITS_MS.length) throw error
         await this.wait(STAGING_WAITS_MS[attempt])
       }
     }

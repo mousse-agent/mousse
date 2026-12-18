@@ -934,6 +934,21 @@ describe('a hosted create that Plus has not staged, or will not initialize any m
     }
   })
 
+  it('waits for staging only in the first round: a refused pass in the second round ends as pending at once', async () => {
+    let resolves = 0
+    const { dir, plus, groups } = setup(
+      (req) => (req.op === 'groups.pass.supply' ? { result: {} } : { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } }),
+      { resolve: (purpose) => (purpose === 'initialize' && resolves++ > 0 ? 409 : 200) }
+    )
+    const waited: number[] = []
+    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir, undefined, async (ms) => {
+      waited.push(ms)
+    })
+    expect(await managed.create(request)).toEqual({ state: 'pending' })
+    expect(resolves).toBe(2)
+    expect(waited).toEqual([])
+  })
+
   it('a create still pending is finished by Check status once Plus has staged the Space', async () => {
     let staged = false
     const created = creationChild()
@@ -948,10 +963,13 @@ describe('a hosted create that Plus has not staged, or will not initialize any m
     expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
   })
 
+  // The child lost its receipt (it answers `reserving`). Past Plus's 15-minute deadline, a host that initialized in
+  // time is still promoted for an hour, so only past 77 minutes does the create end.
   it.each([
-    { row: 'reserved 20 minutes ago', reservedAt: () => Date.now() - 20 * MINUTE, written: undefined, expired: true },
+    { row: 'reserved 80 minutes ago', reservedAt: () => Date.now() - 80 * MINUTE, written: undefined, expired: true },
+    { row: 'reserved 20 minutes ago (Plus may still promote it)', reservedAt: () => Date.now() - 20 * MINUTE, written: undefined, expired: false },
     { row: 'reserved 5 minutes ago', reservedAt: () => Date.now() - 5 * MINUTE, written: undefined, expired: false },
-    { row: 'an older journal with no reservedAt, last written 20 minutes ago', reservedAt: undefined, written: 20 * MINUTE, expired: true },
+    { row: 'an older journal with no reservedAt, last written 80 minutes ago', reservedAt: undefined, written: 80 * MINUTE, expired: true },
     { row: 'an older journal with no reservedAt, last written just now', reservedAt: undefined, written: 0, expired: false }
   ])('a Space Plus still holds as reserved, $row', async ({ reservedAt, written, expired }) => {
     const { dir, child, plus, groups } = setup(
@@ -982,7 +1000,7 @@ describe('a hosted create that Plus has not staged, or will not initialize any m
         ? { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
         : { error: 'unavailable' }
     )
-    const path = reserved(dir, { reservedAt: Date.now() - 20 * MINUTE })
+    const path = reserved(dir, { reservedAt: Date.now() - 80 * MINUTE })
     const managed = new ManagedHosted(path, plus.transport, groups, dir, undefined, async () => undefined)
     expect(await managed.create(request)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
   })
