@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { onRetiredBareRoute, type ExecutionBinding, type TurnOrigin } from '../../shared/harness/types'
+import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
 import { DaemonEpoch } from './DaemonEpoch'
@@ -544,12 +544,6 @@ const RESTART_TRANSCRIPT_WRITTEN = 'restart.transcript_written'
 /** Turn origins whose runs a thread turn does not continue after a restart: their own runner owns them. */
 const NOT_CONTINUABLE_ORIGINS: ReadonlySet<TurnOrigin> = new Set(['bot', 'workflow', 'definition'])
 
-/** The outcome of a run whose binding names the retired bare pi route (PR 4). */
-const RETIRED_ROUTE_OUTCOME = Object.freeze({
-  errorCode: 'binding_stale',
-  error: 'This run started on a route Mousse no longer has, so it cannot continue. Send the message again.'
-})
-
 const ACTIVE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
   'starting',
   'running',
@@ -963,11 +957,6 @@ un_time_limits). */
     return undefined
   }
 
-  /** Whether the run's binding was made on the retired bare pi route. */
-  private onRetiredRoute(runId: string): boolean {
-    return onRetiredBareRoute(this.bindingForRun(runId)?.instanceId)
-  }
-
   /**
    * Boot recovery (SPEC §12.5 steps 1-5), one transaction:
    * 1. open a daemon epoch and learn whether the previous daemon crashed;
@@ -1027,22 +1016,18 @@ un_time_limits). */
       for (const run of active) {
         const started = this.tools.listStarted(run.runId)
         const unsafe = previousCrashed ? started.filter((tool) => !tool.idempotent) : []
-        // A run bound on the retired bare pi route says so (`binding_stale`); an unsafe tool still
-        // makes it `uncertain`, with that tool's error.
-        const retired = this.onRetiredRoute(run.runId)
         if (unsafe.length) {
           const names = [...new Set(unsafe.map((tool) => tool.tool))]
           this.writeTerminal(run, run.epoch, 'uncertain', {
             uncertainReason: 'non_idempotent_tool_in_flight',
             error: `Non-idempotent tools were in flight when the daemon stopped: ${names.join(', ')}.`,
             // Why the daemon went down still holds for a run left uncertain (its transcript mark reads it).
-            ...(previousCause ? { restartCause: previousCause } : {}),
-            ...(retired ? { errorCode: 'binding_stale' } : {})
+            ...(previousCause ? { restartCause: previousCause } : {})
           })
           uncertain.push(run.runId)
           uncertainTools.set(run.runId, names)
         } else {
-          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart', ...(retired ? RETIRED_ROUTE_OUTCOME : {}) })
+          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
           interrupted.push(run.runId)
         }
         cutOff.push(run)
@@ -1056,16 +1041,6 @@ un_time_limits). */
             tool: tool.tool,
             idempotent: tool.idempotent
           })
-      }
-      // A run still waiting (never started again) on a binding made on the retired bare pi route can
-      // never run there: it is interrupted, typed `binding_stale`, and its pending work is cancelled,
-      // so nothing is replayed. It never ran in this epoch, so the restart note leaves it out. The
-      // thread's next turn resolves the default model.
-      for (const run of this.store.listNonTerminalRuns()) {
-        if (!this.onRetiredRoute(run.runId)) continue
-        for (const effect of this.outbox.listForRun(run.runId)) this.outbox.cancel(effect.effectId, now, 'binding_stale')
-        this.writeTerminal(run, run.epoch, 'interrupted', RETIRED_ROUTE_OUTCOME)
-        interrupted.push(run.runId)
       }
       const orphanedChildren = this.settleOrphanedChildren()
       const recoveredWakes = recoverWakesOnBoot(this.store, this.outbox, now)
