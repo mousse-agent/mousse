@@ -13,6 +13,7 @@ import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { approve, fakeSsh, trustHost } from './fakeSsh'
 import { sshKnownHostsPath } from '../../../src/mms/net/transports/ssh'
+import { FakeClock } from '../harness/FakeClock'
 
 const fixtures = vi.hoisted(() => ({ binaries: new Set<string>() }))
 vi.mock('node:child_process', async (importOriginal) => {
@@ -36,15 +37,52 @@ const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
-function profile(ssh?: { binary?: string; userKnownHosts?: string }) {
+function profile(ssh?: { binary?: string; userKnownHosts?: string }, clock?: FakeClock) {
   const path = mkdtempSync(join(tmpdir(), 'mousse-net-addon-service-')),
-    net = new NetService({ profileDir: path, ssh })
+    net = new NetService({ profileDir: path, ssh, clock })
   cleanups.push(
     () => rmSync(path, { recursive: true, force: true }),
     () => net.shutdown()
   )
   return { path, net }
 }
+
+it('accepts signed routes up to 30 seconds ahead and distinguishes skew from a bad signature', async () => {
+  const peer = profile().net
+  await peer.request('net.init', { listen: true })
+  const remote = peer.runtime()
+  const { node, user } = remote.identity.self()!
+  const clock = new FakeClock(Date.now())
+  const receiver = profile(undefined, clock).net
+  await receiver.request('net.init', {})
+  const local = receiver.runtime()
+  local.identity.pinUser(user, remote.keys.rootKey()!)
+  local.identity.acceptRoster(remote.identity.roster()!, remote.keys.rootKey()!)
+  const sign = (ahead: number) =>
+    remote.identity.signAsNode({
+      v: 1,
+      node,
+      routes: peer.status().routes,
+      version: ahead,
+      issuedAt: clock.now() + ahead
+    })
+  const held = () =>
+    local.db.database.prepare('SELECT signed FROM net_peer_routes WHERE node=?').get(node)
+  for (const ahead of [1, 29_000, 30_000]) {
+    const signed = sign(ahead)
+    receiver.adoptRoutes(signed, node, user)
+    expect(JSON.parse(String(held()?.signed))).toEqual(signed)
+  }
+  const accepted = held()
+  const future = sign(31_000)
+  expect(() => receiver.adoptRoutes(future, node, user)).toThrow(
+    expect.objectContaining({ code: 'clock_skew' })
+  )
+  expect(() => receiver.adoptRoutes({ ...future, sig: sign(1).sig }, node, user)).toThrow(
+    expect.objectContaining({ code: 'bad_signature' })
+  )
+  expect(held()).toEqual(accepted)
+})
 
 it('reconnects an existing supervisor using an adopted newer signed endpoint instead of its initial cached endpoint', async () => {
   const a = profile(),

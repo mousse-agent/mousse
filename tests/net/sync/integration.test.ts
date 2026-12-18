@@ -2096,6 +2096,33 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     supervisor.close()
     expect(clock.pending()).toBe(0)
   })
+  it('backs off on clock skew and reconnects without a roster change', async () => {
+    const p = await profiles()
+    const clock = new FakeClock(Date.now())
+    let attempts = 0
+    const supervisor = new SyncSupervisor({
+      identity: p.bIdentity,
+      clock,
+      random: () => 1,
+      connect: async () => {
+        if (++attempts <= 2) throw new NetError('clock_skew')
+        const connection = await sessions(p)
+        await Promise.all([connection.a.opened, connection.b.opened])
+        return connection.b
+      }
+    })
+    resources.push(() => supervisor.close())
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('clock_skew'))
+    expect(supervisor.state()).toBe('connecting')
+    clock.advance(1_000)
+    await Promise.resolve()
+    expect(attempts).toBe(2)
+    clock.advance(1_999)
+    expect(attempts).toBe(2)
+    clock.advance(1)
+    await supervisor.opened
+    expect(supervisor.state()).toBe('open')
+  })
   it('keeps retrying across transient outage errors (rate_limited, quota_exceeded, outcome_uncertain) and wakes on retryIfWaiting without unblocking fatal blocks', async () => {
     const p = await profiles(),
       clock = new FakeClock(Date.now())
