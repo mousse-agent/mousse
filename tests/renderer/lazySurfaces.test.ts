@@ -81,6 +81,8 @@ function pendingBridge(): unknown {
 const { default: App } = await import('../../src/renderer/App')
 const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
 const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
+/** The panel area and the one Browser panel beside it, as App.tsx lays them out. */
+const panelArea = () => createElement('div', null, createElement(MainViewPanel), createElement(BrowserPanelDock))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const surfaces = await import('../../src/renderer/lib/lazySurfaces')
