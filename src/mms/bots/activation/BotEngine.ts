@@ -3387,8 +3387,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * ends the activation with a stuck error in plain words.
    */
   private async ready(row: BotActivationRow, dispatch: BotDispatchRow): Promise<boolean> {
-    // A consult and a subagent run inside their live main dispatch: their model was chosen when they were started.
-    if (sideDispatch(dispatch)) return true
+    // A consult uses its live main dispatch's model.
+    if (dispatch.kind === 'consult') return true
     const definition = this.host.definitions.revision(row.botId, row.revision)
     const grant = this.store.activeGrant(row.botId)
     if (!definition || !grant) return true // prepare refuses it with the reason
@@ -4017,8 +4017,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!definition || !this.holdsWithin(row.botId, definition.permissions, grant.manifest))
       return this.block(row, 'bot_grant_revoked', 'The bot\'s permissions no longer cover this revision.')
     if (dispatch.kind === 'consult') return this.prepareConsult(row, dispatch, definition, grant, payload)
-    // A subagent written by an older build (`bot_dispatches`): settled at startup (`settleLegacySubagentDispatches`), never run.
-    if (dispatch.kind === 'subagent') return refuse('bot_subagent_orphaned', 'The work this subagent belongs to has ended its turn.')
     const selection = row.selection
     if (!selection) return refuse('bot_model_missing', 'No model was chosen for this activation.')
     // What runs: the revision's own permissions held inside the grant, so a narrower revision
@@ -8420,9 +8418,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // run's calls carry the names of the entry it ran on: a subagent on another entry, under another runtime's names.
     const entryOf = new Map<string, string>([[runId, row.selection.instanceId]])
     for (const dispatch of this.store.dispatches(row.id)) {
-      if (!sideDispatch(dispatch) || dispatch.mainN !== main.n) continue
+      if (dispatch.kind !== 'consult' || dispatch.mainN !== main.n) continue
       const id = dispatch.runId ?? this.receiptRun(dispatch.clientRequestId)
-      if (id) entryOf.set(id, dispatch.kind === 'subagent' && dispatch.prompt.subagent ? dispatch.prompt.subagent.selection.instanceId : row.selection.instanceId)
+      if (id) entryOf.set(id, row.selection.instanceId)
     }
     for (const turn of this.subagentRecords(row.id).flatMap((record) => record.turns))
       if (turn.entry?.mainN === main.n) entryOf.set(turn.delegation.childRunId, turn.spec.selection.instanceId)
@@ -8494,7 +8492,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!runId) continue
       const run = runs.getRun(runId)
       if (!run || (!TERMINAL_RUN_STATUSES.has(run.status) && dispatch.exitAt === null)) continue
-      ended.push({ runId, role: sideDispatch(dispatch) ? 'consult' : 'main' })
+      ended.push({ runId, role: dispatch.kind === 'consult' ? 'consult' : 'main' })
     }
     // Its subagents' runs that ended: their calls hold the work as a consult's do.
     for (const delegation of runs.delegations.listForRootActivation(row.id)) {
@@ -8747,7 +8745,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const carryOn = input.moreRoom || input.questionAnswered
     const calls = this.store.unknownCalls(row.id)
     // A subagent's run is kept as a consult's in bots.db: it is named as what it is.
-    const roleOf = (call: { role: string; runId: string }) => call.role === 'consult' && (this.store.subagentRunByRun(call.runId) || this.store.dispatchByRun(call.runId)?.kind === 'subagent') ? 'subagent' : call.role
+    const roleOf = (call: { role: string; runId: string }) => call.role === 'consult' && this.store.subagentRunByRun(call.runId) ? 'subagent' : call.role
     const interrupted = (calls.length
       ? ` Interrupted tool calls (their effects are unknown; check before repeating them): ${calls.map((call) => `${call.tool} (${roleOf(call)} run ${call.runId}, call ${call.invocationId})`).join('; ')}.`
       : '') + this.untoldSubagentsLine(row)
@@ -8789,7 +8787,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       let current = this.store.activation(row.id) ?? row
       // With no internet the dispatch is not sent: the activation waits, charged nothing, and
       // sends it once the internet is back. A consult runs inside its live main dispatch.
-      if (!sideDispatch(dispatch) && this.host.connectivity) {
+      if (dispatch.kind !== 'consult' && this.host.connectivity) {
         const online = await this.onlineBeforeSend(current)
         current = this.store.activation(row.id) ?? current
         if (current.status !== 'running') return
@@ -9983,53 +9981,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A subagent an older build wrote as a dispatch (`bot_dispatches`, `<activation>:s<n>`) whose run ended: it ends, its
-   * time is counted in its work's once (from its run's own times), and its work moves on unless `quiet` (the startup
-   * pass, which moves every work on itself).
-   */
-  private settleLegacySubagent(row: BotActivationRow, dispatch: BotDispatchRow, run: RunRecord, quiet = false): void {
-    this.liveRuns.delete(run.runId)
-    const used = dispatch.startedAt === null ? 0 : subagentRunMs(run, this.host.runs()?.lastAliveAt(run))
-    this.store.db.transaction(() => {
-      if (this.store.run("UPDATE bot_dispatches SET used_ms = ?, settled_by = 'run' WHERE activation_id = ? AND n = ? AND settled_by IS NULL", used, row.id, dispatch.n))
-        this.store.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', used, row.id)
-      this.store.run('UPDATE bot_dispatches SET ended_at = ?, outcome = ?, run_id = COALESCE(run_id, ?) WHERE activation_id = ? AND n = ? AND ended_at IS NULL', this.store.now(), run.status, run.runId, row.id, dispatch.n)
-    })
-    this.settleProcesses(dispatch)
-    if (quiet) return
-    this.changed({ botId: row.botId, activationId: row.id })
-    if (!this.settling.has(row.id)) void this.advance(row.id).catch(() => {})
-  }
-
-  /**
-   * At startup, the subagents an older build wrote as dispatches that have not ended: a run still live is ended (its
-   * work's turn ended with the restart), and each is settled (`settleLegacySubagent`); one never sent ends `not_sent`.
-   * None is run, counted or waited on again. Returns how many were settled.
-   */
-  private settleLegacySubagentDispatches(runs: RunEngine): number {
-    let settled = 0
-    for (const found of this.store.all("SELECT activation_id, n FROM bot_dispatches WHERE kind = 'consult' AND ended_at IS NULL")) {
-      const dispatch = this.store.dispatch(String(found.activation_id), Number(found.n))
-      if (dispatch?.kind !== 'subagent') continue
-      const row = this.store.activation(dispatch.activationId)
-      const runId = dispatch.runId ?? this.receiptRun(dispatch.clientRequestId)
-      let run = runId ? runs.getRun(runId) : undefined
-      if (run && !TERMINAL_RUN_STATUSES.has(run.status)) {
-        try {
-          runs.markTerminal(run.runId, run.status === 'queued' ? 'cancelled' : 'interrupted', run.status === 'queued' ? { error: 'bot_dispatch_restarted' } : { interruptedBy: 'daemon_restart' })
-        } catch (error) {
-          console.warn('an older bot subagent could not be ended at startup', { runId: run.runId, error: error instanceof Error ? error.message : String(error) })
-        }
-        run = runs.getRun(run.runId)
-      }
-      if (row && run && TERMINAL_RUN_STATUSES.has(run.status)) this.settleLegacySubagent(row, dispatch, run, true)
-      else this.store.run("UPDATE bot_dispatches SET ended_at = ?, outcome = 'not_sent' WHERE activation_id = ? AND n = ? AND ended_at IS NULL", this.store.now(), dispatch.activationId, dispatch.n)
-      settled++
-    }
-    return settled
-  }
-
-  /**
    * At startup, the work subagents of the run database against `bot_subagent_runs`. A running delegation whose
    * reservation a crash lost (between the run database's commit and the bots') is reserved from its `turn.start`; its
    * run, queued for a work's turn that ended with the restart, never starts. A turn that started but was never charged
@@ -10075,7 +10026,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const dispatch = row ? this.store.dispatch(row.id, payload.dispatchN) : undefined
     if (!row || !dispatch) return
     if (dispatch.kind === 'consult') return this.settleConsult(row, dispatch, run, outcome, true)
-    if (dispatch.kind === 'subagent') return this.settleLegacySubagent(row, dispatch, run)
     if (run.status === 'completed') this.confirmWorkDelivery(row.id, dispatch.n, 'completed')
     if (outcome.unanswered) this.cutReplies.set(row.id, dispatch.n)
     const key = `${row.id}:${dispatch.n}`
@@ -10345,7 +10295,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private stopConsults(row: BotActivationRow, mainN: number): void {
     const runs = this.host.runs()
     for (const consult of this.store.dispatches(row.id)) {
-      if (!sideDispatch(consult) || consult.mainN !== mainN) continue
+      if (consult.kind !== 'consult' || consult.mainN !== mainN) continue
       const runId = consult.runId ?? this.receiptRun(consult.clientRequestId)
       const run = runId ? runs?.getRun(runId) : undefined
       if (!run || TERMINAL_RUN_STATUSES.has(run.status)) continue
@@ -10380,13 +10330,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // recorded working moment and carries the activation on.
     const ended = this.host.runs()?.getRun(runId)
     if (ended && stoppedByMousse(ended) && this.live.get(dispatch.activationId)?.n !== dispatch.n) return
-    if (sideDispatch(dispatch)) {
+    if (dispatch.kind === 'consult') {
       const row = this.store.activation(dispatch.activationId)
       const run = this.host.runs()?.getRun(runId)
-      if (row && run && TERMINAL_RUN_STATUSES.has(run.status)) {
-        if (dispatch.kind === 'subagent') this.settleLegacySubagent(row, dispatch, run)
-        else this.settleConsult(row, dispatch, run, {}, false)
-      }
+      if (row && run && TERMINAL_RUN_STATUSES.has(run.status)) this.settleConsult(row, dispatch, run, {}, false)
       return
     }
     this.settle({ kind: 'bot', runId, threadId: dispatch.threadId, activationId: dispatch.activationId, dispatchN: dispatch.n }, {})
@@ -10709,9 +10656,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const runs = this.host.runs()
     if (!runs) return
     this.reconcilePhaseOne(runs)
-    // Subagents: an older build's dispatches end here; the run database's are reserved and charged once.
+    // Recover delegated subagents and charge their running time once.
     try {
-      this.settleLegacySubagentDispatches(runs)
       this.reconcileSubagentRuns(runs)
     } catch (error) {
       console.warn('bot subagents could not be reconciled at startup', { error: error instanceof Error ? error.message : String(error) })
@@ -10808,7 +10754,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   private reconcilePhaseOne(runs: RunEngine): void {
     // P1: a dispatch whose run was written but whose id was not: the receipt names it.
-    for (const dispatch of this.store.all('SELECT * FROM bot_dispatches WHERE run_id IS NULL').map((row) => this.store.dispatch(row.activation_id as string, Number(row.n))!)) {
+    for (const row of this.store.all('SELECT activation_id, n FROM bot_dispatches WHERE run_id IS NULL')) {
+      const dispatch = this.store.dispatch(row.activation_id as string, Number(row.n))
+      if (!dispatch) continue
       const runId = this.receiptRun(dispatch.clientRequestId)
       if (runId) this.store.setDispatchRun(dispatch.activationId, dispatch.n, runId)
     }
@@ -10842,11 +10790,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         this.store.run('UPDATE bot_counters SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE activation_id = ?', Number(held.input_bound), Number(held.wire_cap), held.activation_id as string)
       })
     }
-    // P5: a consult or a subagent (kept as a consult) of a settled main dispatch that is still not terminal (boot has
-    // already ended it; this is defensive).
-    for (const row of this.store.all("SELECT c.* FROM bot_dispatches c JOIN bot_dispatches m ON m.activation_id = c.activation_id AND m.n = c.main_n WHERE c.kind = 'consult' AND m.settled_by IS NOT NULL")) {
-      const consult = this.store.dispatch(row.activation_id as string, Number(row.n))!
-      const run = consult.runId ? runs.getRun(consult.runId) : undefined
+    // P5: end any lingering consult of a settled main dispatch after boot recovery.
+    for (const row of this.store.all("SELECT c.activation_id, c.n FROM bot_dispatches c JOIN bot_dispatches m ON m.activation_id = c.activation_id AND m.n = c.main_n WHERE c.kind = 'consult' AND m.settled_by IS NOT NULL")) {
+      const consult = this.store.dispatch(row.activation_id as string, Number(row.n))
+      const run = consult?.runId ? runs.getRun(consult.runId) : undefined
       if (!run || TERMINAL_RUN_STATUSES.has(run.status)) continue
       try {
         runs.markTerminal(run.runId, run.status === 'queued' ? 'cancelled' : 'interrupted', { interruptedBy: 'daemon_restart' })
@@ -10968,16 +10915,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!main) return this.startActivation(row)
     // A queued run of an earlier main dispatch (a restart replaced it) never starts.
     for (const earlier of this.store.dispatches(row.id))
-      if (!sideDispatch(earlier) && earlier.n < main.n && earlier.runId && runs.getRun(earlier.runId)?.status === 'queued')
+      if (earlier.kind !== 'consult' && earlier.n < main.n && earlier.runId && runs.getRun(earlier.runId)?.status === 'queued')
         runs.markTerminal(earlier.runId, 'cancelled', { error: 'bot_dispatch_restarted' })
     for (const dispatch of this.store.dispatches(row.id))
       if (dispatch.endedAt === null && dispatch.runId) {
         const ended = runs.getRun(dispatch.runId)
         if (ended && TERMINAL_RUN_STATUSES.has(ended.status))
           this.store.run('UPDATE bot_dispatches SET ended_at = ?, outcome = ? WHERE activation_id = ? AND n = ? AND ended_at IS NULL', this.store.now(), ended.status, row.id, dispatch.n)
-      } else if (dispatch.endedAt === null && dispatch.kind === 'subagent' && !this.receiptRun(dispatch.clientRequestId)) {
-        // A subagent whose turn the last process wrote but never sent: it ends here, and nothing reports to nobody.
-        this.store.run('UPDATE bot_dispatches SET ended_at = ?, outcome = ? WHERE activation_id = ? AND n = ? AND ended_at IS NULL', this.store.now(), 'not_sent', row.id, dispatch.n)
       }
     const run = main.runId ? runs.getRun(main.runId) : undefined
     // Row 4: the owner's Stop.
@@ -16340,26 +16284,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const thread = this.store.get('SELECT bot_id, role, key, activation_id FROM bot_threads WHERE thread_id = ?', threadId)
       if (!thread) return undefined
       const botId = thread.bot_id as string
+      const role = thread.role === 'home' || thread.role === 'activation' ? thread.role : this.store.threadRole(threadId) === 'subagent' ? 'subagent' : 'context'
       let row: BotActivationRow | undefined
-      if (thread.role === 'home') {
+      if (role === 'home') {
         // The chat turn on this thread: the owner's and the notices' run side by side (`ChatSide`), one on each thread.
         // One whose thread is not recorded yet is its side's.
         const side: ChatSide = thread.key === NOTICES_THREAD_KEY ? 'notices' : 'owner'
         const turns = this.store.laneActivations(botId, 'chat', ['running', 'waiting_grant'])
         row = turns.find((each) => each.threadId === threadId) ?? turns.find((each) => !each.threadId && chatSideOf(each) === side)
-      }
-      else if (thread.role === 'activation' && typeof thread.activation_id === 'string') row = this.store.activation(thread.activation_id)
-      // A subagent of the bot's work: the work it belongs to (`putThread` keeps it on the subagent's thread).
-      else if (typeof thread.activation_id === 'string' && this.store.threadRole(threadId) === 'subagent') row = this.store.activation(thread.activation_id)
-      else {
-        // A consult's context thread serves many activations, and a subagent's turn is kept as a consult's: the one whose
-        // turn runs there now.
+      } else if (role === 'activation' || role === 'subagent') {
+        if (typeof thread.activation_id === 'string') row = this.store.activation(thread.activation_id)
+      } else {
+        // A context thread serves many activations. Read the one consulting it now.
         const consult = this.store.get('SELECT activation_id FROM bot_dispatches WHERE thread_id = ? AND ended_at IS NULL ORDER BY n DESC LIMIT 1', threadId)
         row = consult ? this.store.activation(consult.activation_id as string) : undefined
       }
       if (!row || row.botId !== botId || ENDED_ACTIVATION_STATUSES.has(row.status)) return undefined
       const dispatchId = this.live.get(row.id)?.dispatchId
-      const role = thread.role === 'home' ? 'home' : thread.role === 'activation' ? 'activation' : this.store.threadRole(threadId) === 'subagent' ? 'subagent' : 'context'
       return { botId, activationId: row.id, lane: row.lane, memoryLane: memoryLaneOf(row), role, ...(dispatchId ? { dispatchId } : {}) }
     } catch {
       return undefined
@@ -16852,11 +16793,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.mcpWatch?.stop()
     this.mcpWatch = undefined
   }
-}
-
-/** A consult or a subagent: a turn of its own that attaches to the activation's live main dispatch (`mainN`). */
-function sideDispatch(dispatch: Pick<BotDispatchRow, 'kind'>): boolean {
-  return dispatch.kind === 'consult' || dispatch.kind === 'subagent'
 }
 
 /** One subagent of a work: its thread, what it runs as, and its turns there, oldest first. */

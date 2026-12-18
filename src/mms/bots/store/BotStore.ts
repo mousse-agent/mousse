@@ -476,9 +476,8 @@ ALTER TABLE bot_activations ADD COLUMN provenance TEXT;
   {
     // A work's subagents are delegations in the run database, which keeps their lifecycle, lineage and results. Here is
     // only each one's place on its work's counts and spend, keyed by (work activation, child run): reserved before its
-    // turn runs, its running time charged once (`charged_at`), and its end recorded as told to the work once
-    // (`delivered_at`), before the run database's inbox row is acknowledged. Older subagents (`bot_dispatches`) are
-    // settled at startup and never written again.
+    // turn runs and its running time charges once (`charged_at`). The end is recorded (`delivered_at`) before the
+    // run database acknowledges the inbox row. The work reading that end is recorded separately (`told_at`).
     version: 15,
     sql: `
 CREATE TABLE bot_subagent_runs(
@@ -1101,20 +1100,14 @@ export interface BotActivationRow {
 export interface BotDispatchRow {
   activationId: string
   n: number
-  /**
-   * `start` and `continue` are the activation's main dispatches; a `consult` and a `subagent` attach to one (`mainN`). A
-   * subagent's turn is kept as a consult in `bots.db` (`SUBAGENT_DISPATCH`), so the database needs no new version and an
-   * older build ends it at its start as it ends any consult its turn left.
-   */
-  kind: 'start' | 'continue' | 'consult' | 'subagent'
+  /** Main dispatches start or continue work. A consult attaches to a main dispatch by its number. */
+  kind: 'start' | 'continue' | 'consult'
   mainN: number | null
   clientRequestId: string
   runId: string | null
   threadId: string
-  /** `subagent`: what a subagent's turn runs as, on its every dispatch (`BotSubagentSpec`). */
   prompt: {
     text: string
-    subagent?: BotSubagentSpec
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'
     workWaitIds?: string[]
@@ -1385,7 +1378,7 @@ function activationRowOf(row: Row): BotActivationRow {
 }
 
 /**
- * What a subagent of a bot's work runs as, kept with each of its dispatches: its title, its model in plain words, the
+ * What a subagent of a bot's work runs as, kept with each delegated turn: its title, its model in plain words, the
  * selection it runs on, and the pick the work named (checked again before each of its turns). Absent `pick`: the work's
  * own model.
  */
@@ -1449,9 +1442,6 @@ function subagentRunOf(row: Row): BotSubagentRunRow {
   }
 }
 
-/** A subagent's dispatch id: `<activationId>:s<n>`; a consult's is `<activationId>:c<n>`. Both are `consult` in `bots.db`. */
-const SUBAGENT_DISPATCH = /:s\d+$/
-
 /** The key a subagent's thread is kept under in `bots.db`, as a context thread no definition can name. */
 export const SUBAGENT_THREAD_KEY = '@subagent:'
 
@@ -1473,11 +1463,13 @@ function roleOfRow(row: Row): BotThreadKind {
   return row.role === 'context' && typeof row.key === 'string' && row.key.startsWith(SUBAGENT_THREAD_KEY) ? 'subagent' : row.role as 'home' | BotThreadRole
 }
 
-function dispatchOf(row: Row): BotDispatchRow {
+function dispatchOf(row: Row): BotDispatchRow | undefined {
+  // Only a dispatch written by the consult path can attach to a live main turn.
+  if (row.kind === 'consult' && row.client_request_id !== `${row.activation_id}:c${row.n}`) return undefined
   return {
     activationId: row.activation_id as string,
     n: num(row.n)!,
-    kind: row.kind === 'consult' && SUBAGENT_DISPATCH.test(row.client_request_id as string) ? 'subagent' : row.kind as BotDispatchRow['kind'],
+    kind: row.kind as BotDispatchRow['kind'],
     mainN: num(row.main_n),
     clientRequestId: row.client_request_id as string,
     runId: str(row.run_id),
@@ -2242,12 +2234,7 @@ export class BotStore {
   }
 
   dispatches(activationId: string): BotDispatchRow[] {
-    return this.all('SELECT * FROM bot_dispatches WHERE activation_id = ? ORDER BY n', activationId).map(dispatchOf)
-  }
-
-  dispatchByRequest(clientRequestId: string): BotDispatchRow | undefined {
-    const row = this.get('SELECT * FROM bot_dispatches WHERE client_request_id = ?', clientRequestId)
-    return row ? dispatchOf(row) : undefined
+    return this.all('SELECT * FROM bot_dispatches WHERE activation_id = ? ORDER BY n', activationId).map(dispatchOf).filter((dispatch) => dispatch !== undefined)
   }
 
   dispatchByRun(runId: string): BotDispatchRow | undefined {
@@ -2255,16 +2242,11 @@ export class BotStore {
     return row ? dispatchOf(row) : undefined
   }
 
-  /** The dispatches whose run's end is not settled yet. */
-  openDispatches(): BotDispatchRow[] {
-    return this.all('SELECT * FROM bot_dispatches WHERE ended_at IS NULL ORDER BY activation_id, n').map(dispatchOf)
-  }
-
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.activationId, row.n, row.kind === 'subagent' ? 'consult' : row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
+      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
   }
 

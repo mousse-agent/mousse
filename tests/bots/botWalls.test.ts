@@ -311,6 +311,10 @@ describe('consults', () => {
     expect(consult.threadId).toBe('thread:bot:site-editor:ctx:docs:1')
     expect(bots.roleOf(consult.threadId)).toBe('context')
     const payload = payloadOf(consult.runId!)
+    // Only the consult writer's request ID can attach a consult to this live turn.
+    store.run('UPDATE bot_dispatches SET client_request_id = ? WHERE activation_id = ? AND n = ?', `${activation.id}:s${consult.n}`, activation.id, consult.n)
+    expect(bots.prepare(payload)).toMatchObject({ code: 'bot_dispatch_unknown' })
+    store.run('UPDATE bot_dispatches SET client_request_id = ? WHERE activation_id = ? AND n = ?', consult.clientRequestId, activation.id, consult.n)
     const context = bots.prepare(payload)
     if ('refused' in context) throw new Error(context.refused)
     expect(context).toMatchObject({ history: 'thread', authority: { role: 'context' } })
