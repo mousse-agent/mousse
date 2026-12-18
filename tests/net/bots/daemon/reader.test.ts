@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -20,6 +21,8 @@ import { productBuild } from '../../../support/build'
 
 let entry: string
 let cliEntry: string
+// Shared forward clock for the owners and CLI calls of a harness that opts in (see the preload).
+const virtualClock = new URL('../../../fixtures/virtual-clock-preload.mjs', import.meta.url).href
 
 beforeAll(async () => {
   if (!['darwin', 'linux'].includes(process.platform)) return
@@ -53,13 +56,28 @@ async function kill(child: ChildProcess, signal: NodeJS.Signals = 'SIGKILL') {
   child.kill(signal)
   await ended
 }
-function harness() {
+function harness(options: { virtualClock?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'reader-three-daemons-'))),
     project = join(root, 'project'),
     sensitive = join(root, 'sensitive'),
     children: ChildProcess[] = [],
+    owners: ChildProcess[] = [],
     readiness: Promise<unknown>[] = [],
-    ownerLogs: Array<{ role: string; pid: number | undefined; log: string }> = []
+    ownerLogs: Array<{ role: string; pid: number | undefined; log: string }> = [],
+    clockFile = join(root, 'virtual-clock')
+  let clockOffset = 0
+  if (options.virtualClock) writeFileSync(clockFile, '0')
+  // Owners watch the offset and acknowledge it; a short-lived CLI call reads it once.
+  const clock = (watch: boolean) =>
+    options.virtualClock
+      ? {
+          args: ['--import', virtualClock],
+          env: {
+            MOUSSE_QA_VIRTUAL_CLOCK: clockFile,
+            ...(watch ? { MOUSSE_QA_VIRTUAL_CLOCK_WATCH: '1' } : {})
+          }
+        }
+      : { args: [], env: {} }
   mkdirSync(project)
   mkdirSync(sensitive)
   writeFileSync(join(project, 'allowed.txt'), 'SAFE_READER_MARKER\n')
@@ -70,11 +88,19 @@ function harness() {
     const home = join(root, role)
     mkdirSync(home, { recursive: true })
     let logs = ''
-    const child = spawn(process.execPath, [entry, home, project, role], {
+    const ownerClock = clock(true)
+    const child = spawn(process.execPath, [...ownerClock.args, entry, home, project, role], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, MOUSSE_HOME: home, MOUSSE_REPO_ROOT: project, NO_COLOR: '1' }
+      env: {
+        ...process.env,
+        ...ownerClock.env,
+        MOUSSE_HOME: home,
+        MOUSSE_REPO_ROOT: project,
+        NO_COLOR: '1'
+      }
     })
     children.push(child)
+    owners.push(child)
     const evidence = { role, pid: child.pid, log: '' }
     ownerLogs.push(evidence)
     const capture = (bytes: Buffer) => {
@@ -102,10 +128,21 @@ function harness() {
       durationMs: number
     }>((resolve, reject) => {
       const started = Date.now()
-      const child = spawn(process.execPath, [cliEntry, '--home', home, '--json', ...args], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, MOUSSE_HOME: home, MOUSSE_REPO_ROOT: project, NO_COLOR: '1' }
-      })
+      const cliClock = clock(false)
+      const child = spawn(
+        process.execPath,
+        [...cliClock.args, cliEntry, '--home', home, '--json', ...args],
+        {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            ...cliClock.env,
+            MOUSSE_HOME: home,
+            MOUSSE_REPO_ROOT: project,
+            NO_COLOR: '1'
+          }
+        }
+      )
       children.push(child)
       let output = '',
         error = ''
@@ -133,12 +170,51 @@ function harness() {
       })
       child.stdin!.end(input)
     })
+  /** Moves wall and monotonic time forward together in the named live owners, and in every
+   * later owner and CLI process, then waits until each named owner has applied it. Real timers
+   * still run on real time; only clock readings jump, as after a suspended machine resumes.
+   * This is a virtual advance, never evidence of real elapsed time. */
+  const advance = async (milliseconds: number, live: ChildProcess[]) => {
+    if (!options.virtualClock) throw Error('This harness has no virtual clock')
+    if (
+      !live.length ||
+      live.some(
+        (child) => !owners.includes(child) || child.exitCode !== null || child.signalCode !== null
+      ) ||
+      owners.some(
+        (child) => !live.includes(child) && child.exitCode === null && child.signalCode === null
+      )
+    )
+      throw Error('A virtual clock advance must name every live owner')
+    clockOffset += milliseconds
+    writeFileSync(clockFile + '.tmp', String(clockOffset))
+    renameSync(clockFile + '.tmp', clockFile)
+    await wait(
+      () =>
+        live.every((child) => {
+          try {
+            return Number(readFileSync(`${clockFile}.${child.pid}`, 'utf8')) === clockOffset
+          } catch {
+            return false
+          }
+        })
+          ? true
+          : undefined,
+      'virtual clock acknowledgement',
+      5000
+    )
+  }
   return {
     root,
     project,
     sensitive,
     start,
     cli,
+    advance,
+    /** Total virtual time added by advance(); record it beside any elapsed time. */
+    clockAdvanceMs: () => clockOffset,
+    /** The owners' shared wall clock, including virtual advances. */
+    now: () => Date.now() + clockOffset,
     ownerLogs,
     async close() {
       await Promise.all(children.map((child) => kill(child)))
@@ -202,9 +278,9 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
 )
 
 it.skipIf(!['darwin', 'linux'].includes(process.platform))(
-  'uses three emitted protected owners for approved reader containment, real presence expiry, and original Host receipt replay windows',
+  'uses three emitted protected owners for approved reader containment, presence expiry, and original Host receipt replay windows across virtual clock advances',
   async () => {
-    const qa = harness(),
+    const qa = harness({ virtualClock: true }),
       transcript: Array<Record<string, unknown>> = [],
       artifact = join(
         tmpdir(),
@@ -404,7 +480,7 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
         'original signed idle presence'
       )
       const beforeCounter = sender.report().counters.find((row: any) => row.bot === bot).counter,
-        killedAt = Date.now()
+        killedAt = qa.now()
       await kill(executor.child)
       const old = await command(sender.home, [
           'spaces',
@@ -417,27 +493,33 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
         oldTail = await command(host.home, ['spaces', 'tail', space.channel])
       const oldRecord = oldTail.records.find((row: any) => row.envelope.id === old.id)
       expect(oldRecord).toBeDefined()
+      // Presence age runs on the receiver's own monotonic clock from the last signed packet.
+      await qa.advance(45000, [host.child, sender.child])
       await wait(
         () => (currentPresence(sender, bot) === 'reconnecting' ? true : undefined),
-        'real45s signed evidence disappearance',
-        55000
+        '45s signed evidence disappearance',
+        10000
       )
+      // Elapsed times below are on the owners' virtual clock and include clockAdvanceMs.
       transcript.push({
         gate: 'reconnecting',
-        elapsed: Date.now() - killedAt,
+        elapsed: qa.now() - killedAt,
+        clockAdvanceMs: qa.clockAdvanceMs(),
         counter: sender.report().counters.find((row: any) => row.bot === bot).counter
       })
+      await qa.advance(45000, [host.child, sender.child])
       await wait(
         () => (currentPresence(sender, bot) === 'offline' ? true : undefined),
-        'real90s signed evidence disappearance',
-        55000
+        '90s signed evidence disappearance',
+        10000
       )
       expect(sender.report().counters.find((row: any) => row.bot === bot).counter).toBe(
         beforeCounter
       )
       transcript.push({
         gate: 'offline',
-        elapsed: Date.now() - killedAt,
+        elapsed: qa.now() - killedAt,
+        clockAdvanceMs: qa.clockAdvanceMs(),
         originalHostReceipt: oldRecord.recvTs
       })
       const fresh = await command(sender.home, [
@@ -454,7 +536,7 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
       expect(freshRecord).toBeDefined()
       await command(resumed.home, ['net', 'unlock'], 'fixed-reader-owned-protection')
       const freshCompletion = await grantAll(resumed, fresh.id)
-      expect(Date.now() - oldRecord.recvTs).toBeGreaterThan(30000)
+      expect(qa.now() - oldRecord.recvTs).toBeGreaterThan(30000)
       const expired = await wait(
         () =>
           resumed
@@ -532,6 +614,8 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
             v: 1,
             qualified,
             paidProviderQualified: false,
+            // Time on these owners includes virtual clock advances, not real waiting.
+            clockAdvanceMs: qa.clockAdvanceMs(),
             platform: process.platform,
             node: process.versions.node,
             emittedHashes: {
@@ -555,9 +639,9 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
 )
 
 it.skipIf(!['darwin', 'linux'].includes(process.platform))(
-  'reconsiders original Host receipts with an actual fresh clock after a protected reader owner restart',
+  'reconsiders original Host receipts with an actual fresh clock after a protected reader owner restart and a virtual clock advance',
   async () => {
-    const qa = harness(),
+    const qa = harness({ virtualClock: true }),
       artifact = join(tmpdir(), `mousse-reader-restart-${process.pid}-${Date.now()}.json`)
     const command = async (home: string, args: string[], input?: string) => {
       const result = await qa.cli(home, args, input)
@@ -651,7 +735,8 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
         bot
       ])
       expect(old.state).toBe('sent')
-      await sleep(31000)
+      // 31 seconds of virtual Host time pass while the executor is down.
+      await qa.advance(31000, [host.child, sender.child])
       fresh = await command(sender.home, [
         'spaces',
         'post',
@@ -725,6 +810,8 @@ it.skipIf(!['darwin', 'linux'].includes(process.platform))(
           {
             v: 1,
             paidProviderQualified: false,
+            // Time on these owners includes virtual clock advances, not real waiting.
+            clockAdvanceMs: qa.clockAdvanceMs(),
             old,
             fresh,
             hostReceipts,
