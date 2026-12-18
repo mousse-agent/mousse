@@ -84,6 +84,38 @@ it('accepts signed routes up to 30 seconds ahead and distinguishes skew from a b
   expect(held()).toEqual(accepted)
 })
 
+it.each(['dialer', 'receiver'])(
+  'reports clock skew to the dialer when the %s is 31 seconds ahead',
+  async (ahead) => {
+    const fast = new FakeClock(Date.now())
+    const slow = new FakeClock(fast.now())
+    const dialer = profile(undefined, ahead === 'dialer' ? fast : slow).net
+    const receiver = profile(undefined, ahead === 'receiver' ? fast : slow).net
+    await dialer.request('net.init', {})
+    await receiver.request('net.init', {})
+    const a = dialer.runtime()
+    const b = receiver.runtime()
+    for (const [local, peer] of [
+      [a, b],
+      [b, a]
+    ]) {
+      local.identity.pinUser(peer.identity.self()!.user, peer.keys.rootKey()!)
+      local.identity.acceptRoster(peer.identity.roster()!, peer.keys.rootKey()!)
+    }
+    // Only the new route is ahead. Both delegations were issued while the clocks agreed.
+    fast.advance(31_000)
+    await receiver.request('net.init', { listen: true, port: 0 })
+    await dialer.request('net.init', { listen: true, port: 0 })
+    const { node, user } = b.identity.self()!
+    await expect(
+      dialer.connectDomainSession(
+        { node, user, transportKey: b.keys.nodeKeys().transport, routes: receiver.status().routes },
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ code: 'clock_skew' })
+  }
+)
+
 it('reconnects an existing supervisor using an adopted newer signed endpoint instead of its initial cached endpoint', async () => {
   const a = profile(),
     b = profile()
