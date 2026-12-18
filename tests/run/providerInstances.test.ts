@@ -51,32 +51,6 @@ describe('instance seeding', () => {
   })
 })
 
-describe('seed versions', () => {
-  // A hypothetical future change: version 2 seeds `claude` with a config.
-  const change = { before: 2, id: 'claude', seed: { driver: 'claude' as const, enabled: true }, next: { driver: 'claude' as const, enabled: true, config: { v: 2 } } }
-
-  it('never upgrades an entry without seed provenance', () => {
-    // No marker: a disabled Codex may be the user's choice, so it stays disabled.
-    expect(seedProviderInstances({ codex: { driver: 'codex', enabled: false } }, [], undefined)).toMatchObject({
-      instances: { codex: { driver: 'codex', enabled: false } }, upgraded: [], seedVersion: 1
-    })
-    expect(seedProviderInstances({ claude: { driver: 'claude', enabled: true } }, [], undefined, [change], 2)).toMatchObject({
-      instances: { claude: { driver: 'claude', enabled: true } }, upgraded: []
-    })
-  })
-
-  it('moves a marked entry that still equals a superseded seed and keeps one the user changed', () => {
-    expect(seedProviderInstances({ claude: { driver: 'claude', enabled: true } }, [], 1, [change], 2)).toMatchObject({
-      instances: { claude: { driver: 'claude', enabled: true, config: { v: 2 } } }, upgraded: ['claude'], seedVersion: 2
-    })
-    expect(seedProviderInstances({ claude: { driver: 'claude', enabled: false } }, [], 1, [change], 2)).toMatchObject({
-      instances: { claude: { driver: 'claude', enabled: false } }, upgraded: []
-    })
-    // Already at the change's version: nothing to move.
-    expect(seedProviderInstances({ claude: { driver: 'claude', enabled: true } }, [], 2, [change], 2).upgraded).toEqual([])
-  })
-})
-
 describe('ProviderInstanceService', () => {
   /** `seedVersion` absent: a profile that was never seeded. */
   const service = (stored?: unknown, credentials: string[] = [], seedVersion?: unknown) => {

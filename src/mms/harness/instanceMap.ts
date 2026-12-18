@@ -106,15 +106,14 @@ export class ProviderInstanceService {
 
   /**
    * The effective instance map. Seeds the profile's stored map with any instance it lacks and
-   * persists only when something changed; a stored entry is never rewritten (except a superseded
-   * seed, see `seedProviderInstances`). After a failed read nothing is written: the map comes from
+   * preserves existing entries. After a failed read nothing is written. The map comes from
    * the last successful read, and the error is reported by `storeError()`. Removed instances are
    * left out, whatever the stored map holds for them.
    */
   list(): ProviderInstanceMap {
     const { stored, readable } = this.readStored()
     const seeded = this.seed(stored)
-    const changed = seeded.added.length > 0 || seeded.upgraded.length > 0 || stored.seedVersion !== seeded.seedVersion
+    const changed = seeded.added.length > 0 || stored.seedVersion !== seeded.seedVersion
     if (changed && readable) this.writeStored({ instances: seeded.instances, seedVersion: seeded.seedVersion, removed: removedIds(stored.removed) })
     const removed = removedIds(stored.removed)
     const listed = readProviderInstances(seeded.instances)

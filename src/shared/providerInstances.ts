@@ -155,49 +155,15 @@ export function readProviderInstances(raw: unknown): ProviderInstanceMap {
   return instances
 }
 
-/**
- * Version of the seed set. A profile records the version it was seeded with
- * (`providers.instancesSeedVersion`), so a later change to a seed can prove that an entry still
- * holds the earlier seed rather than a choice the user made. Version 1 is the first recorded set.
- * A profile without a marker (version 0) has no seed provenance and is never upgraded.
- */
+/** Marks a profile whose initial vendor entries have been added. */
 export const PROVIDER_INSTANCE_SEED_VERSION = 1
 
-/**
- * A seed changed in version `before`: an entry still equal to `seed` on a profile marked with an
- * earlier version (at least 1) is moved to `next`.
- */
-export interface SupersededSeed {
-  before: number
-  id: string
-  seed: ProviderInstanceConfig
-  next: ProviderInstanceConfig
-}
-
-/** Seed changes since version 1; none yet. */
-const SUPERSEDED_SEEDS: readonly SupersededSeed[] = []
-
-function sameEntry(value: unknown, seed: ProviderInstanceConfig): boolean {
-  if (!isProviderInstanceConfig(value)) return false
-  const keys = Object.keys(value)
-  return keys.length === Object.keys(seed).length && value.driver === seed.driver && value.enabled === seed.enabled && value.config === undefined
-}
-
-/**
- * Extends `stored` with every seed it lacks: the vendor instances (only on a profile never seeded
- * before) and `pi:<provider>` for each credentialed pi-ai provider. A stored id is never overwritten, even when its entry is malformed,
- * with one exception: an entry is only upgraded when the profile's recorded seed version proves it
- * is the seed (a marker of at least 1, below the change, and an entry equal to the old seed).
- * Returns the raw map and the version to persist. `changes` and `current` are for tests.
- */
+/** Add vendor entries once and credentialed Pi providers as they appear. Preserve every stored entry. */
 export function seedProviderInstances(
   stored: unknown,
   credentialedPiProviders: Iterable<string>,
-  /** The stored marker; absent means the profile predates markers (version 0). */
-  seedVersion?: unknown,
-  changes: readonly SupersededSeed[] = SUPERSEDED_SEEDS,
-  current: number = PROVIDER_INSTANCE_SEED_VERSION
-): { instances: Record<string, unknown>; added: string[]; upgraded: string[]; seedVersion: number } {
+  seedVersion?: unknown
+): { instances: Record<string, unknown>; added: string[]; seedVersion: number } {
   const instances: Record<string, unknown> =
     stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {}
   const added: string[] = []
@@ -207,18 +173,10 @@ export function seedProviderInstances(
     added.push(id)
   }
   const version = typeof seedVersion === 'number' && Number.isInteger(seedVersion) && seedVersion >= 0 ? seedVersion : 0
-  const upgraded: string[] = []
-  for (const change of changes)
-    if (version >= 1 && version < change.before && sameEntry(instances[change.id], change.seed)) {
-      instances[change.id] = { ...change.next }
-      upgraded.push(change.id)
-    }
-  // Agents are added once, for a profile that was never seeded; after that they are entries like any
-  // other, so a provider the user deleted stays deleted.
   if (version < 1)
     for (const [id, entry] of VENDOR_SEEDS) seed(id, { ...entry })
   for (const providerId of credentialedPiProviders) if (providerId) seed(piInstanceId(providerId), { driver: 'pi', enabled: true })
-  return { instances, added, upgraded, seedVersion: Math.max(version, current) }
+  return { instances, added, seedVersion: Math.max(version, PROVIDER_INSTANCE_SEED_VERSION) }
 }
 
 /**
