@@ -47,7 +47,7 @@ import { readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type RollbackOffer, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
-import { harnessAppError, onRetiredBareRoute, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
+import { harnessAppError, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
 import type { ProviderLoginEvent, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import {
   legacyProviderForInstance,
@@ -1210,7 +1210,7 @@ export class Harness implements HarnessGateway {
     // A selection stored before #490 carries its reasoning level in the model.
     const selection = upgradeSelection(stored)
     const blank = !selection.instanceId?.trim() && !selection.llmProvider?.trim()
-    if (blank || onRetiredBareRoute(selection.instanceId)) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
+    if (blank) harnessFail('no_model_selected', 'No model is selected. Choose a model.', '')
     const named = this.instanceMap.instanceIdOf(selection)
     const target = this.movedTarget(named)
     // A retired entry is refused for every purpose, before it reads as turned off: turning it on
@@ -1583,7 +1583,7 @@ export class Harness implements HarnessGateway {
   }
 
   startTurn(spec: TurnSpec): TurnHandle {
-    const record = this.turnRecord(spec.binding)
+    const record = this.record(spec.binding.instanceId, { allowDisabled: true })
     let ref: ProviderRef | undefined
     let ended = false
     // One entry per attempt (the attempt id is unique; a duplicate never replaces a live entry).
@@ -2574,19 +2574,9 @@ export class Harness implements HarnessGateway {
     for (const record of this.records.values()) record.runtime.discardContinuations?.(threadId, id)
   }
 
-  /** The runtime of a turn's binding. A binding made on the retired bare route runs nowhere. */
-  private turnRecord(binding: ExecutionBinding): InstanceRecord {
-    if (onRetiredBareRoute(binding.instanceId))
-      harnessFail('binding_stale', 'This run started on a route Mousse no longer has, so it cannot continue. Send the message again.', binding.instanceId)
-    return this.record(binding.instanceId, { allowDisabled: true })
-  }
-
-  /**
-   * The runtime a provider ref belongs to; undefined for a ref made on the retired bare route, or
-   * one naming no instance and no provider: nothing of it can still be running.
-   */
+  /** The runtime a provider ref belongs to. */
   private refRecord(ref: ProviderRef): InstanceRecord | undefined {
-    if (onRetiredBareRoute(ref.instanceId) || (!ref.instanceId?.trim() && !ref.provider?.trim())) return undefined
+    if (!ref.instanceId?.trim() && !ref.provider?.trim()) return undefined
     const resolved = this.resolveStored({ instanceId: ref.instanceId, llmProvider: ref.provider, model: ref.model ?? '' }, { purpose: 'turn', allowDisabled: true })
     return this.record(resolved.instanceId, { allowDisabled: true })
   }
