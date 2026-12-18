@@ -81,6 +81,21 @@ async function measuredAndLoaded(id: string): Promise<[unknown, unknown]> {
 }
 
 describe('the context gauge of a thread with no session', () => {
+  it('does not load the transcript to estimate history when there is no stored context', async () => {
+    const store = new ThreadDataStore(new ProjectManager())
+    try {
+      const thread = store.createThread('Transcript only')
+      store.mutateThreadData(thread.id, () => ({ messages: [chat('u1', 'user', 'earlier request '.repeat(500))] }))
+      store.forgetThreadData(thread.id)
+      const orch = createOrchestrator(home, store)
+      const warm = vi.spyOn(store, 'warmThread')
+      expect(await orch.getContextUsage('', thread.id)).toMatchObject({ used: 0 })
+      expect(warm).not.toHaveBeenCalled()
+    } finally {
+      store.closeThreadStorage()
+    }
+  })
+
   it('counts an image whose file is missing as the short note a full load sends, not as an image', async () => {
     const image = randomBytes(3_000).toString('base64')
     const id = seed([chat('u1', 'user', 'hello')], mixedContext(image))

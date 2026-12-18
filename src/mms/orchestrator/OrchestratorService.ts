@@ -15362,9 +15362,7 @@ export class OrchestratorService extends EventEmitter {
    *
    * A thread in `thread.db` is read in the read worker, and only what the gauge needs: the estimates of the model
    * context's active messages (parsed and estimated in the worker) and the newest message that reports its turn's
-   * tokens, never the transcript. Nothing of it enters the
-   * thread database cache. A thread with no model context, or kept as JSON, is read whole as before: first off the
-   * event loop, then left out of the cache again unless it was there already.
+   * tokens. The transcript stays on disk, including when there is no saved model context.
    */
   private async measuredSession(threadId: string): Promise<ThreadSession> {
     const store = this.threadStore
@@ -15377,20 +15375,8 @@ export class OrchestratorService extends EventEmitter {
     if (store && thread) {
       const modelOverride = this.harness.instanceMap.normalize(thread.modelOverride)
       const gauge = await store.readGaugeData(threadId)
-      if (gauge) {
-        session.load(gauge.messages, gauge.llmContext, [], undefined, undefined, modelOverride)
-        session.gaugeEstimates = gauge.estimates
-      } else {
-        const wasWarm = store.isThreadDataWarm(threadId)
-        await store.warmThread(threadId).catch(() => undefined)
-        const leave = !wasWarm && !this.sessions.has(threadId) && !this.residency.isWarming(threadId)
-        try {
-          const data = store.loadThreadData(threadId)
-          session.load(data.messages, data.llmContext ?? migrateLegacyContext(data.messages), [], undefined, undefined, modelOverride)
-        } finally {
-          if (leave) store.forgetThreadData(threadId)
-        }
-      }
+      session.load(gauge?.messages ?? [], gauge?.llmContext, [], undefined, undefined, modelOverride)
+      session.gaugeEstimates = gauge?.estimates
     }
     // A session loaded meanwhile is what the gauge reads from now; this copy is not kept for it.
     if (!this.sessions.has(threadId)) this.measured = { threadId, version, session }

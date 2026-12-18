@@ -527,8 +527,7 @@ export class ThreadDataStore extends EventEmitter {
    * What the context gauge measures, read in the read worker without loading the thread or keeping it: the model
    * context's header with no messages, the estimate of each of its active messages (`estimates`, made in the worker
    * so this loop only sums them), and as `messages` only the newest message that reports the tokens its turn used.
-   * Undefined for a thread with no model context, which the gauge estimates from the whole transcript
-   * instead.
+   * Undefined before the thread has a stored model context.
    */
   async readGaugeData(id: string): Promise<{ messages: ChatMessage[]; llmContext: NonNullable<ThreadData['llmContext']>; estimates: MessageEstimate[] } | undefined> {
     const threadDir = this.getThreadDir(id)
