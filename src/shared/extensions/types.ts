@@ -99,7 +99,7 @@ export interface ExtensionMcpStdioServerContribution extends ExtensionMcpServerB
   command: ExtensionCommandSpec
   args?: string[]
   /**
-   * Values are literal, or use `${secret:<slot>}` (a declared `kind: 'secret'` setting) and `${extensionRoot}`. Nothing
+   * Values are literal, or use `${secret:<slot>}` (a declared `secret` or `accounts` setting) and `${extensionRoot}`. Nothing
    * else is expanded: `$VAR`, `${VAR}` and `%VAR%` stay literal and the daemon's own environment is never read.
    */
   env?: Record<string, string>
@@ -147,7 +147,18 @@ export interface ExtensionSidePanelContribution {
   capabilities?: ExtensionSidePanelCapabilities
 }
 
-export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret'
+export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret' | 'accounts'
+
+/** How people add an account to an `accounts` setting. */
+export interface ExtensionAccountsSpec {
+  /**
+   * Sign in with Google, each account with its own Google OAuth client (a Personal-mode Desktop app key the person
+   * makes). `scopes` are `https://www.googleapis.com/auth/...` or `https://mail.google.com/`; Mousse adds `openid email`.
+   */
+  google?: { scopes: string[]; setupUrl?: string; helpUrl?: string }
+  /** An email and a 16-letter Google app password, for accounts that can't sign in with a key. */
+  appPassword?: { helpUrl?: string; note?: string }
+}
 
 export interface ExtensionSettingOption {
   value: string
@@ -155,8 +166,9 @@ export interface ExtensionSettingOption {
 }
 
 /**
- * A declarative setting shown on the extension's page. `secret` values live in the profile secret store under
- * `ext.<extensionId>.<key>` (needs `secrets`) and never have a default.
+ * A declarative setting shown on the extension's page. `secret` and `accounts` values live in the profile secret store
+ * under `ext.<extensionId>.<key>` (need `secrets`) and never have a default. An `accounts` value is the JSON
+ * `ExtensionAccountsSecret`, written only by Mousse's account methods; at most one per extension.
  */
 export interface ExtensionSettingContribution {
   key: string
@@ -170,6 +182,8 @@ export interface ExtensionSettingContribution {
   /** `number` only. */
   minimum?: number
   maximum?: number
+  /** `accounts` only. */
+  accounts?: ExtensionAccountsSpec
 }
 
 /** The contribution points v1 understands. Other keys are kept by name in `ignoredContributions`. */
@@ -708,6 +722,46 @@ export interface ExtensionSettingsView {
   values: Record<string, string | number | boolean>
   /** Secret slot → whether a value is stored. Values never leave MMS. */
   secretsSet: Record<string, boolean>
+}
+
+/**
+ * The stored value of an `accounts` setting (`ext.<extensionId>.<key>`), as the extension reads it through
+ * `${secret:<key>}`. Emails are lower case and unique; `default` names one of `accounts` whenever there is one.
+ */
+export interface ExtensionAccountsSecret {
+  v: 1
+  default?: string
+  accounts: ExtensionStoredAccount[]
+}
+
+export type ExtensionStoredAccount =
+  | { email: string; method: 'google'; clientId: string; clientSecret: string; refreshToken: string; scopes: string[]; addedAt: string }
+  | { email: string; method: 'app-password'; appPassword: string; addedAt: string }
+
+/** One account as the renderer sees it: never a token, secret or password. */
+export interface ExtensionAccountRow {
+  email: string
+  method: 'google' | 'app-password'
+  isDefault: boolean
+  addedAt: string
+  /** Google accounts after a status check: `needs_sign_in` when Google no longer accepts the saved sign-in. */
+  status?: 'ok' | 'needs_sign_in' | 'unreachable'
+}
+
+export interface ExtensionAccountsView {
+  extensionId: string
+  key: string
+  accounts: ExtensionAccountRow[]
+}
+
+/** Starts Sign in with Google: a new key (`keyJson`, or `clientId` and `clientSecret`) or an account's saved key (`email`). */
+export interface ExtensionGoogleSignInStartRequest {
+  extensionId: string
+  key: string
+  keyJson?: string
+  clientId?: string
+  clientSecret?: string
+  email?: string
 }
 
 export interface ExtensionSettingsUpdateRequest {
