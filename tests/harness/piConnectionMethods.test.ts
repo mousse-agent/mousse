@@ -63,6 +63,7 @@ const METHODS: Record<string, Method> = {
   'qwen-token-plan': 'key',
   'qwen-token-plan-cn': 'key',
   'qwen-token-plan-individual': 'key',
+  'qwen-token-plan-individual-cn': 'key',
   radius: 'oauth',
   together: 'key',
   typesafe: 'key',

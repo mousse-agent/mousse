@@ -1,4 +1,5 @@
-import { Type, type JsonObject, type Tool, type ToolCall, type ToolResultMessage } from '@earendil-works/pi-ai'
+import type { JsonObject, Tool, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { recordSubagentCall } from '../../../../shared/subagentTools'
 import { isRunningVariant } from '../../../../shared/toolAliases'
 import type { LlmToolEvent, StreamingLlmToolEvent } from '../../../harness/turnEvents'

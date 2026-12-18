@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { TASK_STATUSES, type TaskStatus } from '../../shared/types'
 import type { TaskQueue } from './TaskQueue'
 

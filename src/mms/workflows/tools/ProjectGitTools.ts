@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import type { FileService } from '../../files/FileService'
 import type { GitService } from '../../git/GitService'
 import type { LineEditStatsStore } from '../../stats/LineEditStatsStore'
