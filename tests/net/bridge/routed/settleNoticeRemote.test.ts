@@ -2,8 +2,8 @@
  * Issue #1160, docs/plans/agent-threads-architecture.md §4.2: an agent that sends with `notify` to a thread it launched on
  * another computer (`thread_send`, or `thread_create` with `computer`) is told when that work settles, as on one computer.
  * Two real daemons linked by Bridge; the caller's agent calls the tools through the app-tool registry over the caller
- * orchestrator's host. The owner's turns are stood in for (no provider runs), so a run's status there is what the test
- * sets on that computer's run engine. A notice is observed where Mousse hands it to the sender (`queueSettleNotice`:
+ * orchestrator's host. The owner runs a scripted provider whose reply the test releases. A notice is observed where
+ * Mousse hands it to the sender (`queueSettleNotice`:
  * its text, its structured item, its count and whether it may start a turn); the queue and the turn it starts from there
  * are the same as on one computer (`tests/run/threadSettleNoticeDaemon.test.ts`).
  *
@@ -22,16 +22,13 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { qualifyId } from '../../../../src/shared/threadRef'
-import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { PlannedSettleNotice, SettleNotices } from '../../../../src/mms/orchestrator/settleNotices'
-import { recordRunResultText } from '../../../../src/mms/run/delegation/hold'
 import type { RunEngine } from '../../../../src/mms/run/RunEngine'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn } from '../../../run/appToolsFixture'
-import { cleanups, cleanupAll, linked } from './routerFixture'
+import { cleanups, cleanupAll, holdTurn, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
@@ -63,7 +60,7 @@ function restartWatches(): SettleNotices {
 }
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
   policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
@@ -86,13 +83,9 @@ afterEach(() => {
   policy.set(t.callerNode, { blocked: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
 })
 
-/** The turns of both computers are stood in for; each notice handed to a sender here is recorded, then queued as usual. */
-function standIn(): void {
-  const done = (): Promise<unknown> => Promise.resolve({ message: '', actions: [] })
-  for (const orch of [t.owner.orchestrator, t.caller.orchestrator] as unknown as Loose[]) {
-    vi.spyOn(orch, 'startTurn').mockImplementation(done as never)
-    vi.spyOn(orch, 'runTurnOnSession').mockImplementation(done as never)
-  }
+/** Each notice handed to a sender here is recorded, then queued as usual. */
+function observeNotices(): void {
+  vi.spyOn(callerOrch(), 'executeTurn').mockResolvedValue({ message: '', actions: [] })
   const real = callerOrch().queueSettleNotice.bind(t.caller.orchestrator)
   vi.spyOn(callerOrch(), 'queueSettleNotice').mockImplementation(((threadId: string, notice: PlannedSettleNotice, held: boolean) => {
     delivered.push({ threadId, notice, held })
@@ -124,35 +117,24 @@ async function launcher() {
     return { ...(out.isError ? { isError: true } : {}), body, text: out.text }
   }
   /** A thread launched on the owner by this launcher's agent (with `notify` when asked). */
-  const launch = async (message?: string, notify = false) => {
-    const out = await tool('thread_create', { kind: 'thread', computer: t.node, title: `Launched ${++seq}`, ...(message ? { message } : {}), ...(notify ? { notify: true, userRequestedThread: true } : {}), clientRequestId: `launch-${seq}` })
-    if (out.isError) throw new Error(out.text)
-    const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
-    return { far, id: qualifyId(t.node, far), runId: out.body.runId as string | undefined, body: out.body }
+  const launch = async (message: string) => {
+    const out = await tool('thread_create', { kind: 'thread', computer: t.node, title: `Launched ${++seq}`, message, notify: true, userRequestedThread: true, clientRequestId: `launch-${seq}` })
+    expect(out.isError, out.text).toBeUndefined()
+    expect(out.body).toMatchObject({ firstMessage: 'sent', runId: expect.any(String), notify: { watchId: expect.any(String) } })
+    return { runId: out.body.runId as string, watchId: out.body.notify.watchId as string }
   }
   /** The launcher's own turn ends: a notice may then start a turn of its own. */
   const idle = () => t.caller.runEngine.markTerminal(sent.runId, 'completed')
   return { thread, runId: sent.runId, tool, launch, idle }
 }
 
-/** The run there starts, as its turn would. */
-function running(runId: string): void {
-  t.owner.runEngine.markStarting(runId)
-  t.owner.runEngine.markRunning(runId)
-}
-
-/** The run there ends with `reply` as its final text, as its turn would. */
-function finish(runId: string, reply?: string, status: 'completed' | 'failed' = 'completed'): void {
-  if (reply) recordRunResultText(t.owner.runEngine.store, t.owner.runEngine.getRun(runId)!, reply)
-  t.owner.runEngine.markTerminal(runId, status)
-}
-
 describe('notify on a thread launched on another computer (issue #1160)', () => {
   it('survives a restart of this daemon and a link that was down: the computer offline is never a false end', async () => {
-    standIn()
+    observeNotices()
+    const turn = holdTurn(t.owner, 'Built.')
     const { thread, launch, idle } = await launcher()
-    const { runId, body } = await launch('Build it.', true)
-    running(runId!)
+    const { runId, watchId } = await launch('Build it.')
+    expect(await turn.entered).toBe(runId)
     idle()
     // The link goes down, and this daemon restarts: the new service has only the watch's row.
     const offline = t.statusIs('offline')
@@ -161,12 +143,13 @@ describe('notify on a thread launched on another computer (issue #1160)', () => 
     const versions = vi.spyOn(port, 'versions')
     const asked = (): number => calls.mock.calls.length + versions.mock.calls.length
     const fresh = restartWatches()
-    expect(fresh.remote!.following()).toContain(body.notify.watchId)
+    expect(fresh.remote!.following()).toContain(watchId)
     // The run ends there while nobody can ask: no notice, the watch stays, and it keeps trying.
-    finish(runId!, 'Built.')
+    turn.release()
+    await vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)?.status).toBe('completed'))
     await vi.waitFor(() => expect(asked()).toBeGreaterThan(4), { timeout: 20_000 })
     expect(noticesFor(thread.id)).toHaveLength(0)
-    expect(watchRow(body.notify.watchId)).toMatchObject({ state: 'active', end_notice: null })
+    expect(watchRow(watchId)).toMatchObject({ state: 'active', end_notice: null })
     // The link is back.
     offline.restore()
     fresh.remoteReachable()

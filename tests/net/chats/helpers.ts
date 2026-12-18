@@ -57,14 +57,20 @@ export async function profile(input: { home?: string; profileId?: string; initia
   const services = new MmsProfileServices(MousseConfigStore.loadProfile(home), { homeDir: home, repoRoot: home, headless: true, requireOwnership: false,
     trustedQaBotAdapters:input.native?()=>botRuntimes:undefined }, null, home,
     { providerAuth: auth, domains, installationHome: home, profileId })
-  cleanup.push(() => services.stop())
-  // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-  services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
+  let stopHarness: (() => Promise<void>) | undefined
+  cleanup.push(async () => {
+    try {
+      await services.stop()
+    } finally {
+      await stopHarness?.()
+    }
+  })
   // Agent turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; each request's context is recorded.
   const { harness } = installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: model.provider, profileHome: home, captured: contexts, next })
-  cleanup.push(() => harness.stop())
+  stopHarness = () => harness.stop()
   registerChatMethods(domains, () => services.platform.chats, () => services.chatNetwork)
   registerChatNetworkMethods(domains, () => services.chatNetwork)
+  await services.start()
   if (input.initialize !== false) {
     const rt = services.net.runtime()
     if (rt.identity.self() && rt.keys.state() === 'locked') await services.net.request('net.unlock', { passphrase: 'chats-candidate-fixture-protection' })

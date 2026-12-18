@@ -7,7 +7,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, vi } from 'vitest'
+import { expect, onTestFinished, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
@@ -18,6 +18,8 @@ import type { DomainConnectionContext } from '../../../../src/mms/protocol/domai
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
+import { testHarness } from '../../../../src/mms/run/testkit/harness'
+import { PI, piAdapter, type Script } from '../../../run/phase6Fixture'
 
 export const cleanups: Array<() => void | Promise<void>> = []
 export async function cleanupAll(): Promise<void> {
@@ -27,7 +29,27 @@ export async function cleanupAll(): Promise<void> {
 /** The home folder of each daemon a fixture made, for tests that read what a daemon keeps on disk. */
 export const homeOf = new Map<MousseMainService, string>()
 
-async function profile(): Promise<MousseMainService> {
+export function scriptTurns(mms: MousseMainService, script: Script): void {
+  mms.settings.set({ provider: PI })
+  mms.orchestrator.setHarness(
+    testHarness({ adapters: [piAdapter(script)], profileHome: mms.getProfileHomeDir() })
+  )
+}
+
+/** Holds a real turn at the scripted provider until the test releases it. */
+export function holdTurn(mms: MousseMainService, reply: string) {
+  const entered = Promise.withResolvers<string>()
+  const done = Promise.withResolvers<void>()
+  onTestFinished(() => done.resolve())
+  scriptTurns(mms, async ({ runId }) => {
+    entered.resolve(runId)
+    await done.promise
+    return reply
+  })
+  return { entered: entered.promise, release: () => done.resolve() }
+}
+
+async function profile(startDaemon: boolean): Promise<MousseMainService> {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'bridge-router-')))
   const mms = await MousseMainService.create({
     homeDir: home,
@@ -40,6 +62,7 @@ async function profile(): Promise<MousseMainService> {
     () => { try { rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }) } catch { /* a database file the system still holds is left to the temp folder */ } },
     () => mms.stop()
   )
+  if (startDaemon) await mms.start()
   return mms
 }
 
@@ -51,9 +74,9 @@ export interface ProtocolEvent {
 
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
-export async function linked() {
-  const owner = await profile(),
-    caller = await profile()
+export async function linked({ startDaemons = false } = {}) {
+  const owner = await profile(startDaemons),
+    caller = await profile(startDaemons)
   await owner.net.request('net.init', { listen: true })
   await owner.net.request('net.protect', { passphrase: 'bridge-router-owner' })
   const invite = (await owner.net.request('bridge.invite', {})) as { invite: string }
