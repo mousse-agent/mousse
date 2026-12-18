@@ -2913,11 +2913,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.keyRetries = 0
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
-      launch: () => {
-        // The helper is stopped here: a lost computer key is replaced now, with the endpoint (`recoverIdentity`).
-        this.recoverIdentity()
-        return this.launcher ? this.launcher(this.helperEnvironment()) : this.launchBuilt()
-      },
+      launch: () => (this.launcher ? this.launcher(this.helperEnvironment()) : this.launchBuilt()),
       use: (pipe, pid) => this.useHelper(pipe, pid),
       // An installed app runs only the helper it was packaged with (`launchBuilt` reads which).
       expectedBuild: () => (this.launcher ? undefined : this.packagedCommit),
@@ -3671,97 +3667,49 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * The one path that changes this computer's id (`docs/plans/computer-ids.md`): the id and the network endpoint change
-   * together, only while the helper is stopped, so no peer ever meets the new id from the old endpoint or the old id
-   * from a new one. In order: the helper stops; the endpoint goes aside through the key-replacement path
-   * (`recovery.json` first); `commit` writes the new computer key and id; the helper starts again. One at a time
-   * (`rotating`): a reset never overlaps endpoint creation or another reset.
-   *
-   * - The endpoint can't be set aside (`backoff`): nothing is committed, the helper starts as it was, and this throws
-   *   `identity_unsaved`.
-   * - A replacement already runs whose new endpoint never said hello (`stop`): that endpoint was never seen under any id,
-   *   so the commit goes on with it.
-   * - `commit` fails before the new id is recorded: the endpoint is put back, and the reset fails as a whole. One that
-   *   fails after it (`ComputerResetUnfinished`) keeps the endpoint aside: the next load finishes the key.
+   * The computer reset, as one staged commit: a new network key too, so every device meets an endpoint it doesn't
+   * know and the next pairing with it is a real ceremony on both sides. The helper stops; its endpoint goes aside through
+   * the key-replacement path (`recovery.json` first); then `commit` makes the new computer key. A failure before the new
+   * id is recorded puts the endpoint back and starts the helper again, and the reset fails as a whole; one after it
+   * (`ComputerResetUnfinished`: the key file did not move into place) keeps the endpoint aside, so the new id never
+   * meets the old network key, and the next load finishes the computer key. A stop between the two steps
+   * leaves a new network key under the old computer id, as a lost key does, never the other way round. Every live
+   * connection goes with the helper. With no endpoint made yet, only `commit` runs.
    */
-  rotateIdentity(commit: () => void): Promise<void> {
-    const run = (this.rotating ?? Promise.resolve()).then(() => this.rotateNow(commit))
-    this.rotating = run.catch(() => undefined)
-    return run
-  }
-
-  private rotating?: Promise<void>
-
-  private async rotateNow(commit: () => void): Promise<void> {
+  async replaceKey(commit: () => void): Promise<void> {
+    if (!existsSync(join(this.endpointPath, 'identity.json'))) return commit()
     const supervisor = this.supervisor
     await supervisor?.stop()
     const restart = () => {
       if (supervisor && this.supervisor === supervisor && this.started && !this.started.ending && this.settings()?.enabled)
         supervisor.start()
     }
-    try {
-      this.rotateStopped(commit)
-    } finally {
-      restart()
-    }
-  }
-
-  /** `rotateIdentity`'s steps 2 and 3, with the helper stopped (or never started). */
-  private rotateStopped(commit: () => void): void {
     const earlier = this.recovery()
-    let aside: { outcome: 'again' | 'backoff' | 'stop'; path: string } | undefined
-    // Any endpoint folder, one the helper was still making included: it never serves the new id.
-    if (existsSync(this.endpointPath)) {
-      aside = this.setKeyAside('reset')
-      // `stop` goes on only for a replacement on record whose old endpoint is aside: the one here is its new endpoint,
-      // never seen under any id. A record that can't be read says nothing of the kind.
-      const pending = aside.outcome === 'stop' && !!earlier?.aside && existsSync(earlier.aside)
-      if (aside.outcome === 'backoff' || (aside.outcome === 'stop' && !pending))
-        throw new NetError('identity_unsaved', 'The network key could not be set aside.')
+    const aside = this.setKeyAside('reset')
+    if (aside.outcome !== 'again') {
+      restart()
+      throw new NetError('identity_unsaved', 'The network key could not be set aside.')
     }
     try {
       commit()
     } catch (error) {
-      // The new id is committed: the endpoint stays aside, so it never serves the new id.
-      if (error instanceof ComputerResetUnfinished) throw error
+      // The new id is committed: the reset goes on, with a new network key too.
+      if (error instanceof ComputerResetUnfinished) {
+        restart()
+        throw error
+      }
       // The computer key stays as it was, and so does the network key.
-      if (aside?.outcome === 'again')
-        try {
-          renameSync(aside.path, this.endpointPath)
-          if (earlier) atomicWriteJsonSync(this.recoveryPath, earlier)
-          else rmSync(this.recoveryPath, { force: true })
-        } catch {
-          // The endpoint stays aside: the next start makes a new one, under the old computer id, as a lost key does.
-        }
+      try {
+        renameSync(aside.path, this.endpointPath)
+        if (earlier) atomicWriteJsonSync(this.recoveryPath, earlier)
+        else rmSync(this.recoveryPath, { force: true })
+      } catch {
+        // The endpoint stays aside: the next start makes a new one, under the old computer id, as a lost key does.
+      }
+      restart()
       throw error
     }
-  }
-
-  /** The computer reset (`net.computer.reset`) through the one path (`rotateIdentity`). */
-  replaceKey(commit: () => void): Promise<void> {
-    return this.rotateIdentity(commit)
-  }
-
-  /**
-   * A lost computer key (`ComputerIdentity.lost`) is replaced on a start, never while the helper runs: at profile
-   * startup, and before each helper launch. Through `rotateIdentity`'s steps with the helper stopped. When the endpoint
-   * can't be set aside, or the key can't be replaced, nothing changes: the next start tries again.
-   */
-  recoverIdentity(): void {
-    const identity = this.options.computer
-    if (!identity) return
-    let lost: boolean
-    try {
-      lost = identity.lost()
-    } catch {
-      return
-    }
-    if (!lost) return
-    try {
-      this.rotateStopped(() => void identity.recover())
-    } catch (error) {
-      console.warn(`could not replace this computer's lost identity key: ${errorText(error)}`)
-    }
+    restart()
   }
 
   /** This computer's endpoint while its helper runs (the helper's `hello` names it). */
