@@ -25,7 +25,8 @@ import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { ExtensionIntegrationBridge, isExtensionEnabledFor } from '../../src/mms/extensions/ExtensionIntegrationBridge'
-import { botTurnSkills, lineageBotSkills, OrchestratorService, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { botTurnSkills, lineageBotSkills, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from '../run/testOrchestrator'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import {
   addedPermissions,
@@ -508,7 +509,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
     bridge.setBotExtensionChecker(connected)
     const root = mkdtempSync(join(tmpdir(), 'mousse-ext-policy-'))
     roots.push(root)
-    const orchestrator = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { getSettings: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
+    const { orchestrator } = testOrchestrator(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { get: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
     orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setQueueJournal: () => {} } as never)
     orchestrator.setBotExtensionChecker(connected)
     orchestrator.setThreadExtensionChecker((extensionId, subject) => bridge.isEnabledForNow(extensionId, subject))

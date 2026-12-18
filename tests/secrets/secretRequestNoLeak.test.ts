@@ -19,7 +19,8 @@ import { registerSecretMethods } from '../../src/mms/secrets/registerMethods'
 import { SecretRequests } from '../../src/mms/secrets/SecretRequests'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
-import { CLAUDE, PI, claudeAdapter, createOrchestrator, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from '../run/phase6Fixture'
+import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from '../run/phase6Fixture'
+import { createOrchestrator } from '../run/testOrchestrator'
 
 const VALUE = 'hf_Secr3tValue-that-must-never-leak'
 

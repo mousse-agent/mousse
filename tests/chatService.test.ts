@@ -73,14 +73,13 @@ function fixture(outputs: Array<string | AssistantMessage> = ['done'], override?
   process.env.MOUSSE_HOME = root
   const settings = getDefaultSettings()
   settings.integrations.skills.enabled = false
-  const orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { get: () => settings } as never, {} as never)
-  orch.setThreadStore(threads)
   const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: root })) })
-  orch.setRunEngine(engine)
+  const orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { get: () => settings } as never, {} as never)
+  orch.setThreadStore(threads)
   orch.setMcpAttachment(mcpServer)
   const { harness } = installExactDefinitionRuntime({ orchestrator: orch, providerId: 'fixture-provider', profileHome: root, captured,
     outputs: outputs.map((text) => typeof text === 'string' ? providerResponse([{ type: 'text', text }], 'stop') : text) })
-  runtimes.push(() => { orch.setRunEngine(null); engine.store.db.close(); harness.stop() })
+  runtimes.push(() => { orch.detachRunEngine(); engine.store.db.close(); harness.stop() })
   const options = { services: { profileId, getProfileHomeDir: () => root, projects, threads, questions,
     events: { emit: vi.fn() }, orchestrator: {
       recordAgentDefinitionMessages: vi.fn(), runAgentDefinition: async (request: AgentExecutionRequest) => {

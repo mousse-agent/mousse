@@ -15,7 +15,7 @@ import type { OrchestratorService } from '../src/mms/orchestrator/OrchestratorSe
 import { ThreadRuntimeManager } from '../src/mms/runtime/ThreadRuntimeManager'
 import { UnseenDoneStore } from '../src/mms/runtime/UnseenDoneStore'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
-import { createOrchestrator } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 import type { ChatMessage } from '../src/shared/types'
 
 const MINUTE = 60_000

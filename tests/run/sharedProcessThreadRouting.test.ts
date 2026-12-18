@@ -19,7 +19,8 @@ import { CURSOR_CAPS } from '../../src/mms/harness/drivers/cursor'
 import type { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { FakeCursorHost } from '../harness/fakeCursorHost'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
-import { createOrchestrator, waitFor } from './phase6Fixture'
+import { waitFor } from './phase6Fixture'
+import { createOrchestrator } from './testOrchestrator'
 
 /** A runtime whose one process outlives turns and threads, its output delivered in the spawning turn's context. */
 class SharedProcessAdapter implements ProviderAdapter {
@@ -140,6 +141,7 @@ describe("Cursor's one host shared by threads", () => {
   let client: CursorHostClient
   /** A run whose prompt is named here streams only what the test emits, and ends when the test ends it. */
   const scripted = new Map<string, (runId: string) => void>()
+  const requestText = (text: unknown) => String(text ?? '').trimEnd().split('\n').at(-1)
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-shared-cursor-'))
@@ -150,7 +152,7 @@ describe("Cursor's one host shared by threads", () => {
       create: (_params, fake) => ({ agentId: `agent-${fake.calls('create').length}` }),
       send: (params, fake) => {
         const runId = `run-${fake.calls('send').length}`
-        const prompt = String(params.text ?? '')
+        const prompt = requestText(params.text) ?? ''
         const script = scripted.get(prompt)
         if (script) {
           setTimeout(() => script(runId), 2)
@@ -232,14 +234,14 @@ describe("Cursor's one host shared by threads", () => {
     expect(orch.getTurnState(a.id).heldSteer).toBeUndefined()
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(host.calls('cancel')).toEqual([])
-    expect(host.calls('send').map((params) => params.text).filter((text) => text === 'use pnpm')).toEqual([])
+    expect(host.calls('send').map((params) => requestText(params.text))).not.toContain('use pnpm')
     // The command ends, and then the run: the steer goes in as B's next run, with no cancel.
     host.emit({ event: 'delta', runId: runB!, update: { type: 'tool-call-completed', callId: 'cmd-b', toolCall: { type: 'shell', args: { command: 'npm test' }, result: { status: 'success', value: { exitCode: 0 } } } } } as never)
     host.emit({ event: 'run_end', runId: runB!, status: 'finished' } as never)
     await turnB
     await waitFor(() => !orch.isTurnActive(b.id), 'B ended')
     expect(host.transports).toHaveLength(1)
-    expect(host.calls('send').map((params) => params.text).filter((text) => text === 'use pnpm')).toHaveLength(1)
+    expect(host.calls('send').filter((params) => requestText(params.text) === 'use pnpm')).toHaveLength(1)
     expect(host.calls('cancel')).toEqual([])
     expect(texts(b.id).filter((text) => text.includes('Reply to use pnpm'))).toHaveLength(1)
     expect(texts(a.id).filter((text) => text.includes('pnpm'))).toEqual([])

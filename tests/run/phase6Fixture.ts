@@ -130,27 +130,6 @@ export async function waitFor(cond: () => boolean, label: string, timeoutMs = 10
   }
 }
 
-/**
- * A bare `OrchestratorService` over `store` with inert collaborators (no run engine): tests drive
- * the queue, admission and event paths. Points `MOUSSE_HOME` at `home`. The default model is a pi
- * instance (`PI`); turns run on `adapters` (e.g. a `piAdapter`) through a test harness. Without
- * adapters the orchestrator keeps its unbound gateway, whose pi driver has no runtime and refuses
- * every turn.
- */
-export function createOrchestrator(home: string, store: ThreadDataStore, adapters: ProviderAdapter[] = []): OrchestratorService {
-  process.env.MOUSSE_HOME = home
-  const settings = () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...PI } })
-  const settingsStore = { getSettings: settings, get: settings }
-  const providerAuth = { getConnectedProviders: () => [] }
-  const orch = new OrchestratorService(
-    new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
-    settingsStore as never, providerAuth as never
-  )
-  orch.setThreadStore(store)
-  if (adapters.length > 0) orch.setHarness(testHarness({ adapters, profileHome: home }))
-  return orch
-}
-
 /** One daemon over `home`: orchestrator, engine and effect worker with the given adapters. */
 export function phase6Daemon(home: string, adapters: ProviderAdapter[], options: { pid?: number; instances?: ProviderInstanceService; drivers?: HarnessDriver[]; runs?: Partial<RunSettings>; fault?: ProfileDatabaseFault; orchestratorBoot?: boolean } = {}) {
   const projects = new ProjectManager()
@@ -159,7 +138,9 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...PI }, runs: normalizeRunSettings(options.runs) }
   // Each daemon has its own questions, as each process has: waiting callbacks never outlive a daemon.
   const questions = new UserQuestionService()
+  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home, ...(options.fault ? { fault: options.fault } : {}) })), pid: options.pid ?? 1 })
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
     { get: () => settings } as never, {} as never,
     undefined, undefined, undefined, undefined, undefined, projects,
@@ -167,8 +148,6 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   )
   orch.setThreadStore(store)
   orch.setHarness(testHarness({ adapters, ...(options.drivers ? { drivers: options.drivers } : {}), ...(options.instances ? { instances: options.instances } : {}), profileHome: home }))
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home, ...(options.fault ? { fault: options.fault } : {}) })), pid: options.pid ?? 1 })
-  orch.setRunEngine(engine)
   // `orchestratorBoot`: recover as the profile does (`recoverRunEngineOnBoot`, the engine's boot plus the orchestrator's).
   let boot!: BootReport
   if (options.orchestratorBoot) {
@@ -186,7 +165,7 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
     await worker.stop()
     orch.attachEffectWorker(null)
     if (clean) engine.shutdown()
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
   }
   /**
@@ -203,7 +182,7 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
     await workerStopped
     orch.attachEffectWorker(null)
     engine.shutdown()
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
   }
   return {

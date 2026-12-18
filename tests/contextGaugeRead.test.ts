@@ -16,7 +16,7 @@ import { computeContextUsage } from '../src/mms/orchestrator/contextUsage'
 import { getActiveMessages } from '../src/mms/orchestrator/nativeContext'
 import type { Message } from '../src/shared/transcript'
 import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
-import { createOrchestrator } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 
 vi.setConfig({ testTimeout: 60_000 })
 
