@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ChatPort, ProfileChat } from './profileGroups'
+import type { ChatPort, ProfileChat, TransferPort } from './profileGroups'
 import type {
   ChannelInfo,
   GroupInfo,
@@ -13,7 +13,12 @@ import type {
   InviteResult,
   PendingDecision,
   PendingRequest,
-  DevicesInput
+  DevicesInput,
+  PendingTransferOffer,
+  TransferAcceptInput,
+  TransferAcceptResult,
+  TransferOfferInput,
+  TransferOfferResult
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
@@ -373,6 +378,15 @@ interface GroupsState {
   creation: CreationSession | null
   /** This member's devices in the open Group, when its client offers them (D4). */
   devices: ChatPort['groups.devices'] | null
+  /** Ownership transfer ops when advertised by the client (Rule 7). */
+  transfer: TransferPort | null
+  transferSignal: number
+  bumpTransferSignal(): void
+  transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
+  transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
+  transferPending(groupId: string): Promise<PendingTransferOffer[]>
+  transferAccept(view: GroupView, transferId: string): Promise<TransferAcceptResult>
+  forgetTransfer(groupId: string): void
   /** Sets the devices call and the receipt lookup its writes are read back with. */
   connectDevices(devices: ChatPort['groups.devices'] | null, status?: GroupsAdapter['groups.commands.status']): void
   /**
@@ -423,6 +437,8 @@ const initial = {
   approvals: false,
   invitations: null,
   devices: null,
+  transfer: null,
+  transferSignal: 0,
   creation: null,
   pendingCreation: null,
   chat: null,
@@ -450,6 +466,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   const unsettled = new Map<string, { key: string; opId: string; expectedRevision: string }>()
   // Device writes whose outcome is unknown, frozen whole, by Group and target.
   const deviceWrites = new Map<string, Readonly<DevicesInput & { opId: string }>>()
+  // Ownership transfer requests frozen with their opId until settled (Rule 4).
+  const transferOffers = new Map<string, Readonly<TransferOfferInput>>()
+  const transferAccepts = new Map<string, Readonly<TransferAcceptInput>>()
   let deviceStatus: GroupsAdapter['groups.commands.status'] | undefined
   let stop: (() => void) | undefined
   // An interrupted read leaves no active workspace. Only this session may
@@ -492,6 +511,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     stop?.()
     stop = undefined
     api = null
+    transferOffers.clear()
+    transferAccepts.clear()
   }
   // Automatic navigation retires the old channel's writes just like a click.
   // A refresh of the same target keeps its token: a change notification may
@@ -740,6 +761,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         edits: port && 'chat' in port ? port.edits : null,
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
+        transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
         connected: !!port,
         join,
         pendingJoin,
@@ -1040,6 +1062,76 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     connectDevices(devices, status) {
       deviceStatus = status
       set({ devices: devices ?? null })
+    },
+    bumpTransferSignal() {
+      set((s) => ({ transferSignal: s.transferSignal + 1 }))
+    },
+    async transferOffer(view, successorMemberId) {
+      const transfer = get().transfer
+      if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
+      const groupId = view.group.groupId
+      const key = groupId + '/' + successorMemberId
+      const request =
+        transferOffers.get(key) ??
+        Object.freeze({
+          groupId,
+          opId: crypto.randomUUID().replaceAll('-', ''),
+          expectedRevision: view.group.revision,
+          successorMemberId
+        })
+      transferOffers.set(key, request)
+      try {
+        const result = await transfer.offer({ ...request })
+        if (result.state === 'committed' || result.state === 'expired') transferOffers.delete(key)
+        return result
+      } catch (error) {
+        if (settled(codeOf(error)) && transferOffers.get(key) === request) transferOffers.delete(key)
+        throw error
+      }
+    },
+    async transferStatus(view, opId) {
+      const transfer = get().transfer
+      if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
+      const result = await transfer.status({ groupId: view.group.groupId, opId })
+      if (result.state === 'committed' || result.state === 'expired') {
+        for (const [k, req] of transferOffers) {
+          if (req.groupId === view.group.groupId && req.opId === opId) transferOffers.delete(k)
+        }
+      }
+      return result
+    },
+    async transferPending(groupId) {
+      const transfer = get().transfer
+      if (!transfer) return []
+      const res = await transfer.pending({ groupId })
+      return res.groupId === groupId ? res.offers : []
+    },
+    async transferAccept(view, transferId) {
+      const transfer = get().transfer
+      if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
+      const groupId = view.group.groupId
+      const key = groupId + '/' + transferId
+      const request =
+        transferAccepts.get(key) ??
+        Object.freeze({
+          groupId,
+          opId: crypto.randomUUID().replaceAll('-', ''),
+          expectedRevision: view.group.revision,
+          transferId
+        })
+      transferAccepts.set(key, request)
+      try {
+        const result = await transfer.accept({ ...request })
+        if (result.state === 'expired') transferAccepts.delete(key)
+        return result
+      } catch (error) {
+        if (settled(codeOf(error)) && transferAccepts.get(key) === request) transferAccepts.delete(key)
+        throw error
+      }
+    },
+    forgetTransfer(groupId) {
+      for (const [k, req] of transferOffers) if (req.groupId === groupId) transferOffers.delete(k)
+      for (const [k, req] of transferAccepts) if (req.groupId === groupId) transferAccepts.delete(k)
     },
     async deviceWrite(view, input) {
       const devices = get().devices
