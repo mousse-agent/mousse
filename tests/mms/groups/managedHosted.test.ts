@@ -173,6 +173,28 @@ function creationChild() {
 }
 
 describe('hosted Groups through the chat Group client (D3)', () => {
+  it('reports account quota independently of the membership limit', async () => {
+    const { managed, plus } = setup(creationChild())
+    vi.spyOn(plus.transport, 'post').mockResolvedValueOnce({status:200, body:encodeCbor(new Map([[1,2],[2,60]]))})
+    expect(await managed.usage()).toEqual({used:2,limit:60})
+  })
+
+  it('keeps the same reservation while staging and waits for confirmed cancellation', async () => {
+    const { managed, plus } = setup(creationChild(), {resolve: () => 409})
+    const request = {target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'} as const
+    vi.useFakeTimers()
+    try {
+      const started = managed.create(request)
+      await vi.runAllTimersAsync()
+      expect(await started).toEqual({state:'pending'})
+    } finally { vi.useRealTimers() }
+    const reply = (state:string) => ({status:200,body:encodeCbor(new Map<number,CborValue>([[1,Buffer.from(SPACE,'hex')],[2,state]]))})
+    const post = vi.spyOn(plus.transport,'post').mockResolvedValueOnce(reply('cancelling')).mockResolvedValueOnce(reply('cancelled'))
+    expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
+    expect(await managed.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(post.mock.calls.map(([route])=>route)).toEqual(['reserve','status'])
+  })
+
   it('maps the Plus wss origin to the https origin the child takes', () => {
     expect(childOrigin('wss://node.example:8443')).toBe('https://node.example:8443')
     expect(childOrigin('wss://node.example')).toBe('https://node.example')
@@ -228,14 +250,18 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   })
 
   it('a lost create reply is read back with groups.create.status', async () => {
+    let first = true
     const { child, managed } = setup((req) =>
-      req.op === 'groups.create.status'
+      req.op === 'groups.create' && first
+        ? (first = false, { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } })
+        : req.op === 'groups.pass.supply' ? { result: { state: 'ready' } }
+        : req.op === 'groups.create.status'
         ? { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
         : { error: 'unavailable' }
     )
     expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({ state: 'pending' })
     expect(await managed.status(OP)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
-    expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(1)
+    expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(2)
   })
 
   it('supplies an open pass on pass_required and retries the request once', async () => {
@@ -426,7 +452,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(transport.features?.()).not.toContain('unknown-x')
   })
 
-  it('recovers an initialize that may have committed: Plus refuses open while reserved, so initialize is supplied', async () => {
+  it('uses reservation status to choose the pass when recovering a lost initialize', async () => {
     const supplied: unknown[] = []
     const { dir, plus, groups } = setup((req) => {
       if (req.op === 'groups.pass.supply') {
@@ -438,12 +464,12 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       return { events: [{ ev: 'pass.needed', purpose: 'open', creationOpId: OP, spaceId: SPACE }], error: 'pass_required' }
     }, { resolve: (purpose) => (purpose === 'open' ? 409 : 200) })
     const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
-    atomicWriteFileSync(join(dir, 'r.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserving' } } }))
+    atomicWriteFileSync(join(dir, 'r.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserved' } } }))
     const managed = new ManagedHosted(join(dir, 'r.json'), plus.transport, groups)
     // The child's `open` event for the creation arrives on a status read after a restart.
     expect(await managed.status(OP)).toMatchObject({ state: 'created' })
     expect(supplied).toEqual(['initialize'])
-    expect(plus.posted.filter((p) => p.route === 'resolve').map((p) => p.body.get(4))).toEqual(['open', 'initialize'])
+    expect(plus.posted.filter((p) => p.route === 'resolve').map((p) => p.body.get(4))).toEqual(['initialize'])
   })
 
   it('a repeated create after a lost reserve and a lost status asks status before resending reserve', async () => {
@@ -525,7 +551,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       { status: () => 'active', resolve: (purpose) => (purpose === 'initialize' ? 409 : 200) }
     )
     const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
-    atomicWriteFileSync(join(dir, 'a.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, reserveSent: true, state: 'reserving' } } }))
+    atomicWriteFileSync(join(dir, 'a.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserved' } } }))
     const managed = new ManagedHosted(join(dir, 'a.json'), plus.transport, groups)
     expect(await managed.status(OP)).toEqual({ state: 'retry' })
     expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({

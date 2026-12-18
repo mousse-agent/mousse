@@ -69,12 +69,6 @@ const changeMethods: Record<Change['kind'], EditMethod> = {
 /** Whether this connection offers an edit. `null`: a full adapter that offers every edit. */
 export const allows = (edits: ReadonlySet<string> | null, method: EditMethod) =>
   !edits || edits.has(method)
-// What a Group hosted by Mousse Plus can be edited with today: nothing (hosted edits are slice D3).
-const HOSTED_EDITS: ReadonlySet<string> = new Set()
-/**
- * Whether one Group offers an edit. Capabilities belong to the Group's provider: a hosted Group never borrows the
- * chat client's list, even in a profile that has both.
- */
 /** A frozen add or remove of one of your bots in a Group (`GroupBots`). */
 export type GroupBotWrite =
   | { kind: 'add'; opId: string; mousseBotId: string; name: string; allowed: string[] }
@@ -85,10 +79,9 @@ export function offers(
   groupId: string
 ) {
   const hosted = state.groups.find((g) => g.groupId === groupId)?.hosted
-  if (hosted) return HOSTED_EDITS.has(method)
   // Leaving and deleting exist only where a client advertises them, never by default.
   if (method === 'groups.leave' || method === 'groups.delete') return !!state.edits?.has(method)
-  return method === 'groups.invite' || allows(state.edits, method)
+  return !hosted && (method === 'groups.invite' || allows(state.edits, method))
 }
 const panelMethods: Partial<Record<NonNullable<Panel>, EditMethod>> = {
   create: 'groups.channels.create',

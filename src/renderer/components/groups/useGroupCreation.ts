@@ -9,7 +9,9 @@ type Active = () => boolean
 const groups = useGroupsStore.getState
 const id = () => crypto.randomUUID().replaceAll('-', '')
 const failure = (code?: string) =>
-  code === 'limit' || code === 'group_limit'
+  code === 'expired' ? 'Setup expired. You can create a new Group.'
+  : code === 'cancelled' ? 'Group creation cancelled.'
+  : code === 'limit' || code === 'group_limit'
     ? 'Group limit reached'
     : code === 'hosted_unsupported'
       ? 'Mousse Plus Groups need a newer Mousse on this computer.'
@@ -298,6 +300,19 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       if (result.state !== 'ready' || result.serverHandle) throw new Error()
       await submit(draft, active, sameSelection)
     })
+  const cancelCreation = () => void run(async (active) => {
+    const pending = groups().pendingCreation
+    if (pending?.request.target !== 'hosted') return
+    const result = await bounded(port['groups.cancel']({operationId: pending.request.opId}))
+    if (!active()) return
+    if (result.state === 'active') return submit(pending.request,active,captureChatSelection(),true)
+    if (result.state === 'cancelling') {
+      setError('Cancellation requested. Check status to confirm.')
+      return
+    }
+    useGroupsStore.setState({ pendingCreation: null })
+    dismiss()
+  })
   const check = () =>
     void run(async (active) => {
       const pending = groups().pendingCreation
@@ -347,6 +362,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     create,
     signIn,
     check,
+    cancelCreation,
     addAgents
   }
 }

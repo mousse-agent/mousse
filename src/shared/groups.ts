@@ -503,7 +503,10 @@ export type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'fai
  * explicit retry status permits replay. Project and agent IDs stay local.
  * Selected agents are suggestions until separate consent after creation.
  */
+export type GroupUsage = { used: number; limit: number }
+export type CancelCreation = { state: 'cancelled' | 'cancelling' | 'active' }
 export interface GroupCreationAdapter {
+  usage?(): Promise<GroupUsage | undefined>
   // Opaque, non-secret identity. Rotate and reconnect on account or trust changes.
   recoveryScope: string
   displayName: string
@@ -525,13 +528,14 @@ export interface GroupCreationAdapter {
       ),
     Prepared & { serverHandle?: string }
   >
-  'groups.cancel': Method<CreationOperation, { state: 'cancelled' }>
+  'groups.cancel': Method<CreationOperation, CancelCreation>
   'groups.create': Method<GroupCreateRequest, CreationResult>
   'groups.status': Method<CreationOperation, CreationResult>
 }
 
 /** Whether this profile can create Groups hosted by Mousse Plus (the helper serves `plus.spaces`). */
 export type HostedGroupsState = {
+  usage?: GroupUsage
   available: boolean
   linked: boolean
   recoveryScope: string
@@ -539,11 +543,11 @@ export type HostedGroupsState = {
 }
 /** Profile methods behind the hosted creation adapter. Keys and request IDs stay in the profile process. */
 export type HostedGroupCalls = {
-  'groups.hosted.state': [Record<string, never>, HostedGroupsState]
+  'groups.hosted.state': [{ usage?: boolean }, HostedGroupsState]
   'groups.hosted.prepare': [{ draftId: string; target: 'hosted' }, Prepared]
   'groups.hosted.create': [GroupCreateRequest, CreationResult]
   'groups.hosted.status': [{ operationId: string }, CreationResult]
-  'groups.hosted.cancel': [{ operationId: string }, { state: 'cancelled' }]
+  'groups.hosted.cancel': [{ operationId: string }, CancelCreation]
 }
 export type HostedGroupMethod = keyof HostedGroupCalls
 export const HOSTED_GROUP_METHODS = [
