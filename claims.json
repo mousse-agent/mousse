@@ -57,6 +57,21 @@
       "expiresAt": "2026-12-18T20:32:52.913Z"
     },
     {
+      "task": "fix-durable-worker-integration",
+      "session": "animatrix-k-0a0c7e",
+      "machine": "animatrix-k",
+      "branch": "fix-durable-worker-integration",
+      "paths": [
+        "src/mms/MmsProfileServices.ts",
+        "src/mms/profiles/ProfileHost.ts",
+        "tests/run/reconciler.test.ts",
+        "tests/platformMainBrowserE2E.test.ts",
+        "tests/threadDeleteRunning.test.ts"
+      ],
+      "claimedAt": "2026-12-18T20:43:18.137Z",
+      "expiresAt": "2026-12-18T22:43:18.137Z"
+    },
+    {
       "task": "fix/bot-terminal-cancel",
       "session": "animatrix-k-40bb48",
       "machine": "animatrix-k",
