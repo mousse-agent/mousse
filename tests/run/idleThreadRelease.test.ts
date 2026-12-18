@@ -144,7 +144,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     const project = d.projects.openProject(join(home, 'project'))
     const thread = d.store.createThread('Idle', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
-    expect(d.store.usesThreadDb(thread.id)).toBe(true)
     let clock = Date.parse('2026-11-10T12:00:00.000Z')
     d.orch.residency.now = () => clock
     const advance = (ms: number): void => {

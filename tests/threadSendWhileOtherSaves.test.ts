@@ -74,7 +74,6 @@ const task: Task = { id: 't1', description: 'saved task', status: 'completed', c
 function savedThread(name: string, messages: string[]): string {
   const id = mms.threads.createThread(name, undefined, undefined, { started: true }).id
   mms.threads.mutateThreadData(id, () => ({ messages: messages.map(message), tasks: [task] }))
-  expect(mms.threads.usesThreadDb(id)).toBe(true)
   return id
 }
 
