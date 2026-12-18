@@ -239,8 +239,8 @@ const LAST_ADDRESS_PRIORITY = -5
 const fromPeer = (error: NetError) => (error.details as { from?: unknown } | undefined)?.from === 'peer'
 /** How long a join waits for its first session with the computer it joined through. */
 const JOIN_FIRST_SESSION_WAIT_MS = 20_000
-/** Clocks further apart than this are named as the reason a join failed. */
-const JOIN_CLOCK_LIMIT_MS = 30_000
+/** Maximum clock difference for join diagnostics and newly signed routes. */
+const PEER_CLOCK_LIMIT_MS = 30_000
 /**
  * The calls a device of this user's list makes on a session that is open but not connected here: the keeper and its
  * members keep moving the role (list sync, renewals and routes travel as session messages, not calls).
@@ -2394,12 +2394,8 @@ export class NetService {
     )
       throw new NetError('bad_delegation')
     const incoming = rt.identity.verifySigned<RoutesRecord>(signed, delegation.keys.sign)
-    if (
-      incoming.node !== node ||
-      incoming.issuedAt > this.clock.now() ||
-      incoming.routes.length > 32
-    )
-      throw new NetError('bad_signature')
+    if (incoming.node !== node || incoming.routes.length > 32) throw new NetError('bad_signature')
+    if (incoming.issuedAt > this.clock.now() + PEER_CLOCK_LIMIT_MS) throw new NetError('clock_skew')
     rt.db.transaction(() => {
       const row = rt.db.database
         .prepare('SELECT signed FROM net_peer_routes WHERE node=?')
@@ -3357,7 +3353,7 @@ export class NetService {
       // The next join or Networking on sets it aside again.
     }
     const named = label === undefined ? {} : { label }
-    if (clockOffsetMs !== undefined && Math.abs(clockOffsetMs) > JOIN_CLOCK_LIMIT_MS)
+    if (clockOffsetMs !== undefined && Math.abs(clockOffsetMs) > PEER_CLOCK_LIMIT_MS)
       return new NetError('clock_skew', undefined, {
         cause: error,
         details: { reason: 'clock', ...named }
