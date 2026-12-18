@@ -64,8 +64,8 @@ const EMPTY_COMPUTERS: readonly ComputerOption[] = []
  *   above it; picking one (click, or Enter on the highlighted one) makes it a filter.
  * - The button opens a short menu: Show, "Project ›", "Bot ›" and (when other computers exist) "Computer ›" (each a
  *   small searchable list beside it), "Group by status" (list view only: `byStatus`, `onByStatusChange`) and Archived. In the Projects tab the menu ticks the projects instead (up to
- *   five in place, more in a "Projects ›" list of checkboxes); unticking one leaves it out of the tree, and "All projects" there unticks them all once all are ticked. Bot and
- *   Computer each take several.
+ *   five in place, more in a "Projects ›" list of checkboxes); unticking one leaves it out of the tree. "All projects"
+ *   there ticks them all, or unticks them all when all are ticked. Bot and Computer each take several.
  *
  * The swap button after it switches the Threads tab between the Projects tree and the list of cards (`onSwapView`).
  */
