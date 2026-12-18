@@ -265,6 +265,7 @@ async function agentFixture() {
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const services = await main.getProfileServices(alice.id)
+  await services.start()
   const captured: Context[] = []
   const outputs: AssistantMessage[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!

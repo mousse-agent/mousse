@@ -36,14 +36,13 @@ async function fixture(outputs: AssistantMessage[]) {
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
   const services = await main.getProfileServices(alice.id)
+  await services.start()
   const captured: Context[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
   const model = services.providerAuth.models.getModels(provider.id)[0]
   vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
   // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
   vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
-  // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-  services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
   // Definition turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; the
   // model's replies are `outputs` (or `setNext`).
   let custom: ((context: Context, signal: AbortSignal) => Promise<AssistantMessage>) | undefined

@@ -51,6 +51,7 @@ async function fixture() {
   const owner = main.getOwnerLease()!
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' }), bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
+  await main.start()
   const server = new MmsProtocolServer({ mms: main, ownerToken: owner.owner.token })
   const endpoint = await server.start()
   expect(owner.setEndpoint(endpoint)).toBe(true)
@@ -186,8 +187,9 @@ describe('structured workflow CLI', () => {
       await expect(f.rpc.request('orchestrator.send', removedRequest)).rejects.toMatchObject({ code: 'invocation_cancelled' })
       await f.close()
       fresh = await MousseMainService.create({ homeDir: f.homeDir, repoRoot: f.root, requireOwnership: true, headless: true, ownerKind: 'daemon' })
+      await fresh.start()
+      fresh.afterReady()
       const restored = await fresh.getProfileServices(f.alice.id)
-      restored.orchestrator.recoverAndDrainPendingQueues()
       await vi.waitFor(async () => {
         const runs = await restored.platform.workflowRuns.runtime.list({ profileId: f.alice.id })
         expect(runs).toHaveLength(1); expect(runs[0].state).toBe('succeeded')
