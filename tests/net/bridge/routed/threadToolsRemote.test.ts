@@ -8,7 +8,7 @@
  *
  * Inputs listed before the cases:
  * - reading: events and messages (with textOffset), ids qualified; a thread the caller did not launch;
- * - waiting: the run ends there, it waits on a person there, an older computer without `runs.wait` (polling), nothing to
+ * - waiting: the run ends there, it waits on a person there, nothing to
  *   wait for; a thread link in the run's final reply, read here and sent back;
  * - messaging: a send as the agent's, its replay with the same request id, a steer into a looser run;
  * - stopping: an agent-started run, a run a person there started, a person's Stop of the launcher with the link up and

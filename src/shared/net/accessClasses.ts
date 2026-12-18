@@ -135,7 +135,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A terminal's stream is held to the terminal switch where it opens and on every record.
     'stream.open': 'view',
     'stream.close': 'view',
-    stage: 'work',
     // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
     'stage.open': 'work',
     'stage.part': 'work',

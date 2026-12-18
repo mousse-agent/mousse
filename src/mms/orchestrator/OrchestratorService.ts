@@ -7638,7 +7638,7 @@ export class OrchestratorService extends EventEmitter {
       wait: (target, request) => service.follow(target, { ...request, known: Boolean(target.record) }),
       send: async (target, input, options) => {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send', options.clientRequestId)
-        // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
+        // The owner’s bot is shown there by its name and face.
         const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
         // The sender's chain: past the limit that computer holds the message for a person there, as one computer does
         // (issue #2045). A computer from before it drops it and refuses the message.

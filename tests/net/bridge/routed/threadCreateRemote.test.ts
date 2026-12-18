@@ -247,42 +247,17 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(far!.startedByBot).toBeUndefined()
   }, 120_000)
 
-  it('a launch whose first create went to a computer from before hidden sends none on its retry after that computer is updated', async () => {
+  it('refuses a create on an owner that cannot honor the thread’s hidden setting', async () => {
     const { thread, create } = await caller()
-    // That computer runs the version of threads.create before hidden: the client sends the create without it.
     const client = t.client()
-    const realVersions = client.versions.bind(client)
-    let older = true
-    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
-      const versions = await realVersions(node, session)
-      return older ? { ...versions, 'threads.create': ROUTED_AGENT_METHODS['threads.create']! } : versions
-    })
-    // The create goes through there, but its reply is lost; then that computer is updated.
-    const port = portOf()
-    const real = port.call.bind(port)
-    const sent: Array<Record<string, unknown>> = []
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'threads.create') sent.push(params as Record<string, unknown>)
-      const result = await real(node, method, params, options)
-      if (method === 'threads.create' && older) {
-        older = false
-        throw new DomainRpcError('computer_offline', 'The other computer is offline.')
-      }
-      return result
-    })
-    const out = await create({ computer: t.node, clientRequestId: 'older-then-updated' })
-    expect(out.body.threadId).toBeUndefined()
-    const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
-    // What the first attempt put on the wire is stored: no hidden.
-    expect(t.caller.runEngine.remoteLaunches.get(key)!.hidden).toBeNull()
-    // The retry, now to the updated computer, repeats that create: the same thread, never a key conflict.
-    const again = await create({ computer: t.node, clientRequestId: 'older-then-updated' })
-    expect(again.isError, JSON.stringify(again.body)).toBeUndefined()
-    const [far] = launchedBy(thread.id)
-    expect(again.body).toMatchObject({ threadId: qualifyId(t.node, far!.id) })
-    expect(launchedBy(thread.id)).toHaveLength(1)
-    expect(sent.length).toBeGreaterThanOrEqual(2)
-    for (const params of sent) expect(params).not.toHaveProperty('hidden')
+    const actual = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
+      ...(await actual(node, session)), 'threads.create': ROUTED_AGENT_METHODS['threads.create']!
+    }))
+    const out = await create({ computer: t.node, clientRequestId: 'unsupported-hidden' })
+    expect(out.isError).toBe(true)
+    expect(out.body.data).toMatchObject({ code: 'computer_outdated' })
+    expect(launchedBy(thread.id)).toHaveLength(0)
   }, 120_000)
 
   it('a new launch sends hidden: false with every attempt of its create, the same each time', async () => {

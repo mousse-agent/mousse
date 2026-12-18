@@ -76,7 +76,7 @@ describe('the Hub over an engine pairing', () => {
     expect(await hub('questions', { ref: { nodeId: target, entityId: threadId } })).toBeTruthy()
   }, 60_000)
 
-  it("offers a new chat drafted in one of the owner's projects that project's skills; an older owner is asked without the project", async () => {
+  it("offers a new chat drafted in one of the owner's projects that project's skills; an owner without that capability refuses", async () => {
     const path = pair.owner.projects.getProject(projectId)!.path
     const skill = (id: string, scope: 'global' | 'project') => ({
       id, installationId: id, name: id.split(':')[1], description: '', rootPath: '/tmp/' + id, skillPath: '/tmp/' + id + '/SKILL.md',
@@ -101,7 +101,7 @@ describe('the Hub over an engine pairing', () => {
         return versions && { ...versions, 'composer.options': 1 }
       })
       try {
-        expect(await names()).toEqual(['personal'])
+        await expect(names()).rejects.toMatchObject({ code: 'computer_outdated', details: { key: 'projectId' } })
       } finally {
         older.mockRestore()
       }

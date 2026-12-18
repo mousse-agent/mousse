@@ -21,7 +21,6 @@ import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
-import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
@@ -45,7 +44,6 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
-import { RoutedStager } from './stager'
 import { AttachedThreads } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
 import { pageFilesOutdated, threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
@@ -162,12 +160,7 @@ export class ThreadRouter implements ThreadRouterPort {
         changed: (node, signal) => options.peers.nextChange(node, signal),
         computer: (node) => this.computer(node),
         signal: options.signal,
-        resolveArtifact: options.resolveArtifact,
-        stager: new RoutedStager({
-          identity: net.runtime().identity,
-          keys: net.runtime().keys,
-          clock: { now: () => Date.now() }
-        })
+        resolveArtifact: options.resolveArtifact
       })
     this.attached = new AttachedThreads({
       services,
@@ -339,9 +332,6 @@ export class ThreadRouter implements ThreadRouterPort {
         )
       }
 
-    // A person's Steer to an owner from before it goes with the message: the client sends the message without it (told
-    // here, as it decides, so the send keeps its place among the thread's sends), and it is then sent now (below).
-    let steerAfterSend = false
     const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
     if (progress) await this.attached.channel(node).catch(() => undefined)
     // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
@@ -351,8 +341,7 @@ export class ThreadRouter implements ThreadRouterPort {
       raw = await this.client.call(node, method, owner, {
         idem: this.idemOf(method, params),
         // The window that asked going away (or switching profile) ends the call.
-        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {}),
-        ...(method === 'orchestrator.send' && owner.steer === true ? { onDropped: (keys: readonly string[]) => { steerAfterSend = keys.includes('steer') } } : {})
+        ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
       })
     } catch (error) {
       progress?.end()
@@ -370,7 +359,6 @@ export class ThreadRouter implements ThreadRouterPort {
       progress?.release()
     }
     progress?.end()
-    if (steerAfterSend) raw = await this.sendQueuedNow(ctx, node, owner.threadId as string, raw)
     if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
@@ -610,30 +598,6 @@ export class ThreadRouter implements ThreadRouterPort {
       .catch((error: unknown) => {
         throw translateNetError(error, this.computer(node), method) ?? error
       })
-  }
-
-  // ------------------------------------------------------------------ steer with a message
-
-  /**
-   * After a Steer's message went to an older owner without it: the message it queued is sent now, into the running turn
-   * or first. One the owner started as a turn of its own needs nothing. The send's answer is kept as the owner gave it,
-   * with what became of Send now: `steerApplied` (as a send with Steer says it), `steerRefused` (its reason; the message
-   * waits in the queue) or `steerUncertain` (no answer: it may have been sent now).
-   */
-  private async sendQueuedNow(ctx: HandlerContext, node: NodeId, threadId: string, sent: unknown): Promise<unknown> {
-    if (!isRecord(sent) || sent.queued !== true || sent.steerApplied === true || !isRecord(sent.queueItem)) return sent
-    const itemId = sent.queueItem.id
-    if (typeof itemId !== 'string' || !itemId) return sent
-    try {
-      const now = await this.client.call(node, 'queue.promoteToSteer', { threadId, itemId }, ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
-      return isRecord(now) && now.ok === true
-        ? { ...sent, steerApplied: true }
-        : { ...sent, steerRefused: 'The reply could not take that steer, so it was queued instead.' }
-    } catch (error) {
-      const kind = computerFailureKind(error)
-      if (kind === 'uncertain' || kind === 'no_answer') return { ...sent, steerUncertain: true }
-      return { ...sent, steerRefused: error instanceof Error && error.message ? error.message : 'The reply could not take that steer, so it was queued instead.' }
-    }
   }
 
   // ------------------------------------------------------------------ files on a message

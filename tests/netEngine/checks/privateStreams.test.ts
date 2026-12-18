@@ -1,8 +1,7 @@
 /**
  * Owner check `phase1a.private-streams`: one owner paired with two callers. The first caller opens a thread view,
- * a terminal, a durable answer sent as an artifact and a staged write on the owner, through a window's calls. The
- * second caller then asks the owner for each of those streams, for their blobs, and to write into the first
- * caller's input artifact, as a caller that binds whatever it likes on its own side would. Every ask is refused,
+ * a terminal, a durable answer sent as an artifact and a staged value on the owner. The second caller requests
+ * those streams and blobs and attempts to write to the first caller’s staged value. Every request is refused,
  * before and after the first caller is removed.
  *
  * `scripts/net-engine-check.mjs phase1a.private-streams` runs it and prints the marker. With `--route relay`
@@ -10,8 +9,8 @@
  * goes through the relays.
  */
 import { createHash } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { newId, type BlobId, type EventId, type NodeId, type StreamDescriptor, type StreamId } from '../../../src/shared/net'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { newId, type BlobId, type NodeId, type StreamDescriptor, type StreamId } from '../../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
 import { codeOf, eventually, Fabric, refused, step, type Computer, type Crossed } from './harness'
 
@@ -23,7 +22,8 @@ describe('phase1a.private-streams', () => {
   const opened = {
     streams: new Set<StreamId>(),
     blobs: [] as Array<{ stream: StreamId; blob: BlobId }>,
-    inputs: [] as Array<{ stream: StreamId; id: EventId; envelope: Uint8Array; sig: Uint8Array }>
+    stage: '',
+    bytes: Buffer.from(JSON.stringify('staged content'))
   }
 
   beforeAll(async () => {
@@ -57,46 +57,31 @@ describe('phase1a.private-streams', () => {
     await step(undefined, () => first.dispatch('pty.create', { threadId, agentId: `${PROJECT_SHELL_AGENT_ID}:tab-1` }))
     // An answer over a reply's size comes back as an artifact; a message over a request's size is staged.
     await step(undefined, () => first.dispatch('tasks.create', { threadId, description: 'd'.repeat(40 * 1024) }))
-    const send = vi.spyOn(owner.mms.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-    // Staged whole, through an input artifact, as a caller from before parts (`routed.stage.open`, `routed.stage.part`)
-    // stages it: the owner still takes those, so the second caller's writes into one are refused below.
-    const client = first.mms.bridge.router.client
-    const offered = client.versions.bind(client)
-    const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
-      const versions = await offered(...args)
-      if (!versions) return versions
-      const { 'send.open': _send, 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
-      return rest
-    })
-    try {
-      await step(undefined, () =>
-        first.dispatch('orchestrator.send', { threadId, content: 'y'.repeat(100 * 1024), requestId: 'staged-1' })
-      )
-    } finally {
-      older.mockRestore()
-      send.mockRestore()
-    }
+    const client = first.mms.netEngine.client(ownerOnFirst)
+    const blob = `blb_${createHash('sha256').update(opened.bytes).digest('hex')}`
+    const id = newId('rpc')
+    const staged = await client.rpc('routed.send.open', {
+      send: `snd_${'1'.repeat(32)}`,
+      method: 'orchestrator.send',
+      items: [{ size: opened.bytes.length, blob }]
+    }, { id, idem: id, deadlineMs: 20_000 }) as { ok: boolean; result: { items: [{ stage: string }] } }
+    expect(staged.ok).toBe(true)
+    opened.stage = staged.result.items[0].stage
     await eventually(() => {
       opened.streams.clear()
       opened.blobs.length = 0
-      opened.inputs.length = 0
       for (const row of fabric.crossed.slice(from)) {
         const h = row.header as Record<string, any>
         if (fromFirst(row) && row.label === 'mousse.sub' && h.t === 'subscribe') opened.streams.add(h.stream)
-        if (fromFirst(row) && row.label === 'mousse.put' && h.t === 'append')
-          opened.inputs.push({ stream: h.stream, id: h.id, envelope: row.parts[0]!, sig: row.parts[1]! })
         if (fromOwner(row) && row.label === 'mousse.rpc' && h.t === 'result' && h.result?.kind === 'bridge.artifact.result.v1') {
           const result = h.result as { descriptor: StreamDescriptor; artifact: { stream: StreamId; blob: BlobId } }
           opened.streams.add(result.descriptor.id)
           opened.blobs.push({ stream: result.artifact.stream, blob: result.artifact.blob })
         }
       }
-      expect(opened.inputs.length).toBeGreaterThan(0)
       expect(opened.blobs.length).toBeGreaterThan(0)
     })
-    for (const input of opened.inputs) opened.streams.add(input.stream)
-    // The thread view, the terminal, the answer artifact and the input artifact at least.
-    expect(opened.streams.size).toBeGreaterThanOrEqual(4)
+    expect(opened.streams.size).toBeGreaterThanOrEqual(3)
   }, 120_000)
 
   /** The second caller stores the stream on its side and binds it to its own pairing, then asks for it. */
@@ -135,33 +120,26 @@ describe('phase1a.private-streams', () => {
     expect(['forbidden', 'policy_denied']).toContain(codeOf(error))
   }
 
-  async function nothingServed(when: string): Promise<void> {
+  async function nothingServed(): Promise<void> {
     const client = () => second.mms.netEngine.client(ownerOnSecond)
     for (const stream of opened.streams) await ownerRefused('foreign_read', () => read(stream))
     for (const { stream, blob } of opened.blobs) {
       adopt(stream)
       await ownerRefused('foreign_read', () => client().getBlob(stream, blob))
     }
-    for (const input of opened.inputs) {
-      adopt(input.stream)
-      // The first caller's own record, sent again, and a fresh one.
-      await ownerRefused('foreign_write', () => client().append(input.stream, input.id, input.envelope, input.sig))
-      await ownerRefused('foreign_write', () =>
-        client().append(input.stream, newId('event') as EventId, input.envelope, input.sig)
-      )
-      const bytes = new TextEncoder().encode(`written by the second caller ${when}`)
-      const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}` as BlobId
-      await ownerRefused('foreign_write', () => client().putBlob(input.stream, blob, bytes, false))
-    }
+    const error = await refused('foreign_write', () => client().putStaged(opened.stage, 0, opened.bytes))
+    expect(error).toMatchObject({ code: 'conflict', details: { reason: 'stage_not_found' } })
   }
 
   it('the second caller cannot read, fetch blobs from or write to any of them', async () => {
-    await nothingServed('before')
+    await nothingServed()
+    const client = first.mms.netEngine.client(ownerOnFirst)
+    await expect(client.putStaged(opened.stage, 0, opened.bytes)).resolves.toBe(opened.bytes.length)
   }, 120_000)
 
   it('nor after the first caller is removed', async () => {
     await step(undefined, () => owner.dispatch('netEngine.remove', { node: firstOnOwner }, true))
     expect(owner.mms.netEngine.peerRows().find((row) => row.localId === firstOnOwner)?.state).toBe('removed')
-    await nothingServed('after')
+    await nothingServed()
   }, 120_000)
 })

@@ -53,15 +53,9 @@ export interface RemoteThreadStart {
   /** The far project that is the same repository; null for a thread with no project. */
   projectId: string | null
   worktree: boolean
-  /**
-   * Whether that computer keeps the thread out of its sidebar; sent only when given (none shows it, as before) and
-   * dropped for a computer from before it (`ROUTED_DROPPABLE_KEYS`).
-   */
+  /** Whether that computer keeps the thread out of its sidebar. */
   hidden?: boolean
-  /**
-   * The thread is the marking agent's subagent (`ThreadStartedFrom.agent.subagent` there); sent only when true and with
-   * the mark, and dropped for a computer from before it (`ROUTED_DROPPABLE_KEYS`).
-   */
+  /** The thread is the marking agent’s subagent. */
   subagent?: true
   /**
    * The subagent is held read-only there (`threads.create` version 7): sent only with `subagent` and the mark. The caller
@@ -132,36 +126,6 @@ export function sendRefusal(sent: unknown, name: string, what = 'the task'): { c
 }
 
 /**
- * The `hidden` a create of a new thread on `node` sends, from what is stored (`stored`; null sends none). A computer from
- * before `hidden` on `threads.create` is sent the create without it (`routedParamsForOwner`), so the choice becomes none
- * and `drop` stores that before anything goes out: every retry then sends what the first attempt put on the wire, even
- * after that computer is updated, and is never taken as another request under the same key. Asked only before the
- * thread exists there; a port that cannot tell the versions keeps the stored choice.
- */
-export async function hiddenOnTheWire(
-  port: VersionsPort,
-  node: string,
-  stored: boolean | null,
-  created: boolean,
-  drop: () => void,
-  signal?: AbortSignal
-): Promise<boolean | null> {
-  return createKeyOnTheWire('hidden', port, node, stored, created, drop, signal)
-}
-
-/** The same as `hiddenOnTheWire`, for `subagent`: the create of a remote subagent's thread says it is one. */
-export async function subagentOnTheWire(
-  port: VersionsPort,
-  node: string,
-  stored: boolean | null,
-  created: boolean,
-  drop: () => void,
-  signal?: AbortSignal
-): Promise<boolean | null> {
-  return createKeyOnTheWire('subagent', port, node, stored, created, drop, signal)
-}
-
-/**
  * Whether `node` holds a subagent read-only (`threads.create` from version 7, `readOnly`). A computer that does not would
  * run it as an ordinary subagent, so the caller refuses the task instead. Undefined while its versions can't be read.
  */
@@ -173,22 +137,6 @@ export async function readOnlyOnTheWire(port: VersionsPort, node: string, signal
 }
 
 type VersionsPort = { versions?(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined> }
-
-async function createKeyOnTheWire(
-  key: 'hidden' | 'subagent',
-  port: VersionsPort,
-  node: string,
-  stored: boolean | null,
-  created: boolean,
-  drop: () => void,
-  signal?: AbortSignal
-): Promise<boolean | null> {
-  if (stored === null || created || !port.versions) return stored
-  const versions = await port.versions(node, signal)
-  if ((versions?.['threads.create'] ?? 0) >= (ROUTED_METHODS['threads.create']?.since?.[key] ?? 1)) return stored
-  drop()
-  return null
-}
 
 /**
  * Runs the steps not yet done. `setModel` runs with the create that made the thread, or while `modelPending`; the mode is

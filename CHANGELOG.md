@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
+- Requests to another computer now ask for an update when that computer cannot do what you asked.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
 - Pointing at a thread link underlines it instead of drawing a box around it.
 - Hide all in a provider's model list now hides every model. With a filter typed, it hides only the ones that match.
