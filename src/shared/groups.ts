@@ -71,7 +71,8 @@ export type GroupCalls = {
   'groups.send': [GroupSend, GroupReceipt]
 } & GroupEditCalls &
   GroupBotCalls &
-    GroupServerCalls
+  GroupServerCalls &
+  GroupTransferCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
   'groups.list',
@@ -118,7 +119,7 @@ export type GroupEditCalls = {
   'groups.pending.decide': [PendingDecision, Revision]
   'groups.commands.status': [
     Group & Operation,
-    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot }
+    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot | TransferReceipt }
   ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
@@ -208,6 +209,63 @@ export const GROUP_BOT_METHODS = [
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.
  */
+export type TransferReceipt = Revision & { successorMemberId: string }
+export type TransferOfferInput = Edit & { successorMemberId: string }
+export type TransferOfferResult =
+  | (Group &
+      Operation & {
+        transferId: string
+        successorMemberId: string
+        expectedRevision: string
+        expires: number
+        state: 'offered' | 'expired'
+      })
+  | (Group &
+      Operation & {
+        transferId: string
+        successorMemberId: string
+        expectedRevision: string
+        state: 'committed'
+        revision: string
+      })
+export type PendingTransferOffer =
+  | {
+      transferId: string
+      fromMemberId: string
+      expectedRevision: string
+      expires: number
+      state: 'pending'
+    }
+  | {
+      transferId: string
+      fromMemberId: string
+      expectedRevision: string
+      expires: number
+      state: 'accepted'
+      acceptanceExpires: number
+    }
+export type TransferAcceptInput = Edit & { transferId: string }
+export type TransferAcceptResult = Group &
+  Operation & {
+    transferId: string
+    expectedRevision: string
+    expires: number
+    state: 'accepted' | 'expired'
+  }
+export type TransferStatusInput = Group & Operation
+export type GroupTransferCalls = {
+  'groups.transfer.offer': [TransferOfferInput, TransferOfferResult]
+  'groups.transfer.pending': [Group, Group & { offers: PendingTransferOffer[] }]
+  'groups.transfer.accept': [TransferAcceptInput, TransferAcceptResult]
+  'groups.transfer.status': [TransferStatusInput, TransferOfferResult]
+}
+export const GROUP_TRANSFER_METHODS = [
+  'groups.transfer.offer',
+  'groups.transfer.pending',
+  'groups.transfer.accept',
+  'groups.transfer.status'
+] as const satisfies readonly (keyof GroupTransferCalls)[]
+
 export const GROUP_WATCH = 'groups.watch'
 export type GroupCapability = GroupMethod | typeof GROUP_WATCH
 export type GroupWatchInput = Group & { channelIds: string[] }

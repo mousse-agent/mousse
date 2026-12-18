@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
-import { isGroupMessageText } from '../../shared/groups'
+import { GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
   GroupCapabilities,
@@ -14,7 +14,13 @@ import type {
   HostedGroupMethod,
   HostedGroupsState,
   DevicesInput,
-  DevicesResult
+  DevicesResult,
+  PendingTransferOffer,
+  TransferAcceptInput,
+  TransferAcceptResult,
+  TransferOfferInput,
+  TransferOfferResult,
+  TransferStatusInput
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -222,6 +228,12 @@ export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
 // Join request approvals need all three: read, decide, and read back a lost decision.
 const APPROVAL_METHODS = ['groups.pending.list', 'groups.pending.decide', 'groups.commands.status'] as const
 type ApprovalMethod = (typeof APPROVAL_METHODS)[number]
+export type TransferPort = {
+  offer(input: TransferOfferInput): Promise<TransferOfferResult>
+  pending(input: { groupId: string }): Promise<{ groupId: string; offers: PendingTransferOffer[] }>
+  accept(input: TransferAcceptInput): Promise<TransferAcceptResult>
+  status(input: TransferStatusInput): Promise<TransferOfferResult>
+}
 export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
@@ -231,6 +243,8 @@ export type ChatPort = Pick<
     creation?: GroupCreationAdapter
     /** This member's devices in a Group on a private server, when the client offers them (D4). */
     'groups.devices'?: (input: DevicesInput) => Promise<DevicesResult>
+    /** Ownership transfer ops when advertised by the client (Rule 7). */
+    transfer?: TransferPort
     // Only what the client advertised in its hello (Rule 7). The rest stays absent.
     edits: ReadonlySet<ChatEdit>
   }
@@ -332,6 +346,7 @@ export function profileGroups(profile: string) {
         if (group) chat.recordMentions(group, event.channelId, event.head, event.messageId, event.mentions)
       }
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
+      state().bumpTransferSignal()
     } else if (event.reason === 'revision') void state().refresh()
     else if (event.error === 'unwatched') chat.store.setState({ live: 'off' })
     else if (event.error === 'access_denied') {
@@ -383,6 +398,14 @@ export function profileGroups(profile: string) {
     else delete port['groups.invite']
     if (has('groups.devices')) port['groups.devices'] = (input) => call('groups.devices', input)
     else delete port['groups.devices']
+    if (GROUP_TRANSFER_METHODS.every(has)) {
+      port.transfer = {
+        offer: (input) => call('groups.transfer.offer', input),
+        pending: (input) => call('groups.transfer.pending', input),
+        accept: (input) => call('groups.transfer.accept', input),
+        status: (input) => call('groups.transfer.status', input)
+      }
+    } else delete port.transfer
     port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
     if (!port.join) delete port.join
     servers = offersServers(capabilities)

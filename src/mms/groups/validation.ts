@@ -7,6 +7,7 @@ import {
   type GroupMethod,
   type GroupServerCalls,
   type GroupSummary,
+  type GroupTransferCalls,
   type GroupWatchEvent,
   type GroupWatchInput,
   type HostedGroupMethod
@@ -133,7 +134,7 @@ const editOutputs = {
   'groups.commands.status': exact({
     ...op,
     state: (s) => s === 'committed',
-    result: (r) => memberInvite(r) || saved(r) || registered(r) || revision(r) || muteState(r)
+    result: (r) => memberInvite(r) || saved(r) || registered(r) || transferReceipt(r) || revision(r) || muteState(r)
   }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
@@ -237,10 +238,68 @@ const serverOutputs = {
     exact({ ...deviceOp, state: (s) => s === 'added', ...group })(v)
 } satisfies Record<keyof GroupServerCalls, Rule>
 
+// Ownership transfer ops (version 2). Keys and signatures stay inside the child process.
+const transferReceipt = exact({ revision: count, successorMemberId: id })
+const transferOfferResult: Rule = (v) =>
+  exact({
+    ...op,
+    ...group,
+    transferId: id,
+    successorMemberId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'offered' || s === 'expired'
+  })(v) ||
+  exact({
+    ...op,
+    ...group,
+    transferId: id,
+    successorMemberId: id,
+    expectedRevision: count,
+    state: (s) => s === 'committed',
+    revision: count
+  })(v)
+const pendingTransferOffer: Rule = (v) =>
+  exact({
+    transferId: id,
+    fromMemberId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'pending'
+  })(v) ||
+  exact({
+    transferId: id,
+    fromMemberId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'accepted',
+    acceptanceExpires: millis
+  })(v)
+const transferInputs = {
+  'groups.transfer.offer': exact({ ...edit, successorMemberId: id }),
+  'groups.transfer.pending': exact(group),
+  'groups.transfer.accept': exact({ ...edit, transferId: id }),
+  'groups.transfer.status': exact({ ...group, ...op })
+} satisfies Record<keyof GroupTransferCalls, Rule>
+const transferOutputs = {
+  'groups.transfer.offer': transferOfferResult,
+  'groups.transfer.pending': exact({ ...group, offers: list(pendingTransferOffer, 'transferId', 64) }),
+  'groups.transfer.accept': exact({
+    ...op,
+    ...group,
+    transferId: id,
+    expectedRevision: count,
+    expires: millis,
+    state: (s) => s === 'accepted' || s === 'expired'
+  }),
+  'groups.transfer.status': transferOfferResult
+} satisfies Record<keyof GroupTransferCalls, Rule>
+
 const inputs: Record<GroupMethod, Rule> = {
   ...editInputs,
   ...botInputs,
   ...serverInputs,
+  ...transferInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group),
   'groups.channels.info': exact(channel),
@@ -275,7 +334,8 @@ const outputs: Record<GroupMethod, Rule> = {
   'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
   ...editOutputs,
   ...botOutputs,
-  ...serverOutputs
+  ...serverOutputs,
+  ...transferOutputs
 }
 /** The five chat methods a version 1 client advertises. */
 export const chatMethods: readonly GroupMethod[] = GROUP_CHAT_METHODS
@@ -309,6 +369,7 @@ export function validReply<M extends GroupMethod>(
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
+  if (Object.hasOwn(transferOutputs, method)) return validTransfer(method as keyof GroupTransferCalls, anyInput, value)
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
   if ('groups' in result)
     return (
@@ -373,6 +434,20 @@ function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown)
   }
   if (method === 'groups.pending.list')
     return !('next' in r) || !('cursor' in i) || r.next !== i.cursor
+  return true
+}
+
+function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: unknown): boolean {
+  const i = input as Record<string, unknown>
+  const r = value as Record<string, unknown>
+  if (r.groupId !== i.groupId) return false
+  if ('opId' in i && r.opId !== i.opId) return false
+  if (method === 'groups.transfer.offer') {
+    return r.successorMemberId === i.successorMemberId && r.expectedRevision === i.expectedRevision
+  }
+  if (method === 'groups.transfer.accept') {
+    return r.transferId === i.transferId && r.expectedRevision === i.expectedRevision
+  }
   return true
 }
 

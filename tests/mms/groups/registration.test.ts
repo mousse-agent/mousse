@@ -65,7 +65,11 @@ describe('Groups local dispatch', () => {
       'groups.protect',
       'groups.retention',
       'groups.send',
-      'groups.status'
+      'groups.status',
+      'groups.transfer.accept',
+      'groups.transfer.offer',
+      'groups.transfer.pending',
+      'groups.transfer.status'
     ])
     expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
     for (const [ctx, code] of [
