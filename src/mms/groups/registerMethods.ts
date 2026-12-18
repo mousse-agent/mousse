@@ -1,6 +1,6 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import { GROUP_BOT_METHODS, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
@@ -31,7 +31,9 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join': 'none',
   'groups.join.status': 'none',
   'groups.join.cancel': 'none',
+  'groups.bots.prepare': { params: { text: ['name'] }, result: { text: ['name'] } },
   'groups.bots.register': { params: { text: ['name'] } },
+  'groups.bots.approve': 'none',
   'groups.bots.remove': 'none',
   'groups.bots.list': { result: { text: ['bots[].name'] } },
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
@@ -152,9 +154,9 @@ export function registerGroupCapabilities(
         throw new DomainRpcError('unavailable', 'Group profile unavailable')
       }
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
-      // The bot ops are for MMS's bot bridge: windows aren't offered them (the window bridge blocks them too).
+      // Bot runner ops are for MMS's bot bridge: windows aren't offered them (the window bridge blocks them too).
       const offered = (await groups.capabilities(connection?.lifetime)).filter(
-        (method) => !(GROUP_BOT_METHODS as readonly string[]).includes(method)
+        (method) => !(GROUP_BOT_RUNNER_METHODS as readonly string[]).includes(method)
       )
       return { capabilities: offered } satisfies GroupCapabilities
     }
