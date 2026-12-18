@@ -35,7 +35,7 @@ export const GUI_REQUIRED_METHODS = [
   'files.search',
   'files.grep',
   // The Files and Git panels look a thread's or project's folder up in the daemon; main reads no folder itself.
-  'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.writeDirect',
+  'files.drives', 'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.writeDirect',
   'git.heads', 'git.status', 'git.log', 'git.branches', 'git.diffStats', 'git.lastCommitMessage',
   // The Changes tab reads hunks, includes or leaves them out, reverts and restores, and undoes the last commit.
   'git.changes', 'git.include', 'git.undoLastCommit', 'git.revert', 'git.restoreReverted', 'git.revertedList',

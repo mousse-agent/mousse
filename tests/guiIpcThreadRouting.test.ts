@@ -1343,6 +1343,14 @@ describe('the Files tab of a thread on another computer', () => {
     expect(calls).toEqual([])
   })
 
+  it('writes directly to the selected browsed folder', async () => {
+    await invoke('fs:writeFile', 'notes.txt', 'changed', undefined, 'local-thread', '/other-folder')
+    expect(calls).toEqual([{
+      method: 'files.writeDirect',
+      params: { threadId: 'local-thread', path: 'notes.txt', root: '/other-folder', content: 'changed' }
+    }])
+  })
+
   it("leaves a thread of this computer bound to the folder it opened, saving with files.writeDirect", async () => {
     request.mockImplementationOnce(async (method, params) => {
       calls.push({ method, params })
