@@ -50,13 +50,14 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
         return 'Reviewed.'
       }
       if (input.prompt === 'Delegate it') {
-        const started = await callTool(mcp!, 'delegate_task', {
-          prompt: 'Review the change', title: 'Reviewer', provider: 'claude-subscription', model: 'vendor-model',
+        const started = await callTool(mcp!, 'thread_create', {
+          kind: 'subagent',
+          message: 'Review the change', title: 'Reviewer', provider: 'claude-subscription', model: 'vendor-model',
           workspace: 'shared', role: 'review', readOnly: true, clientRequestId: 'review-1'
         })
-        if (started.isError || !started.text) throw new Error(`delegate_task failed: ${started.text ?? JSON.stringify(started.error)}`)
+        if (started.isError || !started.text) throw new Error(`thread_create failed: ${started.text ?? JSON.stringify(started.error)}`)
         const { delegationId } = JSON.parse(started.text) as { delegationId?: string }
-        if (!delegationId) throw new Error(`delegate_task started nothing: ${started.text}`)
+        if (!delegationId) throw new Error(`thread_create started nothing: ${started.text}`)
         const delegation = d!.engine.delegations.get(delegationId)!
         childId = delegation.childThreadId
         return 'Delegated.'

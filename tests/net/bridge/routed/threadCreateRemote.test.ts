@@ -111,7 +111,7 @@ async function caller(options: { mode?: 'auto' | 'full' | 'accept_edits'; projec
   const { registry, turns, request } = appToolRegistry(t.caller.runEngine, host)
   turns.register(appTurn({ threadId: thread.id, runId: sent.runId }))
   const create = async (args: Record<string, unknown>): Promise<{ isError?: boolean; body: Loose }> => {
-    const out = await registry.call('thread_create', args, request({ threadId: thread.id, runId: sent.runId }))
+    const out = await registry.call('thread_create', { kind: 'thread', ...args }, request({ threadId: thread.id, runId: sent.runId }))
     return { ...(out.isError ? { isError: true } : {}), body: JSON.parse(out.text) }
   }
   return { thread, runId: sent.runId, create }
@@ -128,7 +128,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     const { thread, runId, create } = await caller({ mode: 'auto' })
     // Named as computer_list names it.
     const name = portOf().computers()!.find((entry) => entry.node === t.node)!.name
-    const out = await create({ computer: name, title: 'Run the Linux tests', firstMessage: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
+    const out = await create({ computer: name, title: 'Run the Linux tests', message: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
@@ -165,7 +165,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(threadInFilter(row, { ...filter, show: 'all', query: 'Linux tests' }, context)).toBe(true)
 
     // A retry with the same request id returns the same thread and sends nothing again.
-    const again = await create({ computer: name, title: 'Run the Linux tests', firstMessage: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
+    const again = await create({ computer: name, title: 'Run the Linux tests', message: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
     expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true })
     expect(launchedBy(thread.id)).toHaveLength(1)
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 10 })).toHaveLength(1)
@@ -186,7 +186,7 @@ describe('thread_create on another computer (issue #1160)', () => {
       if (method === 'composer.options') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
       return real(node, method, params, options)
     })
-    const out = await create({ computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1' })
+    const out = await create({ computer: t.node, message: 'Build it.', clientRequestId: 'cut-1' })
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
     // The thread exists there, so it is returned; its first message is not confirmed, never "failed" or "sent".
@@ -219,7 +219,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     // The agent's retry learns the finished launch; another pass sends nothing again.
     await fresh.pass()
-    const again = await create({ computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1' })
+    const again = await create({ computer: t.node, message: 'Build it.', clientRequestId: 'cut-1' })
     expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     fresh.close()
@@ -329,7 +329,7 @@ describe('thread_create on another computer (issue #1160)', () => {
       const { create } = await caller(options)
       setup?.()
       const count = before()
-      const out = await create({ computer: t.node, firstMessage: 'Hi.', ...args })
+      const out = await create({ computer: t.node, message: 'Hi.', ...args })
       expect(out.isError, JSON.stringify(out.body)).toBe(true)
       expect(before()).toBe(count)
       // A refusal: the fields kept beside it, with its words and how it may be retried.
@@ -432,7 +432,7 @@ async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads
     const out = await registry.call(name, args, request({ threadId: chat.id, runId: sent.runId }))
     return { ...(out.isError ? { isError: true } : {}), body: JSON.parse(out.text) }
   }
-  return { chat, host, runId: sent.runId, tool, create: (args: Record<string, unknown>) => tool('thread_create', { computer: t.node, projectId: ownerProject, title: 'Build', firstMessage: 'Build it.', ...args }) }
+  return { chat, host, runId: sent.runId, tool, create: (args: Record<string, unknown>) => tool('thread_create', { kind: 'thread', computer: t.node, projectId: ownerProject, title: 'Build', message: 'Build it.', ...args }) }
 }
 
 /** Who the turns there were handed messages from (the sender each message there is stored with), for the bot's chat. */

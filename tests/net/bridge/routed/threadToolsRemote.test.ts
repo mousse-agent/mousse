@@ -241,7 +241,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const { far, id } = await launch()
     policy.set(t.callerNode, { maxPermissionMode: 'full' })
     const run = await personRun(far, 'full')
-    expect((await tool('thread_steer', { threadId: id, runId: run, text: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
+    expect((await tool('thread_send', { intent: 'note', threadId: id, runId: run, content: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
   }, 120_000)
 
   it('a kept Stop is given up only once that computer is no longer one of the user\'s computers', async () => {
@@ -298,7 +298,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       expect(calls).not.toHaveBeenCalled()
       // No agent answers an approval on another computer.
       const own = t.thread('The owner\'s own')
-      expect((await tool('approval_respond', { threadId: t.qualified(own.id), requestId: 'q-1', answers: { a: 'allow_once' } })).refusal).toMatchObject({ code: 'mousse_scope_denied' })
+      expect((await tool('request_answer', { kind: 'approval', threadId: t.qualified(own.id), requestId: 'q-1', answers: { a: 'allow_once' } })).refusal).toMatchObject({ code: 'mousse_scope_denied' })
     }, 120_000)
 
     it('a computer connecting is waited for, and one that needs an update is refused as such, sending nothing', async () => {
@@ -365,7 +365,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Hello.' })
     expect(sent).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
     expect(sent.body.message).toMatch(/any thread there/)
-    const steered = await tool('thread_steer', { threadId: t.qualified(theirs.id), runId: person, text: 'Faster.' })
+    const steered = await tool('thread_send', { intent: 'note', threadId: t.qualified(theirs.id), runId: person, content: 'Faster.' })
     expect(steered).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
     expect(t.owner.runEngine.listRuns(theirs.id, { limit: 10 }).map((run) => run.runId)).toEqual([person])
     expect(turns).toHaveLength(0)
@@ -404,7 +404,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
   async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
     vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
     service().pause()
-    const started = await tool('delegate_task', { title: `Far worker ${++seq}`, prompt: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
     if (started.isError) throw new Error(JSON.stringify(started.body))
     const launched = await service().launch(started.body.delegationId)
     if (launched.ok !== true) throw new Error(JSON.stringify(launched))
@@ -698,7 +698,7 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
     const service = (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
     service.pause()
     const { tool } = await launcher()
-    const started = await tool('delegate_task', { title: `Far worker ${++seq}`, prompt: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
     if (started.isError) throw new Error(JSON.stringify(started.body))
     const launched = await service.launch(started.body.delegationId)
     if (launched.ok !== true) throw new Error(JSON.stringify(launched))

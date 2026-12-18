@@ -90,19 +90,19 @@ describe('what started a turn, and the rules that read it', () => {
 /** The matrix's tool calls, each with arguments its handler accepts, so only the turn decides. */
 const CALLS: Array<[string, string, Record<string, unknown>]> = [
   // A change to one of the owner's threads ("use your threads"): adds a message to its queue.
-  ['thread_change', 'queue_enqueue', { threadId: 'mine', content: 'Then run the tests.', expectedRevision: 'rev-0' }],
+  ['thread_change', 'thread_send', { threadId: 'mine', content: 'Then run the tests.', expectedRevision: 'rev-0' }],
   ['say', 'bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, say: 'Stand up and stretch.' }],
   ['remind', 'remind', { text: 'Check the oven.', inMinutes: 30 }],
   ['watch_start', 'watch_start', { command: 'echo hi', brief: 'Tell me how it went.' }],
   // `wait: false`: work that asks goes on, so the calls after it still run in the same turn.
   ['question_ask', 'question_ask', { question: 'Which flat?', choices: ['The first', 'The second'], wait: false }],
-  ['question_answer', 'question_answer', { questionId: 'q-missing', answer: 'The second' }],
+  ['question_answer', 'request_answer', { kind: 'relay', requestId: 'q-missing', answer: 'The second' }],
   ['bot_list', 'bot_list', {}],
   // #1446: held and refused wherever question_ask is; past the turn's rule, the made-up question is not found.
   ['question_withdraw', 'question_withdraw', { questionId: 'q-missing' }],
-  ['bot_send', 'bot_send', { bot: 'Beta', message: 'The login page returns a 500.' }],
-  ['work_start', 'work_start', { title: 'Research', brief: 'Look up flats near the station.' }],
-  ['subagent_start', 'subagent_start', { title: 'Look', brief: 'List the folder.' }],
+  ['bot_send', 'thread_send', { thread: 'bot:Beta', content: 'The login page returns a 500.' }],
+  ['work_start', 'thread_create', { kind: 'subagent', title: 'Research', brief: 'Look up flats near the station.' }],
+  ['subagent_start', 'thread_create', { kind: 'subagent', title: 'Look', brief: 'List the folder.' }],
   // Last: work that waits is parked, which ends what its turn may do.
   ['work_wait', 'work_wait', { why: 'Check again.', inMinutes: 30 }]
 ]
@@ -336,9 +336,9 @@ describe('the turn-kind matrix through registered dispatch', () => {
     ['create:bot', true],
     ['resume:create:bot', false],
     ['chat:msg', false]
-  ] as const)('escalate on %s: refused as too early is %s', async (which, tooEarly) => {
+  ] as const)('permission_ask on %s: refused as too early is %s', async (which, tooEarly) => {
     const turn = await start(f, await begin(which))
-    const outcome = await registryFor(turn).call('escalate', { permission: { tool: 'browser' }, reason: 'To book the viewing online.' })
+    const outcome = await registryFor(turn).call('permission_ask', { permission: { tool: 'browser' }, reason: 'To book the viewing online.' })
     expect(outcome.text === BOT_ASK_NOT_YET_TEXT).toBe(tooEarly)
     // An ask past that rule is raised for the owner: a wall on this turn.
     expect(f.store.escalations({ activationId: turn.payload.activationId, status: 'open' }).length > 0).toBe(!tooEarly)

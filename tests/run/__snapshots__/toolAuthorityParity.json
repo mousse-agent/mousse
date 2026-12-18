@@ -162,11 +162,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -500,11 +497,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -846,11 +840,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -1181,11 +1172,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -1513,11 +1501,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -1755,11 +1740,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
    "thread_create subagent": "held",
    "thread_create thread": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "thread_create thread-b": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "thread_create thread-private": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -2139,11 +2121,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -2385,11 +2364,8 @@
    "asks_save"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -2755,11 +2731,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks not_granted: This bot is not allowed to use thread_create with kind \"subagent\".",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -3015,11 +2988,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks unavailable: Only your work starts subagents: not the chat, a consult or a subagent.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -3310,11 +3280,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "thread_create subagent": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "thread_create thread": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "thread_create thread-b": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "thread_create thread-private": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -3646,11 +3613,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -3984,11 +3948,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
@@ -4322,11 +4283,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
    "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
    "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",

@@ -135,13 +135,13 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     turns.register(appTurn({ threadId: 'thread-a', runId: next.runId }))
     const fresh = bearer({ runId: next.runId })
     expect(fresh.token).not.toBe(old.token)
-    expect((await rpc(server.url, old.token, call(1, 'queue_enqueue', { content: 'late' }))).status).toBe(401)
+    expect((await rpc(server.url, old.token, call(1, 'thread_send', { content: 'late' }))).status).toBe(401)
     expect(enqueued).toEqual([])
-    expect((await rpc(server.url, fresh.token, call(2, 'queue_enqueue', { content: 'now' }))).body.result.isError).toBeUndefined()
+    expect((await rpc(server.url, fresh.token, call(2, 'thread_send', { content: 'now' }))).body.result.isError).toBeUndefined()
     // A new runtime for the instance (an engine or account switch) is a new epoch: the bearer of the old one is closed.
     const switched = bearer({ runId: next.runId, generation: 'codex|default|1|0' })
     expect(switched.token).not.toBe(fresh.token)
-    expect((await rpc(server.url, fresh.token, call(3, 'queue_enqueue', { content: 'stale' }))).status).toBe(401)
+    expect((await rpc(server.url, fresh.token, call(3, 'thread_send', { content: 'stale' }))).status).toBe(401)
     expect(enqueued.map((item) => (item.input as { content: string }).content)).toEqual(['now'])
   })
 
@@ -170,7 +170,7 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const fresh = bearer({ runId: next.runId })
     expect(fresh.token).not.toBe(first.token)
     // A late call of turn N on its old bearer reaches nothing in turn N+1.
-    expect((await rpc(server.url, first.token, call(2, 'queue_enqueue', { content: 'late' }))).status).toBe(401)
+    expect((await rpc(server.url, first.token, call(2, 'thread_send', { content: 'late' }))).status).toBe(401)
     expect(enqueued).toEqual([])
   })
 

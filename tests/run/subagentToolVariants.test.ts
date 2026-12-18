@@ -1,8 +1,3 @@
-/**
- * `task_status`, `task_cancel`, `list_subagents` and `continue_subagent` as variants of `thread_wait`, `thread_stop`,
- * `thread_list` and `thread_send` (docs/plans/tool-api.md §2.1, S7d3): neither name is listed, a call under either runs
- * the old tool with its own authority and request key, and a call that names a thread is the new tool's, with its rules.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { claudeChildToolDenial } from '../../src/mms/harness/vendors/claude/childPolicy'
 import { grantHoldsCall } from '../../src/shared/toolAliases'
@@ -42,11 +37,8 @@ describe('the subagent tools as variants of the thread tools', () => {
 
   it('a call that names a thread is the new tool\'s: stopping a thread that is not yours needs its run, and stops nothing without it', async () => {
     const { call, fake, targetRun } = await world()
-    // An old name cannot carry the old tool's authority to a thread it names: task_cancel with a threadId is thread_stop.
-    for (const [name, args] of [['task_cancel', { threadId: 'target', subagent: 'x' }], ['thread_stop', { threadId: 'target' }]] as const) {
-      const refusal = await denied(call(name, args))
-      expect(refusal?.message).toContain('runId')
-    }
+    const refusal = await denied(call('thread_stop', { threadId: 'target' }))
+    expect(refusal?.message).toContain('runId')
     expect(fake.delegation.taskCancel).not.toHaveBeenCalled()
     expect(fake.host.stopRun).not.toHaveBeenCalled()
     // With the run it read, the Stop is the new tool's, as before.
@@ -66,11 +58,8 @@ describe('the subagent tools as variants of the thread tools', () => {
   it('a read-only Claude child keeps what the old tools allowed it, and no more', () => {
     const child = { readOnly: true } as Parameters<typeof claudeChildToolDenial>[0]
     const verdict = (tool: string, args: Record<string, unknown> = {}) => claudeChildToolDenial(child, `mcp__mousse__${tool}`, args) === undefined
-    expect(verdict('task_cancel', { subagent: 'x' })).toBe(true)
     expect(verdict('thread_stop', { subagent: 'x' })).toBe(true)
-    expect(verdict('continue_subagent', { subagent: 'x', prompt: 'p' })).toBe(true)
     expect(verdict('thread_send', { subagent: 'x', content: 'p' })).toBe(true)
     expect(verdict('thread_stop', { threadId: 'target', runId: 'r' })).toBe(false)
-    expect(verdict('task_cancel', { threadId: 'target', runId: 'r' })).toBe(false)
   })
 })
