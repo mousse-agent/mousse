@@ -8794,7 +8794,7 @@ export class OrchestratorService extends EventEmitter {
           const content = [resumesPause ? CONTINUE_TEXT : '', notice.text].filter(Boolean).join('\n\n')
           payload = {
             ...payload,
-            input: { ...payload.input, content },
+            input: typeof payload.input === 'string' ? content : { ...payload.input, content },
             subagentNotice: rows.length ? notice.items : undefined,
             inboxIds: rows.map((row) => row.inboxId)
           }
