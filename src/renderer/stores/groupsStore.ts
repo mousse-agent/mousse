@@ -18,7 +18,7 @@ import type {
   TransferAcceptInput,
   TransferAcceptResult,
   TransferOfferInput,
-  TransferOfferResult,
+  TransferOfferResult,
   PreparedBotKey,
   RegisteredBot
 } from '../../shared/groups'
@@ -482,6 +482,9 @@ const initial = {
   error: null
 }
 
+/** Cross-member bot writes whose outcome is not known yet, by profile and target; kept across reconnects (Rule 4). */
+const unresolvedMemberBotWrites = new Map<string, { groupId: string; opId: string }>()
+
 export const useGroupsStore = create<GroupsState>((set, get) => {
   let api: GroupsAdapter | ChatPort | null = null
   // Join request decisions whose outcome is unknown, by Group and request.
@@ -813,7 +816,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       }
       deviceStatus = port?.['groups.commands.status']
       const canPrepare = !!port?.['groups.bots.prepare']
-      const canRegisterFor = !!(port?.['groups.bots.register'] && port['groups.commands.status'])
+      // Older clients advertise register for their own bots only; the cross-member payload needs the new ops.
+      const canRegisterFor = !!(
+        port?.['groups.bots.register'] &&
+        port['groups.commands.status'] &&
+        port['groups.bots.prepare'] &&
+        port['groups.bots.approve']
+      )
       const canApproveBot = !!(port?.['groups.bots.approve'] && port['groups.commands.status'])
       const canPending = !!port?.['groups.bots.pending']
       const canRemove = !!(port?.['groups.bots.remove'] && port['groups.commands.status'])
@@ -823,6 +832,56 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         !!port &&
         port.online() &&
         !get().groups.find((g) => g.groupId === groupId)?.hosted
+      // An unresolved write keeps its whole request, across reconnects, until it settles. A retry reads the receipt
+      // of that opId first and resends the same request only when the child does not know the opId (Rule 4).
+      type Receipt<T> = { done: T } | 'absent' | 'unclear'
+      const journaled = async <I extends { groupId: string; opId: string }, T>(
+        key: string,
+        build: (opId: string) => I,
+        send: (input: I) => Promise<T>,
+        receipt?: (input: I) => Promise<Receipt<T>>
+      ): Promise<T> => {
+        const slot = `${profile}:${key}`
+        const saved = unresolvedMemberBotWrites.get(slot) as I | undefined
+        if (saved && receipt) {
+          const found = await receipt(saved)
+          if (found === 'unclear') throw Object.assign(new Error('unavailable'), { code: 'unavailable' })
+          if (found !== 'absent') {
+            unresolvedMemberBotWrites.delete(slot)
+            return found.done
+          }
+        }
+        const input = saved ?? build(crypto.randomUUID().replaceAll('-', ''))
+        unresolvedMemberBotWrites.set(slot, input)
+        try {
+          const result = await send(input)
+          unresolvedMemberBotWrites.delete(slot)
+          return result
+        } catch (error) {
+          if (settled(codeOf(error))) {
+            unresolvedMemberBotWrites.delete(slot)
+            throw error
+          }
+          const found = receipt ? await receipt(input) : 'unclear'
+          if (typeof found !== 'object') throw error
+          unresolvedMemberBotWrites.delete(slot)
+          return found.done
+        }
+      }
+      const statusOf =
+        <T>(pick: (result: Record<string, unknown>) => T | undefined) =>
+        async (input: { groupId: string; opId: string }): Promise<Receipt<T>> => {
+          const status = port?.['groups.commands.status']
+          if (!status) return 'unclear'
+          try {
+            const check = await status.call(port, { groupId: input.groupId, opId: input.opId })
+            if (check.opId !== input.opId || check.state !== 'committed') return 'unclear'
+            const done = pick(check.result as Record<string, unknown>)
+            return done === undefined ? 'unclear' : { done }
+          } catch (error) {
+            return codeOf(error) === 'unknown_operation' ? 'absent' : 'unclear'
+          }
+        }
       const memberBots: MemberBotPort | null =
         port && hasMemberBots
           ? {
@@ -834,31 +893,30 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
               async prepare(groupId, name) {
                 const fn = port['groups.bots.prepare']
                 if (!fn || !privateGroup(groupId)) throw denied()
-                return fn.call(port, { groupId, opId: crypto.randomUUID().replaceAll('-', ''), name })
+                return journaled(
+                  `prepare:${groupId}:${name}`,
+                  (opId) => ({ groupId, opId, name }),
+                  (input) => fn.call(port, input)
+                )
               },
               async registerFor(view, ownerMemberId, name, publicKey) {
                 const fn = port['groups.bots.register']
                 const status = port['groups.commands.status']
                 const { group } = view
                 if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
-                const opId = crypto.randomUUID().replaceAll('-', '')
-                const input = {
-                  groupId: group.groupId,
-                  opId,
-                  expectedRevision: group.revision,
-                  name,
-                  ownerMemberId,
-                  publicKey
-                }
-                let result: RegisteredBot
-                try {
-                  result = await fn.call(port, input)
-                } catch (error) {
-                  if (settled(codeOf(error))) throw error
-                  const check = await status.call(port, { groupId: group.groupId, opId }).catch(() => undefined)
-                  if (!check || check.opId !== opId || !('botId' in check.result)) throw error
-                  result = check.result
-                }
+                const result = await journaled(
+                  `register:${group.groupId}:${ownerMemberId}:${publicKey}`,
+                  (opId) => ({
+                    groupId: group.groupId,
+                    opId,
+                    expectedRevision: group.revision,
+                    name,
+                    ownerMemberId,
+                    publicKey
+                  }),
+                  (input): Promise<RegisteredBot> => fn.call(port, input),
+                  statusOf((r) => ('botId' in r ? (r as RegisteredBot) : undefined))
+                )
                 if (owner === session) {
                   const memberBotNotices = new Map(get().memberBotNotices)
                   memberBotNotices.set(group.groupId, {
@@ -875,23 +933,18 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                 const status = port['groups.commands.status']
                 const { group } = view
                 if (!fn || !status || !privateGroup(group.groupId)) throw denied()
-                const opId = crypto.randomUUID().replaceAll('-', '')
-                const input = {
-                  groupId: group.groupId,
-                  opId,
-                  expectedRevision: group.revision,
-                  botId,
-                  publicKey
-                }
-                let result: { revision: string }
-                try {
-                  result = await fn.call(port, input)
-                } catch (error) {
-                  if (settled(codeOf(error))) throw error
-                  const check = await status.call(port, { groupId: group.groupId, opId }).catch(() => undefined)
-                  if (!check || check.opId !== opId || !('revision' in check.result)) throw error
-                  result = { revision: check.result.revision }
-                }
+                const result = await journaled(
+                  `approve:${group.groupId}:${botId}:${publicKey}`,
+                  (opId) => ({
+                    groupId: group.groupId,
+                    opId,
+                    expectedRevision: group.revision,
+                    botId,
+                    publicKey
+                  }),
+                  (input): Promise<{ revision: string }> => fn.call(port, input),
+                  statusOf((r) => (typeof r.revision === 'string' ? { revision: r.revision } : undefined))
+                )
                 if (owner === session) {
                   const memberBotNotices = new Map(get().memberBotNotices)
                   memberBotNotices.set(group.groupId, {
@@ -915,14 +968,20 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                 const status = port['groups.commands.status']
                 const { group } = view
                 if (!fn || !status || !privateGroup(group.groupId) || !canApprove(group)) throw denied()
-                const opId = crypto.randomUUID().replaceAll('-', '')
-                try {
-                  await fn.call(port, { groupId: group.groupId, opId, expectedRevision: group.revision, botId })
-                } catch (error) {
-                  if (settled(codeOf(error))) throw error
-                  const check = await status.call(port, { groupId: group.groupId, opId }).catch(() => undefined)
-                  if (!check || check.opId !== opId) throw error
-                }
+                await journaled(
+                  `remove:${group.groupId}:${botId}`,
+                  (opId) => ({
+                    groupId: group.groupId,
+                    opId,
+                    expectedRevision: group.revision,
+                    botId
+                  }),
+                  async (input) => {
+                    await fn.call(port, input)
+                    return true
+                  },
+                  statusOf(() => true)
+                )
                 if (owner === session) await get().refresh()
               }
             }
