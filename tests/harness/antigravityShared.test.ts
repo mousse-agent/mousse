@@ -5,7 +5,7 @@ import { shareAntigravityTurns } from '../../src/mms/harness/acp/presets/antigra
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 
 const session = methods.agent.session
-function fixture(version = '1.6.0', close = true) {
+function fixture(version = '1.6.0', close = true, failure?: 'reject' | 'hang') {
   let key = 'account-1'
   let starts = 0
   const stopped: string[] = []
@@ -26,6 +26,8 @@ function fixture(version = '1.6.0', close = true) {
       await c.client.notify(methods.client.session.update, { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: file.content } } })
       return { stopReason: 'end_turn' as const }
     }).onRequest(session.close, c => {
+      if (failure === 'reject') throw new Error('Close refused')
+      if (failure === 'hang') return new Promise<never>(() => {})
       stopped.push(c.params.sessionId)
       return {}
     })
@@ -88,6 +90,22 @@ describe('two Antigravity chats sharing an agent', () => {
     expect(b.updates.mock.calls.map(call => call[1])).toEqual(['/b', '/b'])
     expect(a.updates).toHaveBeenCalledTimes(1)
     closeAcpConnection(b.active)
+  })
+
+  it.each(['reject', 'hang'] as const)('ends the process if session close fails (%s)', async failure => {
+    const f = fixture('1.6.0', true, failure)
+    const a = await f.open('/a')
+    const b = await f.open('/b')
+    vi.useFakeTimers()
+    try {
+      closeAcpConnection(a.active)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(f.connections[0].killed).toBe(true)
+      expect(b.active.connection.signal.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      closeAcpConnection(b.active)
+    }
   })
 
   it('disconnects both on transport loss and opens the next chat on a fresh process', async () => {

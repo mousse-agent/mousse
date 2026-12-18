@@ -169,7 +169,12 @@ class Pair {
   private closeSession(sessionId: string): void {
     const agent = this.raw.connection.agent
     void agent.notify(session.cancel, { sessionId }).catch(() => {})
-    void agent.request(session.close, { sessionId }).catch(() => {})
+    // A detached chat must not leave native work running if agy cannot confirm the stop.
+    const timeout = setTimeout(() => this.finish(new Error('Antigravity session close timed out')), 2_000)
+    timeout.unref?.()
+    void agent.request(session.close, { sessionId })
+      .catch(error => this.finish(error))
+      .finally(() => clearTimeout(timeout))
   }
 
   private detach(member: Member, error?: unknown): void {
