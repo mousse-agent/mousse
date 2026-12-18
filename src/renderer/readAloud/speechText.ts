@@ -1,418 +1,740 @@
-export const CODE_BLOCK_PLACEHOLDER = 'Code block omitted.'
+import type { RootContent, TableCell } from 'mdast'
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/
-const HORIZONTAL_RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
-
-function endWithPunctuation(line: string): string {
-  return /[.!?:;,—]["')\]]*$/.test(line) ? line : `${line}.`
+/** Where a spoken chunk sits inside its sentence. */
+export interface SentenceCut {
+  startsMidSentence: boolean
+  endsMidSentence: boolean
 }
 
-function stripInline(text: string): string {
+/** One speakable chunk emitted by the pure markdown-to-speech pipeline. */
+export interface SpeechChunk extends SentenceCut {
+  text: string
+  /** Natural pause after this chunk, in seconds. */
+  pauseAfter: number
+}
+
+/** A piece of a streamed reply passed into an engine. */
+export interface SpeechPiece {
+  text: string
+  continues?: boolean
+  pauseAfter?: number
+}
+
+export interface SpeechPipelineOptions {
+  /** Hold back an incomplete trailing word/sentence while markdown is still streaming. */
+  streaming?: boolean
+  /** Max characters per chunk. Defaults to the local model sweet spot (220). */
+  maxChars?: number
+  /** Split the very first chunk shorter so audio starts fast. Defaults to true. */
+  fastStart?: boolean
+  /** Spell out numbers/dates/units/short forms for English text. Auto-detected when omitted. */
+  english?: boolean
+}
+
+export const FIRST_CHUNK_TARGET = 40
+export const FIRST_CHUNK_MAX = 60
+export const MAX_SEGMENT_CHARS = 220
+/** Ramp later chunks by at most 1.5x per step so RTF ~0.55 synthesis always finishes before playback drains. */
+const MIN_RAMP_BASE = 40
+const RAMP_GROWTH = 1.5
+
+const PAUSE_PARAGRAPH = 0.35
+const PAUSE_LIST_ITEM = 0.22
+const PAUSE_SENTENCE = 0.2
+const PAUSE_CLAUSE = 0.12
+const PAUSE_COMMA = 0.06
+
+const mdParser = unified().use(remarkParse).use(remarkGfm)
+
+// ---------------------------------------------------------------------------------------------
+// Number, date, unit & short-form phrasing (single English table)
+// ---------------------------------------------------------------------------------------------
+
+const ONES = [
+  '', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen',
+  'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'
+]
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety']
+const SCALES = ['', 'thousand', 'million', 'billion', 'trillion']
+const DIGITS = ['zero', ...ONES.slice(1, 10)]
+const MONTHS = [
+  '', 'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+]
+const CURRENCY: Record<string, string> = { $: 'dollar', '€': 'euro', '£': 'pound', '¥': 'yen', '₹': 'rupee', '₩': 'won', '₿': 'bitcoin' }
+const SCALE_WORDS: Record<string, string> = { K: 'thousand', M: 'million', B: 'billion', T: 'trillion' }
+const UNITS: Record<string, string> = {
+  km: 'kilometers', kg: 'kilograms', mg: 'milligrams', ml: 'milliliters', gb: 'gigabytes', mb: 'megabytes', kb: 'kilobytes',
+  tb: 'terabytes', mib: 'mebibytes', gib: 'gibibytes', hz: 'hertz', khz: 'kilohertz', mhz: 'megahertz', ghz: 'gigahertz',
+  mph: 'miles per hour', kph: 'kilometers per hour', fps: 'frames per second', ms: 'milliseconds', ns: 'nanoseconds',
+  'µs': 'microseconds', s: 'seconds', '°c': 'degrees Celsius', '°f': 'degrees Fahrenheit'
+}
+const SHORT_FORMS: Record<string, string> = {
+  idk: "I don't know", imo: 'in my opinion', imho: 'in my humble opinion', tbh: 'to be honest', btw: 'by the way',
+  fyi: 'for your information', afaik: 'as far as I know', asap: 'as soon as possible', lgtm: 'looks good to me',
+  wip: 'work in progress', 'tl;dr': 'T L D R', tldr: 'T L D R', 'e.g.': 'for example', 'i.e.': 'that is',
+  'etc.': 'et cetera', e2e: 'end to end', i18n: 'internationalization', l10n: 'localization', a11y: 'accessibility',
+  k8s: 'Kubernetes', ctrl: 'control', stdin: 'standard in', stdout: 'standard out', stderr: 'standard error',
+  'w/': 'with', 'w/o': 'without'
+}
+const ENGLISH_WORDS = new Set([
+  'the', 'and', 'is', 'are', 'was', 'were', 'to', 'of', 'that', 'it', 'for', 'you', 'with', 'this', 'be', 'not',
+  'have', 'has', 'had', 'we', 'but', 'what', 'can', 'will', 'if', 'or', 'there', 'from', 'by', 'my', 'your',
+  "it's", "don't", 'they', 'at', 'in', 'on', 'no', 'yes', 'all', 'into', 'out', 'now', 'just', 'only', 'also',
+  'more', 'than', 'then', 'when', 'where', 'how', 'why', 'fixed', 'passed', 'failed', 'merged', 'resets'
+])
+const INTEGER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)`
+const NUMBER = `${INTEGER}(?:\\.\\d+)?`
+const SHORT_FORM_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_/\\\\.])(?:${Object.keys(SHORT_FORMS)
+    .sort((a, b) => b.length - a.length)
+    .map((k) => k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+    .join('|')})(?![\\p{L}\\p{N}_/\\\\]|\\.[\\p{L}\\p{N}])`,
+  'giu'
+)
+const ORDINAL_EXCEPTIONS: Record<string, string> = {
+  one: 'first', two: 'second', three: 'third', four: 'fourth', five: 'fifth', six: 'sixth',
+  seven: 'seventh', eight: 'eighth', nine: 'ninth', twelve: 'twelfth'
+}
+
+export function looksEnglish(text: string): boolean {
+  const words = text.toLowerCase().match(/\p{L}+(?:['’]\p{L}+)?/gu) ?? []
+  if (words.length < 8) return !/[^\p{Script=Latin}\p{Number}\p{Punctuation}\p{Symbol}\s]/u.test(text)
+  const hits = words.filter((w) => ENGLISH_WORDS.has(w.replace('’', "'"))).length
+  if (hits > 0 && hits >= words.length * 0.08) return true
+  return false
+}
+
+function threeDigits(n: number): string {
+  const parts: string[] = []
+  const h = Math.floor(n / 100)
+  const r = n % 100
+  if (h) parts.push(`${ONES[h]} hundred`)
+  if (r < 20) {
+    if (r) parts.push(ONES[r])
+  } else {
+    parts.push(ONES[r % 10] ? `${TENS[Math.floor(r / 10)]}-${ONES[r % 10]}` : TENS[Math.floor(r / 10)])
+  }
+  return parts.join(' ')
+}
+
+function numberToWords(value: number): string {
+  let n = Math.trunc(value)
+  if (!Number.isFinite(n)) return ''
+  if (n === 0) return 'zero'
+  if (n < 0) return `negative ${numberToWords(-n)}`
+  if (n >= 1e15) return Array.from(String(BigInt(n)), (d) => DIGITS[Number(d)]).join(' ')
+  const parts: string[] = []
+  for (const scale of SCALES) {
+    const chunk = n % 1000
+    if (chunk) parts.push(scale ? `${threeDigits(chunk)} ${scale}` : threeDigits(chunk))
+    n = Math.floor(n / 1000)
+    if (n === 0) break
+  }
+  return parts.reverse().join(' ')
+}
+
+function yearToWords(year: number): string {
+  if (year >= 2000 && year <= 2009) return `two thousand${year === 2000 ? '' : ` ${ONES[year - 2000]}`}`
+  if (year >= 1100 && year <= 2099) {
+    const hi = Math.floor(year / 100)
+    const lo = year % 100
+    if (lo === 0) return `${numberToWords(hi)} hundred`
+    return `${numberToWords(hi)} ${lo < 10 ? `oh ${ONES[lo]}` : numberToWords(lo)}`
+  }
+  return numberToWords(year)
+}
+
+function decimalToWords(text: string): string {
+  const negative = text.startsWith('-')
+  const [whole, frac] = (negative ? text.slice(1) : text).split('.')
+  const words = frac === undefined
+    ? numberToWords(Number(whole))
+    : `${whole ? numberToWords(Number(whole)) : 'zero'} point ${Array.from(frac, (d) => DIGITS[Number(d)]).join(' ')}`
+  return negative ? `negative ${words}` : words
+}
+
+function numWords(raw: string): string {
+  const clean = raw.replace(/,/g, '')
+  return clean.includes('.') ? decimalToWords(clean) : numberToWords(Number(clean))
+}
+
+function ordinalWords(n: number): string {
+  const w = numberToWords(n)
+  const cut = Math.max(w.lastIndexOf('-'), w.lastIndexOf(' '))
+  const last = w.slice(cut + 1)
+  const ord = ORDINAL_EXCEPTIONS[last]
+    ?? (last.endsWith('y') ? `${last.slice(0, -1)}ieth` : last.endsWith('t') ? `${last}h` : last.endsWith('e') ? `${last.slice(0, -1)}th` : `${last}th`)
+  return (cut >= 0 ? w.slice(0, cut + 1) : '') + ord
+}
+
+function durationToWords(raw: string): string {
+  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i.exec(raw)
+  if (!m || (!m[1] && !m[2] && !m[3])) return raw
+  const parts: string[] = []
+  const add = (n: number, one: string, many: string) => parts.push(`${numberToWords(n)} ${n === 1 ? one : many}`)
+  if (m[1]) add(Number(m[1]), 'hour', 'hours')
+  if (m[2]) add(Number(m[2]), 'minute', 'minutes')
+  if (m[3]) add(Number(m[3]), 'second', 'seconds')
+  if (parts.length === 1) return parts[0]
+  return `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`
+}
+
+function expandEnglishPhrasing(input: string): string {
+  let text = input
+  // ISO dates before generic ranges/numbers: 2026-11-12 -> November twelfth, twenty twenty-six
+  text = text.replace(/\b(20\d{2}|19\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/g, (_m, y, mo, d) => {
+    const month = MONTHS[Number(mo)]
+    return month ? `${month} ${ordinalWords(Number(d))}, ${yearToWords(Number(y))}` : _m
+  })
+  // Day + month abbreviation: 13 Dec -> thirteenth of December
+  text = text.replace(/\b(3[01]|[12]\d|0?[1-9])\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\b\.?/gi, (_m, d, mo) => {
+    const names: Record<string, string> = {
+      jan: 'January', feb: 'February', mar: 'March', apr: 'April', may: 'May', jun: 'June',
+      jul: 'July', aug: 'August', sep: 'September', sept: 'September', oct: 'October', nov: 'November', dec: 'December'
+    }
+    const month = names[mo.toLowerCase()]
+    return month ? `${month} ${ordinalWords(Number(d))}` : _m
+  })
+  // Compact durations: 3h3m59s, 2m30s, 45s
+  text = text.replace(/\b(?=\d+[hms])(\d+h)?(\d+m)?(\d+s)?\b/gi, (match) => (match.length >= 2 && /[hm]/i.test(match) ? durationToWords(match) : match))
+  // Dimensions: 1280×720 or 1280x720
+  text = text.replace(/\b(\d+)\s*[×x]\s*(\d+)\b/gi, (_m, a, b) => `${numberToWords(Number(a))} by ${numberToWords(Number(b))}`)
+  // Times: 10:30, 3:05 pm, 7:00
+  text = text.replace(/\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?\b/gi, (_m, h, min, ap) => {
+    const hour = numberToWords(Number(h))
+    const m = Number(min)
+    const tail = ap ? ` ${ap.toLowerCase()}` : ''
+    if (m === 0) return ap ? `${hour}${tail}` : `${hour} o'clock`
+    return `${hour} ${m < 10 ? `oh ${numberToWords(m)}` : numberToWords(m)}${tail}`
+  })
+  // Currency: $5.50, $1,000,000, £1.01
+  text = text.replace(new RegExp(String.raw`([$€£¥₹₩₿])\s*(${NUMBER})\s*([KMBT])?(?![a-zA-Z\d])`, 'g'), (_m, sym, amt, sfx) => {
+    const unit = CURRENCY[sym] ?? ''
+    if (sfx) return `${numWords(amt)} ${SCALE_WORDS[sfx]} ${unit}s`.trim()
+    const clean = amt.replace(/,/g, '')
+    if (clean.includes('.')) {
+      const [w, f] = clean.split('.')
+      const cents = Number(f.slice(0, 2).padEnd(2, '0'))
+      const wn = Number(w)
+      return `${numberToWords(wn)} ${unit}${wn === 1 ? '' : 's'}${cents ? ` and ${numberToWords(cents)} cent${cents === 1 ? '' : 's'}` : ''}`
+    }
+    const v = Number(clean)
+    return `${numberToWords(v)} ${unit}${v === 1 ? '' : 's'}`
+  })
+  // Units after numbers (and numeric ranges like 665–884 ms): expand unit first so range keeps both.
+  text = text.replace(
+    /(\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(km|kg|mg|ml|gb|mb|kb|tb|mib|gib|hz|khz|mhz|ghz|mph|kph|fps|°[cf]|ms|ns|µs|s)\b/gi,
+    (_m, numPart, unit) => `${numPart} ${UNITS[unit.toLowerCase()] ?? unit}`
+  )
+  // Ranges before percentages/currency so `87–94%` becomes `eighty-seven to ninety-four percent`.
+  text = text.replace(/\b(\d+)\s*[-–]\s*(\d+)\b/g, (_m, lo, hi) => `${numberToWords(Number(lo))} to ${numberToWords(Number(hi))}`)
+  // Percentages & fractions
+  text = text.replace(new RegExp(String.raw`(-?${NUMBER})\s*%`, 'g'), (_m, n) => `${numWords(n)} percent`)
+  text = text.replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (m, n, d) => {
+    const num = Number(n)
+    const den = Number(d)
+    if (den === 0) return m
+    if (den === 2) return `${numberToWords(num)} ${num === 1 ? 'half' : 'halves'}`
+    if (den === 4) return `${numberToWords(num)} ${num === 1 ? 'quarter' : 'quarters'}`
+    return `${numberToWords(num)} ${ordinalWords(den)}${num === 1 ? '' : 's'}`
+  })
+  // Issue/PR numbers: #3378 -> number 3378 (never split as 33 78)
+  text = text.replace(/(?<!\w)#(\d+)\b/g, (_m, n) => `number ${numberToWords(Number(n))}`)
+  // Remove any leftover standalone # marks.
+  text = text.replace(/#/g, ' ')
+  // Ordinals: 95th, 1st, 2nd
+  text = text.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, (_m, n) => ordinalWords(Number(n)))
+  // Short forms & common Latin abbreviations
+  text = text.replace(SHORT_FORM_RE, (m) => SHORT_FORMS[m.toLowerCase()] ?? m)
+  text = text.replace(/(?<![\p{L}\p{N}_])vs\.?(?=\s+[a-z0-9])/giu, 'versus')
+  // Bare numbers (keep semantic version dots like 0.5.0 natural)
+  text = text.replace(/\b(\d+)\.(\d+)\.(\d+)\b/g, (_m, a, b, c) => `${numberToWords(Number(a))} point ${numberToWords(Number(b))} point ${numberToWords(Number(c))}`)
+  // Plain 4-digit years preceded by preposition ("in 1999", "since 2024") read as years
+  text = text.replace(/\b(in|since|from|until|by|before|after)\s+(19\d{2}|20\d{2})\b/gi, (_m, prep, y) => `${prep} ${yearToWords(Number(y))}`)
+  // Remaining standalone numbers (skip model/code tokens like SC117, k8v4, UD-IQ4).
+  text = text.replace(new RegExp(String.raw`(?<![a-zA-Z\d])(?<!\d\.)(?<!\.)(${NUMBER})(?![a-zA-Z\d])`, 'g'), (m) => numWords(m))
+  // Replace standalone ampersand with "and".
+  text = text.replace(/\s+&\s+/g, ' and ')
+  // Strip trailing prepositions left dangling when an inline code SHA/link was dropped (e.g. "passed on." -> "passed.").
+  text = text.replace(/\b(passed|committed|pushed|tested|built|checked|merged|running|verified)\s+(?:on|at|from)(?=\s*(?:[.,!?]|$))/gi, '$1')
   return text
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/!\[[^\]]*\]\[[^\]]*\]/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
-    .replace(/<(https?:\/\/[^>\s]+)>/g, 'link')
-    .replace(/<\/?(?:br|p|div|li|ul|ol|tr|td|th|h[1-6]|blockquote|pre|table)\b[^>]*>/gi, ' ')
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
-    .replace(/https?:\/\/[^\s)]+/g, 'link')
-    .replace(/(`+)([^`]+?)\1/g, '$2')
-    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
-    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?=[^\w*]|$)/g, '$1$2')
-    .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?=[^\w]|$)/g, '$1$2')
-    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
-    .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (match, name: string) => {
-      if (name[0] === '#') {
-        const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
-        return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ''
-      }
-      return ENTITIES[name.toLowerCase()] ?? match
-    })
-    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1')
-}
-
-/** Turns chat markdown into plain text that reads naturally aloud. Returns '' when nothing is speakable. */
-export function markdownToSpeechText(markdown: string): string {
-  const paragraphs: string[] = []
-  let current: string[] = []
-  const flush = (): void => {
-    if (current.length === 0) return
-    const text = current.join(' ').replace(/\s+/g, ' ').trim()
-    if (text) paragraphs.push(text)
-    current = []
-  }
-
-  let fence: { marker: string; length: number } | null = null
-  for (const rawLine of markdown.replace(/\r\n?/g, '\n').split('\n')) {
-    const fenceMatch = FENCE.exec(rawLine)
-    if (fence) {
-      if (fenceMatch && fenceMatch[1][0] === fence.marker && fenceMatch[1].length >= fence.length && rawLine.trim() === fenceMatch[1]) {
-        fence = null
-      }
-      continue
-    }
-    if (fenceMatch) {
-      flush()
-      fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length }
-      paragraphs.push(CODE_BLOCK_PLACEHOLDER)
-      continue
-    }
-    if (!rawLine.trim()) {
-      flush()
-      continue
-    }
-    if (HORIZONTAL_RULE.test(rawLine) || (rawLine.includes('-') && TABLE_DIVIDER.test(rawLine) && rawLine.includes('|'))) {
-      flush()
-      continue
-    }
-
-    let line = rawLine
-    let standalone = false
-    line = line.replace(/^\s{0,3}(>\s?)+/, '')
-    const heading = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line)
-    if (heading) {
-      line = heading[1]
-      standalone = true
-    } else {
-      const item = /^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(line)
-      if (item) {
-        line = item[1]
-        standalone = true
-      }
-    }
-    if (!standalone && line.includes('|') && /^\s*\|.*\|\s*$/.test(line)) {
-      line = line.trim().slice(1, -1).split('|').map((cell) => cell.trim()).filter(Boolean).join(', ')
-      standalone = true
-    }
-    line = stripInline(line).trim()
-    if (!line) continue
-    if (standalone) {
-      flush()
-      paragraphs.push(endWithPunctuation(line))
-    } else {
-      current.push(line)
-    }
-  }
-  flush()
-  return paragraphs.join('\n\n')
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sentences and cuts
+// Cleaning tokens, paths, IDs, symbols, and nested brackets into natural speech
 // ---------------------------------------------------------------------------------------------
 
-/** Words (lowercase, without their final period) whose period never ends a sentence. */
+function humanizeIdentifier(raw: string): string {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function cleanPathToken(raw: string): string {
+  const trailing = /[.,;:!?]+$/.exec(raw)?.[0] ?? ''
+  const withoutLine = raw.slice(0, raw.length - trailing.length).replace(/:\d+(?::\d+)?$/, '')
+  // Temporary/attachment/UUID paths add zero spoken value.
+  if (/[0-9a-f]{8}-[0-9a-f]{4}-/i.test(withoutLine)) return trailing
+  if (/^\/(?:var\/)?tmp\//.test(withoutLine) && /[0-9a-f]{6,}/i.test(withoutLine)) return trailing
+  const parts = withoutLine.split('/').filter(Boolean)
+  const base = parts.at(-1) ?? ''
+  if (!base || /^[0-9a-f]{7,}$/i.test(base)) return trailing
+  // Strip random suffix like group-review-RMktoeMq / group-review.RMktoeMq and code extensions.
+  const cleaned = base
+    .replace(/[.-][A-Za-z0-9]{6,10}$/, (suffix) => (/[A-Z]/.test(suffix) && /[a-z]/.test(suffix) ? '' : suffix))
+    .replace(/\.(?:tsx?|jsx?|mjs|cjs|json|md|css|html|webp|png|jpe?g|gif|sqlite|db|log|yml|yaml|toml|sh|rs|py|go)$/i, '')
+  const spoken = humanizeIdentifier(cleaned)
+  return spoken ? `${spoken}${trailing}` : trailing
+}
+
+function isOpaqueId(token: string): boolean {
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return true
+  if (/^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$/i.test(token)) return true
+  // Git SHAs / hashes: 7-40 hex chars with at least one digit and one letter, or >= 10 hex chars.
+  if (/^[0-9a-f]{7,40}$/i.test(token) && (token.length >= 10 || (/\d/.test(token) && /[a-f]/i.test(token)))) return true
+  return false
+}
+
+function cleanInlineCode(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (/^(?:https?|mousse|file|wss?|mailto):\/\//i.test(trimmed)) return ''
+  // CLI flags like `--vram-reserve-mib 1536` or `--kv k8v4`
+  if (/^--[a-z0-9-]+(?:\s+\S+)?$/i.test(trimmed)) return ''
+  if (isOpaqueId(trimmed)) return ''
+  if (/^(?:~|\/|\.\.?\/)/.test(trimmed) || /^(?:src|tests|docs|scripts|apps|packages)\/[\w./:-]+/.test(trimmed)) {
+    return cleanPathToken(trimmed)
+  }
+  // Model quantization/code tokens like UD-IQ4_XS stay readable without raw underscores.
+  if (/^[A-Za-z0-9._-]+$/.test(trimmed)) return humanizeIdentifier(trimmed.replace(/\./g, ' '))
+  return cleanRawText(trimmed)
+}
+
+function cleanRawText(input: string): string {
+  return input
+    // Strip internal tags and HTML remnants (e.g. <mousse_notice ...>, <br>).
+    .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    // Strip display/complex LaTeX math.
+    .replace(/\$\$[\s\S]*?\$\$/g, ' ')
+    .replace(/\\[a-zA-Z]+\{[^}]*\}/g, ' ')
+    // Strip URLs (including custom schemes like mousse://thread/...).
+    .replace(/\b(?:https?|mousse|file|wss?):\/\/[^\s)>\]]+/gi, ' ')
+    // Strip CLI flags outside backticks.
+    .replace(/(?<!\S)--[a-z0-9-]+(?:\s+[a-z0-9._/-]+)?/gi, ' ')
+    // Drop bracketed attachment metadata lines like "[Attached files: image-1.webp (/tmp/...)]".
+    .replace(/\[Attached files:[\s\S]*?\]/gi, ' ')
+    // Humanize or drop filesystem paths (before stripping slashes/UUIDs).
+    .replace(/(?:^|(?<=[\s([{"'“]))((?:~|\/(?:home|var|tmp|Users|opt|etc|usr|src)|src|tests|docs|scripts)\/[^\s),;:\]]+)/g, (_m, p) => cleanPathToken(p))
+    // Strip UUIDs, commit ranges, and git SHAs.
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ')
+    .replace(/\b[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}\b/gi, ' ')
+    .replace(/\b[0-9a-f]{7,40}\b/gi, (tok) => (isOpaqueId(tok) ? ' ' : tok))
+    // Replace slashes between words (tunnel / tailscale -> tunnel or tailscale) before stripping stray symbols.
+    .replace(/(\p{L}+)\s*\/\s*(\p{L}+)/gu, '$1 or $2')
+    // Replace arrows and math symbols with spoken phrasing.
+    .replace(/\s*(?:→|⇒|->|=>)\s*/g, ' to ')
+    .replace(/\s*(?:←|<-)\s*/g, ' from ')
+    .replace(/\s*↔\s*/g, ' and ')
+    .replace(/≤/g, ' at most ')
+    .replace(/≥/g, ' at least ')
+    .replace(/≠/g, ' not equal to ')
+    .replace(/≈/g, ' about ')
+    .replace(/±/g, ' plus or minus ')
+    .replace(/÷/g, ' divided by ')
+    // Turn ~ before a digit into "about " before stripping decorative symbols.
+    .replace(/~(?=\d)/g, ' about ')
+    // Strip emojis, pictographs, and decorative symbols while keeping all Unicode letters/marks (for multilingual voices),
+    // digits, punctuation, #, /, ×, currency, and °. Espeak-only voices run espeakSafeText downstream.
+    .replace(/[\u2100-\u214F]/g, ' ')
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{Number}\s.,;:!?'"‘’“”«»()[\]{}\-–—…&%$€£¥₹₩₿°×+#/]/gu, ' ')
+    // Replace leftover slashes not part of a numeric fraction.
+    .replace(/(?<!\d)\s*\/\s*(?!\d)/g, ' ')
+    // Replace em/en dashes between words with comma pauses (leaving numeric ranges like 665–884 intact).
+    .replace(/(\D)\s*[—–]\s*(\D)/g, '$1, $2')
+    .replace(/\s+-\s+/g, ', ')
+    // Normalize quotes: keep apostrophes inside words, drop wrapping quotes.
+    .replace(/[“”"«»]/g, '')
+    .replace(/(?<!\p{L})['‘’]|['‘’](?!\p{L})/gu, '')
+    // Drop lone markdown decorators.
+    .replace(/[*_~`^|\\]/g, ' ')
+}
+
+/** Flattens balanced ( ), [ ], { } recursively so nested brackets become smooth comma pauses and empty asides vanish. */
+function flattenBrackets(text: string): string {
+  const stack: string[] = ['']
+  const openToClose: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
+  const expected: string[] = []
+  for (const ch of text) {
+    if (ch in openToClose) {
+      stack.push('')
+      expected.push(openToClose[ch])
+    } else if ((ch === ')' || ch === ']' || ch === '}') && stack.length > 1) {
+      const inner = tidyPunctuation(stack.pop()!)
+      expected.pop()
+      // Drop pure empty/metadata brackets and fold real asides as comma pauses.
+      if (inner && hasSpokenContent(inner)) {
+        stack[stack.length - 1] += `, ${inner}, `
+      } else {
+        stack[stack.length - 1] += ' '
+      }
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      stack[stack.length - 1] += ' '
+    } else {
+      stack[stack.length - 1] += ch
+    }
+  }
+  while (stack.length > 1) {
+    const inner = tidyPunctuation(stack.pop()!)
+    if (inner && hasSpokenContent(inner)) stack[stack.length - 1] += `, ${inner}`
+  }
+  return stack[0]
+}
+
+function tidyPunctuation(text: string): string {
+  return text
+    .normalize('NFC')
+    // Mid-sentence colons (not times like 10:30) become calm comma pauses.
+    .replace(/(?<!\d):(?!\d)/g, ',')
+    .replace(/;/g, ',')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,!?:;…])/g, '$1')
+    .replace(/([.,!?:;…])(?:\s*[,;:])+/g, '$1')
+    .replace(/,(\s*[.!?…])/g, '$1')
+    .replace(/^\s*[,:;.\-–—…]+\s*/, '')
+    .replace(/\s*[,:;\-–—]+\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+export function hasSpokenContent(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text)
+}
+
+function finalizeSpokenText(raw: string, english: boolean): string {
+  let text = flattenBrackets(cleanRawText(raw))
+  text = tidyPunctuation(text)
+  if (english && text) {
+    text = tidyPunctuation(expandEnglishPhrasing(text))
+  } else {
+    text = text.replace(/#/g, ' ').replace(/\s*\/\s*/g, ' ')
+  }
+  return hasSpokenContent(text) ? text : ''
+}
+
+// ---------------------------------------------------------------------------------------------
+// Single-pass AST walk: blocks -> clean prose -> spoken chunks with pause hints
+// ---------------------------------------------------------------------------------------------
+
+interface SpokenBlock {
+  text: string
+  pauseAfter: number
+}
+
+function inlineText(nodes: readonly RootContent[]): string {
+  let out = ''
+  for (const node of nodes as readonly unknown[] as Array<Record<string, unknown>>) {
+    const type = node.type as string
+    if (type === 'text') {
+      out += cleanRawText(String(node.value ?? ''))
+    } else if (type === 'inlineCode') {
+      const spoken = cleanInlineCode(String(node.value ?? ''))
+      if (spoken) out += spoken
+    } else if (type === 'link') {
+      const label = inlineText((node.children as RootContent[]) ?? [])
+      if (label.trim()) out += label
+    } else if (type === 'image' || type === 'html' || type === 'footnoteReference') {
+      continue
+    } else if (type === 'break') {
+      out += ', '
+    } else if (Array.isArray(node.children)) {
+      out += inlineText(node.children as RootContent[])
+    }
+  }
+  return out
+}
+
+function tableCellText(cell: TableCell | undefined): string {
+  return cell ? tidyPunctuation(flattenBrackets(inlineText(cell.children as unknown as RootContent[]))) : ''
+}
+
+function collectBlocks(nodes: readonly RootContent[], english: boolean, out: SpokenBlock[]): void {
+  for (const node of nodes) {
+    if (node.type === 'code' || node.type === 'thematicBreak' || node.type === 'html' || node.type === 'yaml' || node.type === 'definition') {
+      continue
+    }
+    if (node.type === 'heading') {
+      const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english)
+      if (text) out.push({ text, pauseAfter: PAUSE_PARAGRAPH })
+      continue
+    }
+    if (node.type === 'paragraph') {
+      const text = finalizeSpokenText(inlineText(node.children as unknown as RootContent[]), english)
+      if (text) out.push({ text, pauseAfter: PAUSE_PARAGRAPH })
+      continue
+    }
+    if (node.type === 'blockquote') {
+      collectBlocks(node.children, english, out)
+      continue
+    }
+    if (node.type === 'list') {
+      for (const item of node.children) {
+        const before = out.length
+        collectBlocks(item.children, english, out)
+        if (out.length > before) out[out.length - 1].pauseAfter = PAUSE_LIST_ITEM
+      }
+      if (out.length > 0) out[out.length - 1].pauseAfter = PAUSE_PARAGRAPH
+      continue
+    }
+    if (node.type === 'table') {
+      const [header, ...rows] = node.children
+      const headers = header ? header.children.map(tableCellText) : []
+      for (const row of rows) {
+        const cells = row.children.map(tableCellText)
+        const parts: string[] = []
+        for (let i = 0; i < cells.length; i++) {
+          if (!cells[i]) continue
+          parts.push(i > 0 && headers[i] && headers[i].length <= 24 ? `${headers[i]} ${cells[i]}` : cells[i])
+        }
+        const text = finalizeSpokenText(parts.join(', '), english)
+        if (text) out.push({ text, pauseAfter: PAUSE_LIST_ITEM })
+      }
+      if (out.length > 0) out[out.length - 1].pauseAfter = PAUSE_PARAGRAPH
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sentence & natural phrase chunking with pause hints
+// ---------------------------------------------------------------------------------------------
+
 const ABBREVIATIONS = new Set(['e.g', 'i.e', 'vs', 'cf', 'approx'])
-/** Titles whose period never ends a sentence when they are capitalized; `30 ms.` still does. */
 const TITLES = new Set(['Mr', 'Mrs', 'Ms', 'Dr', 'Prof'])
-/** A sentence mark with its closing quotes or brackets, before a space or the end of the text. */
-const SENTENCE_MARK = /[.!?…]+["'’”)\]]*(?=\s|$)/g
+const SENTENCE_MARK = /[.!?…]+(?=\s|$)/g
+const CLAUSE_BREAK = /[,—](?=\s)|\s(?=(?:and|but|or|so|because|which|while|when|where|although|though|unless|until|since|if)\s)/gi
 
-/**
- * True when the mark at `at` ends a sentence. A single period after a known abbreviation ("e.g.",
- * "Dr.") never does. After "etc." or a word with dots in it ("a.m.", "notes.md"), it does only
- * before a capital letter or the end of the text.
- */
-export function endsSentence(text: string, at: number, mark: string, followedByMore = false): boolean {
+function endsSentence(text: string, at: number, mark: string, completeOnly: boolean): boolean {
   if (!mark.startsWith('.') || mark.startsWith('..')) return true
   const word = /([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)$/.exec(text.slice(0, at))?.[1]
   if (!word) return true
-  const lower = word.toLowerCase()
-  if (ABBREVIATIONS.has(lower) || TITLES.has(word)) return false
-  if (lower !== 'etc' && !word.includes('.')) return true
+  if (ABBREVIATIONS.has(word.toLowerCase()) || TITLES.has(word)) return false
+  if (word.toLowerCase() !== 'etc' && !word.includes('.')) return true
   const next = text.slice(at + mark.length).trimStart()
-  return next === '' ? !followedByMore : /^["'“‘(]?[A-Z]/.test(next)
+  return next === '' ? !completeOnly : /^[A-Z]/.test(next)
 }
 
-/** The sentences of one paragraph. Decimals, file names and versions keep their dots. */
-export function splitSentences(paragraph: string, completeOnly = false): string[] {
+export function splitSentences(text: string, completeOnly = false): string[] {
   const sentences: string[] = []
   let start = 0
-  for (const match of paragraph.matchAll(SENTENCE_MARK)) {
+  for (const match of text.matchAll(SENTENCE_MARK)) {
     const end = match.index + match[0].length
-    if (completeOnly && end === paragraph.length) continue
-    if (!endsSentence(paragraph, match.index, match[0], completeOnly)) continue
-    const sentence = paragraph.slice(start, end).trim()
-    if (sentence) sentences.push(sentence)
+    if (completeOnly && end === text.length) continue
+    if (!endsSentence(text, match.index, match[0], completeOnly)) continue
+    const s = text.slice(start, end).trim()
+    if (s) sentences.push(s)
     start = end
   }
-  const rest = paragraph.slice(start).trim()
+  const rest = text.slice(start).trim()
   if (rest && !completeOnly) sentences.push(rest)
   return sentences
 }
 
-/** A cut at a comma or similar leaves at least this much of the sentence on each side. */
-const MIN_CLAUSE_CHARS = 20
-/** Places after a comma, semicolon, colon or dash. */
-const CLAUSE_MARKS = /[,;:](?=\s)|\s[-–]\s|—\s?/g
-/** Places before a word that starts a clause. */
-const CONJUNCTIONS = /\s(?=(?:and|but|or|so|because|which|while|when|where|whereas|although|though|unless|until|since|then|if)\s)/gi
+function clausePause(text: string): number {
+  const last = text.trimEnd().at(-1)
+  if (!last) return 0
+  if (/[.!?…]/.test(last)) return PAUSE_SENTENCE
+  if (last === ',') return PAUSE_COMMA
+  if (last === '—' || last === ':' || last === ';') return PAUSE_CLAUSE
+  return 0
+}
 
-/** Of the places in `ats`, the one whose first part is nearest `target`, the longer on a tie. */
-function nearest(sentence: string, ats: number[], target: number): number | null {
-  let best: number | null = null
-  let bestDistance = Infinity
-  for (const at of ats) {
-    const distance = Math.abs(sentence.slice(0, at).trim().length - target)
-    if (distance <= bestDistance) {
-      best = at
-      bestDistance = distance
+function ensureEndMark(text: string, endsMidSentence: boolean): string {
+  const t = text.trim()
+  if (!t || endsMidSentence) return t
+  return /[.!?…]$/.test(t) ? t : `${t}.`
+}
+
+const NUMBER_WORDS = new Set([
+  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'thirty', 'forty',
+  'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred', 'thousand', 'million', 'billion', 'trillion', 'point', 'by'
+])
+
+function bestCut(sentence: string, target: number, max: number): number | null {
+  const minSide = 14
+  const candidates: number[] = []
+  for (const m of sentence.matchAll(CLAUSE_BREAK)) {
+    const at = m.index + (m[0] === ' ' ? 0 : m[0].length)
+    const head = sentence.slice(0, at).trim().length
+    const tail = sentence.slice(at).trim().length
+    if (head >= minSide && head <= max && tail >= minSide) candidates.push(at)
+  }
+  if (candidates.length > 0) {
+    return candidates.reduce((best, at) =>
+      Math.abs(sentence.slice(0, at).trim().length - target) < Math.abs(sentence.slice(0, best).trim().length - target) ? at : best
+    )
+  }
+  // Fallback: only cut on a word boundary when the sentence exceeds `max`, never inside a number phrase.
+  if (sentence.length <= max) return null
+  const spaces = [...sentence.matchAll(/\s+/g)]
+    .map((m) => m.index)
+    .filter((at) => {
+      if (at < minSide || at > max || sentence.length - at < 8) return false
+      const prev = sentence.slice(0, at).split(/\s+/).at(-1)?.toLowerCase().replace(/[^a-z-]/g, '').split('-')[0] ?? ''
+      const next = sentence.slice(at + 1).split(/\s+/)[0]?.toLowerCase().replace(/[^a-z-]/g, '').split('-')[0] ?? ''
+      return !(NUMBER_WORDS.has(prev) && NUMBER_WORDS.has(next))
+    })
+  if (spaces.length === 0) return null
+  return spaces.reduce((best, at) => (Math.abs(at - target) < Math.abs(best - target) ? at : best))
+}
+
+function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CHARS, fastStart = true }: SpeechPipelineOptions): SpeechChunk[] {
+  const sentences: Array<{ text: string; endsBlock: boolean; pauseAfter: number }> = []
+  for (const block of blocks) {
+    const parts = splitSentences(block.text)
+    parts.forEach((part, idx) => {
+      const last = idx === parts.length - 1
+      sentences.push({ text: ensureEndMark(part, false), endsBlock: last, pauseAfter: last ? block.pauseAfter : PAUSE_SENTENCE })
+    })
+  }
+
+  const chunks: SpeechChunk[] = []
+  let rampBase = MIN_RAMP_BASE
+  let i = 0
+  while (i < sentences.length) {
+    const isFirst = chunks.length === 0 && fastStart
+    const rampedMax = fastStart ? Math.floor(Math.min(maxChars, rampBase * RAMP_GROWTH ** chunks.length)) : maxChars
+    const target = isFirst ? FIRST_CHUNK_TARGET : rampedMax
+    const limit = isFirst ? FIRST_CHUNK_MAX : rampedMax
+    let body = ''
+    let pauseAfter = PAUSE_SENTENCE
+    let startsMid = false
+    let endsMid = false
+
+    while (i < sentences.length) {
+      const candidate = body ? `${body} ${sentences[i].text}` : sentences[i].text
+      if (candidate.length > limit) break
+      body = candidate
+      pauseAfter = sentences[i].pauseAfter
+      const brokeBlock = sentences[i].endsBlock
+      i++
+      if (brokeBlock && (!isFirst || body.length >= 24)) break
+      if (isFirst && body.length >= 24) break
     }
-  }
-  return best
-}
 
-/**
- * Where to cut `sentence` so that its first part is at most `max` characters: after a comma,
- * semicolon, colon or dash, else before a conjunction such as "and" or "because", each leaving at
- * least 20 characters on both sides. Among several places, the first part nearest `target` wins.
- * Null when there is no such place.
- */
-function clauseCut(sentence: string, max: number, target: number): number | null {
-  const fits = (at: number): boolean => {
-    const head = sentence.slice(0, at).trim().length
-    return head <= max && head >= MIN_CLAUSE_CHARS && sentence.slice(at).trim().length >= MIN_CLAUSE_CHARS
-  }
-  for (const pattern of [CLAUSE_MARKS, CONJUNCTIONS]) {
-    const ats = [...sentence.matchAll(pattern)].map((match) => match.index + match[0].length).filter(fits)
-    if (ats.length > 0) return nearest(sentence, ats, target)
-  }
-  return null
-}
-
-/** Places before a word that usually starts a phrase. */
-const PHRASE_STARTS =
-  /\s(?=(?:the|a|an|to|of|in|on|at|for|with|from|by|into|about|after|before|during|without|that|this|these|those|its|their|his|her|our|your|my|who|what|how|why)\s)/gi
-
-/** A cut before a phrase word is taken only this close to the target length. */
-const PHRASE_SLACK = 15
-
-/**
- * A cut at a clause when there is one, else before a word that starts a phrase ("the", "of") within
- * `PHRASE_SLACK` of `target`, else between the words nearest `target`, else at `max`.
- */
-function cutAt(sentence: string, max: number, target: number): number {
-  const clause = clauseCut(sentence, max, target)
-  if (clause !== null) return clause
-  const spaces = (pattern: RegExp): number[] =>
-    [...sentence.matchAll(pattern)].map((match) => match.index).filter((at) => at > 0 && sentence.slice(0, at).trim().length <= max)
-  const phrases = spaces(PHRASE_STARTS).filter((at) => {
-    const head = sentence.slice(0, at).trim().length
-    return head >= MIN_CLAUSE_CHARS && Math.abs(head - target) <= PHRASE_SLACK
-  })
-  return nearest(sentence, phrases.length > 0 ? phrases : spaces(/\s+/g), target) ?? max
-}
-
-// ---------------------------------------------------------------------------------------------
-// Provider chunks
-// ---------------------------------------------------------------------------------------------
-
-/**
- * Splits text into pieces of at most `maxChars`, preferring paragraph, then sentence, then clause,
- * then word boundaries. Paragraph breaks inside a piece are kept.
- */
-export function splitSpeechChunks(text: string, maxChars: number): string[] {
-  const limit = Math.max(1, Math.floor(maxChars))
-  const pieces: string[] = []
-  for (const paragraph of text.split(/\n{2,}/)) {
-    const sentences = splitSentences(paragraph.trim())
-    if (sentences.length === 0) continue
-    for (let sentence of sentences) {
-      while (sentence.length > limit) {
-        const at = cutAt(sentence, limit, limit)
-        pieces.push(sentence.slice(0, at).trim())
-        sentence = sentence.slice(at).trim()
+    if (!body && i < sentences.length) {
+      const s = sentences[i]
+      const cut = bestCut(s.text, target, limit)
+      if (cut !== null) {
+        body = s.text.slice(0, cut).trim()
+        const rest = s.text.slice(cut).trim()
+        sentences[i] = { ...s, text: rest }
+        endsMid = true
+        pauseAfter = clausePause(body)
+      } else {
+        body = s.text
+        pauseAfter = s.pauseAfter
+        i++
       }
-      if (sentence) pieces.push(sentence)
+    } else if (body && isFirst && body.length < 24 && i < sentences.length) {
+      // Pack a tiny opener ("Yes.", "You're right.") with the start of the next sentence so chunk 1 never stalls.
+      const next = sentences[i]
+      if (body.length + 1 + next.text.length <= limit) {
+        body = `${body} ${next.text}`
+        pauseAfter = next.pauseAfter
+        i++
+      } else {
+        const room = limit - body.length - 1
+        const cut = bestCut(next.text, Math.max(14, FIRST_CHUNK_TARGET - body.length - 1), room)
+        if (cut !== null) {
+          body = `${body} ${next.text.slice(0, cut).trim()}`
+          sentences[i] = { ...next, text: next.text.slice(cut).trim() }
+          endsMid = true
+          pauseAfter = clausePause(body)
+        }
+      }
     }
-    pieces.push('\n\n')
-  }
-  pieces.pop()
 
-  const chunks: string[] = []
-  let current = ''
-  for (const piece of pieces) {
-    if (piece === '\n\n') {
-      if (current) current += '\n\n'
-      continue
+    if (chunks.length > 0 && chunks.at(-1)!.endsMidSentence) startsMid = true
+    const cleaned = body.trim()
+    if (cleaned && hasSpokenContent(cleaned)) {
+      chunks.push({ text: cleaned, pauseAfter, startsMidSentence: startsMid, endsMidSentence: endsMid })
+      if (chunks.length === 1) rampBase = Math.max(cleaned.length, MIN_RAMP_BASE)
     }
-    const joined = current ? (current.endsWith('\n\n') ? current + piece : `${current} ${piece}`) : piece
-    if (joined.length <= limit) {
-      current = joined
-      continue
-    }
-    if (current.trim()) chunks.push(current.trim())
-    current = piece
   }
-  if (current.trim()) chunks.push(current.trim())
   return chunks
 }
 
-// ---------------------------------------------------------------------------------------------
-// Local segments
-// ---------------------------------------------------------------------------------------------
-
-/** Where a segment sits in its sentences: it may start or end partway through one. */
-export interface SentenceCut {
-  /** The segment continues a sentence the previous segment started. */
-  startsMidSentence: boolean
-  /** The sentence goes on in the next segment. */
-  endsMidSentence: boolean
-}
-
-export interface SpeechSegment extends SentenceCut {
-  text: string
-  /** Another paragraph follows this segment, so it gets the longest pause. Absent otherwise. */
-  endsParagraph?: true
-}
-
-/** The first local segment packs whole sentences up to this, so audio starts within about two seconds. */
-export const FIRST_SEGMENT_CHARS = 40
 /**
- * A first sentence longer than `FIRST_SEGMENT_CHARS` is cut at a clause near that length, or
- * kept whole when it has no clause break and fits in this.
+ * Single pure pipeline: parses markdown structure once, drops/humanizes non-spoken artifacts
+ * (code, paths, URLs, IDs, emojis, nested brackets, colons, math), and emits spoken chunks with
+ * natural pause hints.
  */
-export const FIRST_SENTENCE_CHARS = 66
-/** A shorter first segment still sizes the next ones as if it were this long. */
-const MIN_FIRST_SEGMENT_CHARS = 30
-/** Later segments grow from this size to the largest one. */
-const SEGMENT_CHARS = 140
-export const MAX_SEGMENT_CHARS = 220
-const SEGMENT_GROWTH = 1.25
-const RAMP_GROWTH = 1.5
+export function markdownToSpeechChunks(markdown: string, options: SpeechPipelineOptions = {}): SpeechChunk[] {
+  const normalized = markdown.replace(/\r\n?/g, '\n')
+  if (!normalized.trim()) return []
+  const english = options.english ?? looksEnglish(normalized)
+  const tree = mdParser.parse(normalized)
+  const blocks: SpokenBlock[] = []
+  collectBlocks(tree.children as RootContent[], english, blocks)
+  if (blocks.length === 0) return []
+  return chunkBlocks(blocks, options)
+}
 
-interface Sentence {
-  text: string
-  startsMidSentence: boolean
-  endsParagraph: boolean
+/** Plain spoken text for preview/remote speech. Returns '' when nothing is speakable. */
+export function markdownToSpeechText(markdown: string, options: Omit<SpeechPipelineOptions, 'fastStart'> = {}): string {
+  return markdownToSpeechChunks(markdown, { ...options, fastStart: false })
+    .map((chunk) => chunk.text)
+    .join(' ')
+    .trim()
+}
+
+/** Splits already-cleaned text into chunks of at most `maxChars` (for provider TTS limits). */
+export function splitSpeechChunks(text: string, maxChars: number): string[] {
+  const limit = Math.max(1, Math.floor(maxChars))
+  if (text.length <= limit) return text.trim() ? [text.trim()] : []
+  const blocks: SpokenBlock[] = text.split(/\n{2,}/).map((t) => ({ text: t.trim(), pauseAfter: PAUSE_PARAGRAPH })).filter((b) => b.text)
+  return chunkBlocks(blocks, { maxChars: limit, fastStart: false }).map((c) => c.text)
 }
 
 /**
- * The first part of a cut sentence, as written. Only a spaced hyphen or en dash left dangling at
- * the cut becomes an em dash, which the voices read as a pause instead of a stray symbol.
- * No comma is added: the gap at the cut comes from `gapAfter`.
+ * Splits a streaming sentence piece into speakable chunks. Short opening clauses go out right away
+ * so audio starts while the reply is still arriving.
  */
-const headAt = (text: string, at: number): string => text.slice(0, at).trim().replace(/\s[-–]$/, ' —')
-
-/**
- * Cuts text into the segments a local model voices one at a time, each spoken in one pass. A
- * paragraph's last sentence ends with punctuation, so paragraph breaks become sentence ends.
- *
- * Whole sentences stay together whenever they fit, so the voice keeps its intonation across them.
- * The first segment takes whole sentences up to `FIRST_SEGMENT_CHARS`; a longer first sentence, or
- * a short opener such as "Sure." followed by a long one, is cut at the clause nearest that length
- * within `FIRST_SENTENCE_CHARS`, else kept whole when it fits there, else cut between words near
- * that length, so audio starts quickly. Later segments pack whole sentences up to
- * `min(MAX_SEGMENT_CHARS, 140 × 1.25^k, L0 × 1.5^k)`, where L0 is the first segment's length (at
- * least 30): growing by 1.5× at most keeps synthesis ahead of playback, and the limit reaches
- * `MAX_SEGMENT_CHARS` within a few segments. Only a sentence longer than its segment is cut, at a
- * clause when it has one, else between words. A paragraph break always ends a segment. Text is
- * never changed at a cut (no comma is added); `endsMidSentence` says where a sentence goes on, and
- * `gapAfter` picks the pause from the punctuation there.
- */
-export function splitSpeechSegments(text: string): SpeechSegment[] {
-  const sentences: Sentence[] = []
-  const paragraphs = text.split(/\n{2,}/).map((paragraph) => splitSentences(paragraph.replace(/\s+/g, ' ').trim())).filter((p) => p.length > 0)
-  paragraphs.forEach((inParagraph, p) => {
-    inParagraph.forEach((sentence, index) => {
-      const last = index === inParagraph.length - 1
-      sentences.push({ text: last ? endWithPunctuation(sentence) : sentence, startsMidSentence: false, endsParagraph: last && p < paragraphs.length - 1 })
-    })
-  })
-
-  const segments: SpeechSegment[] = []
-  let first = MIN_FIRST_SEGMENT_CHARS
-  const limit = (index: number): number =>
-    Math.floor(Math.min(MAX_SEGMENT_CHARS, SEGMENT_CHARS * SEGMENT_GROWTH ** index, first * RAMP_GROWTH ** index))
-  let next = 0
-  while (next < sentences.length) {
-    const index = segments.length
-    const pack = index === 0 ? FIRST_SEGMENT_CHARS : limit(index)
-    const startsMidSentence = sentences[next].startsMidSentence
-    let body = ''
-    let endsParagraph = false
-    const joined = (part: string): string => (body ? `${body} ${part}` : part)
-    const add = (): void => {
-      endsParagraph = sentences[next].endsParagraph
-      body = joined(sentences[next++].text)
-    }
-    // A paragraph break ends a segment, so its longer pause is kept.
-    while (next < sentences.length && joined(sentences[next].text).length <= pack) {
-      add()
-      if (endsParagraph) break
-    }
-
-    let endsMidSentence = false
-    const sentence = endsParagraph ? undefined : sentences[next]
-    // Takes the part of the sentence before `at`; the rest starts the next segment.
-    const take = (at: number): void => {
-      body = joined(headAt(sentence!.text, at))
-      sentences[next] = { ...sentence!, text: sentence!.text.slice(at).trim(), startsMidSentence: true }
-      endsMidSentence = true
-    }
-    if (sentence && index === 0 && body.length < FIRST_SEGMENT_CHARS / 2) {
-      // An opener alone would make a tiny first clip that the next one cannot keep up with, so it
-      // takes the next sentence along, or the start of it.
-      const offset = body ? body.length + 1 : 0
-      const room = FIRST_SENTENCE_CHARS - offset
-      const clause = clauseCut(sentence.text, room, FIRST_SEGMENT_CHARS - offset)
-      if (clause !== null) take(clause)
-      else if (offset + sentence.text.length <= FIRST_SENTENCE_CHARS) add()
-      else take(cutAt(sentence.text, room, FIRST_SEGMENT_CHARS - offset))
-    } else if (sentence && !body) {
-      // While segments still ramp up, a sentence longer than the segment is cut so synthesis keeps
-      // ahead of playback; past the ramp this happens only beyond the model's comfortable window.
-      take(cutAt(sentence.text, pack, pack))
-    }
-    segments.push({ text: body, startsMidSentence, endsMidSentence, ...(endsParagraph && !endsMidSentence ? { endsParagraph: true as const } : {}) })
-    if (index === 0) first = Math.max(body.length, MIN_FIRST_SEGMENT_CHARS)
-  }
-  return segments
-}
-
-/** A piece of a reply as it streams in: a whole sentence, or its opening part while the rest is still coming. */
-export interface SpeechPiece {
-  text: string
-  /** The sentence goes on in the next piece. */
-  continues?: boolean
-}
-
-/**
- * Cuts a streamed reply into the segments a local model voices, one piece at a time, with the
- * sizes `splitSpeechSegments` gives a whole text: the reply's first segment is cut near
- * `FIRST_SEGMENT_CHARS` so audio starts early, and later ones may grow to `MAX_SEGMENT_CHARS`. Sentences are not packed together, since each is voiced as soon as it
- * arrives instead of waiting for the next one.
- */
-export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechSegment[] {
+export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechChunk[] {
   let count = 0
-  let first = MIN_FIRST_SEGMENT_CHARS
   let midSentence = false
-  const limit = (index: number): number =>
-    Math.floor(Math.min(MAX_SEGMENT_CHARS, SEGMENT_CHARS * SEGMENT_GROWTH ** index, first * RAMP_GROWTH ** index))
-  return ({ text, continues = false }) => {
-    let rest = text.replace(/\s+/g, ' ').trim()
-    const segments: SpeechSegment[] = []
+  return ({ text, continues = false, pauseAfter }) => {
+    const cleaned = text.replace(/\s+/g, ' ').trim()
+    if (!cleaned || !hasSpokenContent(cleaned)) return []
+    const isFirst = count === 0
+    const limit = isFirst ? FIRST_CHUNK_MAX : MAX_SEGMENT_CHARS
+    const target = isFirst ? FIRST_CHUNK_TARGET : MAX_SEGMENT_CHARS
+    const out: SpeechChunk[] = []
+    let rest = cleaned
     while (rest) {
-      const index = count
-      let at: number | null = null
-      if (index === 0 && rest.length > FIRST_SENTENCE_CHARS) {
-        at = clauseCut(rest, FIRST_SENTENCE_CHARS, FIRST_SEGMENT_CHARS) ?? cutAt(rest, FIRST_SENTENCE_CHARS, FIRST_SEGMENT_CHARS)
-      } else if (index === 0 && rest.length > FIRST_SEGMENT_CHARS) {
-        at = clauseCut(rest, FIRST_SENTENCE_CHARS, FIRST_SEGMENT_CHARS)
-      } else if (index > 0 && rest.length > limit(index)) {
-        at = cutAt(rest, limit(index), limit(index))
+      const cut = rest.length > limit ? bestCut(rest, target, limit) : null
+      const body = cut !== null ? rest.slice(0, cut).trim() : rest
+      const endsMid = cut !== null || continues
+      if (hasSpokenContent(body)) {
+        out.push({
+          text: body,
+          pauseAfter: cut !== null ? clausePause(body) : (pauseAfter ?? (continues ? 0 : PAUSE_SENTENCE)),
+          startsMidSentence: midSentence,
+          endsMidSentence: endsMid
+        })
+        midSentence = endsMid
+        count++
       }
-      const cut = at !== null && at > 0 && at < rest.length
-      const body = cut ? headAt(rest, at!) : rest
-      segments.push({ text: body, startsMidSentence: midSentence, endsMidSentence: cut || continues })
-      midSentence = cut || continues
-      if (index === 0) first = Math.max(body.length, MIN_FIRST_SEGMENT_CHARS)
-      count++
-      rest = cut ? rest.slice(at!).trim() : ''
+      rest = cut !== null ? rest.slice(cut).trim() : ''
     }
-    return segments
+    return out
   }
 }
