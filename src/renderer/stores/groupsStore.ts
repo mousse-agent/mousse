@@ -29,6 +29,9 @@ type Change =
   | { kind: 'retention'; retentionDays: number }
   | { kind: 'posting'; adminsOnly: boolean }
   | { kind: 'mute'; muted: boolean }
+  | { kind: 'leave' }
+  // Owner only. `name` is what the person typed to confirm; it must match the Group's name exactly.
+  | { kind: 'delete'; name: string }
 
 // The adapter method each change calls. A chat Group client offers only the ones it advertised.
 export type EditMethod =
@@ -41,6 +44,8 @@ export type EditMethod =
   | 'groups.policy.set'
   | 'groups.channels.posting'
   | 'groups.channels.mute'
+  | 'groups.leave'
+  | 'groups.delete'
 const changeMethods: Record<Change['kind'], EditMethod> = {
   create: 'groups.channels.create',
   access: 'groups.channels.update',
@@ -50,7 +55,9 @@ const changeMethods: Record<Change['kind'], EditMethod> = {
   rename: 'groups.rename',
   retention: 'groups.policy.set',
   posting: 'groups.channels.posting',
-  mute: 'groups.channels.mute'
+  mute: 'groups.channels.mute',
+  leave: 'groups.leave',
+  delete: 'groups.delete'
 }
 /** Whether this connection offers an edit. `null`: a full adapter that offers every edit. */
 export const allows = (edits: ReadonlySet<string> | null, method: EditMethod) =>
@@ -68,6 +75,8 @@ export function offers(
 ) {
   const hosted = state.groups.find((g) => g.groupId === groupId)?.hosted
   if (hosted) return HOSTED_EDITS.has(method)
+  // Leaving and deleting exist only where a client advertises them, never by default.
+  if (method === 'groups.leave' || method === 'groups.delete') return !!state.edits?.has(method)
   return method === 'groups.invite' || allows(state.edits, method)
 }
 const panelMethods: Partial<Record<NonNullable<Panel>, EditMethod>> = {
@@ -75,6 +84,13 @@ const panelMethods: Partial<Record<NonNullable<Panel>, EditMethod>> = {
   access: 'groups.channels.update',
   manage: 'groups.rename'
 }
+// Manage Group holds renaming, retention and removals: it opens when any of them is offered.
+export const MANAGE_METHODS: EditMethod[] = [
+  'groups.rename',
+  'groups.policy.set',
+  'groups.moderate',
+  'groups.bots'
+]
 
 export const canCreate = (group: GroupSummary) =>
   group.role !== 'member' || group.membersCanAddChannels
@@ -109,6 +125,13 @@ export function orderedChannels(group: GroupSummary) {
 }
 
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
+const departing = (change: Change) => change.kind === 'leave' || change.kind === 'delete'
+const refusal = (code?: string) =>
+  code === 'update_required'
+    ? 'This server needs an update before it can do this.'
+    : code === 'stale_revision' || code === 'revision_conflict'
+      ? 'Group changed. Close this and try again.'
+      : 'Could not do this. Close this and try again.'
 // Answers that say what happened to an edit. Anything else (a timeout, a lost connection) leaves it unknown.
 const settled = (code?: string) =>
   !!code &&
@@ -211,6 +234,18 @@ async function applyChange(
     await api['groups.channels.mute']({ groupId, channelId, opId, muted: change.muted })
     return
   }
+  if (change.kind === 'leave') {
+    const leave = api['groups.leave']
+    if (!leave) throw denied()
+    await leave.call(api, edit)
+    return
+  }
+  if (change.kind === 'delete') {
+    const remove = api['groups.delete']
+    if (!remove || role !== 'owner' || change.name !== group.name) throw denied()
+    await remove.call(api, edit)
+    return
+  }
   if (change.kind === 'create' || change.kind === 'access') {
     if (change.kind === 'create' ? !canCreate(group) : channel.isGeneral || !channel.canManage)
       throw denied()
@@ -307,7 +342,21 @@ export type JoinRequests = Readonly<{
 }>
 export const canApprove = (group: GroupSummary) => group.role === 'owner' || group.role === 'admin'
 
+/**
+ * A leave or delete, from its confirm until it settles. It keeps the view it was confirmed in: once it commits the
+ * Group leaves the list, so an unconfirmed outcome must stay checkable without it (Rule 4).
+ */
+export type Departure = Readonly<{
+  view: GroupView
+  kind: 'leave' | 'delete'
+  stage: 'confirm' | 'busy' | 'uncertain'
+  error?: string
+}>
+
 interface GroupsState {
+  departure: Departure | null
+  startDeparture(view: GroupView, kind: 'leave' | 'delete'): void
+  closeDeparture(): void
   requests: ReadonlyMap<string, JoinRequests>
   approvals: boolean
   loadRequests(groupId: string): Promise<void>
@@ -369,6 +418,7 @@ const initial = {
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
+  departure: null,
   requests: new Map<string, JoinRequests>(),
   approvals: false,
   invitations: null,
@@ -412,9 +462,16 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
   function panelAllowed(panel: Panel, groupId = get().target?.groupId) {
+    if (panel === 'manage')
+      return !!groupId && MANAGE_METHODS.some((m) => offers(get(), m, groupId))
     const method = panel && panelMethods[panel]
-    if (panel === 'invite') return !!get().invitations && !!groupId && offers(get(), 'groups.invite', groupId)
+    if (panel === 'invite')
+      return !!get().invitations && !!groupId && offers(get(), 'groups.invite', groupId)
     return !method || (!!groupId && offers(get(), method, groupId))
+  }
+  function mark(stage: Departure['stage'], error?: string) {
+    const d = get().departure
+    if (d) set({ departure: { ...d, stage, error } })
   }
   function prefs() {
     const key = get().profile!
@@ -702,6 +759,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           : null,
         creation,
         pendingCreation,
+        // An unconfirmed leave or delete survives a reconnect: only its receipt settles it.
+        departure: get().departure?.stage === 'confirm' ? null : get().departure,
         expanded: new Set(prefs().expanded)
       })
       if (!port) return
@@ -716,7 +775,16 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const group = get().groups.find((g) => g.groupId === groupId)
       const list = port?.['groups.pending.list']
       // A hosted Group's requests belong to the hosted provider (slice D3), never the chat client.
-      if (!port || !list || !get().approvals || !group || group.hosted || !canApprove(group) || !port.online()) return
+      if (
+        !port ||
+        !list ||
+        !get().approvals ||
+        !group ||
+        group.hosted ||
+        !canApprove(group) ||
+        !port.online()
+      )
+        return
       const owner = session
       const items: PendingRequest[] = []
       let cursor: string | undefined
@@ -814,7 +882,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (found) done = true
         else {
           // Nothing landed: a new choice is a new decision; the same one keeps its opId.
-          const send = kept && kept.approve !== approve ? { ...input, opId: crypto.randomUUID().replaceAll('-', ''), approve } : input
+          const send =
+            kept && kept.approve !== approve
+              ? { ...input, opId: crypto.randomUUID().replaceAll('-', ''), approve }
+              : input
           if (send !== input) undecided.set(key, send)
           await decide.call(port, send)
           done = true
@@ -825,7 +896,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (code !== 'access_denied' && code !== 'stale_revision' && code !== 'not_found')
           done = (await receipt()) === true
       }
-      const settledNow = done || code === 'access_denied' || code === 'stale_revision' || code === 'not_found'
+      const settledNow =
+        done || code === 'access_denied' || code === 'stale_revision' || code === 'not_found'
       if (settledNow) undecided.delete(key)
       if (!done) {
         writing.delete(groupId)
@@ -843,7 +915,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       }
       if (owner !== session) return
       // Every decision changes the Group's revision: read the Group and the list again before the next one.
-      mark({ ...(get().requests.get(groupId) ?? current), deciding: requestId, refocus: Math.max(0, index) })
+      mark({
+        ...(get().requests.get(groupId) ?? current),
+        deciding: requestId,
+        refocus: Math.max(0, index)
+      })
       await get().refresh()
       writing.delete(groupId)
       await get().loadRequests(groupId)
@@ -939,6 +1015,16 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({ target, panel, view: null, error: null, busy: false })
       await load(target, false)
     },
+    startDeparture(view, kind) {
+      if (get().departure?.stage === 'busy' || get().departure?.stage === 'uncertain') return
+      if (!offers(get(), kind === 'leave' ? 'groups.leave' : 'groups.delete', view.group.groupId))
+        return
+      set({ departure: { view, kind, stage: 'confirm' } })
+    },
+    // Only before anything was sent or after a refusal: an unconfirmed departure stays until it settles.
+    closeDeparture() {
+      if (get().departure?.stage === 'confirm') set({ departure: null })
+    },
     show(panel) {
       if (!panelAllowed(panel)) return
       if (!get().busy) set({ panel, error: null })
@@ -1007,19 +1093,22 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         !api ||
         !offers(get(), changeMethods[change.kind], view.group.groupId) ||
         get().busy ||
-        get().view !== view ||
+        // A departure keeps its own frozen view: the Group may have left the list while it is unconfirmed.
+        (departing(change) ? get().departure?.view !== view : get().view !== view) ||
         !api.online() ||
         !get().online
       )
         return
       const owner = navigation
       set({ busy: true, error: null })
+      if (departing(change)) mark('busy')
       const port = api as GroupsAdapter
       const status = port['groups.commands.status']
       const groupId = view.group.groupId
       // The same edit keeps its opId and revision until it settles: a lost reply is read back, never re-issued.
       // Keyed by what the write targets: the channel only for a channel's own settings, else the Group.
-      const channelWrite = change.kind === 'access' || change.kind === 'posting' || change.kind === 'mute'
+      const channelWrite =
+        change.kind === 'access' || change.kind === 'posting' || change.kind === 'mute'
       const key = JSON.stringify([groupId, channelWrite ? view.channel.channelId : null, change])
       const kept = unsettled.get(key)
       const attempt = kept ?? {
@@ -1028,18 +1117,44 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         expectedRevision: view.group.revision
       }
       unsettled.set(key, attempt)
+      // A receipt settles the write only if it is the receipt of this very write.
+      const fits = (result: Record<string, unknown>) => {
+        switch (change.kind) {
+          case 'mute':
+            return result.channelId === view.channel.channelId && result.muted === change.muted
+          case 'create':
+            return typeof result.channelId === 'string' && !('muted' in result)
+          case 'access':
+            return result.channelId === view.channel.channelId && !('muted' in result)
+          default:
+            return (
+              'revision' in result &&
+              !('channelId' in result) &&
+              !('muted' in result) &&
+              !('inviteId' in result)
+            )
+        }
+      }
+      const unknown = () => Object.assign(new Error(), { code: 'uncertain' })
+      // Only a receipt, or the journal's word that it never saw the write, resolves it. Anything else (a denied
+      // read, a receipt of another write) leaves it unknown, with its opId kept.
       const receipt = async () => {
-        if (!status) return undefined
+        if (!status) throw unknown()
+        let r
         try {
-          const r = await status.call(port, { groupId, opId: attempt.opId })
-          return r.opId === attempt.opId ? { channelId: 'channelId' in r.result ? r.result.channelId : undefined } : undefined
+          r = await status.call(port, { groupId, opId: attempt.opId })
         } catch (error) {
           if (codeOf(error) === 'unknown_operation') return undefined
-          throw error
+          throw unknown()
         }
+        if (r.opId !== attempt.opId || !fits(r.result as Record<string, unknown>)) throw unknown()
+        const result = r.result as { channelId?: string }
+        return { channelId: result.channelId }
       }
       try {
         let created: string | undefined
+        // A departure is never resent blind: a client that cannot read receipts leaves it unknown.
+        if (kept && departing(change) && !status) throw unknown()
         const found = kept ? await receipt() : undefined
         if (found) created = change.kind === 'create' ? found.channelId : undefined
         else
@@ -1049,11 +1164,24 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             // Only an answer that says what happened settles the edit. Otherwise read the journal once.
             if (settled(codeOf(error))) throw error
             const late = await receipt().catch(() => undefined)
-            if (!late) throw error
+            if (!late) throw unknown()
             created = change.kind === 'create' ? late.channelId : undefined
           }
         if (unsettled.get(key) === attempt) unsettled.delete(key)
         if (owner !== navigation) return
+        if (departing(change)) {
+          // This device is revoked there now: the Group leaves the list.
+          set({
+            departure: null,
+            view: null,
+            target: null,
+            panel: null,
+            error: null,
+            groups: get().groups.filter((g) => g.groupId !== groupId)
+          })
+          await load(null, true)
+          return
+        }
         const target = created ? { groupId: view.group.groupId, channelId: created } : get().target
         if (created) expand(view.group.groupId, true)
         const panel =
@@ -1071,13 +1199,35 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         await load(target, true)
       } catch (error) {
         if (settled(codeOf(error)) && unsettled.get(key) === attempt) unsettled.delete(key)
-        if (owner !== navigation) return
         const code = codeOf(error)
+        // A lost reply that could not be read back is not success or failure (Rule 4): keep its opId.
+        const lost = !settled(code) || code === 'uncertain'
+        if (departing(change)) {
+          mark(
+            lost ? 'uncertain' : 'confirm',
+            lost ? "Can't confirm yet. Check again in a moment." : refusal(code)
+          )
+          return
+        }
+        if (owner !== navigation) return
+        if (lost) {
+          set({ error: "Can't confirm yet. Check again in a moment." })
+          return
+        }
         if (code === 'access_denied' || code === 'forbidden') {
           // A pending list will request fresh details. Otherwise restart the
           // read so even a successful pre-denial response cannot restore access.
           set({ groups: [], view: null, panel: null, error: 'Could not save changes.' })
           if (listing !== read) await load(get().target, true)
+          return
+        }
+        if (code === 'uncertain') {
+          // Rule 4: not success, not failure. The opId stays; the next try reads the receipt first.
+          set({ error: "Can't confirm yet. Check again in a moment." })
+          return
+        }
+        if (code === 'update_required') {
+          set({ error: 'This server needs an update before it can do this.' })
           return
         }
         if (code === 'revision_conflict' || code === 'stale_revision') {

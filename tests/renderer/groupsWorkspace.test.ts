@@ -99,6 +99,14 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const status = vi.fn(async (_input: { groupId: string; opId: string }): Promise<unknown> => {
     throw Object.assign(new Error(), { code: 'unknown_operation' })
   })
+  // Group management: the Groups this profile left or deleted are no longer listed.
+  const gone = new Set<string>()
+  const depart = (input: { groupId: string; expectedRevision: string }) => {
+    gone.add(input.groupId)
+    return { revision: String(BigInt(input.expectedRevision) + 1n) }
+  }
+  const leave = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string }): Promise<unknown> => depart(input))
+  const remove = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string }): Promise<unknown> => depart(input))
   const listeners = new Set<(state: string) => void>()
   let pushed: ((event: GroupWatchEvent) => void) | undefined
   let changed: ((change: { profileId: string; reason: 'send' | 'disconnect' }) => void) | undefined
@@ -127,7 +135,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   type Call = { [M in GroupMethod]: [M, GroupCalls[M][0]] }[GroupMethod]
   const request = vi.fn(async (...[method, input]: Call) => {
     const live = method as string
-    if (live === 'groups.capabilities' && options.watch) return { capabilities: ['groups.list', 'groups.watch'] }
+    if (live === 'groups.capabilities' && options.watch) return { capabilities: [...(capabilities ?? ['groups.list']), 'groups.watch'] }
     if (live === 'groups.watch' && options.full) throw Object.assign(new Error(), { code: 'limit' })
     if (live === 'groups.watch') {
       const watch = input as unknown as { groupId: string; channelIds: string[] }
@@ -141,7 +149,10 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       case 'groups.list': {
         const { groups: all } = await api['groups.list']({})
         // MMS marks the Groups hosted by Mousse Plus in a mixed profile.
-        const groups = all.map((g) => (hostedIds.includes(g.groupId) ? { ...g, hosted: true as const } : g))
+        const groups = all
+          .filter((g) => !gone.has(g.groupId))
+          .map((g) => (hostedIds.includes(g.groupId) ? { ...g, hosted: true as const } : g))
+        if (groups.length < 2) return input.cursor ? { groups: [] } : { groups }
         return input.cursor
           ? { groups: groups.slice(1) }
           : { groups: groups.slice(0, 1), next: 'more' }
@@ -162,6 +173,9 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
         if (capabilities?.includes(m) && m === 'groups.pending.list') return pending(input as never)
         if (capabilities?.includes(m) && m === 'groups.pending.decide') return decide(input)
         if (capabilities?.includes(m) && m === 'groups.commands.status') return status(input as never)
+        if (capabilities?.includes(m) && m === 'groups.leave') return leave(input as never)
+        if (capabilities?.includes(m) && m === 'groups.delete') return remove(input as never)
+        if (capabilities?.includes(m) && m === 'groups.retention') return api['groups.policy.set'](input as never)
         if (capabilities?.includes(m)) return (api as never as Record<string, (i: unknown) => unknown>)[m](input)
         throw Error('Unexpected method')
       }
@@ -191,6 +205,9 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     }
   })
   return {
+    gone,
+    leave,
+    remove,
     open,
     send,
     request,
@@ -2866,4 +2883,190 @@ it('drops messages the server purged when a refresh returns a floor', async () =
   open.mockImplementationOnce(async (input) => ({ ...input, head: '3', floor: '3', messages: [] }))
   await click('Refresh messages')
   expect(document.body.textContent).not.toContain('Purged')
+})
+
+const management = [...GROUP_CHAT_METHODS, 'groups.commands.status', 'groups.retention', 'groups.channels.posting', 'groups.channels.mute', 'groups.leave', 'groups.delete']
+const opIdOf = /^[a-f0-9]{32}$/
+
+it('offers Group management only as the client advertises it', async () => {
+  profileClient([...GROUP_CHAT_METHODS])
+  await mount('profile')
+  await click('Group info for Atlas')
+  for (const label of ['Leave Group', 'Delete Group', 'Manage Group']) expect(find(label)).toBeUndefined()
+  act(() => root.render(null))
+  profileClient(management)
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(find('Leave Group')).toBeTruthy()
+  expect(find('Delete Group')).toBeTruthy()
+  await click('Manage Group')
+  // Only retention is offered here: no renaming, no removals.
+  expect(document.body.querySelector('input[aria-label="Group name"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="Retention days"]')).toBeTruthy()
+})
+
+it('sets retention, admins-only posting and a mute, each frozen under its own opId', async () => {
+  const { request } = profileClient(management)
+  await mount('profile')
+  await click('Group info for Atlas')
+  await click('Manage Group')
+  await type('Retention days', '7')
+  await click('Change retention')
+  await click('Confirm retention')
+  expect(request).toHaveBeenCalledWith('groups.retention', expect.objectContaining({ groupId: 'atlas', retentionDays: 7, opId: expect.stringMatching(opIdOf) }))
+  await click('Expand Atlas')
+  await click('Open #design')
+  await click('Channel info')
+  await click('Only admins can post')
+  expect(request).toHaveBeenCalledWith('groups.channels.posting', expect.objectContaining({ groupId: 'atlas', channelId: 'design', adminsOnly: true, opId: expect.stringMatching(opIdOf) }))
+  await click('Mute notifications')
+  expect(request).toHaveBeenCalledWith('groups.channels.mute', { groupId: 'atlas', channelId: 'design', muted: true, opId: expect.stringMatching(opIdOf) })
+})
+
+it('leaves a Group after a confirm, and the Group is gone', async () => {
+  const { leave } = profileClient(management)
+  await mount('profile')
+  await click('Group info for Atlas')
+  await click('Leave Group')
+  expect(leave).not.toHaveBeenCalled()
+  await click('Confirm leaving Atlas')
+  expect(leave).toHaveBeenCalledWith({ groupId: 'atlas', opId: expect.stringMatching(opIdOf), expectedRevision: expect.any(String) })
+  // The fixture's other Group is also called Atlas: check by ID.
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).not.toContain('atlas')
+})
+
+it('says it cannot confirm a lost leave yet, and reads its receipt before trying again', async () => {
+  const { leave, status, gone } = profileClient(management)
+  // The leave commits on the server, but its reply is lost.
+  leave.mockImplementationOnce(async (input) => {
+    gone.add(input.groupId)
+    throw Object.assign(new Error(), { code: 'uncertain' })
+  })
+  await mount('profile')
+  await click('Group info for Atlas')
+  await click('Leave Group')
+  await click('Confirm leaving Atlas')
+  expect(document.body.textContent).toContain("Can't confirm yet")
+  const opId = (leave.mock.calls[0][0] as { opId: string }).opId
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '9' } }))
+  await click('Check again')
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId })
+  expect(leave).toHaveBeenCalledOnce()
+  // The fixture's other Group is also called Atlas: check by ID.
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).not.toContain('atlas')
+})
+
+it('deletes a Group only after its owner types the name', async () => {
+  const { remove } = profileClient(management)
+  await mount('profile')
+  await click('Group info for Atlas')
+  await click('Delete Group')
+  expect(button('Confirm deleting Atlas').disabled).toBe(true)
+  await type('Type the Group name', 'atlas ')
+  expect(button('Confirm deleting Atlas').disabled).toBe(true)
+  await type('Type the Group name', 'Atlas')
+  await click('Confirm deleting Atlas')
+  expect(remove).toHaveBeenCalledWith({ groupId: 'atlas', opId: expect.stringMatching(opIdOf), expectedRevision: expect.any(String) })
+  // The fixture's other Group is also called Atlas: check by ID.
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).not.toContain('atlas')
+})
+
+it('offers no delete to an admin who is not the owner', async () => {
+  api.group.role = api.group.members[0].role = 'admin'
+  api.group.members[1].role = 'owner'
+  profileClient(management)
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(find('Leave Group')).toBeTruthy()
+  expect(find('Delete Group')).toBeUndefined()
+})
+
+it('says older messages were removed when retention cut the history', async () => {
+  const { open } = profileClient(management)
+  open.mockImplementationOnce(async (input) => ({ ...input, head: '5', floor: '4', messages: [{ messageId: 'kept', memberId: 'jo', sequence: '5', text: 'Still here' }] }))
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(document.body.textContent).toContain('Older messages were removed.')
+  expect(document.body.textContent).toContain('Still here')
+})
+
+it('keeps a lost write and its opId when the receipt read is denied, and never sends it again under a new one', async () => {
+  const { request, status } = profileClient(management)
+  const mute = vi.spyOn(api, 'groups.channels.mute').mockRejectedValueOnce(Object.assign(new Error(), { code: 'unavailable' }))
+  status.mockRejectedValueOnce(Object.assign(new Error(), { code: 'access_denied' }))
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await click('Channel info')
+  await click('Mute notifications')
+  const first = mute.mock.calls[0][0].opId
+  status.mockRejectedValueOnce(Object.assign(new Error(), { code: 'access_denied' }))
+  await click('Mute notifications')
+  expect(mute).toHaveBeenCalledOnce()
+  expect(request.mock.calls.filter(([m]) => m === 'groups.commands.status').map(([, i]) => (i as { opId: string }).opId)).toEqual([first, first])
+})
+
+it('never resends a lost leave to a client that cannot read receipts', async () => {
+  const { leave } = profileClient(management.filter((m) => m !== 'groups.commands.status'))
+  leave.mockRejectedValueOnce(Object.assign(new Error(), { code: 'uncertain' }))
+  await mount('profile')
+  await click('Group info for Atlas')
+  await click('Leave Group')
+  await click('Confirm leaving Atlas')
+  expect(document.body.textContent).toContain("Can't confirm yet")
+  await click('Check again')
+  expect(leave).toHaveBeenCalledOnce()
+  expect(document.body.textContent).toContain("Can't confirm yet")
+})
+
+it('does not let a receipt of another kind settle a lost leave', async () => {
+  const { leave, status } = profileClient(management)
+  leave.mockRejectedValueOnce(Object.assign(new Error(), { code: 'uncertain' }))
+  await mount('profile')
+  await click('Group info for Atlas')
+  await click('Leave Group')
+  await click('Confirm leaving Atlas')
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { groupId: 'atlas', channelId: 'design', muted: true } }))
+  await click('Check again')
+  expect(document.body.textContent).toContain("Can't confirm yet")
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toContain('atlas')
+  expect(leave).toHaveBeenCalledOnce()
+})
+
+it('keeps a pending leave recoverable when the watch says access was lost', async () => {
+  const { leave, status, push, gone } = profileClient(management, [], { watch: true })
+  leave.mockImplementationOnce(async (input) => {
+    gone.add(input.groupId)
+    throw Object.assign(new Error(), { code: 'uncertain' })
+  })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await settle()
+  await click('Group info for Atlas')
+  await click('Leave Group')
+  await click('Confirm leaving Atlas')
+  await push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
+  expect(document.body.textContent).toContain("Can't confirm yet")
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '9' } }))
+  await click('Check again')
+  expect(leave).toHaveBeenCalledOnce()
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  expect(useGroupsStore.getState().groups.map((g) => g.groupId)).not.toContain('atlas')
+})
+
+it('drops a live purge from the transcript and says older messages were removed', async () => {
+  const { open } = profileClient(management)
+  const row = (sequence: string) => ({ messageId: 'm' + sequence, memberId: 'jo', sequence, text: 'Purged ' + sequence })
+  open.mockImplementationOnce(async (input) => ({ ...input, head: '3', messages: [row('1'), row('2'), row('3')] }))
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(document.body.textContent).not.toContain('Older messages were removed.')
+  open.mockImplementationOnce(async (input) => ({ ...input, head: '4', floor: '3', messages: [row('4')] }))
+  await click('Refresh messages')
+  expect(document.body.textContent).not.toContain('Purged 3')
+  expect(document.body.textContent).toContain('Purged 4')
+  expect(document.body.textContent).toContain('Older messages were removed.')
 })

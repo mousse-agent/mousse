@@ -2,6 +2,7 @@ import { useEffect, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
 import { useChatsStore } from '../../stores/chatsStore'
 import { canApprove, canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { GroupDeparture } from './GroupDeparture'
 import '../../styles/groups.css'
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
@@ -49,6 +50,7 @@ export function GroupsTree({ active }: { active: boolean }) {
   const open = useChatsStore((s) => s.openGroup)
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
+      <GroupDeparture />
       {groups.map((group) => {
         const { groupId, name } = group
         const unfolded = expanded.has(groupId)

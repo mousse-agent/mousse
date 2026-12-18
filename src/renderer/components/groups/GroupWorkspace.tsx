@@ -6,6 +6,7 @@ import {
   offers,
   type EditMethod,
   canManageGroup,
+  MANAGE_METHODS,
   useGroupsStore,
   type GroupView
 } from '../../stores/groupsStore'
@@ -103,7 +104,10 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const { show, save, online, busy, invitations } = state
   const can = (method: EditMethod) => offers(state, method, group.groupId)
   // A chat Group client offers only what it advertised; the rest reads as text (Rule 7).
-  const manage = can('groups.rename') && canManageGroup(group)
+  const manage = MANAGE_METHODS.some(can) && canManageGroup(group)
+  // Leaving and deleting are offered only where the client advertises them; deleting only to the owner.
+  const canLeave = can('groups.leave')
+  const canDelete = can('groups.delete') && group.role === 'owner'
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const members = group.members.filter((m) => whole || channel.memberIds.includes(m.memberId))
@@ -174,7 +178,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : group.name}{' '}
           · {totals(members.length, bots.length)}
         </p>
-        {whole && (invitations?.allowed(view) || manage) && (
+        {whole && (invitations?.allowed(view) || manage || canLeave || canDelete) && (
           <div className="group-info-actions">
             {invitations?.allowed(view) && (
               <button className="settings-btn" onClick={() => show('invite')}>
@@ -184,6 +188,24 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             {manage && (
               <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
                 {admin ? 'Manage Group' : 'Manage your bots'}
+              </button>
+            )}
+            {canLeave && (
+              <button
+                className="settings-btn"
+                disabled={disabled}
+                onClick={() => state.startDeparture(view, 'leave')}
+              >
+                Leave Group
+              </button>
+            )}
+            {canDelete && (
+              <button
+                className="settings-btn danger"
+                disabled={disabled}
+                onClick={() => state.startDeparture(view, 'delete')}
+              >
+                Delete Group
               </button>
             )}
           </div>

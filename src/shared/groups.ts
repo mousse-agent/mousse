@@ -124,6 +124,12 @@ export type GroupEditCalls = {
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
   'groups.history': [Channel & { before: string }, GroupPage]
   'groups.permissions': [PermissionsInput, Revision]
+  // Group management (mousse-spaces #62, #63). A leave or delete revokes this device once it commits.
+  'groups.retention': [Edit & { retentionDays: number }, Revision]
+  'groups.channels.posting': [Edit & Channel & { adminsOnly: boolean }, Revision]
+  'groups.channels.mute': [Channel & Operation & { muted: boolean }, Channel & { muted: boolean }]
+  'groups.leave': [Edit, Revision]
+  'groups.delete': [Edit, Revision]
   'groups.join.preview': [{ locator: string }, ChildJoinPreview]
   'groups.join': [{ operationId: string; locator: string; displayName: string }, ChildJoinResult]
   'groups.join.status': [{ operationId: string }, ChildJoinResult]
@@ -141,7 +147,12 @@ export const GROUP_EDIT_METHODS = [
   'groups.join.preview',
   'groups.join',
   'groups.join.status',
-  'groups.join.cancel'
+  'groups.join.cancel',
+  'groups.retention',
+  'groups.channels.posting',
+  'groups.channels.mute',
+  'groups.leave',
+  'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
 /** A bot a member registered for itself: the client made and keeps its key; MMS sees only the ID. */
 export type RegisteredBot = Revision & { botId: string }
@@ -310,6 +321,9 @@ export interface GroupsAdapter {
   >
   'groups.channels.posting': Method<Edit & Channel & { adminsOnly: boolean }, Revision>
   'groups.channels.mute': Method<Channel & Operation & { muted: boolean }, { muted: boolean }>
+  // Optional: only a client that advertises them. Both revoke this device once they commit.
+  'groups.leave'?: Method<Edit, Revision>
+  'groups.delete'?: Method<Edit, Revision>
 }
 
 export type GroupDestination = 'hosted' | { serverHandle: string }

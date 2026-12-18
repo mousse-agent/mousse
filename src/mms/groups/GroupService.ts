@@ -24,6 +24,8 @@ const errors = new Set([
   'limit',
   'trust_failed',
   'storage_unavailable',
+  // Group management: a page or operation this client cannot use with this server.
+  'update_required',
   // Version 2: command status, joins and invitations.
   'unknown_operation',
   'uncertain',

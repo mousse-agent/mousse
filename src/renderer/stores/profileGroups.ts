@@ -174,11 +174,18 @@ function conversation(
 }
 export type ProfileChat = ReturnType<typeof conversation>
 /** The Group edits a chat Group client can advertise. Rename, removal, retention, posting and mute it cannot (yet). */
-export const CHAT_EDIT_METHODS = [
-  'groups.channels.create',
-  'groups.channels.update',
-  'groups.permissions'
-] as const satisfies readonly (keyof GroupsAdapter & GroupMethod)[]
+// The adapter method the window calls, and the client operation that serves it.
+const CHAT_EDIT_OPS = {
+  'groups.channels.create': 'groups.channels.create',
+  'groups.channels.update': 'groups.channels.update',
+  'groups.permissions': 'groups.permissions',
+  'groups.policy.set': 'groups.retention',
+  'groups.channels.posting': 'groups.channels.posting',
+  'groups.channels.mute': 'groups.channels.mute',
+  'groups.leave': 'groups.leave',
+  'groups.delete': 'groups.delete'
+} as const satisfies Partial<Record<keyof GroupsAdapter, GroupMethod>>
+export const CHAT_EDIT_METHODS = Object.keys(CHAT_EDIT_OPS) as (keyof typeof CHAT_EDIT_OPS)[]
 export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
 // Join request approvals need all three: read, decide, and read back a lost decision.
 const APPROVAL_METHODS = ['groups.pending.list', 'groups.pending.decide', 'groups.commands.status'] as const
@@ -289,8 +296,11 @@ export function profileGroups(profile: string) {
     } else if (event.reason === 'revision') void state().refresh()
     else if (event.error === 'unwatched') chat.store.setState({ live: 'off' })
     else if (event.error === 'access_denied') {
-      // Removed from the Group: close it the way a denied read does.
       chat.store.setState({ live: 'off' })
+      // A leave or delete of this Group is unconfirmed: losing access is expected, and its own receipt read,
+      // not this event, settles it. Keep the view and the Check again state.
+      if (state().departure?.view.group.groupId === event.groupId) return
+      // Removed from the Group: close it the way a denied read does.
       const group = state().groups.find((g) => g.groupId === event.groupId)
       if (group) chat.forgetDrafts(group)
       if (state().target?.groupId === event.groupId) state().leave()
@@ -318,10 +328,10 @@ export function profileGroups(profile: string) {
   // Offer exactly what the client advertised. An older client or service (no `groups.capabilities`) offers none.
   function attachCapabilities(capabilities: readonly string[]) {
     const has = (method: string) => capabilities.includes(method)
-    const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter(has))
+    const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     port.edits = edits
     for (const method of CHAT_EDIT_METHODS)
-      if (edits.has(method)) port[method] = ((input: never) => call(method, input)) as never
+      if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]
     if (has('groups.commands.status'))
       port['groups.commands.status'] = (input) => call('groups.commands.status', input)
