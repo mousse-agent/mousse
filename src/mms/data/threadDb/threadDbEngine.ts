@@ -133,6 +133,11 @@ function createSchema(db: DatabaseSync): void {
   db.exec(`PRAGMA user_version=${THREAD_DB_FORMAT}`)
 }
 
+function assertThreadDbFormat(db: DatabaseSync, path: string): void {
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
+}
+
 function readInfo(db: DatabaseSync): DbInfo {
   const values = new Map<string, string>()
   for (const row of db.prepare("SELECT key, value FROM info WHERE key IN ('seq', 'epoch', 'dbId', 'horizon')").all() as Array<{ key: string; value: string }>) {
@@ -217,9 +222,9 @@ export class ThreadDbEngine {
     if (!connection) {
       const db = new DatabaseSync(sqliteFilePath(path))
       try {
-        db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
-        const version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-        if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
+        db.exec('PRAGMA busy_timeout=5000')
+        assertThreadDbFormat(db, path)
+        db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
       } catch (error) {
         db.close()
         throw error
@@ -550,10 +555,11 @@ export class ThreadDbEngine {
     try {
       ro = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
       ro.exec('PRAGMA busy_timeout=5000; PRAGMA cache_size=64;')
-      const version = Number((ro.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-      if (version === THREAD_DB_FORMAT) return fn(ro)
-    } catch {
-      // Fall back to the normal connection path (handles WAL without -shm or format errors).
+      assertThreadDbFormat(ro, path)
+      return fn(ro)
+    } catch (error) {
+      if (error instanceof ThreadDbError) throw error
+      // A WAL database may need a writable connection to create its shared memory file.
     } finally {
       try { ro?.close() } catch { /* Already closed or failed to open. */ }
     }
