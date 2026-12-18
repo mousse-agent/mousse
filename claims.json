@@ -57,6 +57,17 @@
       "expiresAt": "2026-12-18T20:32:52.913Z"
     },
     {
+      "task": "faster-bot-continuations",
+      "session": "animatrix-k-a8facf",
+      "machine": "animatrix-k",
+      "branch": "faster-bot-continuations",
+      "paths": [
+        "tests/bots/botContinuationMatrix.test.ts"
+      ],
+      "claimedAt": "2026-12-18T20:54:26.406Z",
+      "expiresAt": "2026-12-18T22:54:26.406Z"
+    },
+    {
       "task": "faster-reader-checks",
       "session": "animatrix-k-9df4bc",
       "machine": "animatrix-k",
