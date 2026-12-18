@@ -879,7 +879,7 @@ function questionOf(row: Row): BotQuestionRow {
 
 /** One one-off reminder (`bot_reminders`): a message at a time, or work started then. */
 export interface BotReminderRow {
-  /** The owner's asks a wake carries on, each with what it was issued for (`OwnerAskBinding`); an older build's are plain ids. */
+  /** The owner's asks a wake carries on, each with what it was issued for (`OwnerAskBinding`). */
   ownerAsks?: readonly unknown[]
   id: string
   botId: string

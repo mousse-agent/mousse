@@ -602,21 +602,6 @@ describe('round 1: every way out of a wait starts the next activation', () => {
 })
 
 describe('round 1: smaller fixes', () => {
-  it('a chat wall for work time an older build left open is allowed this time when the profile opens, and the chat carries on', async () => {
-    const { activation, payload } = await running()
-    const raised = store.db.transaction(() => (bots as any).wallInTransaction(activation.id, ['running'], { dispatchN: 1, kind: 'budget', permission: { budget: { key: 'maxActiveMs', amount: 10 * 60_000 } }, reason: 'This bot used up its work time.' }))
-    await endAtWall(payload)
-    expect(bots.getActivation(activation.id).status).toBe('waiting_grant')
-    bots.close()
-    bots = makeEngine()
-    bots.releaseWorkTimeAsks()
-    await bots.reconcileOnStartup()
-    await tick()
-    expect(store.escalation(raised.escalation.id)).toMatchObject({ status: 'allowed_once' })
-    expect(bots.getActivation(activation.id).status).toBe('running')
-    expect(store.dispatch(activation.id, 2)!.prompt.text).toContain('The owner allowed')
-  })
-
   it('"Allow for this bot" keeps the owner\'s unpublished edits in the draft', async () => {
     const entry = bots.get('site-editor')
     bots.save({ ...entry.draft, name: 'Site editor (renamed)' }, entry.draftHash)
