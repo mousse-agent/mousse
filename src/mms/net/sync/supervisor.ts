@@ -303,6 +303,7 @@ export class SyncSupervisor implements SyncSession {
       error instanceof NetError &&
       [
         'route_unreachable',
+        'clock_skew',
         'peer_offline',
         'deadline_exceeded',
         'rate_limited',
