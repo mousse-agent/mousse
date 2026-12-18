@@ -17,6 +17,7 @@ import { contextCompactionPoint, DEFAULT_COMPACTION_RESERVE_TOKENS } from '../..
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from './steer'
 import { estimateMessageTokens, MESSAGE_OVERHEAD, withoutMissingImages } from './contextEstimate'
 import { isMousseContext } from '../../shared/mousseContext'
+import type { NativeContextBoundary } from '../../shared/threadActions'
 
 // Shared with Settings, which shows where a thread compacts.
 export { DEFAULT_COMPACTION_RESERVE_TOKENS, EXACT_COMPACTION_USAGE_RATIO } from '../../shared/settings'
@@ -148,6 +149,19 @@ export function hasConversationHistory(messages: readonly ChatMessage[]): boolea
     !message.inherited && !message.notSent && (message.role === 'user' ||
       (message.role === 'assistant' && Boolean(message.content || message.images?.length) && message.kind !== 'thinking' && message.kind !== 'context_handoff' &&
         message.kind !== 'context_cleared' && message.kind !== 'context_compaction' && message.kind !== 'provider_retry')))
+}
+
+export function nativeContextBoundary(context: NativeLlmContext, safeBoundaryProof?: string): NativeContextBoundary {
+  return {
+    messageIndex: context.messages.length,
+    activeStartIndex: context.activeStartIndex,
+    compactionGeneration: context.compaction?.generation ?? 0,
+    compaction: context.compaction ? structuredClone(context.compaction) : undefined,
+    acceptedQueueItemIds: structuredClone(context.acceptedQueueItemIds ?? []),
+    acceptedSteerItemIds: structuredClone(context.acceptedSteerItemIds ?? []),
+    fidelity: context.fidelity === 'legacy-estimated' ? 'legacy' : context.compaction ? 'compacted' : 'exact',
+    safeBoundaryProof
+  }
 }
 
 export function userMessage(content: string, images?: Array<{ mimeType: string; data: string }>): UserMessage {

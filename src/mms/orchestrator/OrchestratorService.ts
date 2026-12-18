@@ -470,6 +470,7 @@ import {
   getCompactionSummary,
   hasConversationHistory,
   NATIVE_HISTORY_UNAVAILABLE,
+  nativeContextBoundary,
   nextPromptCache,
   normalizeNativeContext,
   promptCacheOf,
@@ -17855,18 +17856,7 @@ export class OrchestratorService extends EventEmitter {
     // An older thread names its previous model only in its replies: the level it ran at is not known.
     const previousLevelKnown = admittedSelection(session.messages) !== undefined
     const turnPresentationStart = session.messages.length
-    const turnNativeStartBoundary = {
-      messageIndex: this.nativeContext.messages.length,
-      activeStartIndex: this.nativeContext.activeStartIndex,
-      compactionGeneration: this.nativeContext.compaction?.generation ?? 0,
-      compaction: this.nativeContext.compaction ? structuredClone(this.nativeContext.compaction) : undefined,
-      acceptedQueueItemIds: structuredClone(this.nativeContext.acceptedQueueItemIds ?? []),
-      acceptedSteerItemIds: structuredClone(this.nativeContext.acceptedSteerItemIds ?? []),
-      fidelity: this.nativeContext.fidelity === 'legacy-estimated'
-        ? 'legacy' as const
-        : this.nativeContext.compaction ? 'compacted' as const : 'exact' as const,
-      safeBoundaryProof: 'captured before admitting the turn user message'
-    }
+    const turnNativeStartBoundary = nativeContextBoundary(this.nativeContext, 'captured before admitting the turn user message')
     let turnStartSha: string | undefined
     /** The snapshot just made or found the start's commit there: it is not checked again (`OutsideChangesResult`). */
     let recordedStartCheck: TurnStartCheck | undefined
@@ -18102,20 +18092,9 @@ export class OrchestratorService extends EventEmitter {
         presentationMessageStart: turnPresentationStart,
         presentationMessageEnd: session.messages.length,
         nativeContextStartBoundary: turnNativeStartBoundary,
-        nativeContextBoundary: {
-          messageIndex: this.nativeContext.messages.length,
-          activeStartIndex: this.nativeContext.activeStartIndex,
-          compactionGeneration: this.nativeContext.compaction?.generation ?? 0,
-          compaction: this.nativeContext.compaction ? structuredClone(this.nativeContext.compaction) : undefined,
-          acceptedQueueItemIds: structuredClone(this.nativeContext.acceptedQueueItemIds ?? []),
-          acceptedSteerItemIds: structuredClone(this.nativeContext.acceptedSteerItemIds ?? []),
-          fidelity: this.nativeContext.fidelity === 'legacy-estimated'
-            ? 'legacy' as const
-            : this.nativeContext.compaction ? 'compacted' as const : 'exact' as const,
-          safeBoundaryProof: state === 'completed'
-            ? 'turn completed outside a partial tool call/result boundary'
-            : undefined
-        }
+        nativeContextBoundary: nativeContextBoundary(
+          this.nativeContext, state === 'completed' ? 'turn completed outside a partial tool call/result boundary' : undefined
+        )
       }
       if (how?.endOnly && !conversationDirectory) {
         new ThreadActionService(threadDir).recordTurnEndOnly(checkpointOptions, state)
