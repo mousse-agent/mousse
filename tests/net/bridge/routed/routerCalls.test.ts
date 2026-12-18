@@ -201,7 +201,7 @@ describe("the person's Archive of a thread on another computer", () => {
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
   }, 60_000)
 
-  it('reaches an owner from before Stop and archive without force, which such an owner never refuses', async () => {
+  it('refuses Stop and archive when the owner cannot accept force', async () => {
     const thread = t.thread()
     const transmitted: unknown[] = []
     const older = clientWith((real) => ({
@@ -214,11 +214,11 @@ describe("the person's Archive of a thread on another computer", () => {
       }
     }))
     await withClient(older, async () => {
-      await t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true })
+      const refusal = await t.refused(t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true }))
+      expect(refusal).toMatchObject({ code: 'computer_outdated', details: { method: 'threads.archive', key: 'force' } })
     })
-    expect(transmitted).toHaveLength(1)
-    expect(JSON.stringify(transmitted[0])).not.toMatch(/force/)
-    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+    expect(transmitted).toHaveLength(0)
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
   }, 60_000)
 })
 
