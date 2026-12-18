@@ -187,10 +187,11 @@
       "machine": "animatrix-k",
       "branch": "mousse/speed-up-worktree-retirement-tests",
       "paths": [
-        "tests/worktreeRetirement.test.ts"
+        "tests/worktreeRetirement.test.ts",
+        "tests/support/gitBase.ts"
       ],
       "claimedAt": "2026-12-18T21:37:19.699Z",
-      "expiresAt": "2026-12-19T00:42:59.782Z"
+      "expiresAt": "2026-12-19T00:44:13.074Z"
     },
     {
       "task": "stage2/desktop-networking",
