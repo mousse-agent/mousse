@@ -104,14 +104,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/browser/install/platform.ts', 'src/browser-worker/binary/platform.ts']
   },
   {
-    label: 'Antigravity download (Google)',
-    kind: 'contacted',
-    hosts: ['dl.google.com'],
-    when: 'When you install Antigravity.',
-    sends: 'a download request for its agent server.',
-    sources: ['src/mms/harness/acp/presets/antigravity/installation.ts']
-  },
-  {
     label: 'Antigravity CLI download and update feed (Google)',
     kind: 'contacted',
     hosts: ['antigravity-cli-auto-updater-974169037036.us-central1.run.app', 'storage.googleapis.com'],
