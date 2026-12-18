@@ -219,9 +219,20 @@ interface NetConfiguration {
   editorSystemSshNodes?: NodeId[]
   /** What an add-on action changed outside Mousse, kept so it can be undone. Keyed by add-on. */
   addonRecords?: Record<string, { action: string; appliedAt: number; record: unknown }>
-  /** Written by earlier builds while a join was under way; read as nothing and dropped on load. */
-  preparedForJoin?: boolean
 }
+
+const NET_CONFIGURATION_FIELDS = {
+  v: true,
+  enabled: true,
+  direct: true,
+  routesVersion: true,
+  transports: true,
+  workOnThreads: true,
+  editorSystemSsh: true,
+  editorSystemSshNodes: true,
+  addonRecords: true
+} satisfies Record<keyof NetConfiguration, true>
+
 /** Transports that carry a session through a relay server rather than straight to the peer. */
 /** Why networking can't come back on in this run: v1 was turned off earlier in it (`resumeForEngine`). */
 export const NETWORKING_RESTART_MESSAGE =
@@ -244,8 +255,6 @@ const JOIN_CLOCK_LIMIT_MS = 30_000
  * members keep moving the role (list sync, renewals and routes travel as session messages, not calls).
  */
 const CONTROL_METHOD = /^authority\.transfer\./
-/** `net_local_markers`: "Share bots" was off and only the devices known without the user's list were switched off yet. */
-const BOTS_UNSHARED_PARTIAL = 'bots-unshared.partial'
 /** The refusal of a device of this user's list that is not connected here. */
 const notConnected = () =>
   new NetError('forbidden', undefined, { details: { reason: 'not_connected' } })
@@ -409,8 +418,6 @@ export class NetService {
   private mutation = Promise.resolve()
   private stopped = false
   private disabled = false
-  /** "Share bots" was off and the user's list could not be read yet: `shareBots: false` stays stored (`keepBotsUnshared`). */
-  private botsUnsharedPending = false
   private disabling?: Promise<NetStatus>
   private lastError?: keyof typeof NET_ERRORS
   private readyTransportIds = new Set<string>()
@@ -507,8 +514,6 @@ export class NetService {
     if (this.state) return this.state
     setAsideKeychainNetwork(this.options.profileDir)
     const db = new NetDatabase({ profileDir: this.options.profileDir, clock: this.clock })
-    let botsUnshared = false
-    this.botsUnsharedPending = false
     try {
       db.transaction(() =>
         db.database.exec(
@@ -520,10 +525,14 @@ export class NetService {
         .prepare('SELECT value FROM net_service_config WHERE singleton=1')
         .get()
       if (row) {
-        const { features: _rolloutFlags, ...cfg } = parseProtocolJson(
-          Buffer.from(String(row.value))
-        ) as NetConfiguration & { features?: unknown }
+        const parsed = parseProtocolJson(Buffer.from(String(row.value)))
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw new NetError('storage_corrupt')
+        const cfg = parsed as NetConfiguration
         if (cfg.v !== 1) throw new NetError('downgrade_unsupported')
+        // An unknown setting may restrict access. Refuse it before loading device policy or enabling any transport.
+        if (Object.keys(cfg).some((field) => !Object.hasOwn(NET_CONFIGURATION_FIELDS, field)))
+          throw new NetError('storage_corrupt', 'Stored networking settings contain unsupported fields.')
         if (
           typeof cfg.enabled !== 'boolean' ||
           typeof cfg.direct?.enabled !== 'boolean' ||
@@ -535,18 +544,8 @@ export class NetService {
           cfg.routesVersion < 0
         )
           throw new NetError('storage_corrupt')
-        if (cfg.preparedForJoin !== undefined && typeof cfg.preparedForJoin !== 'boolean')
-          throw new NetError('storage_corrupt')
-        delete cfg.preparedForJoin
         if (cfg.workOnThreads !== undefined && typeof cfg.workOnThreads !== 'boolean')
           throw new NetError('storage_corrupt')
-        // "Share bots with other devices" is gone: a computer that had it off keeps every device out of its bots
-        // through each device's own bot level, Off (`keepBotsUnshared`, below), and the key is dropped.
-        const legacy = cfg as NetConfiguration & { shareBots?: unknown }
-        if (legacy.shareBots !== undefined && typeof legacy.shareBots !== 'boolean')
-          throw new NetError('storage_corrupt')
-        botsUnshared = legacy.shareBots === false
-        delete legacy.shareBots
         if (cfg.editorSystemSsh !== undefined && typeof cfg.editorSystemSsh !== 'boolean')
           throw new NetError('storage_corrupt')
         if (
@@ -621,8 +620,8 @@ export class NetService {
       links.cancelOpen((invite) => {
         if (identity.self()?.isAuthority) enrollment.revokeInvite(invite)
       })
-      // A phone of the account with no saved policy reads at the phone default (Full access): what the authority
-      // recorded it is, from the stores open now, so a row written at startup (`keepBotsUnshared`) keeps it too.
+      // A phone of the account with no saved policy reads at the phone default (Full access) when the authority
+      // records it as a phone.
       const nodeKinds = new AuthorityNodeKinds(db, this.clock)
       const policy = new SqliteNodePolicy(db, this.clock, (node) => this.kindIn({ identity, enrollment, nodeKinds }, node))
       // A store from before this record: every device listed now counts as connected, once, and before any session
@@ -632,7 +631,6 @@ export class NetService {
         const listed = listedOwnNodes(identity)
         if (listed) connections.migrate(listed)
       }
-      if (botsUnshared) this.keepBotsUnshared(db, identity, policy)
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
@@ -969,44 +967,8 @@ export class NetService {
     await this.serial(() => this.init({}))
   }
   private saveConfig(): void {
-    this.writeConfig(this.runtime().db)
-  }
-  /**
-   * Once, for a computer that had "Share bots with other devices" off: every device it knows (its user's list, every
-   * device with a record here, every engine pairing) gets its bot level Off, so none reaches a bot it could not reach
-   * before, and the configuration is saved without the old switch in the same transaction, so this never runs again.
-   * A list that cannot be read now is left for the next start, as the connections record does: the devices known
-   * otherwise are set to Off at once, `shareBots: false` stays stored with the `bots-unshared.partial` marker, and each
-   * later start sets to Off the listed devices that still have no row of their own (a device with one has the owner's
-   * choice since, or the level the bot level migration gave its switch), until the list reads.
-   */
-  private keepBotsUnshared(db: NetDatabase, identity: NetIdentityService, policy: SqliteNodePolicy): void {
-    const listed = listedOwnNodes(identity)
-    const partial = !!db.database
-      .prepare('SELECT 1 FROM net_local_markers WHERE name=?')
-      .get(BOTS_UNSHARED_PARTIAL)
-    const nodes = new Set<string>(listed ?? [])
-    if (partial) for (const row of policy.list()) nodes.delete(row.node)
-    else {
-      for (const row of policy.list()) nodes.add(row.node)
-      for (const row of db.database.prepare('SELECT node FROM net_connections').all()) nodes.add(String(row.node))
-      if (db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_peers'").get())
-        for (const row of db.database.prepare('SELECT local_id FROM net_engine_peers').all()) nodes.add(String(row.local_id))
-    }
-    db.transaction(() => {
-      for (const node of nodes) if (isId('node', node)) policy.set(node as NodeId, { bots: 'off' })
-      this.botsUnsharedPending = listed === undefined
-      if (this.botsUnsharedPending)
-        db.database
-          .prepare('INSERT OR IGNORE INTO net_local_markers VALUES(?,?)')
-          .run(BOTS_UNSHARED_PARTIAL, Math.trunc(this.clock.now()))
-      else db.database.prepare('DELETE FROM net_local_markers WHERE name=?').run(BOTS_UNSHARED_PARTIAL)
-      this.writeConfig(db)
-    })
-  }
-  private writeConfig(db: NetDatabase): void {
-    const stored = this.botsUnsharedPending ? { ...this.config, shareBots: false } : this.config
-    const bytes = canonicalJson(stored)
+    const { db } = this.runtime()
+    const bytes = canonicalJson(this.config)
     db.transaction(() => {
       db.charge(1, bytes.length)
       db.database
@@ -1111,11 +1073,7 @@ export class NetService {
       return this.addonResult(() =>
         this.exclusiveAddon(id, async () => {
           const { record } = await action.apply(settings, context)
-          this.config.addonRecords = {
-            ...this.config.addonRecords,
-            [id]: { action: name, appliedAt: this.clock.now(), record }
-          }
-          this.saveConfig()
+          this.rememberAddon(id, record, name, this.clock.now())
           await this.refreshAddon(id)
           this.emit()
           return { ok: true }
@@ -1748,14 +1706,14 @@ export class NetService {
       forget: (id) => this.forgetAddon(id)
     }
   }
-  /** Saves the record of an add-on that already has one (an action adds the first one itself). */
-  private rememberAddon(id: string, record: unknown, action?: string): void {
+  /** Records an applied action or updates the record the add-on already has. */
+  private rememberAddon(id: string, record: unknown, action?: string, appliedAt?: number): void {
     const row = this.config.addonRecords?.[id]
     const name = action ?? row?.action
     if (!name) return
     this.config.addonRecords = {
       ...this.config.addonRecords,
-      [id]: { action: name, appliedAt: row?.appliedAt ?? this.clock.now(), record }
+      [id]: { action: name, appliedAt: appliedAt ?? row?.appliedAt ?? this.clock.now(), record }
     }
     this.saveConfig()
   }
@@ -1767,15 +1725,14 @@ export class NetService {
     this.saveConfig()
   }
   private transportList() {
+    const saved = this.transportConfigurations()
     return {
       manifests: this.createTransports().manifests(),
       transports: this.status().transports ?? [],
       // The saved add-on rows, so a setup can record what it replaced and undo can restore it.
-      saved: this.transportConfigurations(),
+      saved,
       records: structuredClone(this.config.addonRecords ?? {}) satisfies NetAddonRecords,
-      settings: Object.fromEntries(
-        this.transportConfigurations().map((row) => [row.id, row.settings])
-      )
+      settings: Object.fromEntries(saved.map((row) => [row.id, row.settings]))
     }
   }
   private readonly addonBusy = new Set<string>()
