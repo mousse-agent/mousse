@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "antigravity-usage-limits-retry",
-      "session": "animatrix-k-e9f416",
-      "machine": "animatrix-k",
-      "branch": "antigravity-usage-limits-retry",
-      "paths": [
-        "src/mms/harness/cliConfig.ts",
-        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts",
-        "src/mms/bridge/remote/deviceUsageLimits.ts",
-        "src/mms/protocol/usageWatch.ts",
-        "src/renderer/components/SubscriptionUsagePage.tsx"
-      ],
-      "claimedAt": "2026-12-17T06:34:53.383Z",
-      "expiresAt": "2026-12-17T08:52:48.220Z"
-    },
-    {
       "task": "bot-bubble-inline-time-reminder-rows",
       "session": "animatrix-k-5f7ed4",
       "machine": "animatrix-k",
@@ -70,19 +55,6 @@
       "expiresAt": "2026-12-17T20:31:05.584Z"
     },
     {
-      "task": "fix-hide-all-models",
-      "session": "animatrix-k-e2bae7",
-      "machine": "animatrix-k",
-      "branch": "mousse/mousse-hide-all-filtered-models",
-      "paths": [
-        "src/mms/harness/catalog.ts",
-        "src/renderer/components/providers/ProviderModelsSection.tsx",
-        "src/mms/protocol/validators.ts"
-      ],
-      "claimedAt": "2026-12-17T07:03:43.582Z",
-      "expiresAt": "2026-12-17T09:03:43.582Z"
-    },
-    {
       "task": "fix-run-interrupted-on-thread-open",
       "session": "animatrix-k-81f0a0",
       "machine": "animatrix-k",
@@ -122,35 +94,6 @@
       "expiresAt": "2026-12-18T06:06:18.848Z"
     },
     {
-      "task": "issue-1597-anonymous-reports-relay",
-      "session": "animatrix-k-1dfbfe",
-      "machine": "animatrix-k",
-      "branch": "issue-1597-anonymous-reports-relay",
-      "paths": [
-        "src/mms/bugReports",
-        "src/shared/bugReports.ts",
-        "src/renderer/components/bugReports",
-        "src/renderer/components/settings/GeneralSettings.tsx",
-        "src/shared/privacy/outbound.ts"
-      ],
-      "claimedAt": "2026-12-17T09:29:44.933Z",
-      "expiresAt": "2026-12-17T11:29:44.933Z"
-    },
-    {
-      "task": "issue-3287-groups-wiring",
-      "session": "Aeonix-a33602",
-      "machine": "Aeonix",
-      "branch": "issue-3287-groups-wiring",
-      "paths": [
-        "src/mms/groups",
-        "src/shared/groups.ts",
-        "src/renderer/stores",
-        "src/renderer/components/groups"
-      ],
-      "claimedAt": "2026-12-17T09:49:14.503Z",
-      "expiresAt": "2026-12-17T11:49:14.503Z"
-    },
-    {
       "task": "localstaging-checklist-panel",
       "session": "animatrix-k-fd9d15",
       "machine": "animatrix-k",
@@ -177,30 +120,6 @@
       ],
       "claimedAt": "2026-12-17T15:02:19.902Z",
       "expiresAt": "2026-12-17T17:02:19.902Z"
-    },
-    {
-      "task": "mousse/fix-nightly-user-offered-stale-build",
-      "session": "animatrix-k-06c30c",
-      "machine": "animatrix-k",
-      "branch": "mousse/fix-nightly-user-offered-stale-build",
-      "paths": [
-        "src/main/updates"
-      ],
-      "claimedAt": "2026-12-17T09:35:52.669Z",
-      "expiresAt": "2026-12-17T11:58:43.926Z"
-    },
-    {
-      "task": "mousse/fix-plus-device-connection-issues",
-      "session": "animatrix-k-e86d69",
-      "machine": "animatrix-k",
-      "branch": "mousse/fix-plus-device-connection-issues",
-      "paths": [
-        "src/mms/netEngine/pairing.ts",
-        "src/mms/netEngine/helper/connections.ts",
-        "src/mms/netEngine/NetEngineService.ts"
-      ],
-      "claimedAt": "2026-12-17T10:40:09.515Z",
-      "expiresAt": "2026-12-17T12:40:09.515Z"
     },
     {
       "task": "mousse/mention-markers-live-updates",
@@ -230,17 +149,6 @@
       "expiresAt": "2026-12-17T19:25:22.002Z"
     },
     {
-      "task": "mousse/mousse-thread-chip-links-fix",
-      "session": "animatrix-k-981a0e",
-      "machine": "animatrix-k",
-      "branch": "mousse/mousse-thread-chip-links-fix",
-      "paths": [
-        "src/mms/run/mcp/appTools/thread.ts"
-      ],
-      "claimedAt": "2026-12-17T10:05:31.785Z",
-      "expiresAt": "2026-12-17T12:05:31.785Z"
-    },
-    {
       "task": "mousse/pw-redact-agent-reads",
       "session": "animatrix-k-c8120e",
       "machine": "animatrix-k",
@@ -266,20 +174,6 @@
       "expiresAt": "2026-12-17T18:11:33.361Z"
     },
     {
-      "task": "mousse/safety-cdp-allowlist-owned-sessions",
-      "session": "animatrix-k-59c768",
-      "machine": "animatrix-k",
-      "branch": "mousse/safety-cdp-allowlist-owned-sessions",
-      "paths": [
-        "src/main/browser/automation/electronGuest.ts",
-        "src/main/browser/automation/debuggerTransport.ts",
-        "src/main/browser/automation/debuggerFence.ts",
-        "src/main/browser/automation/tabViewer.ts"
-      ],
-      "claimedAt": "2026-12-17T08:21:07.487Z",
-      "expiresAt": "2026-12-17T11:55:59.447Z"
-    },
-    {
       "task": "mousse/transfer-group-ownership",
       "session": "Aeonix-2423a2",
       "machine": "Aeonix",
@@ -289,6 +183,20 @@
       ],
       "claimedAt": "2026-12-18T03:54:19.291Z",
       "expiresAt": "2026-12-18T05:54:19.291Z"
+    },
+    {
+      "task": "stage2/desktop-networking",
+      "session": "animatrix-k-cf9b74",
+      "machine": "animatrix-k",
+      "branch": "stage2/desktop-networking",
+      "paths": [
+        "native/net-helper/ENGINE_COMMIT",
+        "native/spaces-client/NET_COMMIT",
+        "src/mms/netEngine",
+        "src/renderer/components/netEngine"
+      ],
+      "claimedAt": "2026-12-18T14:31:26.661Z",
+      "expiresAt": "2026-12-18T16:31:26.661Z"
     }
   ]
 }
