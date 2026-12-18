@@ -26,18 +26,14 @@ export interface NativeSubagentInfo {
   acp?: { prompt: string | null; launched: boolean }
 }
 
-type Part = { type?: unknown; toolCallId?: unknown; callId?: unknown; state?: unknown; input?: unknown; output?: unknown }
+type Part = { type?: unknown; toolCallId?: unknown; state?: unknown; input?: unknown; output?: unknown }
 
-/**
- * Whether a row its turn closed as running in the background may still be going. `true`/`false` when only the
- * thread's state is known; a set when the provider names the background tasks it still runs (task ids or call
- * ids): then only a row it names is still going, whatever turn runs now.
- */
+/** Whether a background row may still run: a flag, or the task/call ids the provider still runs. */
 export type NativeBackgroundLive = boolean | ReadonlySet<string>
 
-function stillRunning(part: Pick<Part, 'toolCallId' | 'callId' | 'input'>, live: NativeBackgroundLive): boolean {
+function stillRunning(part: Pick<Part, 'toolCallId' | 'input'>, live: NativeBackgroundLive): boolean {
   if (typeof live === 'boolean') return live
-  const ids = [part.callId, part.toolCallId, record(part.input)?.task_id]
+  const ids = [record(part.input)?.call_id, part.toolCallId, record(part.input)?.task_id]
   return ids.some((id) => typeof id === 'string' && live.has(id))
 }
 
@@ -75,7 +71,7 @@ export function isNativeSubagentPart(part: unknown): part is Part & { toolCallId
  * The state of a native subagent from its row. `backgroundLive`: the thread still has background work (or
  * a turn running), so a row its turn closed as running in the background is still going.
  */
-export function nativeSubagentState(part: Pick<Part, 'state' | 'output' | 'toolCallId' | 'callId' | 'input'>, backgroundLive: NativeBackgroundLive): SubagentState {
+export function nativeSubagentState(part: Pick<Part, 'state' | 'output' | 'toolCallId' | 'input'>, backgroundLive: NativeBackgroundLive): SubagentState {
   if (part.state === 'output-error') return 'failed'
   if (part.state !== 'output-available') return 'working'
   const output = record(part.output)
@@ -98,7 +94,7 @@ export function nativeSubagentModel(
 ): SubagentCardModel {
   const input = record(part.input) ?? {}
   const output = record(part.output)
-  const state = nativeSubagentState(part, backgroundLive)
+  const state = nativeSubagentState(part, live || backgroundLive) // the running turn's call: live until it settles
   const summary = report(output?.summary)
   const reported = summary && summary !== BACKGROUND_SUMMARY ? summary : null
   const launched = input.tool_name === 'invoke_subagent' && state === 'done' && !reported
@@ -223,6 +219,7 @@ export function nativeSubagentInput(activity: Extract<AgentActivityItem, { kind:
     description: activity.description,
     run_in_background: activity.background || undefined,
     task_id: activity.nativeId,
+    call_id: activity.callId,
     launch_provider: provider,
     ...(isAcpSubagentTool(activity.toolName) ? { tool_name: activity.toolName, prompt: activity.prompt } : {})
   }
@@ -259,12 +256,12 @@ export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], bac
   const providers = nativeSubagentProviders(messages)
   // A subagent that made a call of its own has started.
   const withCalls = new Set(messages.flatMap((message) => (message.activity?.parentId ? [message.activity.parentId] : [])))
-  for (const message of messages) {
+  const lastUser = messages.reduce((found, message, index) => (message.role === 'user' && !message.steered ? index : found), -1)
+  for (const [index, message] of messages.entries()) {
     const activity = message.activity
     if (message.hidden || activity?.kind !== 'subagent' || activity.parentId) continue
     const part = {
       toolCallId: message.id,
-      callId: activity.callId,
       state: activity.status === 'failed' ? 'output-error' : activity.status === 'running' ? 'input-available' : 'output-available',
       input: nativeSubagentInput(activity, providers.get(message.id)),
       output:
@@ -278,7 +275,7 @@ export function nativeSubagentsOfMessages(messages: readonly SavedMessage[], bac
               endedAt: activity.endedAt
             }
     }
-    const card = nativeSubagentModel(part, message.timestamp, backgroundLive, turnActive, withCalls.has(message.id))
+    const card = nativeSubagentModel(part, message.timestamp, backgroundLive, turnActive && index > lastUser, withCalls.has(message.id))
     if (!card.spawning) out.push(card)
   }
   return out

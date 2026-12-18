@@ -31,17 +31,17 @@ function helper(n: number): ChatMessage {
   } as unknown as ChatMessage
 }
 
-const messages = [helper(1), helper(2), helper(3)]
-const working = (live: ReturnType<typeof nativeBackgroundLive>, turnActive: boolean) =>
-  nativeSubagentsOfMessages(messages, live, turnActive).filter((card) => card.state === 'working').map((card) => card.title)
+const user = { id: 'u', role: 'user', content: '', timestamp: '' } as unknown as ChatMessage
+const messages = [user, helper(1), helper(2), helper(3), user]
+const working = (live: ReturnType<typeof nativeBackgroundLive>, turnActive: boolean, list = messages) =>
+  nativeSubagentsOfMessages(list, live, turnActive).filter((card) => card.state === 'working').map((card) => card.title)
 const work = (over: Partial<ThreadBackgroundWork>): ThreadBackgroundWork => ({ threadId: 't', items: [], providerWork: false, ...over })
 
 describe('native background subagent liveness', () => {
   it('a new turn does not revive helpers the provider no longer runs', () => {
     for (const turnActive of [false, true, false, true]) {
-      expect(working(nativeBackgroundLive(work({}), true, turnActive), turnActive)).toEqual([])
-      // Before the first background picture arrives, a running turn alone says nothing about old helpers.
-      expect(working(nativeBackgroundLive(undefined, true, turnActive), turnActive)).toEqual(turnActive ? [] : ['Helper 1', 'Helper 2', 'Helper 3'])
+      // Before the first background picture arrives too: thread activity says nothing about old helpers.
+      for (const picture of [work({}), undefined]) expect(working(nativeBackgroundLive(picture), turnActive)).toEqual([])
     }
   })
 
@@ -50,10 +50,14 @@ describe('native background subagent liveness', () => {
       { id: 'call2', kind: 'agent', description: 'Helper 2' },
       { id: 'call3', kind: 'agent', description: 'Helper 3', ended: true }
     ] })
-    for (const turnActive of [false, true]) expect(working(nativeBackgroundLive(live, true, turnActive), turnActive)).toEqual(['Helper 2'])
+    for (const turnActive of [false, true]) expect(working(nativeBackgroundLive(live), turnActive)).toEqual(['Helper 2'])
   })
 
   it('provider work with no task list keeps the rows working', () => {
-    expect(working(nativeBackgroundLive(work({ providerWork: true }), true, true), true)).toHaveLength(3)
+    expect(working(nativeBackgroundLive(work({ providerWork: true })), true)).toHaveLength(3)
+  })
+
+  it('a call of the running turn stays working until that turn settles', () => {
+    expect(working(false, true, [...messages, helper(4)])).toEqual(['Helper 4'])
   })
 })

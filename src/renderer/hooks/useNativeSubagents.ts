@@ -22,23 +22,17 @@ export function useBackgroundLive(threadId: string | null | undefined): boolean 
 /**
  * Whether a native subagent row its turn closed "in the background" may still be going, from the thread's
  * background work picture. When the provider names its tasks, only those rows are (a new turn never revives
- * an old row). With no picture yet, the thread's Working state counts, but not while a turn runs: a running
- * turn says nothing about agents an earlier turn left behind.
+ * an old row). With no picture yet, no settled row counts: thread activity says nothing about which agents remain.
  */
-export function nativeBackgroundLive(work: ThreadBackgroundWork | undefined, working: boolean, turnActive: boolean): NativeBackgroundLive {
-  if (work?.providerTasks?.length) {
-    const ids = new Set(work.providerTasks.filter((task) => !task.ended).map((task) => task.id))
-    return ids.size ? ids : false
-  }
-  if (work) return work.providerWork
-  return working && !turnActive
+export function nativeBackgroundLive(work: ThreadBackgroundWork | undefined): NativeBackgroundLive {
+  if (!work?.providerTasks?.length) return work?.providerWork ?? false
+  const ids = new Set(work.providerTasks.filter((task) => !task.ended).map((task) => task.id))
+  return ids.size ? ids : false
 }
 
 export function useNativeBackgroundLive(threadId: string | null | undefined): NativeBackgroundLive {
-  const turnActive = useAppStore((s) => (threadId ? isTurnActivePhase(s.turnStates[threadId]?.phase ?? 'idle') : false))
-  const working = useAppStore((s) => (threadId ? isThreadActivityActive(s.threadActivity[threadId]) : false))
   const work = useAppStore((s) => (threadId ? s.backgroundWorkByThread[threadId] : undefined))
-  return useMemo(() => nativeBackgroundLive(work, working, turnActive), [work, working, turnActive])
+  return useMemo(() => nativeBackgroundLive(work), [work])
 }
 
 /**

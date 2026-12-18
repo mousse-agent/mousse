@@ -7,7 +7,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Finished background helpers no longer show as working again when a new turn starts.
-
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
