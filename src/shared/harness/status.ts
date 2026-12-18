@@ -34,8 +34,7 @@ export const INSTALL_OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
 }
 
 /** Why the binary does not run. `override_not_found` never falls back to PATH. */
-/** `replaced`: Mousse no longer runs this kind of entry (`HarnessDriver.replacedBy`); it stays off. */
-export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed' | 'replaced'
+export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed'
 
 export interface InstanceBinary {
   /** Resolved executable; absent when nothing was found. */
@@ -399,11 +398,6 @@ export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
       tone: 'warning',
       nextStep: snapshot.nextStep
     }
-  }
-
-  // A kind Mousse no longer runs: off for good, with where to go instead and nothing to turn on.
-  if (runs.state === 'no' && runs.failure === 'replaced') {
-    return { headline: 'Disabled', detail: runs.message ?? null, tone: 'disabled', nextStep: null }
   }
 
   if (!enabled.effective) {

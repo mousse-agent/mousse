@@ -369,6 +369,7 @@ describe('harness gateway: instances', () => {
                     })
                     return {}
                   }
+                  if (method === methods.agent.session.new && !signedIn) throw RequestError.authRequired()
                   if (method === methods.agent.session.new) return { sessionId: 's', configOptions: [{ id: 'model', type: 'select', options: [{ value: 'm', name: 'M' }] }] }
                   return {}
                 },
@@ -379,8 +380,7 @@ describe('harness gateway: instances', () => {
         }
       })
       services.push(service)
-      // The 1.1.1 server from a manual path: it always signs in through Google.
-      vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ kind: 'legacy', binary: join(dir, 'agy_acp_server'), source: 'manual' })
+      vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ binary: join(dir, 'agy'), source: 'manual' })
       const driver = adapterDriver(fake('antigravity'), { runtime: { signIn: (session, cwd) => service.login(session, cwd) } })
       const harness = testHarness({ drivers: [adapterDriver(pi()), driver], instances: instances(), profileHome: home() })
       const events: HarnessGatewayEvent[] = []
@@ -400,10 +400,8 @@ describe('harness gateway: instances', () => {
       const flow = await lateLink()
       try {
         const started = await flow.harness.instances.signIn('antigravity')
-        await waitFor(() => flow.operation().some((data) => data.phase === 'progress'))
+        await waitFor(() => flow.operation().some((data) => data.phase === 'progress' && data.message === 'Starting Google sign-in…'))
         // Waiting on Google: starting, with no field to paste into yet.
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(flow.operation().find((data) => data.phase === 'progress')).toMatchObject({ message: 'Starting Google sign-in…' })
         expect(flow.prompts()).toEqual([])
         expect(await flow.harness.instances.respondSignIn(started.operationId, { kind: 'redirect_url', value: `http://127.0.0.1:${flow.port}/?state=owned-state&code=early` })).toBe(false)
 

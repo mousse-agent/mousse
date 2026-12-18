@@ -167,8 +167,7 @@ export function AgentEditor({
         {source && <RegistrySourceRow snapshot={snapshot} source={source} actions={actions} />}
         <DisplayNameRow snapshot={snapshot} onRename={(displayName) => actions.configure({ displayName })} />
       </EditorSection>
-      {/* A kind Mousse no longer runs has no models to list or refresh. */}
-      {snapshot.runs.failure !== 'replaced' && <ModelsEditorSection snapshot={snapshot} onSave={onSaveModelPrefs} onRefresh={onRefreshModels} reveal={revealModels} />}
+      <ModelsEditorSection snapshot={snapshot} onSave={onSaveModelPrefs} onRefresh={onRefreshModels} reveal={revealModels} />
       {/* Advanced: what the user can change, in titled groups; the read-only facts last, in Info. */}
       <SettingsAdvanced>
         {hasBehaviorRows(snapshot) && (

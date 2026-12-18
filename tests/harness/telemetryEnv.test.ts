@@ -177,8 +177,8 @@ describe('a warm connection toggled off → own setting → off', () => {
         return { ...base.create(context), stop: () => { runtime.stopped = true } }
       }
     }
-    const noSwitch = adapterDriver({ ...new PiStubAdapter(), driver: 'grok' } as ProviderAdapter)
-    const harness = testHarness({ drivers: [driver, noSwitch], instances: store({ 'pi:openrouter': { driver: 'pi', enabled: true }, grok: { driver: 'grok', enabled: true } }), profileHome: tempDir('mousse-tel-pi-') })
+    const noSwitch = adapterDriver({ ...new PiStubAdapter(), driver: 'opencode' } as ProviderAdapter)
+    const harness = testHarness({ drivers: [driver, noSwitch], instances: store({ 'pi:openrouter': { driver: 'pi', enabled: true }, opencode: { driver: 'opencode', enabled: true } }), profileHome: tempDir('mousse-tel-pi-') })
     const instanceId = 'pi:openrouter'
     const noop = () => {}
     const turn = async () => {
@@ -217,7 +217,7 @@ describe('a warm connection toggled off → own setting → off', () => {
       await vi.waitFor(() => expect(runtimes[1]!.stopped).toBe(true))
 
       // An agent without a switch refuses the setting.
-      await expect(harness.instances.configure('grok', { telemetry: 'off' })).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(harness.instances.configure('opencode', { telemetry: 'off' })).rejects.toMatchObject({ code: 'unsupported' })
     } finally {
       harness.stop()
     }

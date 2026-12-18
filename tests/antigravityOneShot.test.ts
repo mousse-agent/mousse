@@ -12,13 +12,13 @@
  * request's, another session's, this session's naming another folder, one that cannot be removed. Leftovers: a live
  * request's, a recorded running process's, an ended one's.
  */
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from '../src/mms/harness/acp/presets/antigravity/oneShotGuards'
+import { ANTIGRAVITY_LEFTOVER_RULES } from '../src/mms/harness/acp/presets/antigravity/oneShotGuards'
 import { placesFs, sweepPlaces } from '../src/mms/harness/oneShot/places'
 import { ONE_SHOT_INSTRUCTION, ONE_SHOT_OUTPUT_CAP } from '../src/mms/harness/acp/session'
 import type { AcpClientHandlers, AcpLaunchRequest } from '../src/mms/harness/acp/connection'
@@ -129,13 +129,10 @@ function fixture(prompt: Script, options: { onKill?: (process: Process) => void 
   const oneShotDir = join(home, 'one-shot')
   const ledgerDir = join(home, 'one-shot-ledger')
   const geminiHome = join(entry?.home ?? stateDir, 'gemini-home')
-  const homesDir = join(entry?.home ?? stateDir, 'one-shot-homes')
-  /** The service runs `agy` (its session files are then removed afterwards). */
-  const onAgy = () => vi.spyOn(service as unknown as { runtime(): unknown }, 'runtime').mockReturnValue({ kind: 'native', binary: join(home, 'agy.exe'), source: 'manual' })
   /** Every file a single request left: places, their records, settings folders. */
   const leftovers = () => [oneShotDir, ledgerDir].flatMap((dir) => existsSync(dir) ? readdirSync(dir) : [])
     .concat(existsSync(join(geminiHome, 'antigravity-acp')) ? readdirSync(join(geminiHome, 'antigravity-acp')).filter((name) => name.startsWith('one-shot-')) : [])
-  return { home, service, processes, spec, ask, questions, stateDir, oneShotDir, ledgerDir, homesDir, geminiHome, onAgy, leftovers }
+  return { home, service, processes, spec, ask, questions, stateDir, oneShotDir, ledgerDir, geminiHome, leftovers }
 }
 
 const text = (value: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
@@ -257,7 +254,6 @@ describe('Antigravity one-shot', () => {
       agent.update(text('Login bug'))
       return { stopReason: 'end_turn' }
     })
-    s.onAgy()
     await expect(s.ask(s.spec(), new AbortController().signal)).resolves.toEqual({ text: 'Login bug' })
     const base = join(s.geminiHome, appData)
     expect(readdirSync(join(base, 'conversations'))).toEqual(['other-session.db'])
@@ -273,7 +269,6 @@ describe('Antigravity one-shot', () => {
       agent.update(text('Login bug'))
       return { stopReason: 'end_turn' }
     })
-    s.onAgy()
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     await expect(s.ask(s.spec(), new AbortController().signal)).resolves.toEqual({ text: 'Login bug' })
     expect(readdirSync(join(s.geminiHome, 'antigravity-acp', 'conversations'))).toEqual(['session-1.db'])
@@ -340,31 +335,6 @@ describe('Antigravity one-shot', () => {
     await expect(s.ask(s.spec(), new AbortController().signal)).rejects.toMatchObject({ code: 'one_shot_tool_refused', message: expect.stringContaining('Write file') })
   })
 
-  it('the places sweep removes what an older version left in the entry\'s folders, and skips one whose recorded process still runs', async () => {
-    const s = fixture(async () => ({ stopReason: 'end_turn' }))
-    const old = (Date.now() - 2 * 60 * 60_000) / 1000
-    const leave = (id: string, record: object | undefined) => {
-      for (const dir of [join(s.stateDir, 'one-shot', id), join(s.homesDir, id), join(s.geminiHome, 'antigravity-acp', `one-shot-${id}`)]) {
-        mkdirSync(dir, { recursive: true })
-        if (record && dir.startsWith(s.homesDir)) writeFileSync(join(dir, 'mousse-one-shot.json'), JSON.stringify(record))
-        utimesSync(dir, old, old)
-      }
-    }
-    const running = '00000000-0000-4000-8000-000000000001'
-    const ended = '00000000-0000-4000-8000-000000000002'
-    const unrecorded = '00000000-0000-4000-8000-000000000003'
-    leave(running, { pid: process.pid })
-    leave(ended, { pid: 2 ** 22 + 7 })
-    leave(unrecorded, undefined)
-    // A young one of an older version is kept too.
-    const young = '00000000-0000-4000-8000-000000000004'
-    mkdirSync(join(s.stateDir, 'one-shot', young), { recursive: true })
-    sweepLegacyAntigravityOneShots(s.home)
-    expect(readdirSync(join(s.stateDir, 'one-shot')).sort()).toEqual([running, young])
-    expect(readdirSync(s.homesDir)).toEqual([running])
-    expect(readdirSync(join(s.geminiHome, 'antigravity-acp'))).toEqual([`one-shot-${running}`])
-  })
-
   it('a session file it cannot remove keeps the place and its record, and the places sweep removes them once it can', async () => {
     const s = fixture(async (agent) => {
       const conversations = join(s.geminiHome, 'antigravity-acp', 'conversations')
@@ -374,7 +344,6 @@ describe('Antigravity one-shot', () => {
       agent.update(text('Login bug'))
       return { stopReason: 'end_turn' }
     })
-    s.onAgy()
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const unlink = placesFs.unlink
     let locked = true

@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Antigravity uses agy, and Grok Build is the Grok agent in Providers.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
 - This computer uses one switch for thread access, and bot faces use one style with no Labs toggle.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.

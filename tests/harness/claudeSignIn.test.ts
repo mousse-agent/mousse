@@ -543,7 +543,7 @@ describe('instance environment', () => {
     expect(reservedEnvName('claude', 'ANTHROPIC_AUTH_TOKEN')?.kind).toBe('credential')
     expect(reservedEnvName('claude', 'HOME')).toBeUndefined()
     // Other drivers keep their own rules.
-    expect(reservedEnvName('grok', 'GROK_HOME')).toBeUndefined()
+    expect(reservedEnvName('acp', 'GROK_HOME')).toBeUndefined()
   })
 
   it('a profile path with a space runs the sign-in from that home, passed as an argument-free environment value', async () => {
@@ -781,7 +781,7 @@ describe('authentication routes outside the private home', () => {
     expect(env.Path).toBe('C:\\Windows')
     // Without a home it is the plain environment, and other drivers are not touched.
     expect(ownedLaunchEnv('claude', { env: { Anthropic_Profile: 'p' } }, undefined)).toEqual({ Anthropic_Profile: 'p' })
-    expect(ownedLaunchEnv('grok', { home, env: { AWS_REGION: 'x' } }, undefined).AWS_REGION).toBe('x')
+    expect(ownedLaunchEnv('acp', { home, env: { AWS_REGION: 'x' } }, undefined).AWS_REGION).toBe('x')
   })
 })
 

@@ -335,8 +335,6 @@ export interface DriverRuntime {
   readonly adapter: ProviderAdapter
   /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
   botAuthority?(): boolean
-  /** Whether the selected executable supports the driver's telemetry switch. Pass a pending executable change when saving. */
-  supportsTelemetry?(binaryPath?: string | null): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
@@ -713,21 +711,10 @@ export interface HarnessDriver {
    */
   decodeConfig(raw: Record<string, unknown> | undefined, instanceId?: string): InstanceConfig
   /**
-   * Once when the gateway starts, before any runtime is built: the driver's own migration of what
-   * it keeps for its instances (their stored configs as read).
-   */
-  upgrade?(input: { profileHome: string; instances: Array<{ instanceId: string; config: Record<string, unknown> | undefined }> }): void
-  /**
    * The Move prompt of an instance a Mousse update retired (`pi`: `drivers/pi/retired.ts`), else
    * undefined. A retired instance keeps its record and sign-in, runs nothing, and moves on.
    */
   retired?(instanceId: string): RetiredPrompt | undefined
-  /**
-   * A kind Mousse no longer runs, and the name of what replaced it (`grok`: Grok Build; `REPLACED_DRIVER_KINDS`). Its
-   * entries read as turned off and cannot be turned on; each keeps its record and stored sign-in, runs and checks
-   * nothing, and lists no models. Unlike a retired entry it has no Move: a chat on it picks another provider.
-   */
-  readonly replacedBy?: string
   /**
    * Capabilities for an instance at an installed version. `facts` (when the runtime reported them)
    * refine what a preset cannot know statically: fork, models.

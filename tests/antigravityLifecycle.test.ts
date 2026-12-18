@@ -25,8 +25,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** `fail` may return the error a request rejects with; `kind` is the agent that runs once installed. */
-function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, kind: 'native' | 'legacy' = 'native', reply?: string) {
+/** `fail` may return the error a request rejects with. */
+function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, reply?: string) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-lifecycle-'))
   homes.push(home)
   const processes: Array<ReturnType<typeof createProcess>> = []
@@ -41,7 +41,7 @@ function fixture(blockMethod?: string, installed = false, fail?: (method: string
   services.push(service)
   vi.spyOn(service, 'configured').mockReturnValue(true)
   if (installed) vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime')
-    .mockReturnValue({ kind, binary: join(home, kind === 'native' ? 'agy' : 'agy_acp_server'), source: 'managed' })
+    .mockReturnValue({ binary: join(home, 'agy'), source: 'managed' })
   let finishPrompt: (() => void) | undefined
   function createProcess() {
     const abort = new AbortController()
@@ -133,7 +133,7 @@ describe('Antigravity turn lifecycle', () => {
   })
 
   it.each(['stop', 'logout'] as const)('releases profile-owned login work on %s while Google sign-in is pending', async (operation) => {
-    const { service, input, processes } = fixture(methods.agent.authenticate, true, undefined, 'legacy')
+    const { service, input, processes } = fixture(methods.agent.authenticate, true, (method) => method === methods.agent.session.new && RequestError.authRequired())
     const session = new LoginSession('setup')
     const pending = service.login(session, input.cwd)
     await vi.waitFor(() => expect(processes[0]?.connection.agent.request).toHaveBeenCalledWith(methods.agent.authenticate, expect.anything()))
@@ -258,7 +258,7 @@ describe('Antigravity quota answers', () => {
   // agy 1.5.13 also answers a spent quota as its reply, with a normal end.
   const NOTICE = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h45m30s.'
   const replyOutcome = async (reply: string) => {
-    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    const { service, input } = fixture(undefined, false, undefined, reply)
     return service.chat(input).then((text) => ({ text }), (error: unknown) => ({ error }))
   }
 
@@ -286,7 +286,7 @@ describe('Antigravity failed-request answers', () => {
   // still ends with `end_turn`.
   const NOT_FOUND = '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'
   const outcomeOf = async (reply: string, extra: Record<string, unknown> = {}) => {
-    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    const { service, input } = fixture(undefined, false, undefined, reply)
     return service.chat({ ...input, ...extra }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))
   }
 
@@ -311,7 +311,7 @@ describe('Antigravity failed-request answers', () => {
 describe('Antigravity verification answers', () => {
   // agy 1.5 ends a prompt Google refused with 403 VALIDATION_REQUIRED normally, with its notice as the whole reply.
   const verifyOutcome = async (extra: Record<string, unknown>, reply = AGY_VERIFICATION_REPLY) => {
-    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    const { service, input } = fixture(undefined, false, undefined, reply)
     ;(service as unknown as { settings: unknown }).settings = { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }
     const shown: string[] = []
     const outcome = await service.chat({ ...input, ...extra, onText: (text: string) => shown.push(text) }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))

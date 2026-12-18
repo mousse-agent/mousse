@@ -48,7 +48,6 @@ import { AcpRegistry } from './harness/agents/registry'
 import { claudeCodeDriver } from './harness/drivers/claudeCode'
 import { codexDriver } from './harness/drivers/codex'
 import { cursorDriver } from './harness/drivers/cursor'
-import { replacedGrokDriver } from './harness/drivers/replacedGrok'
 import { opencodeDriver } from './harness/drivers/opencode'
 import { piDriver } from './harness/drivers/pi'
 import { findPiRuntime, piRpcProfileOptions } from './harness/drivers/pi/profile'
@@ -241,8 +240,7 @@ import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup
 import { logInfo } from './log/diag'
 import { onThreadBranchChanged } from './workspace/threadHeads'
 import { schedulePlaceSweep } from './harness/oneShot/sweep'
-import { sweepLegacyGrokOneShots } from './harness/grok/legacyOneShots'
-import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from './harness/acp/presets/antigravity/oneShotGuards'
+import { ANTIGRAVITY_LEFTOVER_RULES } from './harness/acp/presets/antigravity/oneShotGuards'
 import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
 import { meterToolList } from './bots/activation/toolListMeter'
 
@@ -895,7 +893,6 @@ export class MmsProfileServices {
         antigravityDriver({ builtIn: () => this.antigravity }),
         acpDriver({ agents: agentInstalls }),
         cursorDriver(),
-        replacedGrokDriver(),
         opencodeDriver({ agents: agentInstalls, registry: agentRegistry })
       ],
       // Search, and the icons snapshots carry (cached under `<installationHome>/agents/icons`).
@@ -935,8 +932,6 @@ export class MmsProfileServices {
     // A `bots.db` that cannot be opened (corrupt, newer schema) fails closed for bots only: the
     // profile opens, its other threads work, and bot methods report bots unavailable.
     const harness = this.harnessImpl
-    // Bots run on the owner's own entries: the separate entry an earlier build added for them goes.
-    void harness.removeRetiredBotRunner().catch((error) => console.warn('[bots] could not remove the old bot runner entry', { error: error instanceof Error ? error.message : String(error) }))
     // The bots' hidden model (§5.6): the ready providers in this device's scope that can hold the bot.
     const botModels = createBotModelResolver({
       snapshots: () => harness.instances.snapshots({ kind: 'device' }),
@@ -3564,12 +3559,7 @@ export class MmsProfileServices {
     // Antigravity's own leftovers (its settings folder and session files) are typed by its rules.
     this.cancelPlaceSweep = schedulePlaceSweep(this.homeDir, {
       stopped: stopping,
-      rules: ANTIGRAVITY_LEFTOVER_RULES,
-      // What older versions' single requests left outside places: Grok's headless route, then Antigravity's.
-      also: () => {
-        sweepLegacyGrokOneShots(this.homeDir)
-        sweepLegacyAntigravityOneShots(this.homeDir)
-      }
+      rules: ANTIGRAVITY_LEFTOVER_RULES
     })
     await startupBackgroundTimed('threadRuntimes', () => this.threadRuntimes.settleRestartedThreads(stopping), log)
   }

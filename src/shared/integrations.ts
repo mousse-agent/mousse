@@ -347,7 +347,6 @@ export function relayEnabledFor(
   settings: Pick<MousseIntegrationsSettings['mcp'], 'enabled' | 'relay'>,
   runtime: ProviderDriverKind
 ): boolean {
-  // A kind Mousse no longer runs (`grok`) attaches nothing.
-  if (runtime === 'pi' || runtime === 'grok') return false
+  if (runtime === 'pi') return false
   return settings.enabled && settings.relay?.runtimes?.[runtime] !== false
 }
