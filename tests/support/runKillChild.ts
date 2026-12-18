@@ -261,9 +261,7 @@ async function restart(): Promise<void> {
   const adapter = new KillAdapter()
   const d = daemon(2, adapter)
   const { id } = JSON.parse(readFileSync(marker('thread.json'), 'utf-8')) as { id: string }
-  // As the profile does after boot: questions of the dead process are gone, then the reconciler and the startup queue
-  // recovery (`scheduleStartupQueueRecovery`, which reads each thread in the read worker) run.
-  d.questions.markInterruptedByDaemonRestart()
+  // Run reconciliation and then the profile's startup queue recovery, with fresh question callbacks.
   const repairs = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
   d.orch.scheduleStartupQueueRecovery()
   let held: { queue: number; sent: string[]; pending: number } | null = null

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { onTestFinished } from 'vitest'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import type { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { EffectWorker } from '../../src/mms/run/EffectWorker'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
@@ -57,10 +58,14 @@ function openTestOrchestrator(profileHome: string, ...collaborators: Collaborato
 const fixtureDatabases = new WeakMap<ThreadDataStore, { path: string; close: Array<() => Promise<void>> }>()
 
 /** A test orchestrator with the given durable thread store and provider adapters. */
-export function createOrchestrator(home: string, store: ThreadDataStore, adapters: ProviderAdapter[] = [], engine?: RunEngine): OrchestratorService {
+export function createOrchestrator(home: string, store: ThreadDataStore, adapters: ProviderAdapter[] = [], engine?: RunEngine, questions?: UserQuestionService): OrchestratorService {
   process.env.MOUSSE_HOME = home
   const settings = () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...PI } })
-  const collaborators = [new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: settings, getSettings: settings } as never, { getConnectedProviders: () => [] } as never] as const
+  const collaborators: Collaborators = [
+    new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
+    { get: settings, getSettings: settings } as never, { getConnectedProviders: () => [] } as never,
+    undefined, undefined, undefined, undefined, undefined, undefined, { questions }
+  ]
   let startWorker: (() => void) | undefined
   let orch: OrchestratorService
   if (engine) {

@@ -268,5 +268,5 @@ class DevGuiBridge {
   }
 }
 
-/** Daemon-process singleton (mirrors the userQuestionService pattern). */
+/** Daemon-process singleton. */
 export const devGuiBridge = new DevGuiBridge()

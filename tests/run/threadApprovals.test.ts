@@ -805,7 +805,7 @@ describe('approval requests across a daemon restart', () => {
     }
     await first.crash()
     // The process is gone: its callbacks die with it, the rows stay.
-    first.questions.markInterruptedByDaemonRestart()
+    first.questions.shutdown()
     return { threadId: thread.id, runId: run.runId, requestIds }
   }
 
@@ -993,8 +993,7 @@ describe('approval requests across a daemon restart', () => {
       expect(first.questions.settle(requestId, { permission: 'allow_always' }, { kind: 'user', via: 'cli' })).toEqual({ ok: true, decision: 'allow' })
       await expect(waiter).resolves.toEqual({ permission: 'allow' })
       expect(first.orch.listApprovalRules(thread.id)).toEqual([expect.objectContaining({ permissionKey: 'claude:command', grantedUnder: 'accept_edits', active: true, summary: expect.stringContaining('npm test') })])
-      await first.crash()
-      first.questions.markInterruptedByDaemonRestart()
+      await first.shutdown()
 
       let second!: Phase6Daemon
       const turns: boolean[][] = []
@@ -1352,7 +1351,7 @@ describe('approval requests across a daemon restart', () => {
       expect(first.questions.settle(requestId, { permission: 'allow' }, USER)).toMatchObject({ ok: true })
       expect(first.engine.outbox.listForThread(thread.id).map((effect) => [effect.kind, effect.status])).toEqual([['request.respond', 'pending']])
       await first.crash()
-      first.questions.markInterruptedByDaemonRestart()
+      first.questions.shutdown()
 
       let second!: Phase6Daemon
       const adapter = scripted(async (input) => {

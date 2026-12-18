@@ -199,8 +199,6 @@ export class UserQuestionService extends EventEmitter {
   private stopped = false
   private binding: ApprovalBinding | null = null
   private openStore: OpenQuestions | null = null
-  /** True after this process started; plain questions never survive process death. */
-  readonly survivesDaemonRestart = false
 
   /**
    * Saves approval requests in `binding.store` from now on. `null` returns to plain in-memory
@@ -868,33 +866,6 @@ export class UserQuestionService extends EventEmitter {
       }
     }
   }
-
-  /**
-   * Daemon restart recovery: reject any in-memory pending (should already be empty
-   * in a new process). Explicit no-op that documents the invariant for callers/tests. Saved
-   * approval requests stay as they are.
-   */
-  markInterruptedByDaemonRestart(): {
-    cleared: number
-    survivesDaemonRestart: false
-  } {
-    const n = this.pending.size
-    for (const [requestId, p] of [...this.pending]) {
-      if (p.timer) clearTimeout(p.timer)
-      this.pending.delete(requestId)
-      p.reject(new Error('Daemon restarted; pending question interrupted and is not answerable.'))
-      this.emit('cleared', {
-        requestId,
-        threadId: p.threadId,
-        reason: 'daemon-restart'
-      })
-    }
-    for (const [requestId, waiter] of [...this.settledWaiters]) {
-      this.settledWaiters.delete(requestId)
-      waiter.reject(new Error('Daemon restarted; pending question interrupted and is not answerable.'))
-    }
-    return { cleared: n, survivesDaemonRestart: false }
-  }
 }
 
 /**
@@ -942,9 +913,3 @@ function storedAnswerer(answerer: Answerer | undefined): AnsweredBy {
   if (!answerer || answerer.kind === 'user') return { kind: 'user', ...(answerer?.via ? { via: answerer.via } : {}), ...(answerer?.node ? { node: answerer.node } : {}) }
   return { kind: 'agent', threadId: answerer.threadId, runId: answerer.runId, ...(answerer.toolCallId ? { toolCallId: answerer.toolCallId } : {}) }
 }
-
-/**
- * Process-wide default used by tools when no service is injected.
- * Daemon wires the same instance into ThreadRuntimeManager + protocol.
- */
-export const userQuestionService = new UserQuestionService()
