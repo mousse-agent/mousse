@@ -4279,11 +4279,6 @@ export class MmsProfileServices {
     const engine = this.personalBots
     const store = this.personalBotStore
     if (!engine || !store) return
-    const bridge = new GroupBotBridge(
-      this.groups,
-      engineGroupTurns({ engine, store }),
-      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
-    )
     const bindings = () => {
       try {
         return this.groupBotBindings.list()
@@ -4292,6 +4287,13 @@ export class MmsProfileServices {
         return []
       }
     }
+    const bridge = new GroupBotBridge(
+      this.groups,
+      engineGroupTurns({ engine, store }),
+      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
+      // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
+      (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
+    )
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()

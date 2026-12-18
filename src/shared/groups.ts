@@ -231,11 +231,14 @@ export type GroupBotBindingCalls = {
   'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
   'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
+  /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
+  'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
 }
 export const GROUP_BOT_BINDING_METHODS = [
   'groups.bots.bindings.list',
   'groups.bots.bindings.set',
-  'groups.bots.bindings.remove'
+  'groups.bots.bindings.remove',
+  'groups.bots.own.remove'
 ] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS

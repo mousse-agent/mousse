@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { GroupBotBindingRecord } from '../../../shared/groups'
-import type { GroupView } from '../../stores/groupsStore'
+import { useGroupsStore, type GroupBotWrite, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { RosterAvatar } from './GroupEditors'
 
@@ -11,14 +11,11 @@ const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 const UNCERTAIN = new Set(['uncertain', 'unavailable', 'offline', 'timeout', 'service_timeout', 'service_connection_lost'])
 const opId = () => 'bot-' + crypto.randomUUID().replaceAll('-', '')
 
-type Write =
-  | { kind: 'add'; opId: string; mousseBotId: string; name: string; allowed: string[] }
-  | { kind: 'remove'; opId: string; botId: string; name: string }
-
 /**
  * Your own bots in a Group (issue #3287, D5): add one of this computer's bots, choose who may mention it, remove it.
- * Each write keeps one opId until it has an answer; a lost one is read back with `groups.commands.status`, never sent
- * again (Rule 4). Shown only when the chat Group client offers the bot ops (Rule 7).
+ * Each write is frozen with its opId in the Groups store until it has an answer, so closing Group info keeps it; a lost
+ * one is read back with `groups.commands.status`, never sent again (Rule 4). Shown only when the chat Group client
+ * offers the bot ops (Rule 7).
  */
 export function GroupBots({
   view,
@@ -32,24 +29,21 @@ export function GroupBots({
   request?: Request
 }) {
   const { group } = view
-  const [runs, setRuns] = useState<{ botId: string; name: string }[]>([])
+  // The Group's bots that are yours; the binding says which of this computer's bots answers for each.
+  const runs = group.bots.filter((b) => b.ownerMemberId === group.myMemberId)
   const [bindings, setBindings] = useState<GroupBotBindingRecord[]>([])
   const [form, setForm] = useState<{ mousseBotId: string; allowed: string[]; botId?: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [note, setNote] = useState<{ text: string; alert?: true } | null>(null)
-  const pending = useRef<Write | null>(null)
-  const [, rerender] = useState(0)
+  const [alert, setAlert] = useState<string | null>(null)
+  const write = useGroupsStore((s) => s.botWrites.get(group.groupId))
+  const freeze = (next: GroupBotWrite | null) => useGroupsStore.getState().setBotWrite(group.groupId, next)
 
   const load = useCallback(async () => {
-    const [listed, bound] = await Promise.all([
-      request('groups.bots.list', { groupId: group.groupId }) as Promise<{ bots: { botId: string; name: string }[] }>,
-      request('groups.bots.bindings.list', {}) as Promise<{ bindings: GroupBotBindingRecord[] }>
-    ])
-    setRuns(listed.bots)
+    const bound = (await request('groups.bots.bindings.list', {})) as { bindings: GroupBotBindingRecord[] }
     setBindings(bound.bindings.filter((b) => b.groupId === group.groupId))
   }, [group.groupId, request])
   useEffect(() => {
-    void load().catch(() => setNote({ text: 'Could not read your bots here.', alert: true }))
+    void load().catch(() => setAlert('Could not read your bots here.'))
   }, [load])
 
   const nameOf = (memberId: string) => {
@@ -58,58 +52,54 @@ export function GroupBots({
   }
   const botName = (mousseBotId: string) => localBots.find((b) => b.id === mousseBotId)?.name ?? 'a bot of yours'
 
-  async function finish(write: Write, botId?: string) {
-    if (write.kind === 'add' && botId)
-      await request('groups.bots.bindings.set', { groupId: group.groupId, botId, mousseBotId: write.mousseBotId, allowed: write.allowed })
-    if (write.kind === 'remove') await request('groups.bots.bindings.remove', { groupId: group.groupId, botId: write.botId })
-    pending.current = null
+  async function finish(done: GroupBotWrite, botId?: string) {
+    if (done.kind === 'add' && botId)
+      await request('groups.bots.bindings.set', { groupId: group.groupId, botId, mousseBotId: done.mousseBotId, allowed: done.allowed })
+    if (done.kind === 'remove') await request('groups.bots.bindings.remove', { groupId: group.groupId, botId: done.botId })
+    freeze(null)
     setForm(null)
-    setNote(null)
+    setAlert(null)
     await load()
     onChanged()
   }
 
-  async function run(write: Write) {
-    pending.current = write
+  // A refusal is final: the write is forgotten. Anything that may have committed stays frozen.
+  function settle(error: unknown) {
+    if (UNCERTAIN.has(codeOf(error) ?? '')) return
+    freeze(null)
+    setAlert(codeOf(error) === 'stale_revision' ? 'The Group changed. Try again.' : 'That didn’t work. Try again.')
+  }
+
+  async function run(next: GroupBotWrite) {
+    freeze(next)
     setBusy(true)
-    setNote(null)
+    setAlert(null)
     try {
-      if (write.kind === 'add') {
+      if (next.kind === 'add') {
         const added = (await request('groups.bots.register', {
           groupId: group.groupId,
-          opId: write.opId,
+          opId: next.opId,
           expectedRevision: group.revision,
-          name: write.name
+          name: next.name
         })) as { botId: string }
-        await finish(write, added.botId)
+        await finish(next, added.botId)
       } else {
-        await request('groups.bots.remove', {
+        await request('groups.bots.own.remove', {
           groupId: group.groupId,
-          opId: write.opId,
+          opId: next.opId,
           expectedRevision: group.revision,
-          botId: write.botId
+          botId: next.botId
         })
-        await finish(write)
+        await finish(next)
       }
     } catch (error) {
       settle(error)
     } finally {
       setBusy(false)
-      rerender((n) => n + 1)
     }
-  }
-
-  function settle(error: unknown) {
-    if (UNCERTAIN.has(codeOf(error) ?? '')) {
-      setNote({ text: "Can't confirm yet. Check again in a moment." })
-      return
-    }
-    pending.current = null
-    setNote({ text: codeOf(error) === 'stale_revision' ? 'The Group changed. Try again.' : 'That didn’t work. Try again.', alert: true })
   }
 
   async function checkAgain() {
-    const write = pending.current
     if (!write) return
     setBusy(true)
     try {
@@ -118,10 +108,11 @@ export function GroupBots({
       }
       await finish(write, status.result.botId)
     } catch (error) {
+      // Only an explicit "never journaled" settles it as not done. A denied lookup is not proof: it stays frozen.
       if (codeOf(error) === 'unknown_operation') {
-        pending.current = null
-        setNote({ text: write.kind === 'add' ? 'It wasn’t added. Try again.' : 'It wasn’t removed. Try again.', alert: true })
-      } else settle(error)
+        freeze(null)
+        setAlert(write.kind === 'add' ? 'It wasn’t added. Try again.' : 'It wasn’t removed. Try again.')
+      }
     } finally {
       setBusy(false)
     }
@@ -134,16 +125,16 @@ export function GroupBots({
       setForm(null)
       await load()
     } catch {
-      setNote({ text: 'Could not save who can mention it.', alert: true })
+      setAlert('Could not save who can mention it.')
     } finally {
       setBusy(false)
     }
   }
 
+  const order = (memberId: string) => group.members.findIndex((m) => m.memberId === memberId)
   function toggle(memberId: string, on: boolean) {
     setForm((f) => f && { ...f, allowed: on ? [...f.allowed, memberId].sort((a, b) => order(a) - order(b)) : f.allowed.filter((m) => m !== memberId) })
   }
-  const order = (memberId: string) => group.members.findIndex((m) => m.memberId === memberId)
 
   const people = form && (
     <fieldset className="group-bot-people">
@@ -193,7 +184,7 @@ export function GroupBots({
                 <button
                   className="settings-btn"
                   aria-label={'Remove ' + entry.name}
-                  disabled={busy || !!pending.current}
+                  disabled={busy || !!write}
                   onClick={() => void run({ kind: 'remove', opId: opId(), botId: entry.botId, name: entry.name })}
                 >
                   Remove
@@ -233,32 +224,31 @@ export function GroupBots({
           {people}
           <button
             className="settings-btn"
-            disabled={busy || !!pending.current || !form.mousseBotId}
+            disabled={busy || !!write || !form.mousseBotId}
             onClick={() =>
               void run({ kind: 'add', opId: opId(), mousseBotId: form.mousseBotId, name: botName(form.mousseBotId), allowed: form.allowed })
             }
           >
             Add
           </button>
-          <button className="settings-btn" disabled={busy || !!pending.current} onClick={() => setForm(null)}>
+          <button className="settings-btn" disabled={busy || !!write} onClick={() => setForm(null)}>
             Cancel
           </button>
         </div>
       )}
-      {note && (
-        <p role={note.alert ? 'alert' : 'status'}>
-          {note.text}
-          {pending.current && !note.alert && (
-            <button className="settings-btn" disabled={busy} onClick={() => void checkAgain()}>
-              Check again
-            </button>
-          )}
+      {write && !busy && (
+        <p role="status">
+          Can&apos;t confirm yet that {write.name} was {write.kind === 'add' ? 'added' : 'removed'}. Check again in a moment.
+          <button className="settings-btn" onClick={() => void checkAgain()}>
+            Check again
+          </button>
         </p>
       )}
+      {alert && <p role="alert">{alert}</p>}
       {!form && (
         <button
           className="settings-btn"
-          disabled={busy || !localBots.length || !!pending.current}
+          disabled={busy || !localBots.length || !!write}
           onClick={() => setForm({ mousseBotId: localBots[0]?.id ?? '', allowed: [group.myMemberId] })}
         >
           Add your bot

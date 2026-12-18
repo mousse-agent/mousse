@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
-import { GROUP_BOT_METHODS, GROUP_BOT_WINDOW_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_BINDING_METHODS, GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
 import { BotBindings } from '../../../src/mms/groups/bots/bindings'
 import { registerGroupBotBindings, registerGroupCapabilities } from '../../../src/mms/groups/registerMethods'
 import { GroupService } from '../../../src/mms/groups/GroupService'
@@ -67,17 +67,40 @@ describe('Group bot bindings', () => {
     }
   })
 
-  it('offers windows registration, removal and the list, but never the bridge-only ops', async () => {
-    expect(GROUP_BOT_WINDOW_METHODS).toEqual(['groups.bots.register', 'groups.bots.remove', 'groups.bots.list'])
-    for (const method of [...GROUP_BOT_WINDOW_METHODS, 'groups.bots.bindings.list', 'groups.bots.bindings.set', 'groups.bots.bindings.remove'])
-      expect(PLATFORM_REQUEST_METHODS.has(method as never), method).toBe(true)
-    for (const method of ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status', 'groups.bots.pending'])
-      expect(PLATFORM_REQUEST_METHODS.has(method as never), method).toBe(false)
+  it('offers windows the binding methods, and never the runner-only bot ops', async () => {
+    for (const method of GROUP_BOT_BINDING_METHODS) expect(PLATFORM_REQUEST_METHODS.has(method as never), method).toBe(true)
+    for (const method of GROUP_BOT_RUNNER_METHODS) expect(PLATFORM_REQUEST_METHODS.has(method as never), method).toBe(false)
     const domains = new DomainHandlerRegistry()
     const groups = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => true)
     vi.spyOn(groups, 'capabilities').mockResolvedValue([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS])
     registerGroupCapabilities(domains, async () => groups)
     const offered = (await domains.dispatch(local() as never, 'groups.capabilities', {})) as { capabilities: string[] }
-    expect(offered.capabilities).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_WINDOW_METHODS])
+    for (const method of GROUP_BOT_RUNNER_METHODS) expect(offered.capabilities).not.toContain(method)
+    expect(offered.capabilities).toContain('groups.bots.register')
+    expect(offered.capabilities).toContain('groups.bots.remove')
+  })
+})
+
+describe('removing your own bot', () => {
+  it('forwards only for a bot this profile runs, then forgets its binding', async () => {
+    const t = setup()
+    try {
+      await t.domains.dispatch(local() as never, 'groups.bots.bindings.set', binding)
+      const removal = { groupId, opId: 'rm-1', expectedRevision: '4', botId }
+      t.groups.call.mockImplementation((async (method: string) =>
+        method === 'groups.bots.list' ? { groupId, bots: [{ botId, name: 'Helper' }] } : { revision: '5' }) as never)
+      await expect(t.domains.dispatch(local() as never, 'groups.bots.own.remove', removal)).resolves.toEqual({ revision: '5' })
+      expect(t.groups.call).toHaveBeenCalledWith('groups.bots.remove', removal)
+      expect(t.bindings.list()).toEqual([])
+      // Someone else's bot: never forwarded from this path (moderators use their own flow).
+      t.groups.call.mockClear()
+      await expect(
+        t.domains.dispatch(local() as never, 'groups.bots.own.remove', { ...removal, botId: 'f'.repeat(32) })
+      ).rejects.toMatchObject({ code: 'access_denied' })
+      expect(t.groups.call).not.toHaveBeenCalledWith('groups.bots.remove', expect.anything())
+      expect(PLATFORM_REQUEST_METHODS.has('groups.bots.own.remove' as never)).toBe(true)
+    } finally {
+      t.cleanup()
+    }
   })
 })

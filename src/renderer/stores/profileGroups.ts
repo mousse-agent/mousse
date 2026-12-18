@@ -395,7 +395,7 @@ export function profileGroups(profile: string) {
     const has = (method: string) => capabilities.includes(method)
     const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter((method) => has(CHAT_EDIT_OPS[method])))
     port.edits = edits
-    port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.bots.list', 'groups.commands.status'].every(has)
+    port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
     for (const method of CHAT_EDIT_METHODS)
       if (edits.has(method)) port[method] = ((input: never) => call(CHAT_EDIT_OPS[method], input)) as never
       else delete port[method]

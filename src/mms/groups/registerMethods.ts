@@ -337,6 +337,24 @@ export function registerGroupBotBindings(
       return { binding: params }
     }
   })
+  domains.register<GroupCalls['groups.bots.remove'][0]>({
+    ...common,
+    method: 'groups.bots.own.remove',
+    validate(params) {
+      if (!validInput('groups.bots.remove', params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(params)
+    },
+    async handle(context, params, binding) {
+      const { bindings, groups } = await local(context, binding?.profileId)
+      // Only a bot this profile runs: the server would let a moderator remove anyone's.
+      const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
+      if (!runs.bots.some((b) => b.botId === params.botId))
+        throw new DomainRpcError('access_denied', 'Only a bot of your own')
+      const removed = await groups.call('groups.bots.remove', params)
+      bindings.remove(params.groupId, params.botId)
+      return removed
+    }
+  })
   domains.register<{ groupId: string; botId: string }>({
     ...common,
     method: 'groups.bots.bindings.remove',
