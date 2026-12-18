@@ -22,6 +22,7 @@ import {
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { loadLocalMmsClient } from '../../load-local-mms-client.mjs'
+import { qualificationCliEnv } from '../cli-environment.mjs'
 import { parseJsonLines } from '../json-lines.mjs'
 import {
   passthroughWorkflowBundle,
@@ -200,20 +201,15 @@ function cliBin() {
   return join(projectRoot, 'out', 'cli', 'index.js')
 }
 
-function nodeCli(cliArgs, opts = {}) {
-  const home = opts.home
-  const env = { ...(opts.env ?? {}) }
-  if (home) env.MOUSSE_HOME = home
-  const argv = home ? ['--home', home, ...cliArgs] : cliArgs
-  return runCommand(process.execPath, [cliBin(), ...argv], { ...opts, env, timeoutMs: opts.timeoutMs ?? CLI_TIMEOUT_MS })
+function nodeCli(cliArgs, { home, ...opts }, run = runCommand) {
+  return run(process.execPath, [cliBin(), '--home', home, ...cliArgs], {
+    ...opts,
+    env: qualificationCliEnv(home)
+  })
 }
 
 function nodeCliAsync(cliArgs, opts = {}) {
-  const home = opts.home
-  const env = { ...(opts.env ?? {}) }
-  if (home) env.MOUSSE_HOME = home
-  const argv = home ? ['--home', home, ...cliArgs] : cliArgs
-  return runCommandAsync(process.execPath, [cliBin(), ...argv], { ...opts, env, timeoutMs: opts.timeoutMs ?? CLI_TIMEOUT_MS })
+  return nodeCli(cliArgs, opts, runCommandAsync)
 }
 
 function readJson(path) {
@@ -764,44 +760,21 @@ function qualifyPackage() {
     const bin = existsSync(electronCli) ? electronCli : existsSync(alt) ? alt : null
     evidence.package.unpackedBinary = bin
     if (bin) {
-      const help = runCommand(bin, ['--cli', '--home', join(runtimeRoot, 'electron-cli-home'), '--help'], {
-        timeoutMs: 30_000,
-        env: {
-          ...process.env,
-          DISPLAY: process.env.DISPLAY ?? ':0',
-          MOUSSE_CLI: '1',
-          MOUSSE_HOME: join(runtimeRoot, 'electron-cli-home')
-        }
-      })
+      const home = assertOwnedPath(join(runtimeRoot, 'electron-cli-home'), runtimeRoot)
+      const electronCliCommand = (argv, timeoutMs = 30_000) => runCommand(
+        bin, ['--cli', '--home', home, ...argv],
+        { timeoutMs, env: { ...qualificationCliEnv(home), DISPLAY: process.env.DISPLAY ?? ':0', MOUSSE_CLI: '1' } }
+      )
+      const help = electronCliCommand(['--help'])
       evidence.package.electronCliHelp = { exit: help.exit, stdout: truncate(help.stdout, 1000), stderr: truncate(help.stderr, 1500) }
-      const version = runCommand(bin, ['--cli', '--home', join(runtimeRoot, 'electron-cli-home'), '--version'], {
-        timeoutMs: 30_000,
-        env: {
-          ...process.env,
-          DISPLAY: process.env.DISPLAY ?? ':0',
-          MOUSSE_CLI: '1',
-          MOUSSE_HOME: join(runtimeRoot, 'electron-cli-home')
-        }
-      })
+      const version = electronCliCommand(['--version'])
       evidence.package.electronCliVersion = {
         exit: version.exit,
         stdout: (version.stdout ?? '').trim(),
         stderr: truncate(version.stderr, 800)
       }
-      mkdirSync(join(runtimeRoot, 'electron-cli-home'), { recursive: true })
-      const browser = runCommand(
-        bin,
-        ['--cli', '--home', join(runtimeRoot, 'electron-cli-home'), '--json', 'browser', 'status'],
-        {
-          timeoutMs: 45_000,
-          env: {
-            ...process.env,
-            DISPLAY: process.env.DISPLAY ?? ':0',
-            MOUSSE_CLI: '1',
-            MOUSSE_HOME: join(runtimeRoot, 'electron-cli-home')
-          }
-        }
-      )
+      mkdirSync(home, { recursive: true })
+      const browser = electronCliCommand(['--json', 'browser', 'status'], 45_000)
       evidence.package.electronBrowserStatus = {
         exit: browser.exit,
         json: parseJsonLines(browser.stdout),
