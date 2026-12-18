@@ -3,7 +3,8 @@ import { dirname } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
 import { Reconciler } from '../../src/mms/run/Reconciler'
-import { phase6Daemon, waitFor } from './phase6Fixture'
+import type { EffectRecord } from '../../src/mms/run/types'
+import { holdTurnStarts, phase6Daemon, waitFor } from './phase6Fixture'
 import { useSubagentWorld } from './subagentWorld'
 
 describe('durable delivery of a queued subagent result (issue #142)', () => {
@@ -32,6 +33,44 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.startsWith('<mousse_notice kind="subagent_result"'))
     return { ...w, row, item, drain, noticeTurns }
   }
+
+  it.each([
+    { scenario: 'only retired rows', currentText: undefined },
+    { scenario: 'a mix of retired and current rows', currentText: 'Current notice' }
+  ])('checks an already-admitted queued notice with $scenario', async ({ currentText }) => {
+    const w = await queued()
+    const { store, inbox } = w.d.engine
+    if (currentText) {
+      const current = inbox.append({ threadId: w.parent.id, kind: 'reconcile_notice', payload: { text: currentText } })
+      inbox.markDelivered([current.inboxId], `queue:${w.item.id}`)
+      w.d.store.saveMessageQueue(w.parent.id, [{ ...w.item, inboxIds: [w.row.inboxId, current.inboxId] }])
+    }
+    const release = holdTurnStarts(w.d.engine, w.parent.id)
+    const admitted = new Promise<string>((resolve) => {
+      const unsubscribe = store.onEvent((event) => {
+        if (event.type !== 'effect.status' || event.threadId !== w.parent.id) return
+        const effect = event.payload as EffectRecord
+        if (effect.kind !== 'turn.start' || !effect.runId || (effect.payload as { queueItemId?: string }).queueItemId !== w.item.id) return
+        unsubscribe()
+        resolve(effect.runId)
+      })
+    })
+    const drained = w.drain()
+    let runId: string
+    try {
+      runId = await admitted
+      // The stored effect already includes the old text, as it would in a delivery written by an earlier build.
+      store.db.statement("UPDATE inbox SET kind = 'pr_update' WHERE inbox_id = ?").run(w.row.inboxId)
+    } finally {
+      release()
+    }
+    await drained
+    expect(w.noticeTurns()).toEqual([])
+    expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id).map((turn) => turn.prompt))
+      .toEqual(currentText ? ['go', expect.stringContaining(currentText)] : ['go'])
+    expect(w.d.engine.getRun(runId)?.status).toBe(currentText ? 'completed' : 'cancelled')
+    expect(w.d.store.loadMessageQueue(w.parent.id)).toEqual([])
+  })
 
   it('a turn that loses the lease race leaves the rows with its item, which delivers them once when it drains again', async () => {
     const w = await queued()

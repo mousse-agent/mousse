@@ -234,8 +234,7 @@ import {
   type TransferRecord,
   type WakeTurnPayload,
   type AgentNotePayload,
-  isQuietNoteRow,
-  isRetiredInboxRow
+  isQuietNoteRow
 } from '../run/types'
 import {
   isTerminalAgentStatus,
@@ -8775,9 +8774,32 @@ export class OrchestratorService extends EventEmitter {
     if (entry) entry.started = true
     // The in-memory payload keeps image data the durable payload omits. Without it the sender is
     // gone (another orchestrator instance), so this executor does not inherit its admission.
-    const payload = entry?.payload ?? { ...stored, admissionHeld: false }
+    let payload = entry?.payload ?? { ...stored, admissionHeld: false }
     try {
       const session = this.getOrCreateSession(payload.threadId)
+      if (payload.inboxIds?.length) {
+        const inbox = this.runEngine.inbox
+        const rows = inbox.getMany(payload.inboxIds).filter((row) => row.status === 'delivered' && row.deliveredBy === effect.effectId)
+        // A stored start may contain cached text from a notice that can no longer be delivered.
+        if (rows.length !== payload.inboxIds.length) {
+          const resumesPause = isResumeSource(payload.source) && Boolean(run?.outcome?.continuationOf)
+          if (!rows.length && !resumesPause) {
+            if (!run) throw new Error(`Missing run ${payload.runId} for queued inbox delivery.`)
+            this.skipUnstartableTurn(payload, entry, this.runEngine.markTerminal(run.runId, 'cancelled'))
+            this.scheduleQueueDrain(session)
+            return
+          }
+          const notice = planWakeNotice(rows, this.noticeContext())
+          if (rows.length) inbox.recordNoticeVisibility(rows, notice.items)
+          const content = [resumesPause ? CONTINUE_TEXT : '', notice.text].filter(Boolean).join('\n\n')
+          payload = {
+            ...payload,
+            input: { ...payload.input, content },
+            subagentNotice: rows.length ? notice.items : undefined,
+            inboxIds: rows.map((row) => row.inboxId)
+          }
+        }
+      }
       if (payload.sharedWorkspace && !session.sharedWorkspace) session.sharedWorkspace = payload.sharedWorkspace
       const response = await this.runTurnOnSession(
         session,
@@ -8987,13 +9009,6 @@ export class OrchestratorService extends EventEmitter {
    * delivered. A live turn that takes it marks the rows delivered to that run; one that does not
    * hands the rows to the queued turn it becomes.
    */
-  /** Rows of a kind no longer written (`isRetiredInboxRow`) are acknowledged, never run; the rest are returned. */
-  private settleRetiredRows(rows: InboxRecord[]): InboxRecord[] {
-    const retired = rows.filter(isRetiredInboxRow)
-    if (retired.length) this.runEngine.inbox.markAcknowledged(retired.map((row) => row.inboxId))
-    return retired.length ? rows.filter((row) => !isRetiredInboxRow(row)) : rows
-  }
-
   private executeTurnSteerEffect(effect: EffectRecord): void {
     const { runId, threadId, text, inboxIds, origin, permissionMode, deviceLimit, spoken, ...sender } = effect.payload as SteerTurnPayload
     // An agent's steer always carries its sender's mode; one that lost it (a damaged payload) reads as the strictest.
@@ -9011,7 +9026,7 @@ export class OrchestratorService extends EventEmitter {
     let notice: SubagentNoticeItem[] | undefined
     let carried: { inboxIds: string[]; effectId: string } | undefined
     if (inboxIds?.length) {
-      const rows = this.dropStaleQuestionRows(this.settleRetiredRows(engine.inbox.getMany(inboxIds).filter((row) => row.status === 'delivered' && row.deliveredBy === effect.effectId)))
+      const rows = this.dropStaleQuestionRows(engine.inbox.getMany(inboxIds).filter((row) => row.status === 'delivered' && row.deliveredBy === effect.effectId))
       if (rows.length === 0) return
       const planned = planWakeNotice(rows, this.noticeContext())
       engine.inbox.recordNoticeVisibility(rows, planned.items)
@@ -11717,7 +11732,7 @@ export class OrchestratorService extends EventEmitter {
       engine.inbox.markPendingAgain(botRows.map((row) => row.inboxId))
       engine.deliverBotResults()
     }
-    const rows = this.dropStaleQuestionRows(this.settleRetiredRows(botRows.length ? taken.filter((row) => !botRows.includes(row)) : taken))
+    const rows = this.dropStaleQuestionRows(botRows.length ? taken.filter((row) => !botRows.includes(row)) : taken)
     // A bot thread is never woken as a plain turn; its notices are settled so rule 4 does not wake it again.
     if (this.botThreadRefusal(payload.threadId)) {
       engine.store.db.transaction(() => {
@@ -13834,7 +13849,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private deliverPromotedItem(session: ThreadSession, item: QueuedMessage, steerRunId: string | undefined, byAgent = false): boolean {
     const threadId = session.threadId
-    const steered = this.steerThread(threadId, item.content, undefined, undefined, item.origin?.kind === 'agent' ? item.origin : undefined, item.permissionMode, { id: item.id, ...(steerRunId ? { runId: steerRunId } : {}), ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(item.spoken ? { spoken: true as const } : {}), ...(byAgent ? { byAgent } : {}) }, item)
+    const steered = !item.inboxIds?.length && this.steerThread(threadId, item.content, undefined, undefined, item.origin?.kind === 'agent' ? item.origin : undefined, item.permissionMode, { id: item.id, ...(steerRunId ? { runId: steerRunId } : {}), ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(item.spoken ? { spoken: true as const } : {}), ...(byAgent ? { byAgent } : {}) }, item)
     if (steered) {
       // The item stays queued as steering until the turn's steer drain consumes its content. Dropping it here
       // would lose the message when the turn is aborted (which discards pendingSteer) before the next drain.
@@ -19579,7 +19594,8 @@ export class OrchestratorService extends EventEmitter {
     )
     const revert: string[] = []
     for (const item of externalSteers) {
-      if (this.answeredAsSteerRefusal(session.threadId, item) || (item.steerRunId && !this.mayTakePromotedItem(item, turn.runId))) {
+      // Inbox notices use the normal queue drain, which rebuilds their text from the rows still owned.
+      if (item.inboxIds?.length || this.answeredAsSteerRefusal(session.threadId, item) || (item.steerRunId && !this.mayTakePromotedItem(item, turn.runId))) {
         revert.push(item.id)
         continue
       }
@@ -19641,6 +19657,7 @@ export class OrchestratorService extends EventEmitter {
         (item.state === 'pending' || item.state === 'steering') &&
         !session.drainedExternalSteerIds.has(item.id) &&
         !turn.pendingSteer.some((entry) => entry.itemId === item.id) &&
+        !item.inboxIds?.length &&
         !(asking && item.origin?.kind === 'agent') &&
         // A row bound to another run is reverted by the drain, never delivered here.
         (!item.steerRunId || this.mayTakePromotedItem(item, turn.runId)) &&
@@ -19978,10 +19995,13 @@ export class OrchestratorService extends EventEmitter {
     if (resume) item = this.rebuildResumeItem(resume)
     else if (item.inboxIds?.length) {
       // A queued steer that carries notices is rebuilt now: a row acknowledged since it was queued
-      // (a `task_status` read) is dropped, and with none left there is nothing to deliver.
+      // or retired since it was queued is dropped, and with none left there is nothing to deliver.
       const rows = this.dropStaleQuestionRows(this.runEngine.inbox.getMany(item.inboxIds).filter((row) => row.status === 'delivered' && row.deliveredBy === queueOwner(item.id)))
       if (rows.length === 0) {
         this.completeSessionClaim(session, item.id, claimToken)
+        this.markRun(item.runId, (engine, runId) => {
+          if (engine.getRun(runId)?.status === 'queued') engine.markTerminal(runId, 'cancelled')
+        })
         this.scheduleQueueDrain(session, opts)
         return
       }

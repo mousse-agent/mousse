@@ -4014,8 +4014,7 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     // Clear callbacks left by the old daemon before any recovered turn can ask a fresh question.
     startupPhase('start.questions', () => this.questions.markInterruptedByDaemonRestart())
-    // Wake rows of a kind no longer written (an earlier pull request watch's) are settled before any worker can run one.
-    startupPhase('start.runEngineWorkers', () => { this.runEngine.inbox.withdrawRetiredRows(); this.startRunEngineWorkers() })
+    startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.
     startupPhase('start.threadWakes', () => this.threadWakes.start())
     // Monitors the last run left ended with it: their threads are told, in the background.

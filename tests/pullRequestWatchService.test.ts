@@ -168,7 +168,7 @@ function setup(options: { threads?: string[]; maxReadsPerTick?: number; maxReque
       f.advance(ms)
       await service.tick()
     },
-    rows: (id = 't1') => f.engine.inbox.listForThread(id).filter((row) => row.kind === 'pr_update'),
+    rows: (id = 't1') => f.store.db.statement('SELECT inbox_id FROM inbox WHERE thread_id = ?').all(id),
     /** Time at `ms` after the start, as the host writes it. */
     at: (ms: number) => stamp(T0 + ms),
     dispose: () => {
