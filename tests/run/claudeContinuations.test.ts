@@ -17,7 +17,7 @@ import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { FakeClaudeCli, notification, resultFrame, roster, taskStarted, textDelta } from './fakeClaudeCli'
-import { PI, phase6Daemon, waitFor } from './phase6Fixture'
+import { CLAUDE, PI, phase6Daemon, waitFor } from './phase6Fixture'
 import { ScriptedPi, type Json } from './subagentWorld'
 
 describe('Claude background helpers through the orchestrator (issue #142)', () => {
@@ -144,7 +144,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
   }
 
   it.each([
-    { pick: { llmProvider: 'claude-subscription', model: 'opus' }, closesProcess: false },
+    { pick: { ...CLAUDE, model: 'opus' }, closesProcess: false },
     { pick: PI, closesProcess: true }
   ])('stops a background agent on a model change to $pick.model', async ({ pick, closesProcess }) => {
     const s = await scene()
