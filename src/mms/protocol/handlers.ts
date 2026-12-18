@@ -2275,7 +2275,7 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
-  'thread.fork', 'thread.mergeBack', 'threads.delete', 'agents.spawn', 'tasks.create',
+  'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
 ])
@@ -3207,20 +3207,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.mms.orchestrator.dismissArchiveKept(threadId)
       return { thread: ctx.mms.threads.getThread(threadId) }
     }
-    // `threads.settle` is the legacy name, still called by a phone or a computer that runs an older Mousse.
-    case 'threads.archive':
-    case 'threads.settle': {
+    case 'threads.archive': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      const archived = method === 'threads.archive'
-        ? asOptionalBoolean(p.archived, 'archived') === true
-        : asOptionalBoolean(p.settled, 'settled') === true
-      const force = method === 'threads.archive' && asOptionalBoolean(p.force, 'force') === true
+      rejectUnknownKeys(p, ['threadId', 'archived', 'force'])
+      const archived = asOptionalBoolean(p.archived, 'archived') === true
+      const force = asOptionalBoolean(p.force, 'force') === true
       // Archiving a thread (the sidebar's Archive) is a Stop: what it still runs ends with it (`archiveThread`, which a
       // bot's `thread_archive` uses too). So the person's Archive is refused, naming what it would stop
-      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The legacy name, from a caller
-      // that could not offer that, archives as it always did. The check and the archive have no wait between them.
-      if (archived && !force && method === 'threads.archive' && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
+      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The check and the archive have
+      // no wait between them.
+      if (archived && !force && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
         const blockers = ctx.mms.orchestrator.archiveBlockers(threadId)
         // A refusal's details keep only the fields a window shows (`safeErrorDetails`).
         if (blockers.length)
@@ -4325,13 +4322,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
       return { agents: ctx.mms.threadRuntimes.listAgents(threadId), threadId }
-    }
-    case 'agents.spawn': {
-      const p = isObject(params) ? params : {}
-      const threadId = asString(p.threadId, 'threadId', 256)
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      // SPEC §14.5: one delegation path. Children are started by a turn's `delegate_task`.
-      throw new DomainRpcError('deprecated', 'agents.spawn is retired; delegate from a turn with thread_create and kind "subagent".', { threadId })
     }
     case 'agents.stop': {
       const p = isObject(params) ? params : {}

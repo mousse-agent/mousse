@@ -30,12 +30,8 @@ export const MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES = 128 * 1024 * 1024
  * that would take more closes its connection, so what arrives in chunks stays bounded however many clients send.
  */
 export const MMS_PROTOCOL_MAX_INBOUND_IN_FLIGHT_BYTES = 2 * MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES
-/**
- * 2: the old provider methods (`providers.listConfigured`, `setApiKey`, `login*`, ...) and the
- * `providers.changed` / `providers.login-event` events are gone; clients use `providers.instances.*`,
- * `providers.catalog.addOptions` and `providers.snapshots`.
- */
-export const MMS_PROTOCOL_VERSION = 2
+/** Version 3 uses the single archive method and omits retired daemon RPCs and rollout flags. */
+export const MMS_PROTOCOL_VERSION = 3
 export const MMS_PROTOCOL_MAX_FRAME_BYTES = 4 * 1024 * 1024 // 4 MiB
 export const MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS = 60_000
 /** Interactive provider login waits for browser consent or pasted credentials. */
@@ -381,7 +377,6 @@ export const PROTOCOL_METHODS = [
   'threads.pin',
   'threads.setHidden',
   'threads.archive',
-  'threads.settle',
   'threads.dismissArchiveKept',
   'threads.focus',
   'bots.focus',
@@ -460,7 +455,6 @@ export const PROTOCOL_METHODS = [
   'queue.remove',
   'queue.promoteToSteer',
   'agents.list',
-  'agents.spawn',
   'agents.stop',
   'workspace.getStatus',
   'workspace.restore',

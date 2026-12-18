@@ -5,10 +5,9 @@
  * caller's input artifact, as a caller that binds whatever it likes on its own side would. Every ask is refused,
  * before and after the first caller is removed.
  *
- * Its control (`MOUSSE_NET_ENGINE_CONTROL=second-reader`) serves a stream with no binding to the caller and fails
- * it with `foreign_read`. `scripts/net-engine-check.mjs phase1a.private-streams` runs it and prints the marker;
- * with `--route relay` (three links in `MOUSSE_RELAY_TEST_LINKS`) the pairings are set up direct and every
- * connection after setup goes through the relays.
+ * `scripts/net-engine-check.mjs phase1a.private-streams` runs it and prints the marker. With `--route relay`
+ * (three links in `MOUSSE_RELAY_TEST_LINKS`), the pairings are set up direct and every connection after setup
+ * goes through the relays.
  */
 import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'

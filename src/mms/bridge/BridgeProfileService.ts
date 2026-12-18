@@ -85,9 +85,9 @@ export class BridgeProfileService {
   /** The other computers Bridge reaches, over v1 (while on) and engine pairings. */
   readonly peers: PeerDirectory
   readonly hub: BridgeHub
-  /** Sends the actions of a thread on another of the user's computers to that computer (behind `netBridgeThreads`). */
+  /** Sends the actions of a thread on another of the user's computers to that computer. */
   readonly router: ThreadRouter
-  /** The other computers' threads, projects and statuses as one list with this computer's (behind `netBridgeThreads`). */
+  /** The other computers' threads, projects and statuses as one list with this computer's. */
   readonly lists: MergedLists
   /** The bots of the other computers this one reaches, and the copies of their chats (not used by a window yet). */
   readonly remoteBots: RemoteBotRegistry
@@ -316,7 +316,7 @@ export class BridgeProfileService {
       // committed records. Snapshot validators verify history without admission.
       onStored: (record, descriptor) =>
         rt.db.afterCommit(() => {
-          if (this.stopped || !net.featureEnabled('netSpaces')) return
+          if (this.stopped || !net.v1On()) return
           for (const task of this.bots?.receiveStored(record, descriptor) ?? [])
             void this.track(task).catch(() => {})
         })
@@ -330,7 +330,7 @@ export class BridgeProfileService {
       retainHistoryRoster: (signed) => this.spaces.evidence.retain(signed)
     })
     this.bots = new BotProfileService({
-      isEnabled: () => net.featureEnabled('netSpaces'),
+      isEnabled: () => net.v1On(),
       profileId: services.profileId,
       profileHome: services.getProfileHomeDir(),
       installationHome: services.getHomeDir(),
@@ -817,7 +817,7 @@ export class BridgeProfileService {
       net,
       peers: this.peers,
       views: threadViewsHere,
-      enabled: () => this.bridgeThreadsOn(),
+      enabled: () => this.bridgeOn(),
       hub: this.hub,
       signal: this.routerStop.signal,
       resolveArtifact: (node, session, value, rpc, method, signal) =>
@@ -1214,7 +1214,7 @@ export class BridgeProfileService {
           this.currentIdentity.observeHistoryRoster(signed)
         },
         canReceive: (descriptor, peer) => {
-          if (descriptor.kind.startsWith('space.') ? !this.options.net.featureEnabled('netSpaces') : !this.bridgeOn())
+          if (descriptor.kind.startsWith('space.') ? !this.options.net.v1On() : !this.bridgeOn())
             return false
           if (descriptor.kind.startsWith('space.')) return session.canReceive!(descriptor, peer)
           return descriptor.kind === 'node.artifact'
@@ -1258,10 +1258,8 @@ export class BridgeProfileService {
         }
       },
       onActivated: () => {
-        if (this.options.net.featureEnabled('netSpaces')) {
-          this.bots.activate()
-          this.spaces.local.resume()
-        }
+        this.bots.activate()
+        this.spaces.local.resume()
         this.activateBridge()
       },
       beginDisable: () => this.beginDisable(),
@@ -1270,17 +1268,9 @@ export class BridgeProfileService {
     }
   }
 
-  /** Bridge is on: v1 with its Bridge feature, or the engine. */
+  /** Bridge runs over the network engine or the profile’s v1 transport. */
   bridgeOn(): boolean {
-    return this.options.net.featureEnabled('netBridge') || this.peers.engineOn()
-  }
-  /** Threads route to other computers: v1 with both flags, or the engine. */
-  bridgeThreadsOn(): boolean {
-    return (
-      (this.options.net.featureEnabled('netBridge') &&
-        this.options.net.featureEnabled('netBridgeThreads')) ||
-      this.peers.engineOn()
-    )
+    return this.options.net.v1On() || this.peers.engineOn()
   }
   /** Bridge's start once it is on (v1's activation or the engine's start); runs once per runtime. */
   activateBridge(): void {
@@ -1529,7 +1519,7 @@ export class BridgeProfileService {
   }
 
   private preparePresence(message: PresenceMessage, peer: SyncSession['peer']): void {
-    if (this.stopped || !this.options.net.featureEnabled('netSpaces')) return
+    if (this.stopped || !this.options.net.v1On()) return
     const descriptor = this.spaces.store.getStream(message.stream)
     if (descriptor?.kind !== 'space.channel' || !descriptor.space) return
     const bytes = canonicalJson({ message, peer }).byteLength,

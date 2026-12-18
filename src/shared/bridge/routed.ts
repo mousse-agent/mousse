@@ -823,9 +823,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `force`, Stop and archive: the person's Archive is refused while it would stop something (`thread_busy`),
   // unless it says so. An owner from before it archives anyway, so it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
   'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
-  // Legacy: `threads.archive` under its old name. An owner keeps it for a caller that runs an older Mousse; a caller
-  // sends it only to an owner that does not advertise `threads.archive` (`ROUTED_RENAMED_METHODS`).
-  'threads.settle': write('thread', ['threadId', 'settled'], THREAD_AND_PROJECT),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
@@ -1472,21 +1469,6 @@ export const routedMethodOf = (name: string): string | undefined =>
   isRoutedNetMethod(name) ? name.slice('routed.'.length) : undefined
 
 /**
- * Rows that were renamed: by new name, the old row and the call as the old row takes it. A caller sends the old row to
- * an owner that advertises it but not the new one (an owner that runs an older Mousse); the owner keeps the old row
- * for callers that run an older Mousse.
- */
-export const ROUTED_RENAMED_METHODS: Readonly<
-  Record<string, { legacy: string; params: (params: Record<string, unknown>) => Record<string, unknown> }>
-> = Object.freeze({
-  // Archived threads were called settled. Such an owner archives whatever the thread still runs, so `force` goes.
-  'threads.archive': {
-    legacy: 'threads.settle',
-    params: ({ archived, force: _force, ...rest }: Record<string, unknown>) => ({ ...rest, settled: archived })
-  }
-})
-
-/**
  * The params of a call as an owner at `version` of the row takes them, for a row whose newer version
  * accepts a value an older one rejects. An owner from before the Auto permission mode (`threads.setPermissionMode`
  * below version 2) is sent Auto-accept edits for Auto: the mode Auto runs as on an agent without an auto mode,
@@ -1705,10 +1687,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'runs.credentials',
       'runs.transfers',
       'runs.handoffs',
-      'agents.spawn',
       'stats.recordManualEdits'
     ],
-    reason: 'Diagnostics or retired methods that no window calls for a thread.'
+    reason: 'Diagnostics that no window calls for a thread.'
   },
   {
     methods: ['github.createRepository', 'github.cloneRepository'],

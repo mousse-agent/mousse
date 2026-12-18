@@ -212,7 +212,7 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(status.enabled).toBe(false)
       expect(status.routes).toEqual([])
       expect(status.transports ?? []).toEqual([])
-      expect(mms.net.featureEnabled('netBridge')).toBe(false)
+      expect(mms.net.v1On()).toBe(false)
     }
   })
 
@@ -851,20 +851,19 @@ describe('a profile that joined another computer’s v1 network', () => {
     await engine.stop()
 
     // v1 saved off, as a previous run's Networking switch off leaves it.
-    const net = t.caller.net as unknown as { config: { enabled: boolean; features: { netBridge: boolean; netSpaces: boolean } } }
+    const net = t.caller.net as unknown as { config: { enabled: boolean } }
     net.config.enabled = false
-    net.config.features = { ...net.config.features, netBridge: false, netSpaces: false }
     // A start on its own (the daemon's, at launch) leaves v1 as the owner left it, and says how to reconnect.
     await expect(engine.start()).rejects.toMatchObject({
       code: 'forbidden',
       message: NON_KEEPER_MESSAGE,
       details: { reason: 'not_keeper' }
     })
-    expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
+    expect(t.caller.net.v1On()).toBe(false)
     // The switch turns v1 back on, and the engine starts.
     await engine.enable()
     expect(engine.on()).toBe(true)
-    expect(t.caller.net.featureEnabled('netBridge')).toBe(true)
+    expect(t.caller.net.v1On()).toBe(true)
     await engine.disable()
 
     // v1 turned off in this run cannot come back until the service restarts: the switch says so.

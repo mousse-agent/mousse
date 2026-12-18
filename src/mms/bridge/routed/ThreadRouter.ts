@@ -59,7 +59,6 @@ const RESULT_WITH_THREADS = new Set([
   'threads.rename',
   'threads.pin',
   'threads.archive',
-  'threads.settle',
   'threads.regenerateTitle',
   'threads.setModel',
   'threads.setWorktreeEnabled',
@@ -118,7 +117,7 @@ export interface ThreadRouterOptions {
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
   peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine'>>
-  /** Whether threads route to other computers (`bridgeThreadsOn`). */
+  /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
   /** Ends every wait when the profile closes. */

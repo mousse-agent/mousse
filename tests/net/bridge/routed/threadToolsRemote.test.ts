@@ -724,7 +724,6 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
     // The fixture's daemons run Net without the rest of a daemon's start; the restarted one does the same.
     await restarted.net.start()
     await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })
-    ;(restarted.net as unknown as { config: { features: { netBridgeThreads: boolean } } }).config.features.netBridgeThreads = true
     expect(restarted.threads.getThread(childThreadId)?.archivedAt).toBeTruthy()
     expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
     // Its own passes send it, once the link is up again.

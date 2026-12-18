@@ -5,9 +5,7 @@
  * computer starts again and the pairing finishes both ways from its journal, and meanwhile nothing removes the half
  * that is done.
  *
- * Its control (`MOUSSE_NET_ENGINE_CONTROL=no-consent-journal`) writes nothing before `join`, so a crash after the
- * host said yes loses the joiner's half: it fails with `one_way_stuck`. `scripts/net-engine-check.mjs
- * phase1a.pair-both-ways` runs it and prints the marker.
+ * `scripts/net-engine-check.mjs phase1a.pair-both-ways` runs it and prints the marker.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import type { PairingStep } from '../../../src/mms/netEngine/pairing'

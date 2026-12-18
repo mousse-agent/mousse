@@ -51,7 +51,7 @@ export interface ProtocolEvent {
 
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
-export async function linked(options: { routing?: boolean } = {}) {
+export async function linked() {
   const owner = await profile(),
     caller = await profile()
   await owner.net.request('net.init', { listen: true })
@@ -63,10 +63,9 @@ export async function linked(options: { routing?: boolean } = {}) {
     callerNode = caller.net.runtime().identity.self()!.node as NodeId
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 15_000 })
   await owner.net.request('bridge.workOnThreads', { enabled: true })
-  const routing = (on: boolean) => {
-    ;(caller.net as unknown as { config: { features: { netBridgeThreads: boolean } } }).config.features.netBridgeThreads = on
+  const networking = (on: boolean) => {
+    ;(caller.net as unknown as { config: { enabled: boolean } }).config.enabled = on
   }
-  routing(options.routing !== false)
 
   // The sequence of the caller's event ring, as the protocol server numbers it.
   let sequence = 0
@@ -149,7 +148,7 @@ export async function linked(options: { routing?: boolean } = {}) {
     caller,
     node,
     callerNode,
-    routing,
+    networking,
     events,
     router,
     client,

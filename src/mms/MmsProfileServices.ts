@@ -518,7 +518,7 @@ export class MmsProfileServices {
   }
   get bridge(): BridgeProfileService {
     // Bridge is on with v1's Bridge feature or with the engine.
-    if (!this.netEngine.on()) this.net.assertFeature('netBridge')
+    if (!this.netEngine.on()) this.net.assertEnabled()
     return this.domainService()
   }
   /** Windows that show bot notifications attached or left: what came while none was open is told once one is. */
@@ -532,15 +532,15 @@ export class MmsProfileServices {
     this.bridgeService?.remoteTellings.marksChanged()
   }
   get spaces(): SpaceProfileService {
-    this.net.assertFeature('netSpaces')
+    this.net.assertEnabled()
     return this.domainService().spaces
   }
   get bots(): BotProfileService {
-    this.net.assertFeature('netSpaces')
+    this.net.assertEnabled()
     return this.domainService().bots
   }
   get archives(): BridgeProfileService['archives'] {
-    this.net.assertFeature('netSpaces')
+    this.net.assertEnabled()
     return this.domainService().archives
   }
 
@@ -1967,7 +1967,7 @@ export class MmsProfileServices {
       profileHome: this.homeDir,
       chats: this.platform.chats,
       runtime: () => this.net.runtime(),
-      assertNetwork: () => this.net.assertFeature('netSpaces'),
+      assertNetwork: () => this.net.assertEnabled(),
       spaces: () => this.spaces,
       hub: () => this.bridge.hub,
       preparePrivateAudience: (...args) =>

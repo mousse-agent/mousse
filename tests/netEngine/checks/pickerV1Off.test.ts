@@ -6,8 +6,7 @@
  *
  * The computers connect through helpers (the fake helper until the real one is wired in).
  *
- * Its controls (`MOUSSE_NET_ENGINE_CONTROL`): `roster-only-directory` fails it with `not_listed`, `no-renewal`
- * with `bad_delegation`. `scripts/net-engine-check.mjs phase1a.picker-v1-off` runs it and prints the marker.
+ * `scripts/net-engine-check.mjs phase1a.picker-v1-off` runs it and prints the marker.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'
@@ -62,7 +61,7 @@ describe('phase1a.picker-v1-off', () => {
     expect(pair.hadNetDb).toEqual({ owner: false, caller: false })
     for (const mms of [pair.owner, pair.caller]) {
       expect(mms.net.status().enabled).toBe(false)
-      expect(mms.net.featureEnabled('netBridge')).toBe(false)
+      expect(mms.net.v1On()).toBe(false)
     }
   })
 

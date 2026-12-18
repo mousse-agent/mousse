@@ -9,7 +9,6 @@ import type { RunWaitReply, RunWaitRun } from '../run/runWait'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
-import { archivedAtOf } from '../../shared/archivedAt'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
 
 /**
@@ -877,8 +876,7 @@ export class RemoteLaunchedThreads {
         projectId: typeof thread.projectId === 'string' ? thread.projectId : null,
         startedAt: typeof thread.startedAt === 'string' ? thread.startedAt : null,
         updatedAt: typeof thread.updatedAt === 'string' ? thread.updatedAt : '',
-        // A computer that runs an older Mousse sends it as `settledAt`.
-        archivedAt: archivedAtOf(thread) ?? null,
+        archivedAt: typeof thread.archivedAt === 'string' ? thread.archivedAt : null,
         ...(lineage && typeof lineage.parentThreadId === 'string' ? { parentThreadId: lineage.parentThreadId } : {}),
         subagent: lineage?.relationship === 'subagent',
         startedByAgentHere,

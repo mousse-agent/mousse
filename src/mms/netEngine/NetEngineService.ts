@@ -10,8 +10,7 @@ import {
 import { ComputerResetUnfinished, type ComputerIdentity } from '../identity/computer'
 import { helloProofPort } from './helloProof'
 import { EngineComputers } from './computers'
-import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
-import { hostname, networkInterfaces } from 'node:os'
+import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord, type StreamId } from '../../shared/net'
@@ -59,8 +58,6 @@ import {
 import { mousseVersion } from '../appVersion'
 import { type NodePolicy, type NodePolicyChange } from '../net/store/nodePolicy'
 import {
-  engineControl,
-  engineControlProblems,
   engineLimitProblems,
   engineLimits,
   packagedBuild
@@ -108,7 +105,6 @@ import { EngineAccess } from './access'
 import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel, ROLES_UNSUPPORTED } from './roles'
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
-import { routeSetupProbes } from './probes'
 import { createHmac, randomBytes } from 'node:crypto'
 import {
   deviceRelay,
@@ -133,7 +129,7 @@ import {
 } from './relays'
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, handedRoutes, loopbackClass, privateRoute } from './routes'
+import { automatic, loopbackClass } from './routes'
 import { DeviceRegistry, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
@@ -1345,7 +1341,6 @@ export class NetEngineService implements EngineDirectoryPort {
         details: { reason: 'proto_1_0' }
       })
     const fields = reachRequest(change)
-    routeSetupProbes()
     let answer: Record<string, unknown>
     try {
       answer = await helper.request('routes.config', fields)
@@ -1444,7 +1439,6 @@ export class NetEngineService implements EngineDirectoryPort {
     // Both ways: the other computer reaches this one the way this one reaches it, without a tick.
     const shared = back ? [...new Set([...this.sameWays(ticket), ...share])] : [...share]
     await this.tellName()
-    routeSetupProbes()
     return started.pairing.join(ticket, {
       share: shared,
       ...(arrival ? { arrival } : {}),
@@ -1637,7 +1631,6 @@ export class NetEngineService implements EngineDirectoryPort {
   async sshConnect(choice: Parameters<SshAdd['connect']>[0]): Promise<EnginePeerRow> {
     const started = this.require()
     // Route setup, whichever way it goes: a computer already paired gets only the SSH route.
-    routeSetupProbes()
     // The list session 1 answered in this add: Connect signs in once more only for prepare (§3.4: four
     // connections per add).
     const profile = choice.selector
@@ -1676,7 +1669,6 @@ export class NetEngineService implements EngineDirectoryPort {
     return {
       identity: String(this.helper?.info.identity ?? ''),
       name: this.selfName(),
-      ...(this.leak ? { listener: this.leak.route } : {}),
       rowFor: (joiner) => {
         // The row serving that computer; else one being removed, which the request waits for (busy). A row made with
         // this computer's old key, or one a newer pairing replaced, holds no grant here: a new request makes a new one.
@@ -1776,14 +1768,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const maxAge = engineLimits().sshRequestMaxAgeSecs
     for (const row of started.peers.all()) {
       if (row.source !== 'ssh') continue
-      // The control repeats `prepare` also for a row that was connected (after B removed this computer, say).
-      const again = engineControl('retry-after-connected')
-      if (
-        (row.state === 'ssh_requested' || (again && row.state === 'connected')) &&
-        row.ssh?.routeId &&
-        !row.ssh.removed &&
-        (!row.ssh.everConnected || again)
-      )
+      if (row.state === 'ssh_requested' && row.ssh?.routeId && !row.ssh.removed && !row.ssh.everConnected)
         void this.sshAdd()
           .prepare(row)
           .catch(() => undefined)
@@ -2059,58 +2044,6 @@ export class NetEngineService implements EngineDirectoryPort {
 
   phoneBotChoice(node: NodeId): EnginePeerRow['phoneBots'] {
     return this.started?.peers.serving(node)?.phoneBots
-  }
-
-  /**
-   * The routes checks' `route-leak` control (1b §14): a second loopback address of this helper, a forwarder to its
-   * listener on a port the checks' class map leaves out, so a route other than the one under test answers. Pairback
-   * and Add over SSH offer it first. A helper told to listen off loopback (a cross-machine cell's host, whose
-   * computer the other one dials) gets it on every interface, named by this computer's private address.
-   */
-  private leak?: { port: number; route: string; close(): void }
-
-  private async openLeak(helper: EngineHelper): Promise<void> {
-    const port = helper.info.port
-    if (typeof port !== 'number' || this.leak?.port === port) return
-    this.leak?.close()
-    const open = new Set<Socket>()
-    const server = createNetServer((socket) => {
-      const plain = netConnect(port, '127.0.0.1')
-      for (const one of [socket, plain]) {
-        open.add(one)
-        one.on('close', () => open.delete(one))
-        one.on('error', () => undefined)
-      }
-      socket.pipe(plain).pipe(socket)
-    })
-    const lan = offLoopback() ? privateAddress() : undefined
-    // Off loopback, every interface without naming one (a named address takes a lookup).
-    await new Promise<void>((done) => (lan ? server.listen(0, done) : server.listen(0, '127.0.0.1', done)))
-    const route = `tcp://${lan ?? '127.0.0.1'}:${(server.address() as { port: number }).port}`
-    this.leak = {
-      port,
-      route,
-      close: () => {
-        for (const socket of open) socket.destroy()
-        server.close()
-      }
-    }
-  }
-
-  /**
-   * The `route-leak` control on a helper told to listen off loopback (a cross-machine cell's host, 1b §14): LAN
-   * goes on before an invitation, so its ticket offers this computer's LAN addresses, which a joiner dials before
-   * any other route. Checks on one computer keep every listener on loopback and leak through pairback instead.
-   */
-  async leakBeforeInvite(): Promise<void> {
-    if (!engineControl('route-leak') || !offLoopback() || this.reach()?.lan !== false) return
-    const { restarted } = await this.setReach({ lan: true })
-    const until = Date.now() + 30_000
-    while (restarted && (!this.helper || this.helperStatus().state !== 'running')) {
-      if (Date.now() > until)
-        throw new NetError('deadline_exceeded', 'Networking did not start in time.')
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    }
   }
 
   /**
@@ -2516,7 +2449,6 @@ export class NetEngineService implements EngineDirectoryPort {
     // The limits are read once, here; a variable with a bad value keeps its default and is said so.
     for (const problem of [
       ...engineLimitProblems(),
-      ...engineControlProblems(),
       ...insecureFileKeyProblems()
     ])
       console.warn(`network engine limit: ${problem}`)
@@ -2532,7 +2464,7 @@ export class NetEngineService implements EngineDirectoryPort {
       throw new NetError('keystore_locked', KEY_LOCKED_MESSAGE, { details: { reason: 'keystore_locked' } })
     // A profile that joined another computer's network cannot renew its own delegation: v1 renews it through
     // that computer, so the engine runs only while v1 is on (the switch turns it back on, in `enable`).
-    else if (!net.featureEnabled('netBridge'))
+    else if (!net.v1On())
       throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
     const peers = this.registry(rt.db)
     const revocations = new Map<NodeId, AbortController>()
@@ -2763,7 +2695,6 @@ export class NetEngineService implements EngineDirectoryPort {
       crashAt: (step) => !!this.pairingCrash?.(step),
       sshRequest: (receipt) => this.sshHost?.requests.get(receipt)?.state,
       // A removal of a computer and its SSH prepares here take one lock: neither undoes the other (§3.6).
-      leakedRoute: () => this.leak?.route,
       exclusive: (endpoint, work) =>
         this.sshHost && endpoint ? this.sshHost.locked(endpoint, work) : work(),
       resetPolicy: (row) => this.options.botDeviceAccess?.forgetDevice(row.localId),
@@ -2899,7 +2830,6 @@ export class NetEngineService implements EngineDirectoryPort {
     if (rt.identity.isKeeper()) this.renewOwn(rt)
   }
   private renewOwn(rt: NetRuntime): void {
-    if (engineControl('no-renewal')) return
     const limits = engineLimits()
     const { issuedAt, expiresAt } = rt.identity.renewSelf(
       limits.renewDueWithinMs,
@@ -3081,8 +3011,6 @@ export class NetEngineService implements EngineDirectoryPort {
     // A's Add over SSH holds this run's store: the next start (after Start over, say) makes its own.
     this.sshFlow?.dispose()
     this.sshFlow = undefined
-    this.leak?.close()
-    this.leak = undefined
     const supervisor = this.supervisor
     this.supervisor = undefined
     await supervisor?.stop()
@@ -3324,7 +3252,6 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     // Removals finish, ceremonies resume, owed rows are written and every pairing is dialled again.
     if (this.helper === helper) {
-      if (engineControl('route-leak')) await this.openLeak(helper)
       void started.pairing.recover().catch(() => undefined)
       this.recoverSsh()
     }
@@ -3395,8 +3322,6 @@ export class NetEngineService implements EngineDirectoryPort {
   teardown(node: NodeId): void {
     const started = this.started
     if (!started) return
-    // The removal check's control keeps a removed pairing's handlers and subscriptions running.
-    if (engineControl('keep-engine-work')) return
     started.revocations.get(node)?.abort()
     started.revocations.delete(node)
     started.rt.rpc.abortCaller(node)
@@ -3775,8 +3700,6 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!bridge) throw new NetError('policy_denied')
     const descriptor = bridge.threads.store.getStream(stream)
     if (!descriptor) throw new NetError('policy_denied')
-    // The private-streams check's control serves any stream, bound to this caller or not.
-    if (engineControl('second-reader')) return
     if (descriptor.kind === 'node.artifact') {
       if (!bridge.artifacts.canRead(stream, caller)) throw new NetError('policy_denied')
       return
@@ -3857,12 +3780,12 @@ export function ownerRoutes(
   addresses: readonly string[]
 ): Array<string | SshRouteEntry> {
   const ssh = row.ssh
-  return handedRoutes<string | SshRouteEntry>([
+  return [
     ...addresses,
     ...(ssh?.routeId && ssh.selector
       ? [{ route_id: ssh.routeId, selector: ssh.selector, shell: ssh.shell ?? 'sh' }]
       : [])
-  ])
+  ]
 }
 
 /** A helper's refusal of the owner's addresses, as the row's dialog says it. */
@@ -3904,26 +3827,6 @@ function readReach(value: unknown, info: Record<string, unknown>): NetEngineReac
     ...(typeof info.ws_port === 'number' ? { wsPort: info.ws_port } : {}),
     ...(unbound.length ? { unbound } : {})
   }
-}
-
-/** Whether the helper was told to listen off loopback (`MOUSSE_NET_ENGINE_HELPER_LISTEN_IP`, set by checks only). */
-function offLoopback(env: NodeJS.ProcessEnv = process.env): boolean {
-  const ip = env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP?.trim()
-  return !!ip && ip !== '127.0.0.1' && ip !== '::1'
-}
-
-/** This computer's first private-range IPv4 address (not link-local), if it has one. */
-function privateAddress(): string | undefined {
-  for (const list of Object.values(networkInterfaces()))
-    for (const one of list ?? [])
-      if (
-        one.family === 'IPv4' &&
-        !one.internal &&
-        !one.address.startsWith('169.254.') &&
-        privateRoute(`tcp://${one.address}:1`)
-      )
-        return one.address
-  return undefined
 }
 
 /** A Reach change as `routes.config` takes it: only the fields given, each checked first. */
