@@ -53,6 +53,7 @@ function ProfileLink({ id }: { id: string }) {
 async function mount(enabled: boolean | 'profile' = true) {
   await act(async () => {
     const id = 'profile-' + ++profile
+    useAppStore.setState({ profileId: id, profileReady: true })
     useChatsStore.getState().activate(id)
     if (enabled === true) await useGroupsStore.getState().connect(id, api)
     root.render(
@@ -67,9 +68,18 @@ async function mount(enabled: boolean | 'profile' = true) {
     )
   })
 }
+// The older Mousse Net Spaces are off, as on a new profile: the Groups list offers no "Open a Space".
+const OLDER_SPACES_OFF = { enabled: false, features: { netBridge: false, netSpaces: false, netBridgeThreads: false } }
 beforeEach(() => {
   const bots = fakeBots()
-  installPreload(bots)
+  installPreload(bots, {
+    platformRequest: {
+      request: async (method: string) => {
+        if (method === 'net.status') return OLDER_SPACES_OFF
+        throw new Error('offline')
+      }
+    }
+  })
   setBotsClient(bots.client)
   host = document.createElement('div')
   document.body.append(host)
@@ -145,6 +155,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       return { groupId: watch.groupId, channels: ids.map((channelId) => ({ channelId, head: '2' })) }
     }
     if (live === 'groups.unwatch') return {}
+    if (live === 'net.status') return OLDER_SPACES_OFF
     switch (method) {
       case 'groups.list': {
         const { groups: all } = await api['groups.list']({})
@@ -437,7 +448,8 @@ it('keeps local Chats when profile discovery is unavailable', async () => {
   request.mockRejectedValueOnce({ code: 'unsupported' })
   await mount('profile')
   expect(request).toHaveBeenCalledWith('groups.list', {})
-  expect(find('Open a Space')).toBeTruthy()
+  // The older Mousse Net Spaces are off here: no entry into them.
+  expect(find('Open a Space')).toBeUndefined()
   expect(find('Refresh Groups')).toBeUndefined()
   expect(document.body.querySelector('[role="alert"]')).toBeNull()
 })
@@ -711,7 +723,7 @@ it('does not offer a member a composer when only admins can post', async () => {
 
 it('keeps the legacy Groups section without a session', async () => {
   await mount(false)
-  expect(find('Open a Space')).toBeTruthy()
+  expect(find('Open a Space')).toBeUndefined()
   expect(find('Add channel')).toBeUndefined()
   expect(document.body.textContent).toContain('No groups')
 })
@@ -2469,7 +2481,11 @@ it.each([
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     expect(document.body.querySelector('.group-join')).toBeNull()
   }
-  if (mode === 'capability') expect(find('Open a Space')).toBeTruthy()
+  // Join is gone with the capability; the older Spaces are off here, so nothing takes its place.
+  if (mode === 'capability') {
+    expect(find('Join Group')).toBeUndefined()
+    expect(find('Open a Space')).toBeUndefined()
+  }
 })
 
 it('bounds receipt verification and ignores a late general detail until a fresh check', async () => {

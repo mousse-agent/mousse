@@ -144,6 +144,10 @@ import type { SshRequestStore } from './ssh/requests'
 export const NON_KEEPER_MESSAGE =
   "This computer joined another computer's network, and its connection to it is off. Turn Networking off and on again to reconnect."
 
+/** Turning networking on for Groups, on a profile whose network belongs to another computer: Bridge stays as it is. */
+export const NEEDS_BRIDGE_MESSAGE =
+  "This computer joined another computer's network. Turn Networking on in Settings first."
+
 export const KEY_LOCKED_MESSAGE =
   "Can't open this computer's network key: the system keyring is locked or can't be reached. Networking starts once it opens."
 
@@ -601,24 +605,50 @@ export class NetEngineService implements EngineDirectoryPort {
     return !!this.started || !this.settings()?.enabled
   }
 
-  /** Turns the switch on and starts the engine (its helper starts with `startHelper`; tests link sessions directly). */
-  async enable(): Promise<void> {
+  /**
+   * Turns the switch on and starts the engine (its helper starts with `startHelper`; tests link sessions directly).
+   * `leaveBridge`: turned on for something that needs only the engine (creating a Group), so the old Bridge is never
+   * turned back on. A profile whose engine needs Bridge is refused before the switch moves.
+   */
+  async enable(options: { leaveBridge?: boolean } = {}): Promise<void> {
+    if (options.leaveBridge) await this.refuseWithoutBridge()
+    await this.turnOn(options.leaveBridge === true)
+  }
+
+  /** The switch moves on, and the engine starts (`enable`, after its check). */
+  private async turnOn(leaveBridge: boolean): Promise<void> {
+    const { net } = this.options
     this.writeSettings(true)
     this.changed()
     // Settings has one Networking switch, whose off turns v1 off too: on a profile that joined another computer's
     // network its on turns v1 back on, which the engine needs there. Only the owner's switch does this, never a
     // start on its own (a `net disable` stays), and before the engine's start, which a start-over waits on.
-    if (typeof this.options.net.resumeForEngine === 'function') await this.options.net.resumeForEngine()
+    if (!leaveBridge && typeof net.resumeForEngine === 'function') await net.resumeForEngine()
     await this.start()
+  }
+
+  /**
+   * Turning networking on for something that needs only the engine, on a profile whose engine starts only with the old
+   * Bridge on: refused, and Bridge stays as it is. With the switch already on (Bridge was turned off since), Settings'
+   * switch turned off and on again reconnects; otherwise turning it on in Settings does.
+   */
+  private async refuseWithoutBridge(): Promise<void> {
+    const { net } = this.options
+    if (typeof net.engineNeedsBridge !== 'function' || !(await net.engineNeedsBridge())) return
+    const message = this.settings()?.enabled ? NON_KEEPER_MESSAGE : NEEDS_BRIDGE_MESSAGE
+    throw new NetError('forbidden', message, { details: { reason: 'needs_bridge' } })
   }
 
   /**
    * The switch in Settings: on, and the helper runs. The start-at-login question is settled beside the helper's
    * start (it reads the startup entry), so the reply carries it.
    */
-  async switchOn(): Promise<void> {
+  async switchOn(options: { leaveBridge?: boolean } = {}): Promise<void> {
+    // Before the switch moves: whatever stops it here (the refusal, or the check itself failing) goes back to the
+    // caller and leaves the switch, its problem text and its retries as they were.
+    if (options.leaveBridge) await this.refuseWithoutBridge()
     try {
-      await this.enable()
+      await this.turnOn(options.leaveBridge === true)
     } catch (error) {
       // What the switch shows; a locked key is tried again, as when the daemon starts networking.
       this.startFailed(error)
