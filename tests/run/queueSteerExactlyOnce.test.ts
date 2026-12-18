@@ -22,7 +22,7 @@ import { RunEngine, steerNowCommandKey } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { ActivityPatch } from '../../src/shared/agentActivity'
 import type { ChatImageAttachment, ChatMessage, QueuedMessage } from '../../src/shared/types'
-import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { holdTurnStarts, phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../src/mms/protocol/types'
 import { TINY_PNG } from '../support/imageData'
@@ -548,7 +548,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
 
     it('recovers a saved Steer held by a Stop committed before the journal marker', async () => {
       const w = world(false)
-      await w.d.worker.stop()
+      holdTurnStarts(w.d.engine, w.thread.id)
       const { runId } = await w.d.orch.send('first', false, {
         threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
       })
@@ -603,10 +603,10 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
 
     it.each(['replay', 'restart'] as const)('recovers the message and attachments after admission before the queue write (%s)', async (recovery) => {
       const w = world(false)
-      // A stopped worker leaves the acknowledged first turn waiting in its durable start effect on the restart path.
+      // The restart path leaves the acknowledged first turn waiting in its durable start effect.
       // The replay path keeps an executor running but holds it before it can accept the steer.
       const setting = recovery === 'replay' ? await settingUp(w) : undefined
-      if (!setting) await w.d.worker.stop()
+      if (!setting) holdTurnStarts(w.d.engine, w.thread.id)
       const runId = setting?.runId ?? (await w.d.orch.send('first', false, {
         threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
       })).runId

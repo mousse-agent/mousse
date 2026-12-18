@@ -1,3 +1,4 @@
+import { startOrchestratorWorker } from '../run/testOrchestrator'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -72,6 +73,7 @@ describe('definitions through the gateway', () => {
     // A running Mousse MCP server: every turn gets a bearer (a definition's app tools need one).
     orch.setMcpAttachment(mcpServer)
     harness = defs.install(orch, home)
+    startOrchestratorWorker(orch, engine)
     registry = new AgentDefinitionRegistry({ profileId, profileRoot: join(home, 'profile') })
     const integrations = new StaticAgentIntegrationLookup({ builtinToolIds: ['read', 'write', 'edit', 'question_ask', 'bash', 'thread_read', 'git_status', 'git_diff'] })
     const entry = (instanceId?: string) => ({ ref: { providerId: PROVIDER, modelId: MODEL, ...(instanceId ? { instanceId } : {}) }, available: true, efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: [] })
@@ -79,6 +81,7 @@ describe('definitions through the gateway', () => {
   })
 
   afterEach(async () => {
+    await orch.shutdown()
     orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()

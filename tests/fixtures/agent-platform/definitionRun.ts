@@ -16,6 +16,7 @@ import type { AgentExecutionRequest, AgentExecutionResult } from '../../../src/s
 import type { ResolvedAgentDefinition } from '../../../src/shared/agents/types'
 import type { BrowserRuntimePort } from '../../../src/shared/browser/runtime'
 import { getDefaultSettings } from '../../../src/shared/settings'
+import { startOrchestratorWorker } from '../../run/testOrchestrator'
 import { installExactDefinitionRuntime, type ExactRuntime } from './exactDefinitionRuntime'
 
 /** The thread id the callers name; the run's real thread takes its place. */
@@ -23,11 +24,11 @@ const NAMED_THREAD = 'thread-1'
 /** A running Mousse MCP server, as far as the gateway sees it: every turn gets a bearer. */
 const mcpServer = { bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} }
 
-const cleanups: Array<() => void> = []
+const cleanups: Array<() => Promise<void>> = []
 
 /** Undoes every `runDefinition` fixture (call from `afterEach`). */
-export function disposeDefinitionRuns(): void {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+export async function disposeDefinitionRuns(): Promise<void> {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 }
 
 /**
@@ -61,7 +62,9 @@ export function runDefinition(
   snapshot.model.primary.ref = { ...snapshot.model.primary.ref, instanceId }
   const captured = request.captured ?? []
   const runtime = installExactDefinitionRuntime({ orchestrator: orch, providerId: ref.providerId, profileHome: home, captured, outputs })
-  cleanups.push(() => {
+  startOrchestratorWorker(orch, engine)
+  cleanups.push(async () => {
+    await orch.shutdown()
     orch.detachRunEngine()
     engine.store.db.close()
     runtime.harness.stop()

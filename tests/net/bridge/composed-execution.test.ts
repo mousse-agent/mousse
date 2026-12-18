@@ -44,6 +44,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
     requireOwnership: false
   })
   cleanup.push(() => target.stop())
+  await target.start()
   const caller = await MousseMainService.create({
     homeDir: join(root, 'caller'),
     repoRoot: repo,

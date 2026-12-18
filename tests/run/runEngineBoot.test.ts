@@ -484,7 +484,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       const run = await running(first.engine, 't', 'req-1')
       ask(first.engine, 'r-1', 't', run.runId)
       // Settled with its delivery effect (the executor never ran), then the daemon crashed.
-      const settled = first.engine.approvals.settle('r-1', { permission: 'allow' }, { kind: 'user', via: 'gui' }, { enqueueDelivery: true })
+      const settled = first.engine.approvals.settle('r-1', { permission: 'allow' }, { kind: 'user', via: 'gui' })
       expect(settled).toMatchObject({ ok: true, decision: 'allow' })
       expect(first.engine.outbox.listForThread('t').map((effect) => effect.kind)).toEqual(['request.respond'])
 

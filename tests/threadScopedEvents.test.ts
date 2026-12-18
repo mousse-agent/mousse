@@ -6,7 +6,7 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { piAdapter } from './run/phase6Fixture'
-import { createOrchestrator } from './run/testOrchestrator'
+import { createOrchestrator, startOrchestratorWorker } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../src/mms/run/RunEngine'
@@ -25,9 +25,11 @@ describe('thread-scoped orchestrator conversation events', () => {
     store = new ThreadDataStore(new ProjectManager())
     engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
     orch = createOrchestrator(home, store, [], engine)
+    startOrchestratorWorker(orch, engine)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await orch.shutdown()
     orch.detachRunEngine()
     engine.store.db.close()
     rmSync(home, { recursive: true, force: true })

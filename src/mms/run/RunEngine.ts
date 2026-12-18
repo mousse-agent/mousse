@@ -57,6 +57,7 @@ import {
   type RunRecord,
   type RunResumePayload,
   type RunStatus,
+  type SteerTurnPayload,
   type ThreadEvent,
   type TransferRecord
 } from './types'
@@ -158,8 +159,7 @@ export type RunCommand =
       clientRequestId: string
       runId: string
       actor?: AgentActor
-      /** The steer's length, for the audit row (never its text). */
-      textLength?: number
+      delivery: Omit<SteerTurnPayload, 'runId' | 'threadId' | 'inboxIds'>
       /**
        * With `actor`: the permission mode the sender runs in. Decided inside the transaction against the
        * mode the run is bound to: a run with no binding yet (it is still starting) is refused
@@ -1942,7 +1942,7 @@ un_time_limits). */
       runId: run.runId
     })
     // A replayed stop (a repeated or resumed cancel) re-enqueues the interrupt the first one left.
-    if (result.status === 'accepted' && this.needsInterrupt(run.runId))
+    if (result.status === 'accepted' && result.replayed && this.needsInterrupt(run.runId))
       this.outbox.enqueue({
         threadId: run.threadId,
         runId: run.runId,
@@ -2572,12 +2572,15 @@ un_time_limits). */
           expectedEpoch: run.epoch,
           outcomePatch: { stopRequested: true, ...(command.actor ? { stopRequestedBy: 'agent' as const } : {}) }
         })
-        if (this.epochs.has(runId)) this.epochs.set(runId, next.epoch)
+        this.outbox.enqueue({ threadId, runId, kind: 'turn.interrupt', payload: { runId, threadId } })
+        store.db.afterCommit(() => { if (this.epochs.has(runId)) this.epochs.set(runId, next.epoch) })
+      } else {
+        this.outbox.enqueue({ threadId, runId, kind: 'turn.steer', payload: { ...command.delivery, runId, threadId } })
       }
       if (command.actor)
         this.recordAgentAction(threadId, runId, command.actor, kind === 'stop' ? 'stopped_run' : 'steered_run', {
           runId,
-          ...(command.kind === 'steer' && command.textLength !== undefined ? { length: command.textLength } : {})
+          ...(command.kind === 'steer' ? { length: command.delivery.text.length } : {})
         })
       const sequence = store.maxSeq(threadId)
       this.putReceipt(command, 'accepted', { runId, sequence })

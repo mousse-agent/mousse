@@ -4006,6 +4006,7 @@ export class MmsProfileServices {
     await startupPhase('start.extensions', () => this.extensions?.ready)
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
+    this.requests.assertAccepting()
     // Wake rows of a kind no longer written (an earlier pull request watch's) are settled before any worker can run one.
     startupPhase('start.runEngineWorkers', () => { this.runEngine.inbox.withdrawRetiredRows(); this.startRunEngineWorkers() })
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.
@@ -4247,6 +4248,7 @@ export class MmsProfileServices {
     this.runEffectWorker = worker
     this.runReconciler = reconciler
     worker.start()
+    this.orchestrator.attachEffectWorker(worker)
     reconciler.start()
     // A stored inbox row is the source of truth; its event only makes rule 4 run sooner.
     let wakePass: ReturnType<typeof setImmediate> | null = null
@@ -4268,7 +4270,6 @@ export class MmsProfileServices {
       if (wakePass) clearImmediate(wakePass)
       wakePass = null
     }
-    this.orchestrator.attachEffectWorker(worker)
     this.daemonHeartbeat = setInterval(() => {
       try {
         engine.heartbeatDaemon()
@@ -4325,9 +4326,7 @@ export class MmsProfileServices {
     const mcpStopped = mcpServer?.stop().catch((error) => {
       console.warn('Mousse MCP server stop failed', error)
     })
-    const workerStopped = this.runEffectWorker?.stop()
     await this.orchestrator.shutdown()
-    await workerStopped
     await mcpStopped
     // Only detach what start() attached; a profile stopped before start() has no worker.
     if (this.runEffectWorker) this.orchestrator.attachEffectWorker(null)

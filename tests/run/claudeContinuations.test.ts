@@ -17,7 +17,7 @@ import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
 import { FakeClaudeCli, notification, resultFrame, roster, taskStarted, textDelta } from './fakeClaudeCli'
-import { CLAUDE, PI, phase6Daemon, waitFor } from './phase6Fixture'
+import { holdTurnStarts, CLAUDE, PI, phase6Daemon, waitFor } from './phase6Fixture'
 import { ScriptedPi, type Json } from './subagentWorld'
 
 describe('Claude background helpers through the orchestrator (issue #142)', () => {
@@ -225,7 +225,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       session.admissionRunId = 'queued-drain-run'
       return response
     }) as never)
-    await s.d.worker.stop()
+    const releaseStarts = holdTurnStarts(s.d.engine, s.childThread)
     const sent = await s.d.engine.dispatch({ kind: 'send', threadId: s.childThread, clientRequestId: 'admitted-2', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send refused')
     session.turnAdmitted = true
@@ -235,7 +235,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     // The admitted turn's effect is made after the continuation's, and waits (its own delay).
     s.d.engine.outbox.enqueue({ threadId: s.childThread, runId: sent.runId, kind: 'turn.start', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: sent.runId, threadId: s.childThread, input: { content: 'x', mode: 'agent' } } })
     s.cli.last.emit(resultFrame({ text: 'The report is read.', origin: 'task-notification' }))
-    s.d.worker.start()
+    releaseStarts()
     await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation' && run.status === 'completed'), 'the continuation to complete')
     expect(session.admissionRunId).toBe('queued-drain-run')
     session.turnAdmitted = false
@@ -251,14 +251,14 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     ;(s.d.orch as any).continuationCallWaitMs = 80
     // The second continuation's effect looks at the thread again soon after the first one ends.
     ;(s.d.orch as any).wakeBusyDeferMs = 50
-    await s.d.worker.stop()
+    const releaseStarts = holdTurnStarts(s.d.engine, s.childThread)
     // Claude runs the first wake to its result before Mousse runs it; then a second helper's wake starts.
     s.cli.last.emit(notification('build-1'), textDelta('first'), resultFrame({ text: 'first done', origin: 'task-notification' }))
     s.cli.last.emit(notification('build-2'), textDelta('second'))
     await waitFor(() => s.d.engine.listRuns(s.childThread).filter((run) => run.source === 'provider-continuation').length === 2, 'both continuation runs')
     const call = s.callMousse('task_list')
     await new Promise((resolve) => setTimeout(resolve, 400))
-    s.d.worker.start()
+    releaseStarts()
     // Newest first.
     const [second, first] = s.d.engine.listRuns(s.childThread).filter((run) => run.source === 'provider-continuation')
     await waitFor(() => s.d.engine.getRun(first.runId)?.status === 'completed', 'the first continuation run to complete', 15_000)

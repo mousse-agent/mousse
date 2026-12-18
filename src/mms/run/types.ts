@@ -2,6 +2,21 @@ import type { ExecutionBinding } from '../../shared/harness/types'
 import type { AgentAccessLevel } from '../../shared/settings'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
+import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
+
+export interface SteerTurnPayload {
+  runId: string
+  threadId: string
+  text: string
+  inboxIds?: string[]
+  origin?: AgentOrigin
+  permissionMode?: PermissionMode
+  deviceLimit?: PermissionMode
+  sentFrom?: ThreadSentFrom
+  localSender?: true
+  spoken?: true
+}
+
 export type RunStatus =
   | 'queued'
   | 'starting'

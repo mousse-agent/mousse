@@ -32,15 +32,16 @@ import { registerChatMethods, validateChatParams } from '../src/mms/chats/regist
 import { CHAT_CAPABILITY } from '../src/shared/chats'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from './fixtures/agent-platform/exactDefinitionRuntime'
+import { startOrchestratorWorker } from './run/testOrchestrator'
 import { tryAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
 
 const roots: string[] = []
 const services: AgentChatService[] = []
-const runtimes: Array<() => void> = []
+const runtimes: Array<() => Promise<void>> = []
 const previousHome = process.env.MOUSSE_HOME
 afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.dispose()))
-  for (const stop of runtimes.splice(0)) stop()
+  for (const stop of runtimes.splice(0)) await stop()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   if (previousHome === undefined) delete process.env.MOUSSE_HOME
   else process.env.MOUSSE_HOME = previousHome
@@ -79,7 +80,8 @@ function fixture(outputs: Array<string | AssistantMessage> = ['done'], override?
   orch.setMcpAttachment(mcpServer)
   const { harness } = installExactDefinitionRuntime({ orchestrator: orch, providerId: 'fixture-provider', profileHome: root, captured,
     outputs: outputs.map((text) => typeof text === 'string' ? providerResponse([{ type: 'text', text }], 'stop') : text) })
-  runtimes.push(() => { orch.detachRunEngine(); engine.store.db.close(); harness.stop() })
+  startOrchestratorWorker(orch, engine)
+  runtimes.push(async () => { await orch.shutdown(); orch.detachRunEngine(); engine.store.db.close(); harness.stop() })
   const options = { services: { profileId, getProfileHomeDir: () => root, projects, threads, questions,
     events: { emit: vi.fn() }, orchestrator: {
       recordAgentDefinitionMessages: vi.fn(), runAgentDefinition: async (request: AgentExecutionRequest) => {

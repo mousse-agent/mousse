@@ -3,6 +3,7 @@
  * real Run Engine database, then whole daemons (orchestrator, engine, effect worker) that crash,
  * restart and continue.
  */
+import { approvalWorker } from '../support/approvalWorker'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +20,7 @@ import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ThreadApprovals, type ContinuationDue } from '../../src/mms/run/ThreadApprovals'
 import type { RunRecord } from '../../src/mms/run/types'
-import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 type Tool = NonNullable<ApprovalTag['tool']>
 
@@ -46,15 +47,18 @@ describe('saved approval requests: the store and the question service', () => {
   let profileHome: string | undefined
   const dbs: ProfileDatabase[] = []
 
-  afterEach(() => {
+  const workers: ReturnType<typeof approvalWorker>[] = []
+
+  afterEach(async () => {
     vi.useRealTimers()
+    for (const worker of workers.splice(0)) await worker.stop()
     for (const db of dbs.splice(0)) db.close()
     if (profileHome) rmSync(profileHome, { recursive: true, force: true })
     profileHome = undefined
   })
 
   /** An engine and a question service bound to it, as the orchestrator binds them. */
-  const fixture = () => {
+  const fixture = (startWorker = true) => {
     profileHome = mkdtempSync(join(tmpdir(), 'mousse-approvals-'))
     const db = new ProfileDatabase({ profileHome })
     dbs.push(db)
@@ -73,7 +77,6 @@ describe('saved approval requests: the store and the question service', () => {
     /** Threads whose run binding records no permission mode. */
     const unknownModes = new Set<string>()
     const continuations: ContinuationDue[] = []
-    const mode = { effects: false }
     questions.setApprovalStore({
       store: engine.approvals,
       context: (threadId) => {
@@ -82,14 +85,16 @@ describe('saved approval requests: the store and the question service', () => {
           ? { runId: run.runId, instanceId: 'claude', provider: 'claude', origin: origins.get(threadId) ?? 'interactive', ...(unknownModes.has(threadId) ? {} : { permissionMode: modes.get(threadId) ?? 'ask' }), ...(currentModes.has(threadId) ? { currentMode: currentModes.get(threadId)! } : {}), approvals: policies.get(threadId) ?? 'ask', startedByPerson: !unattended.has(threadId) }
           : null
       },
-      effectDelivery: () => mode.effects,
       continuationDue: (due) => continuations.push(due)
     })
     // The orchestrator closes a callback when its request is closed by the engine (a run that ended).
     engine.on('event', (event: { type: string; payload: { requestId?: string; reason?: string } }) => {
       if (event.type === 'approval.cancelled' && event.payload.requestId) questions.approvalClosed(event.payload.requestId, event.payload.reason ?? 'withdrawn')
     })
-    return { engine, store, questions, origins, modes, currentModes, unattended, unknownModes, policies, continuations, mode }
+    const worker = approvalWorker(engine, questions)
+    workers.push(worker)
+    if (startWorker) worker.start()
+    return { engine, store, questions, origins, modes, currentModes, unattended, unknownModes, policies, continuations, worker }
   }
 
   const running = async (engine: RunEngine, threadId: string, key: string): Promise<RunRecord> => {
@@ -183,8 +188,7 @@ describe('saved approval requests: the store and the question service', () => {
   })
 
   it('an answer is committed with its delivery effect and reaches the provider once, from the executor', async () => {
-    const f = fixture()
-    f.mode.effects = true
+    const f = fixture(false)
     await running(f.engine, 't', 'req-1')
     const request = ask(f, 't')
     expect(f.questions.settle(request.requestId, { permission: 'allow' }, USER)).toMatchObject({ ok: true })
@@ -195,12 +199,25 @@ describe('saved approval requests: the store and the question service', () => {
     expect(request.outcome.value).toBeUndefined()
     expect(f.questions.listPendingForThread('t')).toEqual([])
 
-    expect(f.questions.deliver(request.requestId)).toBe(true)
+    f.worker.start()
     await request.promise
     expect(request.outcome.value).toEqual({ permission: 'allow' })
     expect(f.engine.approvals.get(request.requestId)!.deliveredAt).toEqual(expect.any(String))
     // A repeat of the executor (or a late duplicate) delivers nothing.
     expect(f.questions.deliver(request.requestId)).toBe(false)
+  })
+
+  it('a Stop retires a committed approval the worker has yet to deliver', async () => {
+    const f = fixture(false)
+    await running(f.engine, 't', 'req-1')
+    const request = ask(f, 't')
+    expect(f.questions.settle(request.requestId, { permission: 'allow' }, USER)).toMatchObject({ ok: true })
+    f.engine.approvals.retireDelivery('t')
+
+    f.worker.start()
+    await request.promise
+    expect(request.outcome.value).toBeUndefined()
+    expect(request.outcome.error).toBeInstanceOf(Error)
   })
 
   describe('requests closed without an answer', () => {
@@ -1366,9 +1383,9 @@ describe('approval requests across a daemon restart', () => {
       const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const second = boot()
       // The continuation is admitted, but its turn never starts: the daemon dies first.
-      await second.worker.stop()
+      holdTurnStarts(second.engine, threadId)
       expect(second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)).toMatchObject({ ok: true })
-      await waitFor(() => second.engine.listRuns(threadId).length === 2, 'the continuation to be admitted')
+      await waitFor(() => second.engine.outbox.listForThread(threadId).some((effect) => effect.kind === 'turn.start' && effect.status === 'pending' && effect.runId !== null), 'the continuation start to be recorded')
       const continuation = asc(second.engine.listRuns(threadId))[1]!
       expect(continuation).toMatchObject({ clientRequestId: `approval-run:${runId}`, status: 'queued' })
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ continuationRunId: continuation.runId, deliveredAt: expect.any(String), grantConsumedAt: null })

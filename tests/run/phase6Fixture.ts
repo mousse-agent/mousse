@@ -162,8 +162,9 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   const halt = async (clean: boolean): Promise<void> => {
     if (stopped) return
     stopped = true
+    // A process that dies cannot cancel the effects it admitted but never claimed.
+    if (!clean) orch.attachEffectWorker(null)
     await worker.stop()
-    orch.attachEffectWorker(null)
     if (clean) engine.shutdown()
     orch.detachRunEngine()
     engine.store.db.close()
@@ -175,11 +176,7 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   const shutdown = async (): Promise<void> => {
     if (stopped) return
     stopped = true
-    // As the profile does: saved approvals are held before the worker's stop aborts the turns.
-    orch.holdApprovals()
-    const workerStopped = worker.stop()
     await orch.shutdown()
-    await workerStopped
     orch.attachEffectWorker(null)
     engine.shutdown()
     orch.detachRunEngine()
@@ -196,3 +193,13 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
 }
 
 export type Phase6Daemon = ReturnType<typeof phase6Daemon>
+
+/** Holds a thread's turn lane while its real worker is still accepting effects. */
+export function holdTurnStarts(engine: RunEngine, threadId: string): () => void {
+  const blocker = engine.outbox.enqueue({
+    threadId, kind: 'turn.start',
+    availableAt: new Date(Date.now() + 3_600_000).toISOString(),
+    payload: {}
+  })
+  return () => { engine.outbox.cancel(blocker.effectId, new Date().toISOString(), 'test') }
+}
