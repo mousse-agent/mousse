@@ -81,6 +81,8 @@ function pendingBridge(): unknown {
 const { default: App } = await import('../../src/renderer/App')
 const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
 const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
+/** The panel area and the one Browser panel beside it, as App.tsx lays them out. */
+const panelArea = () => createElement('div', null, createElement(MainViewPanel), createElement(BrowserPanelDock))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const surfaces = await import('../../src/renderer/lib/lazySurfaces')
@@ -123,6 +125,78 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
+})
+
+/** Lets the dynamic imports resolve and Suspense show what they loaded. */
+const settle = () => act(async () => { for (let i = 0; i < 10; i += 1) await new Promise((done) => setTimeout(done, 0)) })
+const shown = (testId: string) => host.querySelector(`[data-testid="${testId}"]`)
+
+describe('split-out surfaces', () => {
+  it('the panel area draws its surfaces once loaded, and mounts files, terminal and browser only when needed', async () => {
+    act(() => root.render(panelArea()))
+    await settle()
+    expect(shown('changes')).not.toBeNull()
+    for (const kept of ['files', 'terminal', 'browser']) expect(shown(kept)).toBeNull()
+    act(() => useAppStore.setState({ mainView: 'pullRequest', openedSurfaceKinds: ['git', 'pullRequest'] }))
+    await settle()
+    expect(shown('pull-request')).not.toBeNull()
+    expect(shown('changes')).toBeNull()
+    // Shown once, the Files tab stays mounted (hidden) while another tab shows.
+    act(() => useAppStore.setState({ mainView: 'files', openedSurfaceKinds: ['git', 'pullRequest', 'files'] }))
+    await settle()
+    expect(shown('files')).not.toBeNull()
+    act(() => useAppStore.setState({ mainView: 'git' }))
+    await settle()
+    expect(shown('files')).not.toBeNull()
+    expect(shown('terminal')).toBeNull()
+  })
+
+  it('a tab chosen while the panel is closed mounts when the panel opens', async () => {
+    useAppStore.setState({ mainAreaOpen: false, mainView: 'files', openedSurfaceKinds: ['files'] })
+    act(() => root.render(createElement(MainViewPanel)))
+    await settle()
+    expect(shown('files')).toBeNull()
+    act(() => useAppStore.setState({ mainAreaOpen: true }))
+    await settle()
+    expect(shown('files')).not.toBeNull()
+  })
+
+  it('mounts the browser at once when it has tabs to keep, even hidden', async () => {
+    useAppStore.setState({ mainAreaOpen: false })
+    useAppStore.getState().addBrowserTab('thread_b')
+    act(() => root.render(panelArea()))
+    await settle()
+    expect(shown('browser')).not.toBeNull()
+    expect(shown('terminal')).toBeNull()
+    expect(shown('files')).toBeNull()
+  })
+
+  it('mounts the Automations page only when opened, then keeps it mounted', async () => {
+    useAppStore.setState({ workspaceReady: false })
+    act(() => root.render(createElement(App)))
+    await settle()
+    // Only its hidden shell before it is opened, even once the workspace is ready.
+    expect(shown('automations-page')).toBeNull()
+    expect(host.querySelector<HTMLElement>('.automations-page')?.hidden).toBe(true)
+    act(() => useAppStore.setState({ workspaceReady: true }))
+    await settle()
+    expect(shown('automations-page')).toBeNull()
+    act(() => useAppStore.setState({ scheduledOpen: true }))
+    await settle()
+    expect(shown('automations-page')).not.toBeNull()
+    // It stays mounted after the workspace reloads, so its state survives.
+    act(() => useAppStore.setState({ workspaceReady: false, scheduledOpen: false }))
+    await settle()
+    expect(shown('automations-page')).not.toBeNull()
+  })
+
+  it('shows the Automations page opened before the workspace is ready', async () => {
+    useAppStore.setState({ workspaceReady: false, scheduledOpen: true })
+    act(() => root.render(createElement(App)))
+    await settle()
+    expect(shown('automations-page')).not.toBeNull()
+  })
+
 })
 
 describe('a chunk that fails to load', () => {

@@ -4,6 +4,7 @@ import type { MainView } from '../../shared/types'
 import { useCommandBindings, useCommands } from '../commands/commandRegistry'
 import { Bot, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Terminal } from '../lib/icons'
 import { SURFACE_CHOICES, openSurface, type SurfaceChoice } from '../lib/surfaces'
+import { preloadSurface } from '../lib/lazySurfaces'
 import { useAppStore } from '../stores/appStore'
 
 const ICONS = {
@@ -95,6 +96,8 @@ function SurfaceMenuItem({
       role="menuitem"
       className="surface-menu-row"
       title={where ? `${surfaceMenuLabel(choice)} on ${where}` : undefined}
+      onPointerEnter={() => preloadSurface(choice.id)}
+      onFocus={() => preloadSurface(choice.id)}
       onClick={() => {
         if (open && onFocusOpen) onFocusOpen(choice.id)
         else openSurface(choice.id, choice.id === 'terminal' || choice.id === 'browser', local ? { local: true } : {})
@@ -119,18 +122,19 @@ function localMenuLabel(choice: SurfaceChoice): string {
 function SurfacePickerRow({ choice }: { choice: SurfaceChoice }) {
   const binding = useCommandBindings()[choice.commandId]
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
-  return <PanelPickerRow icon={ICONS[choice.id]} label={choice.label} shortcut={binding ? formatBinding(binding, platform) : undefined} onPick={() => openSurface(choice.id)} />
+  return <PanelPickerRow icon={ICONS[choice.id]} label={choice.label} shortcut={binding ? formatBinding(binding, platform) : undefined} onIntent={() => preloadSurface(choice.id)} onPick={() => openSurface(choice.id)} />
 }
 
 /** One row of an empty panel's picker: its icon and name, and the shortcut that opens it when it has one. */
-export function PanelPickerRow({ icon: Icon, label, shortcut, onPick }: {
+export function PanelPickerRow({ icon: Icon, label, shortcut, onIntent, onPick }: {
   icon: typeof Globe
   label: string
   shortcut?: string
+  onIntent?: () => void
   onPick: () => void
 }) {
   return (
-    <button type="button" className="surface-menu-row" onClick={onPick}>
+    <button type="button" className="surface-menu-row" onPointerEnter={onIntent} onFocus={onIntent} onClick={onPick}>
       <span className="surface-menu-row-label">
         <Icon size={16} strokeWidth={1.8} />
         {label}

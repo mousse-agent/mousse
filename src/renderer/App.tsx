@@ -4,7 +4,6 @@ import { useChatsStore } from './stores/chatsStore'
 import { useProfileGroups } from './stores/profileGroups'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
-import { scheduleHighlighterWarmup } from './chat/components/agent-elements/code-highlighter'
 
 import { MainViewTabs } from './components/MainViewTabs'
 
@@ -64,7 +63,7 @@ import { isOlderThreadList, threadRowAction, type ThreadListVersion, type Thread
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
 // Rail pages, Chats and New bot load as their own chunks; see lib/lazySurfaces.
-import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
+import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage } from './lib/lazySurfaces'
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
@@ -144,19 +143,10 @@ export default function App() {
   const newBotOpen = useBotsStore((s) => s.newBotOpen)
   const newChatOpen = useChatsStore((s) => s.newChatOpen)
   const botDialogOpen = useBotsStore((s) => s.dialog !== null)
-  // The Automations page's (hidden) shell is there from the profile binding; the page itself, and its first inbox
-  // read, mount once the workspace has painted (or when it is opened first) and then stay mounted.
+  // The Automations page's (hidden) shell is there from the profile binding; the page itself mounts when
+  // opened (including before the workspace is ready) and then stays mounted so its state survives.
   const [automationsMounted, setAutomationsMounted] = useState(false)
-  if (!automationsMounted && profileReady && (workspaceReady || automationsOpen)) setAutomationsMounted(true)
-  // With the workspace on screen, fetch the split-out pages and panels while idle, so opening one is instant.
-  useEffect(() => {
-    if (workspaceReady) preloadSplitSurfaces()
-  }, [workspaceReady])
-  // The code highlighter loads once the window is idle after startup, so the first code block of a session is
-  // coloured as it streams. It does not wait for a thread to load: a window that opens on a new thread has none.
-  useEffect(() => {
-    if (profileReady) scheduleHighlighterWarmup()
-  }, [profileReady])
+  if (!automationsMounted && profileReady && automationsOpen) setAutomationsMounted(true)
   const sidebarMode = useAppStore((s) => s.sidebarMode)
   // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
   const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
