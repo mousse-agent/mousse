@@ -185,6 +185,17 @@
       "expiresAt": "2026-12-18T16:57:05.206Z"
     },
     {
+      "task": "speed-up-platform-browser-worker-actions-test",
+      "session": "animatrix-k-a9eff3",
+      "machine": "animatrix-k",
+      "branch": "mousse/speed-up-platform-browser-worker-test",
+      "paths": [
+        "tests/platformBrowserWorker.actions.test.ts"
+      ],
+      "claimedAt": "2026-12-18T21:37:45.491Z",
+      "expiresAt": "2026-12-18T23:37:45.491Z"
+    },
+    {
       "task": "speed-up-worktree-retirement-tests",
       "session": "animatrix-k-0002b1",
       "machine": "animatrix-k",
