@@ -432,9 +432,9 @@ export class MmsProtocolServer {
     else this.emitToSubscribers(this.ring.push(type, data, threadId, profileId), profileId ?? null)
     // In-daemon watchers (the phone's live lists) learn of project and thread list
     // changes made through requests, which reach no service event of their own.
-    if (profileId && type === 'projects.updated') services.events.broadcast('projects:updated', data)
-    else if (profileId && type === 'threads.updated') services.events.broadcast('threads:updated', data)
-    else if (profileId && threadId) services.events.broadcast('thread:event', { type, data, threadId })
+    if (profileId && type === 'projects.updated') services.events.emit({ channel: 'projects:updated', data })
+    else if (profileId && type === 'threads.updated') services.events.emit({ channel: 'threads:updated', data })
+    else if (profileId && threadId) services.events.emit({ channel: 'thread:event', data: { type, data, threadId } })
   }
 
   private wireOrchestratorEvents(services: MmsProfileServices): void {

@@ -3,6 +3,7 @@ import { vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
 import { PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
 import { type WatchState } from '../src/mms/git/pullRequestWatch'
@@ -204,7 +205,7 @@ describe('PullRequestWatchService', () => {
       h.service.on('updated', (event) => updates.push(event))
       h.service.on('read', (event) => reads.push(event))
       expect(h.service.ensureEventWatch('t1').mode).toBe('event')
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('event')
+      expect(updates.shift()).toMatchObject({ changes: [] })
       await h.service.tick()
       h.gh.conversation = [{ id: 'c1', login: 'maria', association: 'MEMBER', body: 'please rename', createdAt: h.at(MINUTE) }]
       h.gh.headSha = 'b'.repeat(40)
@@ -222,10 +223,31 @@ describe('PullRequestWatchService', () => {
       h.service.setMode('t1', 'notify')
       expect(h.service.ensureEventWatch('t1').mode).toBe('notify')
       h.service.releaseEventWatch('t1')
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('notify')
+      expect(h.service.status('t1').mode).toBe('notify')
       h.service.ensureEventWatch('t2')
       h.service.releaseEventWatch('t2')
-      expect(h.store.get('t2')!.pullRequest!.watch).toBe('off')
+      expect(h.service.status('t2')).toMatchObject({ mode: 'off', state: 'off' })
+    })
+
+    it('lists Notify watches after restart based on the watch file alone', async () => {
+      const fixture = h = setup({ threads: ['t1', 't2'] })
+      await fixture.watch('notify', 't1')
+      const oldLink = { ...fixture.store.get('t1')!.pullRequest!, watch: 'off' }
+      fixture.threads.updateThreadMeta('t1', { pullRequest: oldLink })
+      const unwatchedLink = { ...fixture.store.get('t2')!.pullRequest!, watch: 'notify' }
+      fixture.threads.updateThreadMeta('t2', { pullRequest: unwatchedLink })
+      const index = () => buildAutomationIndex({
+        jobs: () => [], thread: fixture.threads.getThread, threads: fixture.threads.listAllThreads,
+        projectName: () => undefined, threadMode: () => 'ask',
+        watchStatus: (id) => fixture.service.status(id)
+      })
+
+      fixture.restart()
+      expect(index().items.map((item) => item.id)).toEqual(['t1'])
+      await fixture.service.tick()
+      fixture.service.setMode('t1', 'off')
+      fixture.restart()
+      expect(index().items).toEqual([])
     })
   })
 
@@ -340,7 +362,7 @@ describe('PullRequestWatchService', () => {
       const revision = h.sidecar().watchRevision
       h.service.setMode('t1', 'off')
       expect(h.sidecar()).toMatchObject({ mode: 'off' })
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('off')
+      expect(h.restart().status('t1')).toMatchObject({ mode: 'off', state: 'off' })
       h.gh.lines = [line(1, 30_000)]
       await h.tick()
       expect(h.notices).toEqual([])
@@ -521,6 +543,9 @@ describe('PullRequestWatchService', () => {
       // Not one update was delivered; the only line is the one that says the watch ended.
       expect(h.notices.map((notice) => notice.text).join('\n')).not.toContain('Update on pull request')
       expect(h.service.status('t1').state).toBe('ended')
+      fault.failWrite = () => false
+      await h.tick()
+      expect(h.restart().status('t1')).toMatchObject({ mode: 'off', state: 'ended', ended: { reason: 'read_failures' } })
     })
 
     it('refuses a change the person made when it cannot be saved, and leaves the watch as it was', async () => {
@@ -530,8 +555,7 @@ describe('PullRequestWatchService', () => {
       expect(() => h!.service.setMode('t1', 'notify')).toThrow(/could not be saved/)
       expect(() => h!.service.setMode('t1', 'off')).toThrow(/could not be saved/)
       fault.failWrite = () => false
-      expect(h.service.status('t1').mode).toBe('notify')
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('notify')
+      expect(h.restart().status('t1').mode).toBe('notify')
     })
   })
 

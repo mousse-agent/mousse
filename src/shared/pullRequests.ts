@@ -399,23 +399,12 @@ export interface ThreadPullRequestLink {
   linkedAt: string
   /** The thread was started from this pull request, so its worktree begins at the pull request's head and Push may go to its branch. */
   startedFromPullRequest?: true
-  watch?: PullRequestWatchMode
 }
 
 /** Whether `link` is the same pull request as `other` (host, repository and number, ignoring case). */
 export function sameLinkedPullRequest(link: Pick<ThreadPullRequestLink, 'host' | 'nameWithOwner' | 'number'> | undefined, other: Pick<ThreadPullRequestLink, 'host' | 'nameWithOwner' | 'number'> | undefined): boolean {
   if (!link || !other) return false
   return link.number === other.number && link.host.toLowerCase() === other.host.toLowerCase() && link.nameWithOwner.toLowerCase() === other.nameWithOwner.toLowerCase()
-}
-
-/**
- * The link a thread keeps when `next` replaces `previous`. A new record always carries no watch, so a link written again
- * for the same pull request (a re-link, the create form finding the pull request it made) keeps the thread's watch; a
- * different pull request starts unwatched, because what was watched is no longer what the thread is linked to.
- */
-export function relinked(previous: ThreadPullRequestLink | undefined, next: ThreadPullRequestLink): ThreadPullRequestLink {
-  if (next.watch !== undefined || !previous?.watch || !sameLinkedPullRequest(previous, next)) return next
-  return { ...next, watch: previous.watch }
 }
 
 /**
