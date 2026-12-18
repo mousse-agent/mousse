@@ -19,6 +19,7 @@ import { pipeline } from 'node:stream/promises'
 import yauzl from 'yauzl'
 import {
   diffEffectiveAuthority,
+  isSecretSettingKind,
   resolveCommandForTarget,
   satisfiesEngineRange,
   validateExtensionManifest
@@ -634,7 +635,7 @@ export class ExtensionInstallerService {
       if (request.removeData) {
         await this.hooks.deleteSessions?.(current.extensionId)
         await this.store.removeExtensionData(current.extensionId)
-        const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => setting.kind === 'secret').map((setting) => setting.key)
+        const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => isSecretSettingKind(setting.kind)).map((setting) => setting.key)
         if (slots.length) await this.hooks.deleteSecrets?.(current.extensionId, slots)
       }
       await this.store.publishRecord(current.extensionId, undefined)

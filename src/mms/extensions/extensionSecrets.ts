@@ -1,11 +1,11 @@
 /**
  * An extension's secrets: `ext.<extensionId>.<slot>` entries of the profile's secret store, for slots its manifest
- * declares as `kind: 'secret'` settings. Reads go to the store file only: unlike the general secret adapter there is no
+ * declares as `kind: 'secret'` or `kind: 'accounts'` settings. Reads go to the store file only: unlike the general secret adapter there is no
  * fallback to the daemon's environment, so an extension can never read `OPENAI_API_KEY` or any other variable.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { extensionSecretName } from '../../shared/extensions/manifest'
+import { extensionSecretName, isSecretSettingKind } from '../../shared/extensions/manifest'
 import type { InstalledExtensionRecord } from '../../shared/extensions/types'
 import { deleteProfileSecret, writeProfileSecret } from '../profiles/secrets'
 
@@ -18,7 +18,7 @@ export class ExtensionSecretError extends Error {
 }
 
 export function declaredSecretSlots(record: Pick<InstalledExtensionRecord, 'manifest'>): string[] {
-  return (record.manifest.contributes?.settings ?? []).filter((setting) => setting.kind === 'secret').map((setting) => setting.key)
+  return (record.manifest.contributes?.settings ?? []).filter((setting) => isSecretSettingKind(setting.kind)).map((setting) => setting.key)
 }
 
 export class ExtensionSecrets {

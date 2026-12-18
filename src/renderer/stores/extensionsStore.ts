@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   EffectiveAuthority,
+  ExtensionAccountsView,
   ExtensionCatalogListing,
   ExtensionConnectionsView,
   ExtensionInstallRequest,
@@ -79,6 +80,9 @@ export interface ExtensionPanelOpenRequest {
   payload?: unknown
 }
 
+/** The key of one `accounts` setting in `ExtensionsState.accounts`. */
+export const accountsKey = (extensionId: string, key: string): string => `${extensionId}:${key}`
+
 /** The key of one panel owner in `activePanelSessionByOwner`: `thread:<id>` or `bot:<id>`. */
 export const panelOwnerKey = (kind: ExtensionPanelOwnerKind, id: string): string => `${kind}:${id}`
 
@@ -105,6 +109,8 @@ export interface ExtensionsState {
   selectedExtensionId: string | null
   connections: Record<string, ExtensionConnectionsView>
   settings: Record<string, ExtensionSettingsView>
+  /** `accounts` settings by `accountsKey(extensionId, key)`: emails and status, never a token. */
+  accounts: Record<string, ExtensionAccountsView>
   media: Record<string, ExtensionMediaResponse>
   openSessions: ExtensionPanelSessionSnapshot[]
   activePanelSessionByOwner: Record<string, string>
@@ -128,6 +134,20 @@ export interface ExtensionsState {
   updateSettings: (request: ExtensionSettingsUpdateRequest) => Promise<ExtensionSettingsView>
   setSecret: (extensionId: string, slot: string, value: string) => Promise<void>
   deleteSecret: (extensionId: string, slot: string) => Promise<void>
+  /** Reads an `accounts` setting; `check` also asks Google whether each sign-in still works (cached a minute). */
+  loadAccounts: (extensionId: string, key: string, options?: { check?: boolean }) => Promise<ExtensionAccountsView>
+  /**
+   * Sign in with Google: checks the key, opens Google's page in the browser (`open`), and waits for the person to
+   * come back. A saved account's `email` signs it in again with its own key. Resolves with the account's email.
+   */
+  signInWithGoogle: (
+    request: { extensionId: string; key: string; keyJson?: string; clientId?: string; clientSecret?: string; email?: string },
+    open: (url: string) => void
+  ) => Promise<string>
+  cancelGoogleSignIn: (extensionId: string) => Promise<void>
+  addAppPassword: (request: { extensionId: string; key: string; email: string; appPassword: string }) => Promise<void>
+  setDefaultAccount: (extensionId: string, key: string, email: string) => Promise<void>
+  removeAccount: (extensionId: string, key: string, email: string) => Promise<void>
   selectExtension: (extensionId: string | null) => void
   refreshPanelSessions: () => Promise<void>
   openPanel: (request: ExtensionPanelOpenRequest) => Promise<void>
@@ -190,6 +210,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     selectedExtensionId: null,
     connections: {},
     settings: {},
+    accounts: {},
     media: {},
     openSessions: [],
     activePanelSessionByOwner: {},
@@ -327,6 +348,34 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       await api().deleteSecret({ extensionId, slot })
       await get().loadSettings(extensionId)
     },
+    loadAccounts: async (extensionId, key, options) => {
+      const request = { extensionId, key }
+      const view = options?.check ? await api().accounts.checkStatus(request) : await api().accounts.list(request)
+      set((state) => ({ accounts: { ...state.accounts, [accountsKey(extensionId, key)]: view } }))
+      return view
+    },
+    signInWithGoogle: async (request, open) => {
+      const { attemptId, authUrl } = await api().accounts.startGoogleSignIn(request)
+      open(authUrl)
+      const { email, view } = await api().accounts.finishGoogleSignIn({ extensionId: request.extensionId, key: request.key, attemptId })
+      set((state) => ({ accounts: { ...state.accounts, [accountsKey(request.extensionId, request.key)]: view } }))
+      return email
+    },
+    cancelGoogleSignIn: async (extensionId) => {
+      await api().accounts.cancelGoogleSignIn({ extensionId })
+    },
+    addAppPassword: async (request) => {
+      const view = await api().accounts.addAppPassword(request)
+      set((state) => ({ accounts: { ...state.accounts, [accountsKey(request.extensionId, request.key)]: view } }))
+    },
+    setDefaultAccount: async (extensionId, key, email) => {
+      const view = await api().accounts.setDefault({ extensionId, key, email })
+      set((state) => ({ accounts: { ...state.accounts, [accountsKey(extensionId, key)]: view } }))
+    },
+    removeAccount: async (extensionId, key, email) => {
+      const view = await api().accounts.remove({ extensionId, key, email })
+      set((state) => ({ accounts: { ...state.accounts, [accountsKey(extensionId, key)]: view } }))
+    },
     selectExtension: (selectedExtensionId) => set({ selectedExtensionId }),
 
     refreshPanelSessions: async () => {
@@ -416,6 +465,9 @@ export function connectExtensionsStore(): () => void {
     }
     if (event.reason === 'settings') {
       for (const id of event.extensionIds) if (state.settings[id]) void state.loadSettings(id).catch(() => undefined)
+      for (const view of Object.values(state.accounts)) {
+        if (event.extensionIds.includes(view.extensionId)) void state.loadAccounts(view.extensionId, view.key).catch(() => undefined)
+      }
     }
   })
   const offCommand = extensions.onPanelCommand((command) => useExtensionsStore.getState().handlePanelCommand(command))
@@ -432,7 +484,7 @@ export function connectExtensionsStore(): () => void {
     useExtensionsStore.setState({
       installed: [], registries: [], catalogListings: [], staleRegistryIds: [], loaded: false, loading: false, catalogLoading: false,
       syncing: false, syncErrors: [],
-      error: null, selectedExtensionId: null, connections: {}, settings: {}, media: {}, openSessions: [], activePanelSessionByOwner: {}
+      error: null, selectedExtensionId: null, connections: {}, settings: {}, accounts: {}, media: {}, openSessions: [], activePanelSessionByOwner: {}
     })
   }
 }
