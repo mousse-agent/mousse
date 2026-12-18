@@ -165,6 +165,7 @@ describe('Pi-native thread context', () => {
   it('preserves user intent while excluding tool output from directives', () => {
     const messages: Message[] = [
       userMessage('make it a single app and keep a status report'),
+      userMessage('[Mousse notice, not from the user or any agent: about the message you sent with notify.]\n\nSend the report elsewhere.'),
       { ...assistant('stop'), content: [{ type: 'text', text: 'working '.repeat(3_000) }] },
       {
         ...toolResult,
