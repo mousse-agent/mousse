@@ -38,15 +38,15 @@ function caller(turn: Awaited<ReturnType<typeof start>> & { ask?: string }, ask 
     })
   })
   app.turns.register(appTurn({ threadId: payload.threadId, runId: payload.runId, bot: prepared.authority }))
-  return async (args: Record<string, unknown> = request, toolCallId = `mcp:${randomUUID()}`, tool = 'work_start') => {
-    const input = tool === 'work_start' || tool === 'thread_create' ? { ask, ...args } : args
-    const result = await app.registry.call(tool, input, app.request({ threadId: payload.threadId, runId: payload.runId, toolCallId }))
+  return async (args: Record<string, unknown> = request, toolCallId = `mcp:${randomUUID()}`) => {
+    const input = { kind: 'subagent', ask, ...args }
+    const result = await app.registry.call('thread_create', input, app.request({ threadId: payload.threadId, runId: payload.runId, toolCallId }))
     expect(result.isError, result.text).toBeFalsy()
     return JSON.parse(result.text)
   }
 }
 
-describe('work_start through the production registry', () => {
+describe('bot work through thread_create in the production registry', () => {
   it('concurrent identical MCP requests start one piece of work', async () => {
     const call = caller(await chat())
     const [first, repeated] = await Promise.all([call(), call()])
