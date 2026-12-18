@@ -32,7 +32,7 @@ html.platform-linux .navigation-rail {
   border-bottom-left-radius: var(--linux-window-radius);
 }
 
-html.platform-linux body:has(.overlay-page:not([hidden]), .ui-modal-overlay, .root-render-failed) {
+html.platform-linux body:has(.overlay-page:not([hidden]), .ui-modal-overlay, .root-render-failed, .usage-rail-page, .image-preview-overlay) {
   clip-path: inset(0 round var(--linux-window-radius));
 }
 
