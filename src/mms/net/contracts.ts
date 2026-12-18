@@ -1039,7 +1039,7 @@ export interface RpcMethod {
    * Checked before a saved result is handed back by request id (`rpc.result.get`), where the call's parameters are no
    * longer at hand: a caller that lost its access since the call ran gets nothing. Throwing refuses the result.
    */
-  authorizeResult?(execution: ExecutionId, caller: RpcContext['caller']): void
+  authorizeResult?(execution: ExecutionId, caller: RpcContext['caller'], result?: unknown): void
   handle(params: unknown, context: RpcContext): Promise<unknown>
 }
 

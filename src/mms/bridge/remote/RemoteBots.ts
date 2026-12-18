@@ -1269,7 +1269,16 @@ export function remoteBotMethods(options: {
     ...(remoteBotLedgerMatch(name) ? { ledgerMatch: remoteBotLedgerMatch(name) } : {}),
     validate: (value) => validateRemoteBotParams(name, value),
     authorize: (value, context) => known(value, context, name),
-    authorizeResult: (execution, caller) => savedResult(execution, caller, name),
+    authorizeResult: (execution, caller, result) => {
+      const message = (result as { message?: { id?: unknown } } | undefined)?.message?.id
+      if (name === 'bots.chat.send' && typeof message === 'string') {
+        admit(caller.node, name)
+        const bot = options.bots()?.botOfSentMessage(message)
+        if (!bot || (options.reach && !options.reach.canReach(bot, caller.node))) absent()
+        return
+      }
+      savedResult(execution, caller, name)
+    },
     ...(firstCheck
       ? {
           authorizeNew: (value: unknown, context: RpcContext): void | Promise<void> => {

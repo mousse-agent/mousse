@@ -236,7 +236,11 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     })
     const recovering = outcome.kind === 'duplicate' && outcome.record.state === 'uncertain' &&
       method.recover !== undefined && !this.running.has(outcome.record.id)
-    if (outcome.kind === 'duplicate' && !recovering) return this.terminal(outcome.record)
+    if (outcome.kind === 'duplicate' && !recovering) {
+      if (method.recover && outcome.record.state === 'completed')
+        method.authorizeResult?.(outcome.record.id, context.caller, outcome.record.result)
+      return this.terminal(outcome.record)
+    }
     const id = outcome.record.id,
       controller = new AbortController()
     const terminalEffects: Array<() => void> = []
@@ -363,16 +367,17 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (!alias) throw new NetError('outcome_uncertain')
     this.authorize(alias.method, peer, alias.capability)
     // The method's own test of who may still have the result: the parameters it checked at the call are not kept.
-    this.registry.get(alias.method)?.authorizeResult?.(alias.execution as ExecutionRecord['id'], peer)
+    const execution = alias.execution as ExecutionRecord['id']
+    const method = this.registry.get(alias.method)
+    let record = this.options.executions.get(execution)
+    method?.authorizeResult?.(execution, peer, record?.result)
     const live = this.running.get(alias.execution)
     if (live && wait && isEngineCaller(peer)) {
       await waitFor(live.done, wait.deadlineAt - this.options.clock.now(), wait.signal)
       this.authorize(alias.method, peer, alias.capability)
-      this.registry
-        .get(alias.method)
-        ?.authorizeResult?.(alias.execution as ExecutionRecord['id'], peer)
+      record = this.options.executions.get(execution)
+      method?.authorizeResult?.(execution, peer, record?.result)
     }
-    const record = this.options.executions.get(alias.execution as ExecutionRecord['id'])
     if (!record) throw new NetError('outcome_uncertain')
     return this.terminal(record)
   }
