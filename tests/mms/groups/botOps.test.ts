@@ -175,23 +175,30 @@ describe('Group bot ops: review fixes', () => {
     expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: pending(257) })).toBe(false)
   })
 
-  it('refuses bot ops on a hosted Group, including one the chat client hosts, without asking the client', async () => {
+  it('refuses bot ops on legacy HTTPS hosted Groups, but forwards them for managed hosted Groups', async () => {
     const domains = new DomainHandlerRegistry()
     const groups = new GroupService('one', '', vi.fn(), () => undefined)
-    const call = vi.spyOn(groups, 'call')
+    const call = vi.spyOn(groups, 'call').mockResolvedValue({ groupId: 'f'.repeat(32), bots: [] })
     const managed = 'f'.repeat(32)
     const hosted = { owns: (id: string) => id === groupId, hostedGroup: (id: string) => id === groupId || id === managed }
     registerGroupMethods(domains, async () => groups, async () => hosted as never)
     const local = {
       connection: { id: 'w', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } }
     }
-    for (const id of [groupId, managed])
-      await expect(domains.dispatch(local as never, 'groups.bots.list', { groupId: id })).rejects.toMatchObject({
-        code: 'unsupported'
-      })
+    // Legacy HTTPS-only hosted Groups still refuse bot ops without asking the client.
+    await expect(domains.dispatch(local as never, 'groups.bots.list', { groupId })).rejects.toMatchObject({
+      code: 'unsupported'
+    })
     expect(call).not.toHaveBeenCalled()
-    // A hosted journal that can't be read refuses rather than guess.
-    const broken = { owns: () => false, hostedGroup: () => { throw new Error('unreadable') } }
+    // Managed WSS hosted Groups forward bot ops to the chat Group client.
+    await expect(domains.dispatch(local as never, 'groups.bots.list', { groupId: managed })).resolves.toEqual({
+      groupId: managed,
+      bots: []
+    })
+    expect(call).toHaveBeenCalledWith('groups.bots.list', { groupId: managed }, undefined, true)
+    // A legacy hosted journal that can't be read refuses rather than guess.
+    call.mockClear()
+    const broken = { owns: () => { throw new Error('unreadable') }, hostedGroup: () => { throw new Error('unreadable') } }
     const other = new DomainHandlerRegistry()
     registerGroupMethods(other, async () => groups, async () => broken as never)
     await expect(other.dispatch(local as never, 'groups.bots.list', { groupId: 'd'.repeat(32) })).rejects.toMatchObject({

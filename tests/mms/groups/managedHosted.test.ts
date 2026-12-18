@@ -1,10 +1,11 @@
-import { createECDH } from 'node:crypto'
+import { createECDH, createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { GroupBotBridge, memoryBridgeStore } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
@@ -21,7 +22,24 @@ const PASS = 'ab'.repeat(40)
 const ISSUER = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
 const GROUP = '8'.repeat(32)
 const CHANNEL = '6'.repeat(32)
-const CAPS = ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.create', 'groups.create.status', 'groups.pass.supply', 'groups.issuers.set']
+const CAPS = [
+  'groups.list',
+  'groups.info',
+  'groups.channels.info',
+  'groups.open',
+  'groups.send',
+  'groups.create',
+  'groups.create.status',
+  'groups.pass.supply',
+  'groups.issuers.set',
+  'groups.bots.register',
+  'groups.bots.remove',
+  'groups.bots.list',
+  'groups.bots.pending',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+]
 
 type Req = { id: number; op: string; input: Record<string, unknown> }
 type Frame = Record<string, unknown>
@@ -743,5 +761,142 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(await second.on()).toBe(false)
     expect(JSON.parse(readFileSync(journal, 'utf8'))).toMatchObject({ issuerGeneration: 4, reportedGeneration: 5 })
     second.dispose()
+  })
+
+  it('resolves and supplies a bot pass with the bot public key, and runs GroupBotBridge on a hosted Group', async () => {
+    const botId = 'b'.repeat(32)
+    const memberId = 'e'.repeat(32)
+    const messageId = 'd'.repeat(32)
+    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+    const botHash = createHash('sha256').update(Buffer.from(botPub, 'hex')).digest('hex')
+    let botPasses = 0
+    let replied: Record<string, unknown> | undefined
+    const { child, plus, groups, managed } = setup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        if (req.input.purpose === 'bot') botPasses++
+        return { result: {} }
+      }
+      if (req.op === 'groups.bots.mentions') {
+        if (botPasses === 0) {
+          return {
+            events: [
+              {
+                ev: 'pass.needed',
+                purpose: 'bot',
+                groupId: GROUP,
+                spaceId: SPACE,
+                botKeyHash: botHash,
+                botPublicKey: botPub
+              }
+            ],
+            error: 'pass_required'
+          }
+        }
+        return {
+          // Simulate early renewal alongside the first successful mentions read.
+          events:
+            botPasses === 1
+              ? [
+                  {
+                    ev: 'pass.needed',
+                    purpose: 'bot',
+                    groupId: GROUP,
+                    spaceId: SPACE,
+                    botKeyHash: botHash,
+                    botPublicKey: botPub
+                  }
+                ]
+              : [],
+          result: {
+            groupId: GROUP,
+            botId,
+            start: '0',
+            head: '1',
+            mentions: [
+              {
+                cursor: '1',
+                channelId: CHANNEL,
+                messageId,
+                memberId,
+                sequence: '1',
+                text: 'hello hosted bot'
+              }
+            ]
+          }
+        }
+      }
+      if (req.op === 'groups.bots.reply') {
+        replied = req.input
+        return { result: { messageId: 'f'.repeat(32), sequence: '2' } }
+      }
+      return { error: 'unsupported' }
+    })
+
+    const turns = { mention: vi.fn(async () => ({ reply: 'hosted reply' })) }
+    const bridge = new GroupBotBridge(groups, turns, memoryBridgeStore())
+    const outcome = await bridge.poll({ groupId: GROUP, botId, mousseBotId: 'local-bot', allowed: [memberId] })
+    expect(outcome).toBe('ok')
+    expect(turns.mention).toHaveBeenCalledWith({
+      mousseBotId: 'local-bot',
+      groupBotId: botId,
+      groupId: GROUP,
+      channelId: CHANNEL,
+      messageId,
+      memberId,
+      text: 'hello hosted bot'
+    })
+    expect(replied).toEqual({
+      groupId: GROUP,
+      botId,
+      opId: `group-reply-${messageId}`,
+      channelId: CHANNEL,
+      text: 'hosted reply'
+    })
+
+    // Plus /v1/spaces/resolve received the bot's public key in key 3 and purpose "bot" in key 4.
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!
+    expect(Buffer.from(resolve.body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
+    expect(Buffer.from(resolve.body.get(3) as Uint8Array).toString('hex')).toBe(botPub)
+    expect(resolve.body.get(4)).toBe('bot')
+    expect(resolve.body.has(5)).toBe(false)
+
+    // Child received groups.pass.supply with purpose "bot" and botKeyHash (no key leaked to reply).
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!
+    expect(supply.input).toEqual({
+      spaceId: SPACE,
+      purpose: 'bot',
+      botKeyHash: botHash,
+      origin: 'https://node.example:8443',
+      serverKey: SERVER,
+      pass: PASS,
+      expires: 1_900_000_000_000
+    })
+
+    // Early renewal beside the mentions result supplies a second bot pass in the background.
+    await vi.waitFor(() => expect(botPasses).toBe(2))
+    managed.dispose()
+  })
+
+  it('refuses a bot pass.needed whose botPublicKey hash does not match botKeyHash', async () => {
+    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+    const wrongHash = '0'.repeat(64)
+    const { plus, groups, managed } = setup(() => ({
+      events: [
+        {
+          ev: 'pass.needed',
+          purpose: 'bot',
+          groupId: GROUP,
+          spaceId: SPACE,
+          botKeyHash: wrongHash,
+          botPublicKey: botPub
+        }
+      ],
+      error: 'pass_required'
+    }))
+    await expect(groups.call('groups.bots.mentions', { groupId: GROUP, botId: 'b'.repeat(32) })).rejects.toMatchObject({
+      code: 'pass_required'
+    })
+    expect(plus.posted).toHaveLength(0)
+    managed.dispose()
   })
 })
