@@ -544,7 +544,7 @@ function validServer(method: keyof GroupServerCalls, input: unknown, value: unkn
 
 const hostedOp = { operationId: id }
 const hostedInputs: Record<HostedGroupMethod, Rule> = {
-  'groups.hosted.state': exact({}),
+  'groups.hosted.state': exact({}, { usage: (x) => x === true }),
   'groups.hosted.prepare': exact({ draftId: id, target: (v) => v === 'hosted' }),
   'groups.hosted.create': exact(
     {

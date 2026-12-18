@@ -18,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Add one of your bots to a chat Group, and choose who can mention it there.
+- Cancel a Group while it is being created, leave a hosted Group or delete one you own.
 - Transfer Group ownership to another member from Group info.
 - Groups on your own server can now set how long messages are kept, mute a channel for yourself, let only admins post in a channel, and leave or delete a Group. A channel says when older messages were removed.
 - Live messages in an open chat Group now highlight mentioned bots as they arrive.

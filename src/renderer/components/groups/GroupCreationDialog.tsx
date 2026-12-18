@@ -38,6 +38,13 @@ export function GroupCreationDialog({
   const projects = useLocalProjects()
   const pending = useGroupsStore((s) => s.pendingCreation)
   const online = useGroupsStore((s) => s.online)
+  const [usage, setUsage] = useState<{used: number; limit: number}>()
+  useEffect(() => {
+    if (step !== 'draft' || server || !online) return
+    let current = true
+    void session.port.usage?.().then(value => { if (current) setUsage(value) }).catch(() => {})
+    return () => { current = false }
+  }, [session, step, server, online])
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -154,6 +161,9 @@ export function GroupCreationDialog({
               {action('Continue in browser', () => flow.signIn(false))}
             </>
           )}
+          {step === 'check' && pending?.request.target === 'hosted' && (
+            <button className="settings-btn" disabled={disabled} onClick={flow.cancelCreation}>Cancel creation</button>
+          )}
           {step === 'check' && action('Check status', flow.check)}
           {step === 'consent' && (
             <>
@@ -173,6 +183,7 @@ export function GroupCreationDialog({
     >
       {step === 'draft' && (
         <>
+          {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
           <label>
             Group name
             <input

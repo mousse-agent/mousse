@@ -13,7 +13,7 @@ export async function hostedCall(hosted: HostedGroups, method: HostedGroupMethod
   try {
     switch (method) {
       case 'groups.hosted.state':
-        return await hosted.state()
+        return await hosted.state((params as { usage?: boolean }).usage)
       case 'groups.hosted.prepare':
         return await hosted.prepare()
       case 'groups.hosted.create':
@@ -21,7 +21,7 @@ export async function hostedCall(hosted: HostedGroups, method: HostedGroupMethod
       case 'groups.hosted.status':
         return await hosted.status((params as { operationId: string }).operationId)
       case 'groups.hosted.cancel':
-        return hosted.cancel((params as { operationId: string }).operationId)
+        return await hosted.cancel((params as { operationId: string }).operationId)
       default:
         throw new SpacesTransportError('unsupported')
     }
