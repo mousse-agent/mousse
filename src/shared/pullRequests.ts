@@ -349,7 +349,7 @@ export interface PullRequestPushTarget {
  * - `notify`: the thread gets a passive notice line (never wakes the agent).
  * - `event`: an automation wakes on the changes and the thread gets no notice (`notify` and `wake` serve it too).
  * - `wake`: started by the thread's agent (`watch_pull_request`); wakes the thread via its inbox (`thread_wake`) on
- *   checks, new or edited reviews/comments, merge conflicts, and merge/close, with a consecutive remark-only cap.
+ *   checks, new or edited reviews/comments, merge conflicts, and merge/close.
  */
 export type PullRequestWatchMode = 'off' | 'notify' | 'event' | 'wake'
 
@@ -365,20 +365,12 @@ export interface LineCommentRead {
 }
 
 /** Why a watch ended; the thread gets a line that names it. */
-export type PullRequestWatchEnd =
-  | 'merged'
-  | 'closed'
-  | 'wake_limit'
-  | 'id_cap'
-  | 'read_failures'
-  | 'not_found'
-  | 'signed_out'
-  | 'stopped'
-  | 'unlinked'
-  | 'project_missing'
-  /** The thread was archived. A watch saved by an older Mousse says `settled`; it is read as this. */
-  | 'archived'
-  | 'trashed'
+export const PULL_REQUEST_WATCH_ENDS = [
+  'merged', 'closed', 'id_cap', 'read_failures', 'not_found', 'signed_out', 'stopped', 'unlinked',
+  'project_missing', 'archived', 'trashed'
+] as const
+
+export type PullRequestWatchEnd = (typeof PULL_REQUEST_WATCH_ENDS)[number]
 
 /** What a thread's watch is doing now, for the side card. */
 export interface PullRequestWatchStatus {

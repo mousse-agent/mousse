@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  PULL_REQUEST_WATCH_ENDS,
   pullRequestIdentityKey,
   relinked,
   remarkActivityTime,
@@ -132,6 +133,10 @@ interface Sidecar {
   /** When the pull request was last asked about: a run's end cannot bring the next read closer than the interval floor. */
   lastReadAt?: string | null
   ended: { reason: PullRequestWatchEnd; at: string } | null
+}
+
+function isActiveWatchMode(mode: unknown): mode is Exclude<PullRequestWatchMode, 'off'> {
+  return mode === 'notify' || mode === 'event' || mode === 'wake'
 }
 
 export interface PullRequestWatchDeps {
@@ -284,7 +289,7 @@ export class PullRequestWatchService extends EventEmitter {
       if (wasWake) this.deps.onChanged?.(threadId)
       return this.status(threadId)
     }
-    if (mode !== 'notify' && mode !== 'event' && mode !== 'wake') throw new PullRequestWatchError('invalid_params', 'Unknown watch mode')
+    if (!isActiveWatchMode(mode)) throw new PullRequestWatchError('invalid_params', 'Unknown watch mode')
     if (!(previous && previous.mode !== 'off' && !previous.ended) && this.activeCount() >= MAX_WATCHED_THREADS) {
       throw new PullRequestWatchError('too_many_watches', `At most ${MAX_WATCHED_THREADS} threads can watch a pull request at once. Turn another watch off first.`)
     }
@@ -458,7 +463,7 @@ export class PullRequestWatchService extends EventEmitter {
    */
   ensureEventWatch(threadId: string): PullRequestWatchStatus {
     const current = this.status(threadId)
-    if ((current.mode === 'notify' || current.mode === 'event' || current.mode === 'wake') && current.state !== 'ended' && current.state !== 'off') return current
+    if (isActiveWatchMode(current.mode) && current.state !== 'ended' && current.state !== 'off') return current
     return this.setMode(threadId, 'event')
   }
 
@@ -475,7 +480,7 @@ export class PullRequestWatchService extends EventEmitter {
     const base = { threadId, viewer: null as string | null, host: link?.host ?? null }
     if (!entry || !link || !sameLinkedPullRequest(entry.pr, link)) return { ...base, mode: 'off', state: 'off', nextCheckAt: null, ended: null }
     if (entry.ended) return { ...base, mode: 'off', state: 'ended', nextCheckAt: null, ended: entry.ended }
-    if (entry.mode === 'off') return { ...base, mode: 'off', state: 'off', nextCheckAt: null, ended: null }
+    if (entry.mode === 'off' || !isActiveWatchMode(link.watch)) return { ...base, mode: 'off', state: 'off', nextCheckAt: null, ended: null }
     const paused = entry.pausedUntil !== null && Date.parse(entry.pausedUntil) > this.clock()
     return { ...base, mode: entry.mode, state: paused ? 'paused' : 'watching', nextCheckAt: entry.pausedUntil && paused ? entry.pausedUntil : entry.nextAt, ended: null }
   }
@@ -527,11 +532,9 @@ export class PullRequestWatchService extends EventEmitter {
     const due: Due[] = []
     for (const thread of this.deps.threads.listAllThreads()) {
       const link = thread.pullRequest
-      if (!link?.watch || link.watch === 'off') continue
-      // A link an earlier version set to wake the agent now reads Notify.
-      if ((link.watch as string) === 'act') this.writeLinkWatch(thread.id, 'notify')
-      const entry = this.entryFor(thread.id, link)
-      if (!entry || entry.mode === 'off' || entry.ended) continue
+      if (!link || !isActiveWatchMode(link.watch)) continue
+      const entry = this.entryFor(thread.id, link, link.watch)
+      if (entry.mode === 'off' || entry.ended) continue
       const reason = this.ineligible(thread.id, entry)
       if (reason) {
         if (reason === 'off') continue
@@ -747,8 +750,7 @@ export class PullRequestWatchService extends EventEmitter {
       const completed = completeDelivery(after.state, delivery.deliveryId)
       // The delivery must have left the queue, or this loop would never end.
       if (completed === after.state) return 'failed'
-      // A pending delivery from an older build may still carry the retired remark-only limit.
-      const endReason = delivery.endAfter === 'wake_limit' ? undefined : delivery.endAfter
+      const endReason = delivery.endAfter
       // Step 3 is not acknowledged unless it is on disk. For terminal deliveries (`endAfter`), persist `ended` in the
       // same atomic write so a restart immediately after delivery never leaves the watch active.
       try {
@@ -838,7 +840,7 @@ export class PullRequestWatchService extends EventEmitter {
     if (thread.archivedAt) return 'archived'
     const link = thread.pullRequest
     if (!link || !sameLinkedPullRequest(link, entry.pr)) return 'unlinked'
-    if (!link.watch || link.watch === 'off' || entry.mode === 'off') return 'off'
+    if (!isActiveWatchMode(link.watch) || entry.mode === 'off') return 'off'
     // Any Stop that reached the thread, whichever entry point, raised its generation.
     if (this.stopGeneration(threadId) !== entry.stopGeneration) return 'stopped'
     return null
@@ -862,14 +864,14 @@ export class PullRequestWatchService extends EventEmitter {
   /** Whether the thread's link says it is watched; cheap, so every run end and Stop can ask. */
   private isWatched(threadId: string): boolean {
     const watch = this.deps.threads.getThread(threadId)?.pullRequest?.watch
-    return Boolean(watch && watch !== 'off')
+    return isActiveWatchMode(watch)
   }
 
   private activeCount(): number {
     let count = 0
     for (const thread of this.deps.threads.listAllThreads()) {
       const watch = thread.pullRequest?.watch
-      if (watch && watch !== 'off') count++
+      if (isActiveWatchMode(watch)) count++
     }
     return count
   }
@@ -877,13 +879,13 @@ export class PullRequestWatchService extends EventEmitter {
   // Storage ------------------------------------------------------------------------------------------------------
 
   /** The sidecar of a thread that is watched by its link: made new when it is missing, unreadable, or for another pull request. */
-  private entryFor(threadId: string, link: ThreadPullRequestLink): Sidecar | undefined {
+  private entryFor(threadId: string, link: ThreadPullRequestLink, mode: Exclude<PullRequestWatchMode, 'off'>): Sidecar {
     const existing = this.load(threadId)
     if (existing && sameLinkedPullRequest(existing.pr, link)) return existing
     const now = this.clock()
     const fresh: Sidecar = {
       version: 1,
-      mode: link.watch === 'wake' ? 'wake' : link.watch === 'event' ? 'event' : 'notify',
+      mode,
       pr: { host: link.host, nameWithOwner: link.nameWithOwner, number: link.number },
       watchRevision: (existing?.watchRevision ?? Math.floor(now / 1000)) + 1,
       stopGeneration: this.stopGeneration(threadId),
@@ -912,12 +914,15 @@ export class PullRequestWatchService extends EventEmitter {
     if (!file || !existsSync(file)) return undefined
     try {
       const value = JSON.parse(readFileSync(file, 'utf8')) as Sidecar
-      if (value?.version !== 1 || !value.state || !value.pr) return undefined
-      // A watch an older Mousse ended because its thread was archived says so as `settled`.
-      if ((value.ended?.reason as string | undefined) === 'settled') value.ended = { ...value.ended!, reason: 'archived' }
-      const current = notifyOnly(value)
-      this.entries.set(threadId, current)
-      return current
+      if (value?.version !== 1 || !value.state || !value.pr || (value.mode !== 'off' && !isActiveWatchMode(value.mode))) return undefined
+      if (value.ended && !PULL_REQUEST_WATCH_ENDS.includes(value.ended.reason)) return undefined
+      const pending = value.state.pending
+      if (!Array.isArray(pending) || pending.some((delivery) =>
+        typeof delivery?.text !== 'string' || typeof delivery.deliveryId !== 'string' ||
+        (delivery.endAfter !== undefined && !PULL_REQUEST_WATCH_ENDS.includes(delivery.endAfter))
+      )) return undefined
+      this.entries.set(threadId, value)
+      return value
     } catch {
       return undefined
     }
@@ -985,16 +990,4 @@ export class PullRequestWatchService extends EventEmitter {
       // The thread is being removed; nothing to show.
     }
   }
-}
-
-/**
- * A sidecar as a watch that only notifies keeps it. One an earlier version wrote for a watch that woke the agent reads as
- * Notify, and the wakes it had prepared are dropped. The remarks in them were not remembered yet, so the next read
- * reports them as a notice; a check result in them was already recorded as seen, so it is not reported again.
- */
-function notifyOnly(entry: Sidecar): Sidecar {
-  const legacy = entry as Omit<Sidecar, 'mode'> & { mode: string }
-  if (legacy.mode !== 'act' && !entry.state.pending.some((delivery) => (delivery as { mode?: string }).mode === 'act')) return entry
-  const pending = entry.state.pending.filter((delivery) => (delivery as { mode?: string }).mode !== 'act')
-  return { ...entry, mode: legacy.mode === 'act' ? 'notify' : entry.mode, state: { ...entry.state, pending } }
 }
