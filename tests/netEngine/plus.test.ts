@@ -76,6 +76,41 @@ describe('EnginePlus', () => {
     expect(plus.view().removals).toEqual([expect.objectContaining({ id: 'r2', state: 'done', result: 'stale' })])
   })
 
+  it('distinguishes an unauthorized request from revocation of the link', async () => {
+    const replies: Record<string, Json | Error> = { 'plus.status': LINKED }
+    const h = helper(replies)
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    replies['plus.refresh'] = new NetError('forbidden', '', { details: { helper: 'unauthorized' } })
+    await expect(plus.refresh()).rejects.toMatchObject({ details: { reason: 'unauthorized' } })
+    expect(plus.view().plus?.linkState).toBe('Linked')
+
+    replies['plus.status'] = { linked: false }
+    h.emit({ ev: 'plus.link', state: 'unlinked', already_unlinked: true })
+    expect(plus.view().plus).toMatchObject({ linkState: 'Revoked', linked: false })
+    await settle()
+    expect(plus.view().plus?.linkState).toBe('Revoked')
+    await plus.signOut()
+    expect(plus.view().plus?.linkState).toBe('SignedOut')
+  })
+
+  it('takes a cold-start link_state of revoked straight to Revoked', async () => {
+    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test', link_state: 'revoked' } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linkState: 'Revoked', linked: false })
+  })
+
+  it('reads an older helper without link_state as signed out on a cold start', async () => {
+    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test' } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linkState: 'SignedOut', linked: false })
+  })
+
   it('starts from nothing when a new helper says hello', async () => {
     const first = helper({
       'plus.status': LINKED,

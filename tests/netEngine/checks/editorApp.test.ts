@@ -128,7 +128,7 @@ describe('phase1b.editor-app', () => {
     }
     const call = (method: string) => () =>
       owner.mms.netEngine.authorizeEngine({ method, family: 'routed', capability: 'settings' } as never, who, 'settings')
-    await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'forbidden' })))
+    await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'policy_denied' })))
     expect(call('routed.editor.ask')).not.toThrow()
     await owner.dispatch('bridge.policy', { node: four.onOwner, editor: true }, true)
     expect(call('routed.editor.folder')).not.toThrow()
@@ -157,7 +157,7 @@ describe('phase1b.editor-app', () => {
     await step('tunnel_outlived_right', async () => {
       const why = await Promise.race([tunnel.closed, new Promise((resolve) => setTimeout(() => resolve('open'), 10_000))])
       // A removal closes the pairing's connections as its row goes: the caller hears either first.
-      expect(reason ? [reason] : ['offline', 'blocked']).toContain(why)
+      expect(reason ? [reason, 'offline'] : ['offline', 'blocked']).toContain(why)
       await eventually(() => expect(served.forced.length).toBeGreaterThan(0))
       await eventually(() => {
         const after = far.swept.slice(sweeps)

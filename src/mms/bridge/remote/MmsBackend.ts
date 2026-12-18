@@ -26,6 +26,7 @@ import type { MessagePageResult } from '../../data/ThreadDataStore'
 import {
   PHONE_MESSAGES_PAGE_BYTES,
   PHONE_SNAPSHOT_MESSAGE_BYTES,
+  PHONE_SNAPSHOT_MESSAGES_MAX,
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_SNAPSHOT_MESSAGES_MAX
 } from '../../../shared/bridge/routed'
@@ -134,12 +135,12 @@ export const COMPOSER_SKILLS_WAIT_MS = 3000
 
 /**
  * The messages a snapshot holds: for another computer of the user (`newestOnly`) the newest 200 at most, within 16 MiB;
- * for a phone, or a stream any device may read, as many as fit 8 MiB.
+ * for a phone, or a stream any device may read, the newest 40 at most, within 256 KiB.
  */
 function snapshotLimits(options: { newestOnly?: boolean }): { maxBytes: number; limit: number } {
   return options.newestOnly
     ? { maxBytes: ROUTED_SNAPSHOT_MESSAGE_BYTES, limit: ROUTED_SNAPSHOT_MESSAGES_MAX }
-    : { maxBytes: PHONE_SNAPSHOT_MESSAGE_BYTES, limit: Number.MAX_SAFE_INTEGER }
+    : { maxBytes: PHONE_SNAPSHOT_MESSAGE_BYTES, limit: PHONE_SNAPSHOT_MESSAGES_MAX }
 }
 
 /**
@@ -806,7 +807,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   /**
    * What a reader is given on opening a thread: the newest part of a long transcript, so a thread of any
    * length opens. `newestOnly` is for another computer of the user, which gets the newest 200 messages at most,
-   * within 16 MiB, and pages the rest with `thread.messages`; a phone gets 8 MiB. `earlier` says where the rest
+   * within 16 MiB, and pages the rest with `thread.messages`; a phone gets the newest 40 within 256 KiB. `earlier` says where the rest
    * begins and how much is left.
    */
   snapshot(

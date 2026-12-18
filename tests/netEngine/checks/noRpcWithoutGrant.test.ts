@@ -219,8 +219,8 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     const hello = await probe(outbound, 'mousse.hello', { t: 'hello', proto: 1, name: 'probe' })
     const tunnel = await probe(outbound, 'mousse.tunnel', tunnelOpen())
     await step('wire_accepted', () => {
-      expect(rpc.message).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
-      expect(hello.message).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
+      expect(rpc.message).toMatchObject({ t: 'error', error: { code: 'stale_generation' } })
+      expect(hello.message).toMatchObject({ t: 'error', error: { code: 'stale_generation' } })
       expect(tunnel.ended).toBe('forbidden')
     })
     await step('probe_reached_app', () => {
@@ -318,7 +318,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     })
     const before = authorized()
     await step('probe_reached_app', async () => {
-      await expect(owner.mms.netEngine.attach(pair.inbound)).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(owner.mms.netEngine.attach(pair.inbound)).rejects.toMatchObject({ code: 'revoked' })
       expect(pair.inbound.isOpen()).toBe(false)
       expect(authorized()).toBe(before)
     })

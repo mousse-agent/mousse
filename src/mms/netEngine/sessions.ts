@@ -179,9 +179,9 @@ export class EngineSessions {
   }
 
   /** The connection `route` names: this computer's open client's first, else the other computer's open one here. */
-  inUse(node: NodeId): EngineConnection | undefined {
+  inUse(node: NodeId, direction?: EngineConnection['direction']): EngineConnection | undefined {
     const client = this.ready.get(node)
-    if (client?.state() === 'open' && client.connection.route) return client.connection
+    if (direction !== 'inbound' && client?.state() === 'open' && client.connection.route) return client.connection
     for (const host of this.hosts)
       if (host.connection.peer === node && host.connection.isOpen() && host.connection.route)
         return host.connection
@@ -235,6 +235,11 @@ export class EngineSessions {
   publishDelta(stream: StreamId, data: unknown, key?: string): void {
     for (const host of this.hosts) host.publishDelta(stream, data, key)
   }
+  accessChanged(node?: NodeId): void {
+    for (const host of this.hosts)
+      if (node === undefined || host.connection.peer === node) host.accessChanged()
+  }
+
   fail(stream: StreamId, code: import('../../shared/net').NetErrorCode): void {
     for (const host of this.hosts) host.fail(stream, code)
   }

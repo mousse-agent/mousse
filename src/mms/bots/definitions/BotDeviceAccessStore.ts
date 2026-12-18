@@ -53,6 +53,10 @@ interface State {
   missing: StoredBotDeviceAccess
 }
 
+const stableKey = (key: unknown): key is string => typeof key === 'string' && /^cmp_[0-9abcdefghjkmnpqrstvwxyz]{26}$/.test(key)
+const storedProblem = (value: unknown): string | undefined =>
+  botDeviceAccessProblem(value, (key) => stableKey(key) || isId('node', key))
+
 const EVERY_DEVICE: StoredBotDeviceAccess = Object.freeze({ mode: 'all' }) as StoredBotDeviceAccess
 
 const plain = (value: unknown): value is Record<string, unknown> =>
@@ -71,7 +75,7 @@ function closed(access: StoredBotDeviceAccess): BotDeviceAccess {
 /** A version 1 entry: what version 2 knows, or every device. */
 function legacyProblem(value: unknown): string | undefined {
   if (plain(value) && value.mode === 'all' && Object.keys(value).length === 1) return undefined
-  return botDeviceAccessProblem(value)
+  return storedProblem(value)
 }
 
 export class BotDeviceAccessStore {
@@ -82,9 +86,46 @@ export class BotDeviceAccessStore {
   constructor(
     /** `<profile>/bots`. */
     private readonly folder: string,
-    private readonly now: () => number = () => Date.now()
+    private readonly now: () => number = () => Date.now(),
+    private readonly devices?: { key(node: string): string; active(key: string): string | undefined }
   ) {
     this.path = join(folder, BOT_DEVICE_ACCESS_FILE)
+  }
+
+  private toNodes(access: BotDeviceAccess): BotDeviceAccess {
+    if (access.mode === 'this_computer') return access
+    return {
+      mode: 'chosen',
+      nodes: access.nodes.flatMap((key) => stableKey(key) ? this.devices?.active(key) ?? [] : key)
+    }
+  }
+
+  private toKeys<T extends StoredBotDeviceAccess>(access: T): T {
+    if (!this.devices || access.mode !== 'chosen') return copyOf(access)
+    return { ...access, nodes: [...new Set(access.nodes.map((node) => this.devices!.key(node)))] }
+  }
+
+  /** Writes older pairing IDs as stable device IDs once the registry is open. */
+  migrateDeviceKeys(): void {
+    const state = this.read()
+    if (state.broken) return
+    const bots: Record<string, StoredBotDeviceAccess> = {}
+    let changed = false
+    for (const [id, entry] of state.bots) {
+      const previous = entry.access
+      const keyAccess = this.toKeys(previous)
+      if (keyAccess.mode === 'chosen' && previous.mode === 'chosen' &&
+          (keyAccess.nodes.length !== previous.nodes.length || keyAccess.nodes.some((key, i) => key !== previous.nodes[i])))
+        changed = true
+      bots[id] = keyAccess
+    }
+    if (changed) this.write(this.fileLike(state, bots))
+  }
+
+  /** Forgets an explicitly removed or blocked device, including its older pairing IDs. */
+  forgetDevice(node: string): void {
+    const key = this.devices?.key(node) ?? node
+    this.dropDeviceKeys((stored) => stored !== key && (this.devices?.key(stored) ?? stored) !== key)
   }
 
   /**
@@ -94,7 +135,7 @@ export class BotDeviceAccessStore {
   get(botId: string): { access: BotDeviceAccess; unreadable: boolean } {
     const state = this.read()
     const entry = state.bots.get(botId)
-    if (entry) return { access: closed(entry.access), unreadable: entry.unreadable }
+    if (entry) return { access: this.toNodes(closed(entry.access)), unreadable: entry.unreadable }
     return { access: closed(state.missing), unreadable: state.broken }
   }
 
@@ -109,7 +150,7 @@ export class BotDeviceAccessStore {
   /** Every stored choice, and what a bot without one has: enough to tell quickly that no bot is held from anyone. */
   choices(): { others: BotDeviceAccess; bots: BotDeviceAccess[] } {
     const state = this.read()
-    return { others: closed(state.missing), bots: [...state.bots.values()].map((entry) => closed(entry.access)) }
+    return { others: closed(state.missing), bots: [...state.bots.values()].map((entry) => this.toNodes(closed(entry.access))) }
   }
 
   /** Whether the one-time snapshot is still to run: no file yet, or an earlier build's (version 1). */
@@ -138,7 +179,7 @@ export class BotDeviceAccessStore {
       for (const [id, entry] of state.bots) out[id] = resolve(entry.access, entry.unreadable)
       for (const id of bots) if (!(id in out)) out[id] = resolve(state.missing, false)
     }
-    this.write({ version: 2, bots: out })
+    this.write({ version: 2, bots: Object.fromEntries(Object.entries(out).map(([id, access]) => [id, this.toKeys(access)])) })
     return true
   }
 
@@ -150,12 +191,12 @@ export class BotDeviceAccessStore {
     if (state.broken) {
       // Nothing of what was stored can be trusted: every other bot stays at this computer alone.
       this.putAside()
-      this.write({ version: 2, bots: { [botId]: copyOf(access) } })
+      this.write({ version: 2, bots: { [botId]: this.toKeys(access) } })
       return
     }
     const bots: Record<string, StoredBotDeviceAccess> = {}
     for (const [id, entry] of state.bots) bots[id] = copyOf(entry.access)
-    bots[botId] = copyOf(access)
+    bots[botId] = this.toKeys(access)
     this.write(this.fileLike(state, bots))
   }
 
@@ -167,12 +208,13 @@ export class BotDeviceAccessStore {
     )
     let changed = false
     for (const id of botIds) {
-      const { access } = this.get(id)
-      const nodes = access.mode === 'chosen' ? access.nodes : []
-      if (nodes.includes(node) === enabled) continue
-      const picked = enabled ? [...nodes, node] : nodes.filter((other) => other !== node)
+      const access = state.bots.get(id)?.access
+      const key = this.devices?.key(node) ?? node
+      const nodes = access?.mode === 'chosen' ? access.nodes : []
+      if (nodes.includes(key) === enabled) continue
+      const picked = enabled ? [...nodes, key] : nodes.filter((other) => other !== key)
       const next: BotDeviceAccess = picked.length ? { mode: 'chosen', nodes: picked } : { mode: 'this_computer' }
-      const problem = botDeviceAccessProblem(next)
+      const problem = storedProblem(next)
       if (problem) throw new Error(problem)
       bots[id] = next
       changed = true
@@ -188,6 +230,12 @@ export class BotDeviceAccessStore {
    * while the file can't be read.
    */
   dropDevices(present: (node: string) => boolean): boolean {
+    // Engine devices are explicitly forgotten by their registry. An absent session or a replacement
+    // in progress must leave the stable preference intact.
+    return this.dropDeviceKeys((key) => stableKey(key) || present(key))
+  }
+
+  private dropDeviceKeys(present: (key: string) => boolean): boolean {
     const state = this.read()
     if (state.broken) return false
     let changed = false
@@ -293,7 +341,7 @@ export class BotDeviceAccessStore {
     const version = value.version
     if (version === 2 ? value.missing !== undefined : version !== 1 || (value.missing !== undefined && value.missing !== 'this_computer'))
       return broken
-    const problem = version === 2 ? botDeviceAccessProblem : legacyProblem
+    const problem = version === 2 ? storedProblem : legacyProblem
     const bots = new Map<string, { access: StoredBotDeviceAccess; unreadable: boolean }>()
     for (const [botId, access] of Object.entries(value.bots))
       bots.set(

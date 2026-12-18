@@ -388,7 +388,7 @@ describe('the Hub over an engine pairing', () => {
       expect(await ask()).toMatchObject({ work: true })
     })
 
-    it('authorizes no call from a grant that is not live, or a caller that is not the owner', () => {
+    it('refuses a stale grant and a role outside the engine contract', () => {
       const row = pair.owner.netEngine.peerRows().find((each) => each.localId === pair.callerOnOwner)!
       const self = pair.owner.net.runtime().identity.self()!
       const caller = (change: Partial<EngineCaller>): EngineCaller =>
@@ -397,10 +397,10 @@ describe('the Hub over an engine pairing', () => {
       for (const method of ['bridge.access.mine', 'bridge.dispatch']) {
         expect(() => rpc.authorizedMethod(method, caller({}))).not.toThrow()
         expect(() => rpc.authorizedMethod(method, caller({ grant: `${row.grant}-old` })), method).toThrow(
-          expect.objectContaining({ code: 'forbidden' })
+          expect.objectContaining({ code: 'stale_generation' })
         )
         expect(() => rpc.authorizedMethod(method, caller({ role: 'member' as 'owner' })), method).toThrow(
-          expect.objectContaining({ code: 'forbidden' })
+          expect.objectContaining({ code: 'policy_denied' })
         )
       }
     })
