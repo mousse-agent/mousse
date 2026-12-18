@@ -21,12 +21,12 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, openSync } from 'node:fs'
-import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { loadLocalMmsClient } from './load-local-mms-client.mjs'
 
 const args = process.argv.slice(2)
 const flag = (name, fallback) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : fallback }
@@ -69,8 +69,8 @@ const messages = said.length ? said : Array.from({ length: Number(flag('--messag
 // --- daemon -------------------------------------------------------------------------------------------------
 const electron = createRequire(join(repo, 'package.json'))('electron')
 const cli = join(repo, 'out', 'cli', 'index.js')
-/** The protocol the checkout under test speaks, which its own dev probe keeps in step. */
-const { DAEMON_PROTOCOL_VERSION: PROTOCOL_VERSION } = await import(pathToFileURL(join(repo, 'scripts', 'mms-dev-probe.mjs')).href)
+const { LocalMmsClient, readOwnerRecord, PROFILES_V1_CAPABILITY, BOTS_PERSONAL_V2_CAPABILITY } =
+  await loadLocalMmsClient(repo)
 const daemonEnv = () => {
   const env = { ...process.env, MOUSSE_HOME: home, MOUSSE_ELECTRON_USER_DATA: join(home, 'electron-user-data'), MOUSSE_BROWSER_ROOT: join(home, 'browser'), MOUSSE_ARTIFACT_ROOT: join(home, 'artifacts') }
   delete env.MOUSSE_CLI
@@ -78,59 +78,36 @@ const daemonEnv = () => {
   return env
 }
 
-function frame(value) {
-  const body = Buffer.from(JSON.stringify(value))
-  const header = Buffer.alloc(4)
-  header.writeUInt32BE(body.length)
-  return Buffer.concat([header, body])
-}
-
 /** A connection bound to the home's first active profile, speaking the personal bot methods. */
 async function connect() {
-  const owner = JSON.parse(readFileSync(join(home, 'mms.owner.json'), 'utf-8'))
-  const socket = createConnection(owner.endpoint)
-  let buffer = Buffer.alloc(0)
-  let id = 0
-  const pending = new Map()
-  const ready = new Promise((resolveReady, rejectReady) => {
-    socket.once('error', rejectReady)
-    socket.once('connect', () => socket.write(frame({ kind: 'hello', protocolVersion: PROTOCOL_VERSION, ownerToken: owner.token, clientType: 'cli', clientBuild: 'bot-e2e', requestedCapabilities: ['profiles-v1', 'bots.personal.v2'] })))
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk])
-      while (buffer.length >= 4) {
-        const size = buffer.readUInt32BE(0)
-        if (buffer.length < size + 4) return
-        const envelope = JSON.parse(buffer.subarray(4, size + 4).toString())
-        buffer = buffer.subarray(size + 4)
-        if (envelope.kind === 'hello_ok') resolveReady()
-        else if (envelope.kind === 'hello_err') rejectReady(new Error(envelope.message))
-        else if (envelope.kind === 'res') {
-          const entry = pending.get(envelope.id)
-          pending.delete(envelope.id)
-          if (envelope.ok) entry?.resolve(envelope.result)
-          else entry?.reject(new Error(`${envelope.error?.code}: ${envelope.error?.message}`))
-        }
-      }
-    })
+  const owner = readOwnerRecord(home)
+  if (!owner?.endpoint) throw new Error('MMS owner record is not ready')
+  const client = new LocalMmsClient({
+    homeDir: home,
+    endpoint: owner.endpoint,
+    ownerToken: owner.token,
+    clientBuild: 'bot-e2e',
+    requestedCapabilities: [PROFILES_V1_CAPABILITY, BOTS_PERSONAL_V2_CAPABILITY]
   })
-  await ready
-  const request = (method, params) => new Promise((resolveRequest, rejectRequest) => {
-    const key = `e2e-${++id}`
-    pending.set(key, { resolve: resolveRequest, reject: rejectRequest })
-    socket.write(frame({ kind: 'req', id: key, method, params }))
-  })
-  const { profiles } = await request('profiles.list')
-  const profile = profiles.find((entry) => entry.status === 'active')
-  if (!profile) throw new Error('the test home has no active profile')
-  await request('profiles.bind', { profile: profile.id })
-  return { request, profile, close: () => socket.destroy() }
+  try {
+    await client.connect()
+    const { profiles } = await client.request('profiles.list')
+    const profile = profiles.find((entry) => entry.status === 'active')
+    if (!profile) throw new Error('the test home has no active profile')
+    await client.request('profiles.bind', { profile: profile.id })
+    return { request: client.request.bind(client), profile, close: () => client.close() }
+  } catch (error) {
+    await client.close()
+    throw error
+  }
 }
 
 /** The pid in the home's owner record while that process lives (the record is rewritten in place, so read it twice). */
 function liveOwnerPid() {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const pid = JSON.parse(readFileSync(join(home, 'mms.owner.json'), 'utf-8')).pid
+      const pid = readOwnerRecord(home)?.pid
+      if (!pid) continue
       process.kill(pid, 0)
       return pid
     } catch (error) {
@@ -265,6 +242,6 @@ try {
     turns.forEach((turn, index) => console.log(`${String(index + 1).padStart(3)}  ${turn.lane.padEnd(5)}  ${String(turn.startedBy).padEnd(9)}  ${turn.fresh ? 'yes' : 'no '}    ${String(turn.lastPrompt ?? '-').padStart(10)}  ${String(turn.input).padStart(8)}  ${String(turn.output).padStart(6)}  ${String(turn.reports).padStart(3)}  ${String(turn.systemChars ?? '-').padStart(8)}  ${String(turn.tools ?? '-').padStart(5)}`))
   }
 } finally {
-  client.close()
+  await client.close()
   if (has('--stop')) spawnSync(electron, [cli, 'service', 'stop'], { cwd: repo, env: daemonEnv(), stdio: 'ignore', windowsHide: true })
 }
