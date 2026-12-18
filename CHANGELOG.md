@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Finished background helpers no longer show as working again when a new turn starts.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
+- On Linux, the window uses less GPU while a thread works or a reply streams, with the same rounded corners.
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Add one of your bots to a chat Group, and choose who can mention it there.
