@@ -74,3 +74,19 @@ it('restarts with the saved limits of each device', async () => {
   expect(net.runtime().policy.get(restricted)).toMatchObject({ bots: 'off', editor: false, work: false })
   expect(net.runtime().policy.get(granted)).toMatchObject({ bots: 'full', editor: true, work: true })
 })
+
+it('refuses an older device policy layout before either network runtime opens', async () => {
+  const { path } = await profile()
+  const database = new DatabaseSync(join(path, 'net', 'net.db'))
+  database.exec('ALTER TABLE net_node_policy DROP COLUMN work')
+  database.close()
+  const before = persisted(path)
+  const net = service(path)
+
+  await net.start()
+  expect(net.status()).toMatchObject({ enabled: false, error: 'unsupported_version', peers: [], routes: [] })
+  expect(net.openedRuntime()).toBeUndefined()
+  await expect(net.ensureEngineRuntime()).rejects.toMatchObject({ code: 'unsupported_version' })
+  await expect(net.request('net.init', {})).rejects.toMatchObject({ code: 'unsupported_version' })
+  expect(persisted(path)).toEqual(before)
+})

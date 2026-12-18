@@ -624,13 +624,6 @@ export class NetService {
       // records it as a phone.
       const nodeKinds = new AuthorityNodeKinds(db, this.clock)
       const policy = new SqliteNodePolicy(db, this.clock, (node) => this.kindIn({ identity, enrollment, nodeKinds }, node))
-      // A store from before this record: every device listed now counts as connected, once, and before any session
-      // work, so nothing that worked stops. A list that cannot be read now is left for the next start; until then
-      // only the keeper's control traffic passes.
-      if (!connections.migrated()) {
-        const listed = listedOwnNodes(identity)
-        if (listed) connections.migrate(listed)
-      }
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
@@ -982,18 +975,18 @@ export class NetService {
     if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return
     // The protocol checks compile on first use; compile them before messages arrive.
     compileProtocolValidators()
-    await this.bootstrap()
-      .start()
-      .catch(() => {})
     try {
       this.runtime()
+      await this.bootstrap()
+        .start()
+        .catch(() => {})
       if (this.config.enabled) await this.activate()
     } catch (error) {
       this.lastError = error instanceof NetError ? error.code : 'internal'
       this.emit()
     }
     // Written again at every start, so a launcher that moved with an update is found.
-    this.syncEditorSsh()
+    if (this.openedRuntime()) this.syncEditorSsh()
   }
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown> {
     if (this.stopped) throw new NetError('cancelled')
