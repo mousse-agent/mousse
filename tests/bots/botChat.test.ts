@@ -36,7 +36,7 @@ async function send(text: string, clientRequestId: string) {
 }
 
 describe('bots.chat.send', () => {
-  it('a message sent while the chat waits at a wall leaves its ask open; the message\'s turn runs after the owner\'s tap', async () => {
+  it('a message sent at a wall stays queued through restart and runs after the owner answers the ask', async () => {
     await send('Start a thread for my notes', 'm1')
     const activation = chatActivation()
     const { payload, prepared } = await start(f, activation.id)
@@ -52,6 +52,11 @@ describe('bots.chat.send', () => {
     const queued = f.store.activationByKey('chat:m2')!
     expect(message.activationId).toBe(queued.id)
     expect(queued.status).toBe('queued')
+    f.bots.close()
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
+    expect(f.store.escalation(askId)?.status).toBe('open')
+    expect(f.store.activation(queued.id)?.status).toBe('queued')
     await f.bots.service.answer(botId, askId, 'allow')
     await flush()
     // The walled turn goes on with the tap alone; the message is not part of it.
@@ -98,30 +103,6 @@ describe('bots.chat.send', () => {
     await f.bots.reconcileOnStartup()
     await flush()
     expect(f.store.activation(queued.id)?.status).toBe('running')
-  })
-
-  it('a message an older version saved as a wall\'s answer leaves the wall open, and goes with the continuation after the tap', async () => {
-    await send('Read my notes', 'm1')
-    const activation = chatActivation()
-    const { payload, prepared } = await start(f, activation.id)
-    prepared.authority.check(threadCall)
-    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
-    const askId = chatOf(f, botId).at(-1)!.ask!.askId
-    // Older versions saved a message sent at a wall into the walled turn, then answered the wall Not now with it.
-    // Mousse stopped between the two: the row is there, the wall still open.
-    f.bots.chat.post({ botId, author: 'owner', kind: 'text', text: 'Use this list instead', clientRequestId: 'm2', activationId: activation.id, lane: 'chat' })
-    f.bots.close()
-    f.bots = new BotEngine(f.host)
-    await f.bots.reconcileOnStartup()
-    await flush()
-    // Neither the start nor the same request sent again answers it.
-    await f.bots.service.chatSend({ botId, text: 'Use this list instead', clientRequestId: 'm2' })
-    await flush()
-    expect(f.store.escalation(askId)?.status).toBe('open')
-    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
-    await f.bots.service.answer(botId, askId, 'allow')
-    await flush()
-    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toBe('[Mousse] The owner allowed: use your threads.\n\nUse this list instead')
   })
 
   it('a reply or run report Mousse stopped before writing is written at startup, once', async () => {

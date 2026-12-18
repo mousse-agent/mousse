@@ -224,31 +224,6 @@ describe('long work', () => {
       expect(f.store.registry(botId)).toMatchObject({ failureStreak: 0, pausedReason: null })
     })
 
-    it('an ask for work time an older build left open is withdrawn when the profile opens, and the work goes on', async () => {
-      const work = await asked()
-      const first = await start(f, work.workId)
-      first.prepared.authority.check(call)
-      // The end an older build gave work at its work time: it waits on an ask for more of it.
-      ;(f.bots as any).budgetEnd(f.store.activation(work.workId), { dispatchN: 1, kind: 'budget', permission: { budget: { key: 'maxActiveMs', amount: 60 * MIN } }, reason: 'This bot used up its work time.' })
-      await finish(f, first.payload, 'interrupted', { text: 'Two picks so far.', outcome: { interruptedBy: 'bot_wall' } })
-      const ask = f.store.openAsks(botId)[0]!
-      expect(ask.permission).toEqual({ budget: { key: 'maxActiveMs', amount: 60 * MIN } })
-      expect(f.store.activation(work.workId)).toMatchObject({ status: 'blocked', endReason: 'budget_exhausted' })
-      const grant = f.store.activeGrant(botId)!.digest
-      f.bots.close()
-      f.bots = new BotEngine(f.host)
-      f.bots.releaseWorkTimeAsks()
-      await f.bots.reconcileOnStartup()
-      await flush()
-      expect(f.store.escalation(ask.id)).toMatchObject({ status: 'withdrawn' })
-      expect(f.store.activeGrant(botId)!.digest).toBe(grant)
-      expect(f.store.activation(work.workId)).toMatchObject({ status: 'running' })
-      expect(f.store.dispatch(work.workId, 2)).toMatchObject({ kind: 'continue', threadId: first.payload.threadId })
-      // Once only: a second open finds nothing to answer.
-      f.bots.releaseWorkTimeAsks()
-      expect(f.store.dispatches(work.workId)).toHaveLength(2)
-    })
-
     it('takes over an earlier run\'s open ask; Allow on that card before its turn ended carries it on once the turn let go', async () => {
       // A run started by hand ran out first: it ended, and its ask waits in the chat.
       const run = await f.bots.activate({ botId, input: 'Top science news', clientRequestId: 'r1' })

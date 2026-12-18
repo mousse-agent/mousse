@@ -19,10 +19,6 @@ export function openPersonalBots(
     const opened = store
     const definitions = new BotDefinitionStore(opened.directory, (botId) => opened.registry(botId)?.revision ?? null)
     const engine = new BotEngine({ ...host, ...seams?.({ store: opened, definitions }), store: opened, definitions })
-    // "Use files on this computer" was removed: an older build's open file asks are withdrawn.
-    engine.withdrawFileAsks()
-    // Work time has no limit: an older build's open asks for more of it are answered.
-    engine.releaseWorkTimeAsks()
     return { store: opened, engine }
   } catch (error) {
     try { store?.close() } catch { /* already unusable */ }
