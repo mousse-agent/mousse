@@ -236,10 +236,8 @@ export class NetDatabase {
   /**
    * Schema 2: each device's bot access becomes a level (`off`, `use` or `full`) in place of the on/off "Bots on this
    * computer" switch. Off stays off. On becomes Full for a device at Full control (`accessPresetOf`, which the bot level
-   * never decides) and Use for every other, so no device gains a right it did not have. A device with no row keeps the
-   * default, Use; one that "Share bots with other devices" off left out without a row is switched off by
-   * `NetService.keepBotsUnshared` at each start while its marker stays. The table is rebuilt in the open transaction,
-   * since SQLite can't change a column's type or check. Only while the column is still a number, so it runs once.
+   * never decides) and Use for every other, so no device with a saved row gains a right it did not have.
+   * SQLite cannot change a column's type or check, so the open transaction rebuilds the table once.
    */
   private migrateBotLevels(): void {
     const column = this.database
