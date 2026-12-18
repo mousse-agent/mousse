@@ -1,6 +1,8 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
-import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Image as ImageIcon, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { findSentChips } from '../../../shared/inlineAttachments'
+import { isImageFile } from '../../../shared/replyImages'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
@@ -272,18 +274,42 @@ async function showFile(botId: string, id: string, key: string): Promise<void> {
 
 /** Whose message a quote is, in its label: the owner's or the bot's. */
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
+/**
+ * A quote's words and the photos it names, which read as "photo" or "N photos" rather than by file name: each
+ * `[image: shot.png]` in its words, or, for a message of files alone (quoted by their names), its names when all are images.
+ */
+function quoteParts(text: string): { words: string; photos: number } {
+  const images = findSentChips(text).filter((chip) => chip.kind === 'image')
+  let words = text
+  for (const chip of [...images].reverse()) words = words.slice(0, chip.index) + words.slice(chip.index + chip.length)
+  words = words.replace(/\s+/g, ' ').trim()
+  if (images.length) return { words, photos: images.length }
+  const names = words.split(', ')
+  return words && names.every((name) => isImageFile(name)) ? { words: '', photos: names.length } : { words, photos: 0 }
+}
+
+const photosLabel = (photos: number) => (photos === 1 ? 'photo' : `${photos} photos`)
+
 /** A quote's one line: the message's first line, "Files" for files alone, or that it was removed. */
-const quoteLine = (quote: BotChatQuote) => (quote.gone ? 'This message was removed.' : quote.text || 'Files')
+function quoteLine(quote: BotChatQuote): string {
+  if (quote.gone) return 'This message was removed.'
+  const { words, photos } = quoteParts(quote.text)
+  if (!photos) return words || 'Files'
+  return words ? `${words} · ${photosLabel(photos)}` : photosLabel(photos)
+}
 
 /**
  * A quote's mark and line, shared by the quote in the transcript and the one above the composer. The owner's
  * messages are told by the accent tint and the bot's by its own colour (styles/bots.css); only the bot's carry a name.
  */
 function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string }) {
+  const { words, photos } = quote.gone ? { words: '', photos: 0 } : quoteParts(quote.text)
   return <>
     <Reply size={14} className="bot-quote-mark" aria-hidden />
     {quote.author === 'bot' && <strong>{botName}</strong>}
-    <span>{quoteLine(quote)}</span>
+    {photos > 0
+      ? <span>{words && `${words} `}<ImageIcon size={13} className="bot-quote-photo" aria-hidden />{photosLabel(photos)}</span>
+      : <span>{quoteLine(quote)}</span>}
   </>
 }
 
