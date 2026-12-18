@@ -292,15 +292,14 @@ export const useBotTerminals = create<BotTerminalsState>((set, get) => {
       const terminal = get().terminals[id]
       if (!terminal || terminal.state === 'live' || terminal.node === node) return
       attempts.set(id, (attempts.get(id) ?? 0) + 1)
-      const previous = terminal.previous === undefined ? terminal.node : terminal.previous
-      patch(id, { node, previous, folder: undefined })
+      patch(id, { node, previous: terminal.node, folder: undefined })
       run(id)
     },
     cancel(id) {
       const terminal = get().terminals[id]
       if (!terminal || terminal.state !== 'starting') return
       attempts.set(id, (attempts.get(id) ?? 0) + 1)
-      patch(id, { node: terminal.previous === undefined ? botTerminalHome(terminal.botId) : terminal.previous, previous: undefined, folder: undefined })
+      patch(id, { node: terminal.previous ?? botTerminalHome(terminal.botId), previous: undefined, folder: undefined })
       run(id)
     },
     restart(id) {
