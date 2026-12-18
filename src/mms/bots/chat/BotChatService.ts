@@ -887,6 +887,13 @@ export class BotChatService {
     return sent.replayed ? { replayed: true } : {}
   }
 
+  /** The owner's message saved under `clientRequestId` in bot `botId`'s chat, if one is: what a send that request made. */
+  sentByRequest(botId: string, clientRequestId: string): BotChatMessage | null | undefined {
+    const row = this.store.messageByRequest(clientRequestId)
+    if (row?.botId === botId) return this.engine.chat.toMessage(row)
+    return this.store.deletedSend(clientRequestId) === botId ? null : undefined
+  }
+
   async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {

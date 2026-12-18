@@ -234,7 +234,9 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       this.options.db.charge(1)
       return outcome
     })
-    if (outcome.kind === 'duplicate') return this.terminal(outcome.record)
+    const recovering = outcome.kind === 'duplicate' && outcome.record.state === 'uncertain' &&
+      method.recover !== undefined && !this.running.has(outcome.record.id)
+    if (outcome.kind === 'duplicate' && !recovering) return this.terminal(outcome.record)
     const id = outcome.record.id,
       controller = new AbortController()
     const terminalEffects: Array<() => void> = []
@@ -246,15 +248,20 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
-      await method.authorizeNew?.(params, context)
-      if (context.signal.aborted) throw new NetError('cancelled')
-      this.options.executions.transition(id, 'running', this.options.clock.now())
-      const returned = await method.handle(params, {
-        ...context,
-        execution: id,
-        signal: controller.signal,
-        onTerminalCommit: (work) => terminalEffects.push(work)
-      })
+      let returned = recovering ? await method.recover!(params, { ...context, signal: controller.signal }) : undefined
+      if (controller.signal.aborted || context.signal.aborted) throw new NetError('cancelled')
+      if (returned === undefined) {
+        await method.authorizeNew?.(params, context)
+        if (controller.signal.aborted || context.signal.aborted) throw new NetError('cancelled')
+        this.authorize(name, context.caller, capability)
+        this.options.executions.transition(id, 'running', this.options.clock.now())
+        returned = await method.handle(params, {
+          ...context,
+          execution: id,
+          signal: controller.signal,
+          onTerminalCommit: (work) => terminalEffects.push(work)
+        })
+      }
       let result: unknown = returned === undefined ? null : returned
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
@@ -313,7 +320,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
             message: 'Handler did not start.'
           }
         })
-      else if (record.state === 'running' && error instanceof RpcRefusal) {
+      else if ((record.state === 'running' || (recovering && record.state === 'uncertain')) && error instanceof RpcRefusal) {
         this.options.executions.transition(id, 'failed', this.options.clock.now(), {
           error: { code: error.code, message: error.message, reason: error.reason }
         })
@@ -332,7 +339,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
           error: { code: 'outcome_uncertain', message: 'Handler outcome is not durably proven.' }
         })
       }
-      throw record.state === 'accepted'
+      throw record.state === 'accepted' || (recovering && record.state === 'uncertain' && error instanceof NetError)
         ? error
         : new NetError('outcome_uncertain', undefined, { cause: error })
     } finally {
