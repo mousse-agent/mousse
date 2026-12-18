@@ -40,10 +40,7 @@ export const PEER_PRESENCE_TABLE = 'net_peer_presence'
 export const ENGINE_PRESENCE_TABLE = 'net_engine_presence'
 type PresenceTable = typeof PEER_PRESENCE_TABLE | typeof ENGINE_PRESENCE_TABLE
 
-/**
- * Creates a presence table, or adds the columns a table from an older build lacks. An older build names its columns,
- * so it still reads and writes the table, and a profile can go back to it.
- */
+/** Creates the presence table and adds the update report column to existing tables. */
 export function ensurePresenceTable(db: NetDatabase, table: PresenceTable = PEER_PRESENCE_TABLE): void {
   db.transaction(() => {
     db.database.exec(

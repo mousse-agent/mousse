@@ -32,7 +32,7 @@ class FakeComputer implements RemoteComputersPort {
   /** What its model picker offers (`providers.snapshots`). */
   snapshots: Json[] = []
   /** Whether it takes calls marked as an agent's; false is a computer from before the mark. */
-  marks = false
+  marks = true
   /** How often it was asked. */
   asked = 0
   /** The routed versions it reports; undefined is a computer that reports none. */

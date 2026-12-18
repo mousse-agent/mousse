@@ -1015,7 +1015,6 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
         ...base,
         ...(result.resultText !== undefined ? { resultText: result.resultText } : {}),
         ...(result.resultChars !== undefined ? { resultTruncated: true, resultChars: result.resultChars, hint: RESULT_READ_ON } : {}),
-        ...(result.resultText === undefined && result.via === 'poll' ? { hint: `${computer} runs an older Mousse, which does not hand over the run's final text with the wait: read it with thread_read view "messages".` } : {})
       }
     case 'needs_input':
       return {

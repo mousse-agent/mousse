@@ -3,7 +3,7 @@ import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
-import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
 import { busyError, logBusy } from '../../../shared/net/busy'
 import type { NodeCapability } from '../../../shared/net'
 import {
@@ -142,7 +142,7 @@ export interface OwnerRoutesOptions {
   clock?: Pick<Clock, 'now'>
   /** Where a read too large for one reply waits to be fetched in pages. */
   pages?: ReplyPages
-  /** Large values sent ahead of a call. Without it a call cannot stage, and `routed.stage` is not offered. */
+  /** Large values sent ahead of a call. Without it a call cannot stage, and upload methods are unavailable. */
   staging?: RoutedStaging
   /** Private streams. Without them `routed.stream.open` is not offered. */
   streams?: RoutedStreamsPort
@@ -209,25 +209,15 @@ function exactKeys(
 const STAGE_PART_B64 = Math.ceil(ROUTED_STAGE_PART_BYTES / 3) * 4
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
-/**
- * One part of `routed.stage.part`: an offset and bytes, never more than one part's worth. The first part names the
- * value's size and digest and no id; each later one names the id the first was given, and no size or digest.
- */
-function validateStagePart(params: unknown): { offset: number; dataB64: string; size?: number; blob?: BlobId; stage?: string } {
-  const value = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
-  const { offset, dataB64, size, blob, stage } = value
-  const whole = (n: unknown, min: number, max: number): n is number => Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= max
-  const ok = (test: boolean): void => {
-    if (!test) throw new NetError('bad_request')
-  }
-  ok(whole(offset, 0, ROUTED_STAGE_ITEM_BYTES))
-  ok(typeof dataB64 === 'string' && dataB64.length > 0 && dataB64.length <= STAGE_PART_B64 && dataB64.length % 4 === 0 && BASE64.test(dataB64))
-  if (stage === undefined) {
-    ok(offset === 0 && whole(size, 1, ROUTED_STAGE_ITEM_BYTES) && isBlobId(blob))
-    return { offset: offset as number, dataB64: dataB64 as string, size: size as number, blob: blob as BlobId }
-  }
-  ok(isStageId(stage) && size === undefined && blob === undefined)
-  return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
+/** A part of a value opened by this caller, within the bounded upload window. */
+function validateStagePart(params: unknown): { offset: number; dataB64: string; stage: string } {
+  const { offset, dataB64, stage } = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
+  if (
+    typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > ROUTED_STAGE_ITEM_BYTES ||
+    typeof dataB64 !== 'string' || !dataB64.length || dataB64.length > STAGE_PART_B64 ||
+    dataB64.length % 4 !== 0 || !BASE64.test(dataB64) || !isStageId(stage)
+  ) throw new NetError('bad_request')
+  return { offset, dataB64, stage }
 }
 
 /** `routed.stage.open`: the size and digest of a value about to be sent a part at a time. */
@@ -571,37 +561,6 @@ export class OwnerRoutes {
           )
       })
     }
-    if (this.options.staging)
-      rpc.register({
-        ...common,
-        method: routedNetMethod('stage'),
-        capability: ROUTED_TRANSPORT_METHODS.stage.capability,
-        mutating: true,
-        uploadEnabled: true,
-        validate: (params) => {
-          const value = exactKeys('stage', ROUTED_TRANSPORT_METHODS.stage.keys, params)
-          const input = value.input as Partial<RpcArtifactRef> | undefined
-          if (
-            !isPlainObject(input) ||
-            Object.keys(input).sort().join() !== 'blob,event,stream' ||
-            !isId('stream', input.stream) ||
-            !isId('event', input.event) ||
-            !isBlobId(input.blob)
-          )
-            throw new NetError('bad_request')
-          return { input: { stream: input.stream, event: input.event, blob: input.blob } }
-        },
-        handle: (params, context) =>
-          track(
-            Promise.resolve(
-              this.options.staging!.stage(
-                (params as { input: RpcArtifactRef }).input,
-                context.caller.node,
-                context
-              )
-            )
-          )
-      })
     if (this.options.staging)
       rpc.register({
         ...common,
