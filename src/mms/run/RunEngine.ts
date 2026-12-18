@@ -200,6 +200,7 @@ export interface SendDelegation {
   role?: string | null
   provider?: string | null
   model?: string | null
+  effort?: string
 }
 
 export type CommandResult =
@@ -317,6 +318,7 @@ export interface DelegationRequest {
    */
   instanceId?: string
   model?: string
+  effort?: string
   role?: string
   workspace: 'isolated' | 'shared'
   /**
@@ -369,6 +371,7 @@ export interface RemoteDelegationTarget {
   projectId: string | null
   instanceId: string | null
   model: string | null
+  effort?: string
   deadlineAt: string | null
   /** The minutes of running time the task may use (`maxMinutes`); null for no limit. */
   limitMinutes?: number | null
@@ -1763,6 +1766,7 @@ un_time_limits). */
       childRunId: child.runId,
       provider: input.instanceId,
       model: input.model,
+      effort: input.effort,
       prompt: input.prompt,
       wake: input.wake,
       accessLevel: input.accessLevel,
@@ -1824,6 +1828,7 @@ un_time_limits). */
           childRunId: run.runId,
           provider: tracked.provider,
           model: tracked.model,
+          effort: tracked.effort,
           prompt: tracked.prompt,
           wake: tracked.wake,
           accessLevel: narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(input.childThreadId))),
@@ -2333,7 +2338,8 @@ un_time_limits). */
       workspace: first.workspace,
       role: first.role,
       provider: first.provider,
-      model: first.model
+      model: first.model,
+      effort: first.effort
     }
   }
 
@@ -2413,6 +2419,7 @@ un_time_limits). */
           childRunId: run.runId,
           provider: tracked.provider,
           model: tracked.model,
+          effort: tracked.effort,
           prompt: tracked.prompt,
           wake: tracked.wake,
           accessLevel,

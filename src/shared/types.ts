@@ -1098,8 +1098,7 @@ export interface ChatMessage {
     | 'provider_retry'
   /** A `provider_retry` row's state. */
   providerRetry?: ProviderRetryState
-  /** Selection actually admitted for this user turn, independent of composer edits. */
-  /** The model the message's turn ran (older messages carry the level packed into `model`). */
+  /** The model and effort actually admitted for this user turn. */
   modelSelection?: MessageModelSelection
   /**
    * Set on a copy of the source thread's conversation that a fork shows above its own (SPEC §16.2): the thread it

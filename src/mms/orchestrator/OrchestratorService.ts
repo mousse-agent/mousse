@@ -64,7 +64,6 @@ import { findListedModel } from '../../shared/modelChoice'
 import { limitFamilyOf } from '../../shared/bots/personal/modelSlots'
 import type { BranchNameRequest } from '../workspace/branchNaming'
 import { piInstanceId, piProviderIdOf, PROVIDER_INSTANCE_ERROR_CODES, type ModelOverride } from '../../shared/providerInstances'
-import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
 import { promptCacheGoneCold } from '../../shared/promptCacheCold'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { customModelDefinition } from '../harness/catalog'
@@ -99,7 +98,6 @@ import { definitionToolGranted, type DefinitionAuthority } from '../agentDefinit
 import { DefinitionTurnRecord, definitionActor } from '../agentDefinitions/definitionTurnRecord'
 import type { AgentExecutionLimit, AgentExecutionRequest, AgentExecutionResult } from '../../shared/agents/execution'
 import type { EffectiveAgentGrants } from '../../shared/agents/types'
-import { agentModelId, upgradeSelection } from '../../shared/modelSelection'
 import { agentModelEntries, agentModelRefusal, botThreadModelChoice, type AgentModelEntry } from './agentModelOptions'
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import { EventEmitter } from 'events'
@@ -1190,12 +1188,11 @@ function stableJson(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`
 }
 
-/** Normalizes a thread's model selection by value so key reordering from `upgradeSelection` never looks like a model change. */
+/** Values that identify a model override, omitting an unset effort. */
 function canonicalModelOverride(override: ModelOverride | null | undefined): Record<string, unknown> | null {
   if (!override) return null
-  const upgraded = upgradeSelection(override)
   const normalized: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(upgraded)) {
+  for (const [key, value] of Object.entries(override)) {
     if (value === undefined) continue
     if (key === 'effort' && typeof value === 'string' && !value.trim()) continue
     normalized[key] = value
@@ -2035,9 +2032,9 @@ export class OrchestratorService extends EventEmitter {
     return this.harness.resolveStored(this.definitionSelection(check.ref), { purpose: check.origin, scope: this.threadScope(check.threadId), definition: true })
   }
 
-  /** The stored selection a definition's model ref names: its instance, else its provider's built-in one. */
+  /** The model and reasoning effort selected in the definition. */
   private definitionSelection(ref: DefinitionCheck['ref']): Pick<ModelOverride, 'instanceId' | 'model' | 'effort'> {
-    return upgradeSelection({ instanceId: ref.instanceId ?? '', model: ref.modelId, ...(ref.effort ? { effort: ref.effort } : {}) })
+    return { instanceId: ref.instanceId ?? '', model: ref.modelId, ...(ref.effort ? { effort: ref.effort } : {}) }
   }
 
   /**
@@ -7479,8 +7476,8 @@ export class OrchestratorService extends EventEmitter {
         // shows there (#2004).
         hidden: bot !== undefined && input.hidden !== false,
         instanceId: selection?.instanceId ?? null,
-        // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
-        model: selection ? agentModelId(selection.model, selection.effort) : null,
+        model: selection?.model ?? null,
+        effort: selection?.effort,
         permissionMode,
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
@@ -7771,7 +7768,7 @@ export class OrchestratorService extends EventEmitter {
       computer: record.computerName,
       title: record.title,
       permissionMode: record.remoteMode,
-      model: record.instanceId && record.model ? { instanceId: record.instanceId, model: record.model } : null,
+      model: record.instanceId && record.model ? { instanceId: record.instanceId, model: record.model, ...(record.effort ? { effort: record.effort } : {}) } : null,
       ...(record.remoteRunId ? { runId: record.remoteRunId } : {}),
       ...(first === 'none' ? {} : { firstMessage: first === 'sent' || first === 'failed' ? first : 'uncertain' }),
       ...(record.lastError && first !== 'sent' && first !== 'none' ? { firstMessageReason: record.lastError } : {}),
@@ -9950,9 +9947,10 @@ export class OrchestratorService extends EventEmitter {
     // thread exists, so an unknown instance fails loudly without leaving an orphaned thread.
     const override = request.instanceId || request.model
       ? this.harness.instanceMap.overrideFor({
-          ...(request.instanceId ? { instanceId: request.instanceId } : { instanceId: base().instanceId, llmProvider: base().llmProvider }),
-          // A model of the request's own runs at its default level; the parent's keeps its level.
-          ...(request.model ? { model: request.model } : { model: base().model, ...(base().effort ? { effort: base().effort } : {}) })
+          instanceId: request.instanceId ?? base().instanceId,
+          // A requested model uses the requested effort. An inherited model keeps its effort.
+          model: request.model ?? base().model,
+          effort: request.model ? request.effort : base().effort
         })
       : inherited
     // What the child runs on is fixed now: with no explicit selection it would otherwise follow the
@@ -10780,8 +10778,8 @@ export class OrchestratorService extends EventEmitter {
         clientRequestId: delegationRequestKey(parentThreadId, parentRunId, call.toolCallId),
         prompt: input.prompt,
         instanceId,
-        // A reasoning level travels packed with the model, the form a stored selection is upgraded from.
-        model: model ? agentModelId(model, input.effort) : undefined,
+        model,
+        effort: input.effort,
         role,
         workspace: input.workspace,
         ...(input.readOnly ? { readOnly: true } : {}),
@@ -10883,8 +10881,7 @@ export class OrchestratorService extends EventEmitter {
     // Never looser than the thread's mode or the run that asks. No fixed cap: the other computer narrows it to the
     // limit it set for this one (`RemoteSubagents.advanceStart`), so Full access is used only when both allow it.
     const permissionMode = narrowPermissionMode(this.requestedPermissionMode(parentThreadId), this.runPermissionMode(parentRunId))
-    // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
-    const remoteModel = input.model?.trim() ? agentModelId(input.model.trim(), input.effort) : undefined
+    const remoteModel = input.model?.trim() || undefined
     const title = input.title?.trim() || undefined
     // That computer names the parent thread by this computer's node and its id here, for the subagent to read it.
     const selfNode = this.remoteComputers?.self?.()
@@ -10897,6 +10894,7 @@ export class OrchestratorService extends EventEmitter {
         prompt: input.prompt,
         instanceId: input.instanceId?.trim() || undefined,
         model: remoteModel,
+        effort: input.effort,
         role: policy.role,
         workspace: input.workspace,
         ...(input.readOnly ? { readOnly: true } : {}),
@@ -10914,6 +10912,7 @@ export class OrchestratorService extends EventEmitter {
           projectId: farProjectId,
           instanceId: input.instanceId?.trim() || null,
           model: remoteModel ?? null,
+          effort: input.effort,
           deadlineAt: remoteDeadlineAt(input.maxMinutes),
           // That computer counts it as running time where it takes a limit; `deadlineAt` is the stop for an older one.
           limitMinutes: remoteDeadlineAt(input.maxMinutes) ? input.maxMinutes ?? null : null
@@ -11220,7 +11219,8 @@ export class OrchestratorService extends EventEmitter {
           workspace: first?.workspace,
           role: first?.role,
           provider: first?.provider,
-          model: first?.model
+          model: first?.model,
+          effort: first?.effort
         }
       })
     } catch (error) {
@@ -11282,7 +11282,8 @@ export class OrchestratorService extends EventEmitter {
           workspace: task?.workspace,
           role: task?.role,
           provider: task?.provider,
-          model: task?.model
+          model: task?.model,
+          effort: task?.effort
         },
         remote: {
           node: base?.node ?? '',
@@ -11615,6 +11616,7 @@ export class OrchestratorService extends EventEmitter {
       role: row.role,
       provider: row.provider,
       model: row.model,
+      ...(row.effort ? { effort: row.effort } : {}),
       ...(row.computer
         ? { computer: row.computer.name, computerOnline: row.computer.online, ...(row.computer.ref ? { remoteThreadId: row.computer.ref } : {}) }
         : { access: this.childAccess(row.childThreadId) })
@@ -12606,7 +12608,7 @@ export class OrchestratorService extends EventEmitter {
       .find((binding) => binding != null) : undefined
     const previousInstance = backgroundBinding?.instanceId ?? previous.instanceId
     const switched = previousInstance !== target.instanceId
-    const modelChanged = switched || (backgroundBinding?.model ?? upgradeSelection(previous).model) !== upgradeSelection(target).model
+    const modelChanged = switched || (backgroundBinding?.model ?? previous.model) !== target.model
     // SPEC §16.1: one provider switch at a time. A pending handoff belongs to the turn that is delivering it, which
     // is still running: the switch waits for that turn like any other (below), and the turn after it plans its own
     // handoff to the newest choice, so a second switch replaces the first.
@@ -14744,10 +14746,7 @@ export class OrchestratorService extends EventEmitter {
     // A local server's entry that is gone or no longer local stays this thread's binding: admission refuses it, and the
     // thread keeps its first line rather than going to a cloud model.
     if (!local.has(providerId) && !isLocalInstanceId(instanceId)) return undefined
-    // A served id that ends like a level (`phi3:medium`) was stored split; the joined id is the model when it is listed.
-    const joined = agentModelId(selection.model, selection.effort)
-    const model = local.facts(providerId, joined) ? joined : selection.model
-    return { instanceId, providerId, model }
+    return { instanceId, providerId, model: selection.model }
   }
 
   /**
@@ -14941,7 +14940,7 @@ export class OrchestratorService extends EventEmitter {
   /**
    * What a naming pass was started under: the title setting (model, mode, prompt) and the model the thread's turn runs.
    * Captured when the pass starts and compared by canonical value, in the same step as the write, before its answer is
-   * applied (reloading `meta.json` through `upgradeSelection` can reorder fields without changing values).
+   * applied (reloading metadata can reorder fields without changing values).
    */
   private namingRevision(threadId: string): string {
     const thread = this.threadStore?.getThread(threadId)
@@ -15282,8 +15281,7 @@ export class OrchestratorService extends EventEmitter {
       }
       if (!caps) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
       const prefix = `${selectedModel.llmProvider}:`
-      // Measured on this model: records written before #490 name it with its level (`opus:high`).
-      const measured = (model: string | undefined) => model !== undefined && upgradeSelection({ model }).model === selectedModel.model
+      const measured = (model: string | undefined) => model === selectedModel.model
       // The cache of the history as it is now, on the instance and model the composer would send to (another
       // instance, a second Claude account, or another model has its own). A record that names no instance is cold.
       const cache = promptCacheOf(this.nativeContext)
@@ -15342,7 +15340,7 @@ export class OrchestratorService extends EventEmitter {
       const latestResponse = [...this.session.messages].reverse().find((message) => message.responseMetadata?.tokensUsed !== undefined)
       // A price only where the thread pays per token: a pi instance (`pi:<provider>`) with a saved API key and a priced model.
       const price = cached && instanceId && piProviderIdOf(instanceId) && typeof this.providerAuth?.uncachedInputPrice === 'function'
-        ? this.providerAuth.uncachedInputPrice(selectedModel.llmProvider, parseThinkingSuffixFromModelId(selectedModel.model).baseId)
+        ? this.providerAuth.uncachedInputPrice(selectedModel.llmProvider, selectedModel.model)
         : undefined
       return {
         ...usage, limit, modelLimit: limit, percent: limit > 0 ? usage.percent : 0, processedTokens: latestResponse?.responseMetadata?.tokensUsed,

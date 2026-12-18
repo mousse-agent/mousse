@@ -13,7 +13,6 @@ import {
   type ProviderInstanceMap
 } from '../../shared/providerInstances'
 import { EXCLUDED_PI_PROVIDER_IDS } from './drivers/pi/supportedProviders'
-import { upgradeSelection } from '../../shared/modelSelection'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 
 /**
@@ -225,7 +224,7 @@ export class ProviderInstanceService {
    */
   overrideFor(input: Pick<ModelOverride, 'instanceId' | 'model' | 'effort'>): ModelOverride {
     const resolved = this.resolve(input.instanceId?.trim() ?? '')
-    const { model, effort } = upgradeSelection({ model: input.model, ...(input.effort ? { effort: input.effort } : {}) })
+    const { model, effort } = input
     return { instanceId: resolved.instanceId, llmProvider: resolved.llmProvider, model, ...(effort ? { effort } : {}) }
   }
 
@@ -234,10 +233,9 @@ export class ProviderInstanceService {
   normalize<T extends ModelOverride>(override: T | undefined): T | undefined
   normalize<T extends ModelOverride>(override: T | undefined): T | undefined {
     if (!override) return undefined
-    const upgraded = upgradeSelection(override)
-    const instanceId = typeof upgraded.instanceId === 'string' ? upgraded.instanceId.trim() : ''
+    const instanceId = typeof override.instanceId === 'string' ? override.instanceId.trim() : ''
     const entry = instanceId ? this.get(instanceId) : undefined
-    return { ...upgraded, instanceId, llmProvider: (entry && legacyProviderForInstance(instanceId, entry)) ?? upgraded.llmProvider }
+    return { ...override, instanceId, llmProvider: (entry && legacyProviderForInstance(instanceId, entry)) ?? override.llmProvider }
   }
 
   /**

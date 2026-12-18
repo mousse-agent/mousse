@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { InstanceSnapshot } from '../../shared/harness/status'
-import { pickerModelId, type ModelPick } from '../../shared/modelSelection'
+import type { ModelPick } from '../../shared/modelSelection'
 import { listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption } from '../../shared/settings'
 import { ensureQualified, unqualifyId } from '../../shared/threadRef'
@@ -47,11 +47,9 @@ function commonProjectModels(catalogues: readonly ModelCatalogue[]) {
     return models.length ? [{ ...source, models }] : []
   })
 
-  const selectionFor = (targetId: string, providerId: string, pick: ModelPick, instanceId?: string): ModelOverride => {
+  const selectionFor = (targetId: string, pick: ModelPick, instanceId?: string): ModelOverride => {
     if (!instanceId) throw new Error('Choose a provider entry for this model.')
-    const key = instanceId
-    const offer = (choices.get(JSON.stringify([key, pickerModelId(pick)])) ??
-      choices.get(JSON.stringify([key, pick.model])))?.get(targetId)
+    const offer = choices.get(JSON.stringify([instanceId, pick.model]))?.get(targetId)
     if (!offer) throw new Error('This model is no longer available for the selected checkout.')
     return { ...pick, llmProvider: offer.provider.llmProvider, instanceId: offer.provider.instanceId }
   }

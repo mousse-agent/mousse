@@ -3,7 +3,8 @@ import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { shortModelName } from '../../shared/modelNames'
 import { listingServes } from '../../shared/providerInstances'
 import type { ModelPickTarget } from './ModelFamilyMenu'
-import { applyEffortToModelId, findModelFamily, getModelSpeedOptions, parseModelVariant, parseThinkingSuffixFromModelId, reasoningLevelLabel, resolveModelVariant, resolveReasoning, speedLabel } from '../../shared/modelVariants'
+import { modelIdWithEffort, pickedSelection } from '../../shared/modelSelection'
+import { findModelFamily, getModelSpeedOptions, parseModelVariant, reasoningLevelLabel, resolveModelVariant, resolveReasoning, speedLabel } from '../../shared/modelVariants'
 import { Check, Workflow, Zap } from '../lib/icons'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
 import { describePermissionMode } from '../../shared/permissionMode'
@@ -16,11 +17,11 @@ type Selection = { providerId: string; modelId: string; models: LlmModelOption[]
 /** The id that runs `modelId` at `level`, keeping its context and speed. */
 export function withReasoningLevel({ providerId, modelId, models }: Selection, level: string): string {
   const family = findModelFamily(providerId, models, modelId)
-  const baseId = parseThinkingSuffixFromModelId(modelId).baseId
-  const current = models.find((model) => model.id === modelId || model.id === baseId)
+  const { model } = pickedSelection(modelId, models)
+  const current = models.find((entry) => entry.id === model)
   const variant = current ? parseModelVariant(current) : undefined
   const resolved = family && resolveModelVariant(family, { context: variant?.context, speed: variant?.speed, effort: level })
-  return level === 'off' ? `${parseThinkingSuffixFromModelId(resolved?.id ?? modelId).baseId}:off` : resolved?.id ?? applyEffortToModelId(modelId, level)
+  return level === 'off' || !resolved ? modelIdWithEffort({ model: pickedSelection(resolved?.id ?? modelId, models).model, effort: level }) : resolved.id
 }
 
 /**
@@ -32,7 +33,7 @@ export function atStartingLevel(target: Selection): string {
   const { levels, defaultLevel } = resolveReasoning(target.providerId, target.modelId, target.models)
   const level = defaultLevel ?? (levels.includes('medium') ? 'medium' : undefined)
   if (level) return withReasoningLevel(target, level)
-  const baseId = parseThinkingSuffixFromModelId(target.modelId).baseId
+  const baseId = pickedSelection(target.modelId, target.models).model
   return target.models.some((model) => model.id === baseId) ? baseId : target.modelId
 }
 
@@ -43,7 +44,7 @@ function useRunOptions({ providerId, modelId, models }: Selection, onSelect: (pr
   const effort = reasoning.current
   const pickEffort = (value: string) => onSelect(providerId, withReasoningLevel({ providerId, modelId, models }, value))
   const pickSpeed = (targetModelId: string) =>
-    onSelect(providerId, effort === 'off' ? `${parseThinkingSuffixFromModelId(targetModelId).baseId}:off` : targetModelId)
+    onSelect(providerId, effort === 'off' ? modelIdWithEffort({ model: pickedSelection(targetModelId, models).model, effort }) : targetModelId)
   return { reasoning, speeds, effort, pickEffort, pickSpeed }
 }
 
@@ -176,10 +177,10 @@ function ReasoningLevels({ target, label, onSelect, onClose }: {
 }) {
   const pick = (providerId: string, modelId: string) => onSelect(providerId, modelId, target.instanceId)
   const { reasoning, effort, pickEffort } = useRunOptions(target, pick)
-  const baseId = parseThinkingSuffixFromModelId(target.modelId).baseId
+  const baseId = pickedSelection(target.modelId, target.models).model
   const model = target.models.find((entry) => entry.id === target.modelId || entry.id === baseId)
   // Picking the level the thread runs at by default saves it as chosen, so it carries to the next model.
-  const chosen = parseThinkingSuffixFromModelId(target.modelId).effort
+  const chosen = pickedSelection(target.modelId, target.models).effort
   const unsupported = reasoning.unsupported
   const levels = columnLevels(reasoning.levels)
   return <div className="model-picker-run-settings" role="menu" aria-label={`Reasoning for ${label}`} onKeyDown={moveFocus}>
@@ -262,7 +263,7 @@ export function UltracodeToggle({ target, onSelect, onClose }: {
       pickEffort(fallback)
       return
     }
-    pick(target.providerId, parseThinkingSuffixFromModelId(target.modelId).baseId)
+    pick(target.providerId, pickedSelection(target.modelId, target.models).model)
   }
   return <button
     type="button"

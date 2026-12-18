@@ -1,5 +1,4 @@
-import { pickedSelection, pickerModelId, type ModelPick } from '../../../shared/modelSelection'
-import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
+import { modelIdWithEffort, pickedSelection, type ModelPick } from '../../../shared/modelSelection'
 import { useEffect, useRef, useState } from 'react'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { ChevronDown } from '../../lib/icons'
@@ -72,13 +71,13 @@ export function SettingsModelPicker({
   const selected = Boolean(instanceId && modelId)
   const clearActive = clear?.active ?? !selected
   // The menus offer each level of a model as an id of its own.
-  const pickerId = selectEffort ? pickerModelId({ model: modelId, effort }) : modelId
+  const pickerId = selectEffort ? modelIdWithEffort({ model: modelId, effort }) : modelId
   const listing = providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
   const badge = listing ? providerInstanceBadges(providers).get(listingKey(listing)) : undefined
   const selection = { providerId, modelId: pickerId, models: listing?.models ?? [] }
   // The level and a faster speed follow the model's name ("Opus 5.5 · High · Fast"); the name drops its "(fast)".
   const faster = selected ? runFasterSpeed(selection) : ''
-  const named = selected ? getGroupedModelButtonParts(providerId, pickerId, providers, false, instanceId) : [placeholder]
+  const named = selected ? getGroupedModelButtonParts(providerId, { model: modelId, effort }, providers, false, instanceId) : [placeholder]
   const parts = faster ? [named[0]!.replace(/\s*\((?:ultra)?fast\)$/i, ''), ...named.slice(1)] : named
   const label = [...parts, selected && selectEffort ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
   const where = selected && entry ? entry : ''
@@ -108,7 +107,8 @@ export function SettingsModelPicker({
     buttonRef.current?.focus()
   }
   const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) => {
-    onSelect(nextProviderId, pickedSelection(nextModelId), nextInstanceId)
+    const listed = providers.find((entry) => entry.instanceId === nextInstanceId)
+    onSelect(nextProviderId, pickedSelection(nextModelId, listed?.models ?? []), nextInstanceId)
     if (!selectEffort) close()
   }
 
@@ -124,7 +124,7 @@ export function SettingsModelPicker({
         ...(footerEnd ? { footerEnd } : {})
       })
     : {
-        pick: (target: { modelId: string }) => parseThinkingSuffixFromModelId(target.modelId).baseId,
+        pick: (target: { modelId: string; instanceId?: string }) => pickedSelection(target.modelId, providers.find((entry) => entry.instanceId === target.instanceId)?.models ?? []).model,
         picked: () => close(),
         render: () => null,
         ...(footerEnd ? {

@@ -12,6 +12,7 @@ import type { HandoffItem } from '../../src/mms/run/handoff/budget'
 import type { ProviderRef } from '../../src/mms/run/types'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import type { ChatMessage } from '../../src/shared/types'
+import { contextHandoff, turnMarker } from '../../src/mms/orchestrator/contextHandoff'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -85,6 +86,16 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
     expect(fx.engine.handoffs.pendingForThread('t')).toBeNull()
     expect(fx.engine.handoffs.get(plan.handoffId)!.status).toBe('failed')
   })
+})
+
+it('distinguishes a literal model tag from an explicit reasoning change', () => {
+  const from = { instanceId: 'pi:local-ollama', provider: 'local-ollama', model: 'phi3' }
+  const tagged = { ...from, model: 'phi3:medium' }
+  expect(contextHandoff(from, tagged)).toEqual({ from, to: tagged })
+  const low = { ...from, effort: 'low' }
+  const high = { ...from, effort: 'high' }
+  expect(contextHandoff(low, high)).toBeUndefined()
+  expect(turnMarker(low, high, (pick) => pick.effort)).toEqual({ from: low, to: high })
 })
 
 describe('provider switch through the orchestrator (SPEC §16.1)', () => {

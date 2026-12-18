@@ -295,7 +295,6 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       const current = nextSettings.provider
       // By instance first: two accounts of one provider are two listings.
       const selectedProvider = providers.find((p) => listingServes(p, current))
-      // The default's level is its own field; one packed into the model (an older record) still matches.
       const modelExists = Boolean(selectedProvider && findListedModel(selectedProvider.models, current.model))
 
       if (selectedProvider && modelExists) return nextSettings

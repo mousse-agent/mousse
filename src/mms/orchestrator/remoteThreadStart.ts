@@ -65,6 +65,7 @@ export interface RemoteThreadStart {
   /** The model chosen with the thread (both, or neither: that computer's default). */
   instanceId: string | null
   model: string | null
+  effort?: string
   /** The most the work may run in there, before that computer's limit for this one narrows it. */
   permissionMode: PermissionMode
   /** Older launch records still ask the receiving computer to apply its profile default. */
@@ -169,7 +170,7 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     io.created(remoteThreadId, createdMode)
   }
   if (start.instanceId && (made || start.modelPending))
-    await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '' }, ...start.mark }, keys.model)
+    await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '', ...(start.effort ? { effort: start.effort } : {}) }, ...start.mark }, keys.model)
   let mode = createdMode
   if (!start.inheritDefault) {
     // That computer refuses a mode above the limit it set for this one, so the mode is first narrowed to that limit.

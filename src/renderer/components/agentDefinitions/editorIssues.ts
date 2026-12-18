@@ -32,7 +32,6 @@ export function findModelInCatalog(
   instanceId?: string
 ): { providerLabel: string; modelLabel: string } | null {
   const provider = catalogs.providers.find((entry) => listingServes(entry, { instanceId, llmProvider: providerId }))
-  // A ref may carry its level in the model (`opus:high`, written before #490): the model is `opus`.
   const model = provider && findListedModel(provider.models, modelId)
   if (!provider || !model) return null
   return { providerLabel: provider.label, modelLabel: model.label }

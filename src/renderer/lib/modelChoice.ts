@@ -37,7 +37,8 @@ function listedLabel(selection: ModelSelectionLike, providers: readonly LlmProvi
     const label = findListedModel(snapshot.models.entries, selection.model)?.label
     if (label) return label
   }
-  const { baseId } = parseIdSuffixes(selection.model)
+  const variant = parseIdSuffixes(selection.model)
+  const baseId = variant.effort ? selection.model : variant.baseId
   for (const snapshot of serving) {
     const remembered = snapshot.models.names?.[selection.model] ?? snapshot.models.names?.[baseId]
     if (remembered) return remembered

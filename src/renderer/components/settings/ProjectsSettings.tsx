@@ -272,8 +272,8 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
             ariaLabel="Default model"
             disabled={saving}
             clear={{ label: 'Inherit', active: !modelMixed && modelValues[0] === null, onClear: () => applySettings({ model: null }) }}
-            onSelect={(providerId, pick, instanceId) => {
-              void updateSettings((target) => ({ model: modelOptions.selectionFor(target.id, providerId, pick, instanceId) }))
+            onSelect={(_providerId, pick, instanceId) => {
+              void updateSettings((target) => ({ model: modelOptions.selectionFor(target.id, pick, instanceId) }))
                 .catch(() => undefined)
             }}
           />

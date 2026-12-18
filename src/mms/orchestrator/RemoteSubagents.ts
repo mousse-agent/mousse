@@ -531,8 +531,10 @@ export class RemoteSubagents {
         ...(record.readOnly ? { readOnly: true as const } : {}),
         instanceId: record.instanceId,
         model: record.model,
+        effort: record.effort,
         permissionMode: record.permissionMode,
         remoteThreadId: record.remoteThreadId,
+        modelPending: !!record.instanceId,
         mark: this.markOf(record),
         message: {
           content: record.prompt,

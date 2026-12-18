@@ -172,6 +172,7 @@ export class RemoteThreadLaunches {
         ...(record.hidden !== null ? { hidden: record.hidden } : {}),
         instanceId: record.instanceId,
         model: record.model,
+        effort: record.effort,
         permissionMode: record.permissionMode,
         ...(record.inheritDefault ? { inheritDefault: true } : {}),
         createdMode: record.remoteMode,
