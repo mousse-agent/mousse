@@ -23,7 +23,8 @@ import { ownedHomeProblem } from '../../src/mms/harness/ownedHome'
 import type { PtySpawn } from '../../src/mms/harness/pty'
 import { observeHarnessSpawns, recordHarnessSpawn, type HarnessSpawn } from '../../src/mms/harness/spawn'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { configInstanceStore, ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { CodexLaunch, CodexProcess } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
 import { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { codexFixtureAccessToken } from '../../src/mms/run/testkit/codexAppServerReplay'
@@ -336,11 +337,17 @@ function world(options: WorldOptions = {}) {
       return builtInServers.launch(spec)
     }
   }, { launch: () => ({ binaryPath: binary }) })
-  let stored: unknown = options.stored?.(binary) ?? {
-    codex: { driver: 'codex', enabled: true },
-    [WORK]: privateEntry('Work', binary)
+  const config = MousseConfigStore.loadProfile(profileHome)
+  if (options.stored || !config.getProvidersSection().instances) {
+    config.updateProvidersSection({
+      instances: options.stored?.(binary) ?? {
+        codex: { driver: 'codex', enabled: true },
+        [WORK]: privateEntry('Work', binary)
+      },
+      instancesSeedVersion: 1
+    })
   }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: configInstanceStore(config) })
   const harness = createHarnessGateway({
     profileHome,
     installationHome: profileHome,
@@ -367,7 +374,7 @@ function world(options: WorldOptions = {}) {
   }
   stops.push(stop)
   const homeOf = (instanceId: string) => join(instanceStateDir(profileHome, instanceId), 'home')
-  return { profileHome, binary, harness, builtIn, builtInServers, servers, terminals: terminal.terminals, spawns, homeOf, stop, stored: () => stored }
+  return { profileHome, binary, harness, builtIn, builtInServers, servers, terminals: terminal.terminals, spawns, homeOf, stop }
 }
 
 type World = ReturnType<typeof world>
@@ -607,13 +614,13 @@ describe('sign in from the app', () => {
     expect(existsSync(join(first.homeOf(WORK), 'auth.json'))).toBe(false)
     first.stop()
 
-    // The disconnect is on disk (`settings.json`): the rebuilt service still starts signed out, and signs in again.
-    expect(JSON.parse(readFileSync(join(instanceStateDir(profileHome, WORK), 'settings.json'), 'utf8')).disconnected).toBe(true)
-    const second = world({ profileHome, stored: () => first.stored() as Record<string, unknown> })
+    const savedEntry = () => MousseConfigStore.loadProfile(profileHome).getProvidersSection().instances?.[WORK]
+    expect(savedEntry()).toMatchObject({ config: { signedOutInMousse: true } })
+    const second = world({ profileHome })
     expect((await second.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
     await signIn(second, 'acct-2')
     expect((await second.harness.instances.recheck(WORK)).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
-    expect(JSON.parse(readFileSync(join(instanceStateDir(profileHome, WORK), 'settings.json'), 'utf8')).disconnected).toBeUndefined()
+    expect(savedEntry()).toMatchObject({ config: { signedOutInMousse: false } })
   })
 
   it('the user\'s own Codex never gets `logout`: its sign-in is the terminal\'s', async () => {
@@ -635,18 +642,23 @@ describe('signing out', () => {
     writeSignIn(w.homeOf(WORK), 'acct-work')
     return w
   }
-  const settings = (w: World) => JSON.parse(readFileSync(join(instanceStateDir(w.profileHome, WORK), 'settings.json'), 'utf8'))
+  const savedWorkEntry = (w: World) => MousseConfigStore.loadProfile(w.profileHome).getProvidersSection().instances?.[WORK]
 
   it('stops the home\'s app-server before it logs out, so nothing writes the sign-in back, and confirms with a new one', async () => {
     const w = signedInWorld()
     expect((await w.harness.instances.recheck(WORK)).auth.state).toBe('signed_in')
     expect(w.servers.running()).toBeGreaterThan(0)
-    const done = await w.harness.instances.signOut(WORK)
+    const serversAtLogout: number[] = []
+    const unobserve = observeHarnessSpawns((spawned) => {
+      if (spawned.instanceId === WORK && spawned.purpose === 'auth' && spawned.args.at(-1) === 'logout') {
+        serversAtLogout.push(w.servers.running())
+      }
+    })
+    const done = await w.harness.instances.signOut(WORK).finally(unobserve)
     expect(done.auth.state).toBe('signed_out')
     expect(existsSync(join(w.homeOf(WORK), 'auth.json'))).toBe(false)
-    const logout = w.spawns.findIndex((spawned) => spawned.args.at(-1) === 'logout')
-    expect(logout).toBeGreaterThanOrEqual(0)
-    expect(settings(w).disconnected).toBe(true)
+    expect(serversAtLogout).toEqual([0])
+    expect(savedWorkEntry(w)).toMatchObject({ config: { signedOutInMousse: true } })
   })
 
   it('a logout that fails while the account is still signed in is an error the user sees', async () => {
@@ -681,7 +693,7 @@ describe('signing out', () => {
     const done = await w.harness.instances.signOut(WORK)
     expect(done.auth.state).toBe('signed_out')
     expect(w.spawns.some((spawned) => spawned.args.at(-1) === 'logout')).toBe(true)
-    expect(settings(w).disconnected).toBe(true)
+    expect(savedWorkEntry(w)).toMatchObject({ config: { signedOutInMousse: true } })
   })
 })
 
