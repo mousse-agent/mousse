@@ -54,25 +54,4 @@ export class MmsEventBus {
   broadcast(channel: string, data: unknown): void {
     this.emitter.emit(channel, data)
   }
-
-  onAny(handler: (channel: string, data: unknown) => void): () => void {
-    const channels: MmsEventChannel[] = [
-      'projects:updated',
-      'threads:updated',
-      'scheduled:updated',
-      'scheduled:status',
-      'net:updated'
-    ]
-    const listeners = channels.map((channel) => {
-      const listener = (data: unknown): void => handler(channel, data)
-      this.emitter.on(channel, listener)
-      return { channel, listener }
-    })
-    let disposed = false
-    return () => {
-      if (disposed) return
-      disposed = true
-      for (const { channel, listener } of listeners) this.emitter.off(channel, listener)
-    }
-  }
 }

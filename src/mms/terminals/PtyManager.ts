@@ -99,8 +99,6 @@ interface ExitedTerminal {
   columns: number
 }
 
-export type TerminalSendSink = (channel: string, data: unknown) => void
-
 export type PtyLookupResult =
   | { alive: true; ptyId: string; agentId: string; threadId: string; sequence: number }
   | { alive: false; ptyId: string; interrupted?: boolean }
@@ -139,9 +137,6 @@ export class PtyManager extends EventEmitter {
   private exited: ExitedTerminal[] = []
   /** Terminals of a thread that is going away: they are not kept when they end. */
   private forgetOnExit = new Set<string>()
-  private sendSink: TerminalSendSink | null = null
-  /** Capability: optional UI focus intent (daemon never holds BrowserWindow). */
-  private focusIntentFn: (() => void) | null = null
   private readonly lifecycle: ProcessLifecycleController
   private readonly spawnPty: PtySpawnFn
 
@@ -152,10 +147,6 @@ export class PtyManager extends EventEmitter {
       options.treeSignaler ?? createDefaultProcessTreeSignaler()
     )
     this.spawnPty = options.spawnPty ?? pty.spawn
-  }
-
-  setSendSink(sink: TerminalSendSink): void {
-    this.sendSink = sink
   }
 
   beginShutdown(): void {
@@ -171,22 +162,8 @@ export class PtyManager extends EventEmitter {
     await Promise.all([...this.ownedTaskTerminals.values()].map((owner) => owner.drain))
   }
 
-  /** @deprecated Prefer setFocusIntent — daemon emits intent, UI decides. */
-  setFocusWindow(fn: () => void): void {
-    this.focusIntentFn = fn
-  }
-
-  setFocusIntent(fn: () => void): void {
-    this.focusIntentFn = fn
-  }
-
   focusWindow(): void {
-    this.focusIntentFn?.()
     this.emit('focus-intent', {})
-  }
-
-  private emitToSink(channel: string, data: unknown): void {
-    this.sendSink?.(channel, data)
   }
 
   create(
@@ -284,13 +261,6 @@ export class PtyManager extends EventEmitter {
       while (ring.length > MAX_PTY_OUTPUT_RING) ring.shift()
       this.outputRings.set(ptyId, ring)
       this.emit('data', { ptyId, data, sequence: session.sequence, threadId, agentId })
-      this.emitToSink('pty:data', {
-        ptyId,
-        data,
-        sequence: session.sequence,
-        threadId,
-        agentId
-      })
     })
 
     instance.onExit(({ exitCode, signal }) => {
@@ -306,7 +276,6 @@ export class PtyManager extends EventEmitter {
       this.lifecycle.untrackIfSettled(ptyId)
       const payload = { ptyId, agentId, threadId, exitCode, signal: normalizedSignal, exit }
       this.emit('exit', payload)
-      this.emitToSink('pty:exit', payload)
     })
 
     if (options.ownership) {
@@ -512,17 +481,6 @@ export class PtyManager extends EventEmitter {
     if (session) return { scrollback: this.scrollbacks.get(ptyId) ?? '', droppedLines: this.droppedLines.get(ptyId) ?? 0, columns: session.columns }
     const ended = this.exited.find((entry) => entry.info.ptyId === ptyId)
     return ended ? { scrollback: ended.scrollback, droppedLines: ended.droppedLines, columns: ended.columns } : undefined
-  }
-
-  /**
-   * @deprecated Phase 4: do not use on thread switch. Prefer killByThreadId for deletion only.
-   */
-  killAll(): void {
-    for (const ptyId of [...this.sessions.keys()]) {
-      this.kill(ptyId)
-    }
-    this.scrollbacks.clear()
-    this.outputRings.clear()
   }
 
   /**

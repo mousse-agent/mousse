@@ -11,7 +11,7 @@ import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
-import { createGhFallbackRunner, execRunner } from './git/ghRunner'
+import { gitHubRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
@@ -132,7 +132,6 @@ import { SkillsRegistry } from './integrations/skills/SkillsRegistry'
 import { FileService } from './files/FileService'
 import { GitService } from './git/GitService'
 import { LineEditStatsStore } from './stats/LineEditStatsStore'
-import type { TerminalSendSink } from './terminals/PtyManager'
 import { type MmsOwnerHandle, type MmsOwnerRecord } from './ownership/MmsOwnerLease'
 import { THREAD_DONE_DELAY_MS, ThreadRuntimeManager } from './runtime/ThreadRuntimeManager'
 import { UnseenDoneStore } from './runtime/UnseenDoneStore'
@@ -242,7 +241,6 @@ import type { AutomationIndex, ManagerTurn } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
 import { systemClock } from './net/clock'
-import { trustExistingProjectsOnce } from './git/repoPrograms'
 import { LimitPoller } from './usageHistory/limitPoller'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
@@ -804,18 +802,9 @@ export class MmsProfileServices {
     this.tasks = new TaskQueue()
     this.ptyManager = new PtyManager()
 
-    const terminalSink: TerminalSendSink =
-      opts?.onTerminalEvent ??
-      ((channel, data) => {
-        this.events.broadcast(channel, data)
-      })
-    this.ptyManager.setSendSink(terminalSink)
-
     this.projects = new ProjectManager(homeDir)
     // "Start new threads in a worktree" is gone; turned off, it becomes the default checkout of projects with no choice.
     try { migrateWorktreeDefaultSetting(config) } catch (error) { console.warn('the worktree setting could not be moved to the new checkout default', error instanceof Error ? error.message : String(error)) }
-    // Projects added before Mousse recorded their repositories' own Git filters: recorded once, now.
-    trustExistingProjectsOnce(homeDir, this.projects.listProjects().map((project) => project.path))
     this.threads = new ThreadDataStore(this.projects, homeDir, {
       profileId: this.profileId,
       allowLegacyProjectData: shared.allowLegacyProjectData ?? !shared.personal
@@ -1825,14 +1814,13 @@ export class MmsProfileServices {
     })
     const vault = this.secretVault
     // Bug reports (Settings → General → Error reports): the Report button's and report_bug's filing.
-    const runner = createGhFallbackRunner(execRunner)
     this.bugReports = new BugReportService({
       installationHome: this.installationHome,
       profileHome: homeDir,
       settings: () => normalizeErrorReportSettings(this.settings.get().errorReports),
       ghToken: async () => {
         try {
-          const token = (await runner('gh', ['auth', 'token'], { timeoutMs: 10_000, userRequested: userAction('button', 'File a bug report') })).stdout.trim()
+          const token = (await gitHubRunner('gh', ['auth', 'token'], { timeoutMs: 10_000, userRequested: userAction('button', 'File a bug report') })).stdout.trim()
           return token || undefined
         } catch {
           return undefined

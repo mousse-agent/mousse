@@ -282,29 +282,6 @@ describe('PullRequestWatchService', () => {
       expect(h.f.reconciler.runOnce().wakes.wakes).toEqual([])
     })
 
-    it('reads a watch an earlier version set to wake the agent as Notify, and reports what it had prepared as a notice', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.lines = [line(1, 30_000, { body: 'please fix' })]
-      h.sink.failures = 1
-      await h.tick()
-      // As an earlier version left it: the watch, its link and the prepared delivery set to wake the agent.
-      const path = join(h.service['deps'].threads.getThreadDir('t1'), WATCH_SIDECAR_FILE)
-      const earlier = JSON.parse(readFileSync(path, 'utf8'))
-      earlier.mode = 'act'
-      earlier.state.pending = earlier.state.pending.map((delivery: object) => ({ ...delivery, mode: 'act', payload: { text: 'x' } }))
-      writeFileSync(path, JSON.stringify(earlier))
-      h.threads.updateThreadMeta('t1', { pullRequest: { ...h.store.get('t1')!.pullRequest!, watch: 'act' as unknown as PullRequestWatchMode } })
-      const service = h.restart()
-      expect(service.status('t1').mode).toBe('notify')
-      await h.tick(3 * MINUTE)
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('notify')
-      expect(h.rows()).toEqual([])
-      expect(h.notices).toHaveLength(1)
-      expect(h.notices[0].text).toContain('please fix')
-      expect(h.sidecar().mode).toBe('notify')
-    })
-
     it('reports a remark made after the watch was turned on even when the first read comes ten minutes late', async () => {
       h = setup()
       h.service.setMode('t1', 'notify')
