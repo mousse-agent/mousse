@@ -57,6 +57,17 @@
       "expiresAt": "2026-12-18T20:32:52.913Z"
     },
     {
+      "task": "faster-reader-checks",
+      "session": "animatrix-k-9df4bc",
+      "machine": "animatrix-k",
+      "branch": "faster-reader-checks",
+      "paths": [
+        "tests/net/bots/daemon/reader.test.ts"
+      ],
+      "claimedAt": "2026-12-18T20:53:19.911Z",
+      "expiresAt": "2026-12-18T22:53:19.911Z"
+    },
+    {
       "task": "fix-durable-worker-integration",
       "session": "animatrix-k-0a0c7e",
       "machine": "animatrix-k",
