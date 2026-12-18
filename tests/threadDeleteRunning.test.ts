@@ -70,6 +70,12 @@ async function profile() {
   const adapter = new SlowAdapter('pi', PI_TEST_CAPABILITIES)
   f.services.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'deterministic' } })
   f.services.orchestrator.setHarness(testHarness({ profileHome: f.services.getProfileHomeDir(), adapters: [adapter] }))
+  try {
+    await f.services.start()
+  } catch (error) {
+    await f.close()
+    throw error
+  }
   const sends: Promise<unknown>[] = []
   const pending = (threadId: string) => readDurableQueue(f.services.threads, threadId).filter((item) => item.state === 'pending').length
   adapter.ask = (threadId, signal) => {
@@ -100,6 +106,62 @@ async function profile() {
   }
   return { f, adapter, run, pending, thread, close, sends }
 }
+
+function holdMcpStartup(services: MmsProfileServices) {
+  const reachedMcp = Promise.withResolvers<void>()
+  const releaseMcp = Promise.withResolvers<void>()
+  const mcp = services.mcpServer
+  const startMcp = mcp.start.bind(mcp)
+  vi.spyOn(mcp, 'start').mockImplementationOnce(async () => {
+    reachedMcp.resolve()
+    await releaseMcp.promise
+    await startMcp()
+  })
+  return { reached: reachedMcp.promise, release: releaseMcp.resolve }
+}
+
+it('waits for a secondary profile to start its worker before exposing its services', async () => {
+  const f = await lifecycleHarness()
+  const host = f.main.getInstallationHost()!
+  const mcp = holdMcpStartup(f.services)
+  // A profile created after daemon readiness can be looked up while its start is still in flight.
+  host.startAfterReadyWork()
+  const starting = f.services.start()
+  let opened: MmsProfileServices | undefined
+  try {
+    await mcp.reached
+    const lookup = host.getProfileServices(f.alice.id).then((services) => { opened = services })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(opened).toBeUndefined()
+    mcp.release()
+    await lookup
+    expect(opened?.effectWorker?.signal).toBeDefined()
+  } finally {
+    mcp.release()
+    try { await starting } finally { await f.close() }
+  }
+})
+
+it('closes a late MCP listener when a profile stops during worker startup', async () => {
+  const f = await lifecycleHarness()
+  const mcp = holdMcpStartup(f.services)
+  const starting = f.services.start()
+  const startupRefused = expect(starting).rejects.toMatchObject({ code: 'profile_draining' })
+  const stopMcp = vi.spyOn(f.services.mcpServer, 'stop')
+  try {
+    await mcp.reached
+    const stopping = f.services.stop()
+    await waitFor(() => stopMcp.mock.calls.length > 0, 'shutdown to reach MCP cleanup')
+    mcp.release()
+    await Promise.all([startupRefused, stopping])
+    expect(f.services.effectWorker).toBeNull()
+    expect(f.services.mcpServer.running).toBe(false)
+  } finally {
+    mcp.release()
+    await startupRefused
+    await f.close()
+  }
+})
 
 /** Delete answers with the thread in the trash, its delete recorded; storage cleanup purges it right after. */
 async function expectDeleted(services: MmsProfileServices, reply: { lifecycle: { state: string } }): Promise<void> {

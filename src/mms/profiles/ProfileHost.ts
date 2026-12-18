@@ -108,7 +108,7 @@ export class ProfileHost {
     }
   }
 
-  /** The running services of an active profile, started when needed. `current`: its record, when the caller just read it. */
+  /** Opens an active profile. After daemon readiness, waits for its startup before exposing it to a caller. */
   async getProfileServices(profileId: string, current?: ProfileRecord): Promise<MmsProfileServices> {
     const record = current?.id === profileId ? current : this.manager.get(profileId)
     this.assertAvailable(record.id)
@@ -118,14 +118,11 @@ export class ProfileHost {
         status: record.status
       })
     }
-    const existing = this.cache.get(record.id)
-    if (existing) {
-      const services = await existing
-      this.assertAvailable(record.id)
-      return services
+    let created = this.cache.get(record.id)
+    if (!created) {
+      created = this.compose(record)
+      this.cache.set(record.id, created)
     }
-    const created = this.compose(record)
-    this.cache.set(record.id, created)
     let services: MmsProfileServices
     try {
       services = await created
@@ -133,8 +130,13 @@ export class ProfileHost {
       if (this.cache.get(record.id) === created) this.cache.delete(record.id)
       throw error
     }
-    this.live.set(record.id, services)
     this.assertAvailable(record.id)
+    this.live.set(record.id, services)
+    // Creation and restore publish the active record before startup has finished.
+    if (this.daemonReady && services !== this.defaultServices) {
+      await services.start()
+      this.assertAvailable(record.id)
+    }
     return services
   }
 
