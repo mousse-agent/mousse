@@ -349,7 +349,7 @@ function runtimeRetried(error: unknown): boolean {
   return category !== undefined && RUNTIME_RETRIED.has(category)
 }
 
-/** Whether the failure allows another try (the same candidate, or the next): `canFallbackOrRetry`'s rules. */
+/** Whether the failure allows retrying the same candidate or trying the next. */
 function mayTryAgain(error: unknown, policy: AgentRuntimePolicy['fallbacks'], sameCandidate: boolean): boolean {
   const category = failureCategory(error)
   if (!category) return false

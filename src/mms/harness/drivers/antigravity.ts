@@ -3,7 +3,7 @@ import type { InstallOwner } from '../../../shared/harness/status'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import { antigravityProviderDir, AntigravityProviderService, type AntigravityEntry } from '../acp/presets/antigravity/AntigravityProviderService'
 import { threadWorkspaceFolder } from '../threadWorkspace'
-import { manualAntigravityRuntime } from '../acp/presets/antigravity/installation'
+import { manualAntigravityBinary } from '../acp/presets/antigravity/installation'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ANTIGRAVITY_CAPABILITIES, ANTIGRAVITY_LABEL } from '../acp/presets/antigravity'
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver } from '../driver'
@@ -142,7 +142,6 @@ export function antigravityDriver(options: {
         adapter: antigravityAdapter(() => service),
         // Only this entry's native agy launch can switch off its customizations on a bot turn.
         botAuthority: () => service.supportsBotTurns(),
-        supportsTelemetry: (binaryPath) => service.supportsTelemetry(binaryPath),
         configured: () => service.configured(),
         configuredProvider: () => service.configuredProvider(),
         llmProvider: () => service.llmProvider(),
@@ -198,7 +197,7 @@ export function antigravityDriver(options: {
         holdExecutable: (held) => service.holdExecutable(held),
         // Mousse's own install, while it is what runs; the user's own `agy` is found as on PATH.
         managed: () => service.managedRuntime(),
-        validateOverride: (path) => void manualAntigravityRuntime(path),
+        validateOverride: (path) => void manualAntigravityBinary(path),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
         oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),

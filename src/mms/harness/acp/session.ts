@@ -1640,10 +1640,7 @@ export class AcpSessions {
     return null
   }
 
-  /**
-   * Resolves a requested model string (`gemini-4-neon:xhigh`, `gemini-4-neon`, or a legacy
-   * `gemini-4-neon-high` id) against the store's listed models, separating any reasoning level.
-   */
+  /** Resolves an exact model id or a model with an explicit reasoning level (`model:effort`). */
   private resolveListedModel(model: string): { modelId: string; effort?: string; listed?: LlmModelOption } {
     const listed = this.options.store.models()
     const exact = listed.find((entry) => entry.id === model)
@@ -1653,14 +1650,6 @@ export class AcpSessions {
     if (parsed.effort) {
       const byBase = listed.find((entry) => entry.id === parsed.baseId)
       if (byBase) return { modelId: byBase.id, effort: parsed.effort, listed: byBase }
-    }
-
-    // Legacy Antigravity selections stored the reasoning level in the model id (`gemini-4-neon-high`):
-    // map them onto the base model when the agent now lists base ids with separate `thought_level` efforts.
-    for (const entry of listed) {
-      if (!entry.efforts?.length || !model.startsWith(`${entry.id}-`)) continue
-      const suffix = model.slice(entry.id.length + 1)
-      if (entry.efforts.includes(suffix)) return { modelId: entry.id, effort: suffix, listed: entry }
     }
 
     return { modelId: parsed.baseId, ...(parsed.effort ? { effort: parsed.effort } : {}) }

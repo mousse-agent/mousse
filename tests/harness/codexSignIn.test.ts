@@ -820,7 +820,7 @@ describe('instance environment', () => {
     expect(reservedEnvName('codex', 'openai_api_key')?.kind).toBe('credential')
     expect(reservedEnvName('codex', 'HOME')).toBeUndefined()
     expect(reservedEnvName('codex', 'CODEX_CA_CERTIFICATE')).toBeUndefined()
-    expect(reservedEnvName('grok', 'GROK_HOME')).toBeUndefined()
+    expect(reservedEnvName('acp', 'GROK_HOME')).toBeUndefined()
   })
 
   it('the sign-in command passes the home as an environment value that Command Prompt, PowerShell and a shell all read', () => {

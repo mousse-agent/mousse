@@ -6,7 +6,7 @@ import { decodeInstanceConfig, type DriverAddOption, type DriverContext, type Dr
 import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from './instance'
 import { PI_WORKER_APIS, piModelApi } from './oneShot'
 import { defaultPiWorkerScript, piWorkerRoute } from './workerOneShot'
-import { createRpcRuntime, markLoopConnections, PI_RPC_CAPS, piRpcCaps, piRpcEvidenceOf, type PiRpcDriverOptions } from './engines/rpc'
+import { createRpcRuntime, PI_RPC_CAPS, piRpcCaps, piRpcEvidenceOf, type PiRpcDriverOptions } from './engines/rpc'
 import { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
 import { piChatFolder } from '../../pi/engine'
 import { piRetiredOf, piRetiredPrompt } from './retired'
@@ -107,8 +107,6 @@ function piProviderKnown(credentials: PiCredentials | undefined, providerId: str
  * (`harness/pi/engine.ts`) once the profile gave the driver its `rpc` options (the packaged runtime
  * exists); without them every turn is refused. `openai-codex` and `cursor` are retired
  * (`retired.ts`). Each instance has a Mousse-owned home under its state dir (Pi's agent dir).
- *
- * A stored `engine` (the removed Advanced → Engine setting) is ignored and dropped on the next write.
  */
 export function piDriver(options: { credentials?: () => PiCredentials | undefined; rpc?: PiRpcDriverOptions; worker?: { script?: string; env?: Readonly<Record<string, string>> } } = {}): HarnessDriver {
   const credentials = () => options.credentials?.()
@@ -172,8 +170,6 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Also for an entry this build cannot run (no Pi runtime, a provider it does not know): its folders stay otherwise.
     standaloneWorkspaces: ({ stateDir }, threadId) => [piChatFolder(stateDir, threadId)],
-    // The connections that ran on the deleted loop get a one-time notice on their first turn.
-    upgrade: ({ profileHome, instances }) => markLoopConnections(profileHome, instances),
     retired: (instanceId) => {
       const retired = piRetiredOf(piProviderIdOf(instanceId))
       return retired ? piRetiredPrompt(retired) : undefined
