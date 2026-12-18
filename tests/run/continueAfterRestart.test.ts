@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getExecutionLeasePath, isLeaseHeldByLivePeer } from '../../src/mms/queue/ThreadExecutionLease'
+import { createNativeContext, userMessage } from '../../src/mms/orchestrator/nativeContext'
 import { ThreadSession } from '../../src/mms/orchestrator/ThreadSession'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
@@ -245,6 +246,9 @@ describe('continue after restart (SPEC §16.4)', () => {
       expect(second.boot.interrupted).toEqual([sent.runId])
       expect(second.engine.getRun(sent.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
       expect(rows(second, thread.id)).toEqual([['user', 'Set it up'], ['system', RESTART_INTERRUPTED_TEXT]])
+      expect(second.store.loadThreadData(thread.id).llmContext).toMatchObject({
+        fidelity: 'native', messages: [{ role: 'user', content: 'Set it up' }]
+      })
       expect(second.orch.getMessages(thread.id).map((message) => message.content)).toEqual(['Set it up', RESTART_INTERRUPTED_TEXT])
       // Rule 5 has nothing to start again, and the provider never gets it.
       expect(new Reconciler({ store: second.engine.store, outbox: second.engine.outbox, tools: second.engine.tools }).runOnce().queuedStarts).toEqual([])
@@ -271,7 +275,8 @@ describe('continue after restart (SPEC §16.4)', () => {
           // Both copies an older build wrote, with no queue item named: the turn read the first before the second was queued.
           { id: 'read-echo', role: 'user', content: 'Look at B', timestamp: readAt, steered: true },
           { id: 'unread-echo', role: 'user', content: 'Look at B', timestamp: queuedAt, steered: true }
-        ] as ChatMessage[]
+        ] as ChatMessage[],
+        llmContext: createNativeContext([userMessage('Build it'), userMessage('Look at B')])
       }))
       first.store.saveMessageQueue(thread.id, [
         { id: 'steer-1', threadId: thread.id, content: 'Look at B', enqueuedAt: queuedAt, order: 1, intent: 'steer', state: 'steering', steerRunId: cut.runId }

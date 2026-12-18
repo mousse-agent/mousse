@@ -124,6 +124,27 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     return { pi, claude, d: daemon }
   }
 
+  it('keeps a transcript with missing model history readable and refuses a send until context is explicitly cleared', async () => {
+    const { pi, d } = setup()
+    const thread = d.store.createThread('Transcript only')
+    const original = { id: 'old', role: 'user' as const, content: 'Earlier request', timestamp: new Date().toISOString() }
+    d.store.mutateThreadData(thread.id, () => ({ messages: [original] }))
+    d.orch.setThreadModelOverride(thread.id, PI)
+
+    expect(d.orch.getMessages(thread.id)).toEqual([original])
+    await expect(d.orch.send('Next request', false, { threadId: thread.id, clientRequestId: 'blocked-send' }))
+      .rejects.toThrow(/model history is missing/)
+    expect(pi.turns).toEqual([])
+    expect(d.store.loadThreadData(thread.id)).toMatchObject({ messages: [original], llmContext: undefined })
+
+    d.orch.clearConversationContext(thread.id)
+    await d.orch.send('Fresh request', false, { threadId: thread.id, clientRequestId: 'fresh-send' })
+    expect(pi.turns).toHaveLength(1)
+    expect(pi.turns[0].prompt).toContain('Fresh request')
+    expect(pi.turns[0].nativeHistory ?? '').not.toContain('Earlier request')
+    expect(d.orch.getMessages(thread.id)).toContainEqual(original)
+  })
+
   it('delivers a full_summary <handoff> block in the prompt, links it from the marker, and takes a switch made while it is pending from the next turn on', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })

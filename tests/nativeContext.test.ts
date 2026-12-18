@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-works/pi-ai'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { appendNativeMessage, clearNativeContext, compactMessagesAtSafeBoundary, compactNativeContext, commitNativeMessages, createNativeContext, estimateMessagesTokens, getActiveMessages, migrateLegacyContext, userMessage } from '../src/mms/orchestrator/nativeContext'
+import { appendNativeMessage, clearNativeContext, compactMessagesAtSafeBoundary, compactNativeContext, commitNativeMessages, createNativeContext, estimateMessagesTokens, getActiveMessages, userMessage } from '../src/mms/orchestrator/nativeContext'
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from '../src/mms/orchestrator/steer'
 import { nativeAgentHistory } from '../src/mms/providers/nativeAgentHistory'
 
@@ -42,21 +42,6 @@ describe('Pi-native thread context', () => {
     })
     expect(restored.messages[2]).toEqual(toolResult)
     expect((restored.messages[3] as AssistantMessage).stopReason).toBe('aborted')
-  })
-
-  it('migrates only recoverable user/assistant text and images', () => {
-    const migrated = migrateLegacyContext([
-      { id: 'u', role: 'user', content: 'look', timestamp: new Date(1).toISOString(), images: [{ name: 'x', mimeType: 'image/png', data: 'BASE64' }] },
-      { id: 't', role: 'assistant', kind: 'thinking', content: 'ui-only thought', timestamp: new Date(2).toISOString() },
-      { id: 'tool', role: 'system', kind: 'build_tool_result', content: 'decorative card', timestamp: new Date(3).toISOString() },
-      { id: 'a', role: 'assistant', content: 'answer', timestamp: new Date(4).toISOString() }
-    ])
-
-    expect(migrated.fidelity).toBe('legacy-estimated')
-    expect(migrated.messages.map((message) => message.role)).toEqual(['user', 'assistant'])
-    expect(migrated.messages.some((message) => message.role === 'toolResult')).toBe(false)
-    expect(JSON.stringify(migrated)).not.toContain('ui-only thought')
-    expect(JSON.stringify(migrated)).not.toContain('decorative card')
   })
 
   it('compacts active context without deleting the archive or splitting tool batches', () => {

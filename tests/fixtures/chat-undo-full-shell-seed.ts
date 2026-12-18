@@ -5,7 +5,6 @@ import { vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../../src/mms/protocol/server'
 import { LocalMmsClient } from '../../src/mms/protocol/client'
-import { migrateLegacyContext } from '../../src/mms/orchestrator/nativeContext'
 import type { ChatMessage } from '../../src/shared/types'
 import type { WorkspaceExecutionContext } from '../../src/shared/workspace'
 import { testHarness } from '../../src/mms/run/testkit/harness'
@@ -52,7 +51,7 @@ export async function seedChatUndoFullShell(toolsEnabled = false) {
     if (messages.filter(message => message.role === 'user').length !== 2 || !messages.some(message => message.content.includes(replies[1]))) throw new Error('Synthetic provider did not complete two real chat turns')
     const legacy = main.threads.createThread('Legacy chat without boundaries')
     const legacyMessages: ChatMessage[] = [{ id: 'legacy-prompt', role: 'user', content: 'Legacy ordinary prompt.', timestamp: new Date().toISOString() }]
-    main.orchestrator.replaceConversationState(legacy.id, legacyMessages, migrateLegacyContext(legacyMessages))
+    main.threads.mutateThreadData(legacy.id, () => ({ messages: legacyMessages }))
     return { root, home, sentinel, threadId: thread.id, legacyThreadId: legacy.id,
       threadDirectory: main.threads.getThreadDir(thread.id), firstNativeMessages, fullNativeMessages, prompts, replies,
       dispose: () => {

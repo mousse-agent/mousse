@@ -1,5 +1,4 @@
 import type {
-  AssistantMessage,
   ImageContent,
   Message,
   TextContent,
@@ -140,32 +139,15 @@ export function nextPromptCache(
   }
 }
 
-export function migrateLegacyContext(messages: ChatMessage[]): NativeLlmContext {
-  // A fork's copies of its source's conversation are shown only: the model gets that history through the transfer.
-  messages = messages.filter((message) => !message.inherited)
-  // A newly created task has no legacy context to estimate. Preserve exact provenance.
-  if (messages.length === 0) return createNativeContext()
-  const transcript: Message[] = []
-  for (const message of messages) {
-    if (message.role === 'user') {
-      const images: ImageContent[] = (message.images ?? [])
-        .filter((image) => image.data && image.mimeType)
-        .map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))
-      const content = images.length
-        ? ([{ type: 'text', text: message.content || '(image attachment)' }, ...images] satisfies Array<TextContent | ImageContent>)
-        : message.content
-      transcript.push({ role: 'user', content, timestamp: Date.parse(message.timestamp) || Date.now() })
-    } else if (message.role === 'assistant' && message.kind !== 'thinking' && message.kind !== 'context_handoff' && message.kind !== 'context_cleared' && message.kind !== 'context_compaction' && message.kind !== 'provider_retry') {
-      transcript.push(legacyAssistant(message.content, Date.parse(message.timestamp) || Date.now()))
-    }
-  }
-  return {
-    version: NATIVE_CONTEXT_VERSION,
-    messages: transcript,
-    fidelity: 'legacy-estimated',
-    activeStartIndex: 0,
-    revision: 0
-  }
+export const NATIVE_HISTORY_UNAVAILABLE =
+  'This thread has a transcript but its model history is missing. Clear context explicitly to start fresh and keep the transcript.'
+
+/** Inherited rows are carried by the fork handoff. Status cards and prompts never sent do not start a history. */
+export function hasConversationHistory(messages: readonly ChatMessage[]): boolean {
+  return messages.some((message) =>
+    !message.inherited && !message.notSent && (message.role === 'user' ||
+      (message.role === 'assistant' && Boolean(message.content || message.images?.length) && message.kind !== 'thinking' && message.kind !== 'context_handoff' &&
+        message.kind !== 'context_cleared' && message.kind !== 'context_compaction' && message.kind !== 'provider_retry')))
 }
 
 export function userMessage(content: string, images?: Array<{ mimeType: string; data: string }>): UserMessage {
@@ -180,18 +162,6 @@ export function userMessage(content: string, images?: Array<{ mimeType: string; 
       : content,
     timestamp: Date.now()
   }
-}
-
-function legacyAssistant(content: string, timestamp: number): AssistantMessage {
-  return {
-    role: 'assistant', content: [{ type: 'text', text: content }], api: 'openai-completions',
-    provider: 'openai', model: 'legacy-text-only', usage: emptyUsage(), stopReason: 'stop', timestamp
-  }
-}
-
-function emptyUsage(): AssistantMessage['usage'] {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
 }
 
 /** Provider-visible native messages. Generated compaction memory is supplied separately. */

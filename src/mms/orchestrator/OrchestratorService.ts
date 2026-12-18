@@ -468,7 +468,8 @@ import {
   estimateActiveContextTokens,
   getActiveMessages,
   getCompactionSummary,
-  migrateLegacyContext,
+  hasConversationHistory,
+  NATIVE_HISTORY_UNAVAILABLE,
   nextPromptCache,
   normalizeNativeContext,
   promptCacheOf,
@@ -4846,6 +4847,8 @@ export class OrchestratorService extends EventEmitter {
             if (!movedOn && lastShown?.role === 'user' && !lastShown.turnId && lastShown.content === request.content) continue
             // The thread moved on since: such an untagged copy is somewhere after the run was asked for.
             if (movedOn && messages.some((message) => message.role === 'user' && !message.hidden && !message.turnId && message.content === request.content && message.timestamp >= run.requestedAt)) continue
+            // The durable request is the source for an interrupted first prompt, including before a context was saved.
+            if (!movedOn && !llmContext && !hasConversationHistory(messages)) llmContext = createNativeContext()
             messages.push({ id: uuidv4(), role: 'user', content: request.content, timestamp, mode: request.mode, turnId: run.runId, ...(movedOn ? { notSent: true } : {}) })
             if (movedOn) {
               // Out of order beats lost; the model is not given a message it never had in its turn.
@@ -8865,6 +8868,7 @@ export class OrchestratorService extends EventEmitter {
     // bots prepare anything.
     if (!engine.botPort) return cancel('bot_port_missing')
     const session = this.getOrCreateSession(payload.threadId)
+    if (!session.nativeContextIfAvailable) return cancel('native_context_unavailable')
     // A continuation can be sent while the walled turn is still letting go of the thread: wait for
     // it (briefly) before anything is prepared, so no time is charged to a turn that cannot start.
     const busy = (): boolean => session.deleted || session.turnAdmitted || session.isTurnRunning()
@@ -12546,7 +12550,7 @@ export class OrchestratorService extends EventEmitter {
       this.recoverApplets(threadId, data.messages)
       session.load(
         data.messages,
-        data.llmContext ?? migrateLegacyContext(data.messages),
+        data.llmContext,
         data.messageQueue,
         data.agents,
         data.tasks,
@@ -12694,7 +12698,7 @@ export class OrchestratorService extends EventEmitter {
       this.boundSession = new ThreadSession(threadId)
       this.boundSession.load(
         messages,
-        nativeContext ?? migrateLegacyContext(messages),
+        nativeContext,
         queue ?? (this.threadStore ? this.threadStore.loadMessageQueue(threadId) : []),
         undefined,
         undefined,
@@ -12805,7 +12809,7 @@ export class OrchestratorService extends EventEmitter {
   loadMessages(messages: ChatMessage[], nativeContext?: NativeLlmContext, queue?: QueuedMessage[]): void {
     this.boundSession.load(
       messages,
-      nativeContext ?? migrateLegacyContext(messages),
+      nativeContext,
       queue
     )
   }
@@ -12967,11 +12971,10 @@ export class OrchestratorService extends EventEmitter {
       const timer = this.persistTimers.get(threadId)
       const owed = (): boolean => {
         if (store.threadDataUnsaved(threadId, { messages: session.messages })) return true
-        if (!store.threadDataUnsaved(threadId, { llmContext: session.nativeContext })) return false
-        // A thread that never saved a model context gets one rebuilt from its transcript at every load: it is owed
-        // only when it differs from that rebuild.
-        if (store.threadDataHasContext(threadId)) return true
-        return !isDeepStrictEqual(session.nativeContext, migrateLegacyContext(session.messages))
+        const context = session.nativeContextIfAvailable
+        if (!context) return false
+        if (isDeepStrictEqual(context, createNativeContext()) && !store.threadDataHasContext(threadId)) return false
+        return store.threadDataUnsaved(threadId, { llmContext: context })
       }
       if (timer || owed()) {
         if (timer) clearTimeout(timer)
@@ -15198,12 +15201,18 @@ export class OrchestratorService extends EventEmitter {
     })()
   }
 
-  getNativeContext(threadId?: string): NativeLlmContext {
-    const id = threadId ?? this.boundSession.threadId
-    const context = !threadId || threadId === this.boundSession.threadId
-      ? structuredClone(this.boundSession.nativeContext)
-      : structuredClone(this.getOrCreateSession(threadId).nativeContext)
-    const mask = this.keptSecretMaskerFor?.(id)
+  getNativeContext(threadId = this.boundSession.threadId): NativeLlmContext {
+    const context = this.getNativeContextForSave(threadId)
+    if (!context) throw new Error(NATIVE_HISTORY_UNAVAILABLE)
+    return context
+  }
+
+  getNativeContextForSave(threadId: string): NativeLlmContext | undefined {
+    const session = threadId === this.boundSession.threadId ? this.boundSession : this.getOrCreateSession(threadId)
+    const saved = session.nativeContextIfAvailable
+    if (!saved) return undefined
+    const context = structuredClone(saved)
+    const mask = this.keptSecretMaskerFor?.(threadId)
     if (mask) maskInPlace(context, mask)
     return context
   }
@@ -15271,7 +15280,7 @@ export class OrchestratorService extends EventEmitter {
       } catch {
         caps = undefined
       }
-      if (!caps) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
+      if (!caps || !this.session.nativeContextIfAvailable) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
       const prefix = `${selectedModel.llmProvider}:`
       const measured = (model: string | undefined) => model === selectedModel.model
       // The cache of the history as it is now, on the instance and model the composer would send to (another
@@ -16741,6 +16750,7 @@ export class OrchestratorService extends EventEmitter {
           opts?.bindCheck?.()
           if (opts?.refuseQueue && this.busyForBoundSend(session, threadId, opts?.forceQueue === true, queueBehindPause))
             throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
+          if (!session.nativeContextIfAvailable) throw new DomainRpcError('native_context_unavailable', NATIVE_HISTORY_UNAVAILABLE)
           this.assertSendableSelection(session, input, opts?.modelOverride, opts?.origin === 'schedule')
           if (steerRunId && this.threadStore) {
             if (expectedBranch || opts?.refuseQueue) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
@@ -17132,6 +17142,10 @@ export class OrchestratorService extends EventEmitter {
     // While a scheduled occurrence's turn runs, its thread's end-of-work notice is the automation's to give (Tell me).
     if (opts?.schedule) this.scheduledTurnThreads.add(session.threadId)
     try {
+      if (!session.nativeContextIfAvailable) {
+        if (opts?.queueItemId) this.releaseSessionClaim(session, opts.queueItemId, opts.claimOwnerToken)
+        throw new DomainRpcError('native_context_unavailable', NATIVE_HISTORY_UNAVAILABLE)
+      }
       // A bot's turn is named by its thread, so a trash of that thread can tell it from other work. Every turn is
       // counted under its thread, and so is the work it starts (an MCP call, a chat run).
       turnResponse = await this.lifecycle.run(opts?.bot ? `bot-turn:${session.threadId}` : 'turn', () => this.sessionAls
@@ -19843,6 +19857,11 @@ export class OrchestratorService extends EventEmitter {
       settle('idle')
       return
     }
+    if (!session.nativeContextIfAvailable) {
+      this.emit('queue-drain-failed', { threadId: session.threadId, error: NATIVE_HISTORY_UNAVAILABLE })
+      settle('failed')
+      return
+    }
     this.reclaimStaleThreadLease(session.threadId)
     if (this.isThreadLeaseHeldExternally(session.threadId, session.executionLease?.owner.token)) {
       settle('idle')
@@ -21020,6 +21039,7 @@ export class OrchestratorService extends EventEmitter {
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot restore conversation context while a turn is running.')
+    const context = session.nativeContext
     this.sessionAls.run(session, () => {
       const undoneTurns = new Set<string>()
       for (let index = Math.max(0, presentationMessageStart); index < session.messages.length; index += 1) {
@@ -21038,18 +21058,18 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('the kept answers of an undone turn could not be removed', { threadId, error: error instanceof Error ? error.message : String(error) })
       }
-      const cut = Math.max(0, Math.min(boundary.messageIndex, session.nativeContext.messages.length))
-      const removed = session.nativeContext.messages.slice(cut)
+      const cut = Math.max(0, Math.min(boundary.messageIndex, context.messages.length))
+      const removed = context.messages.slice(cut)
       session.nativeContext = {
-        ...session.nativeContext,
+        ...context,
         version: 2,
-        messages: session.nativeContext.messages.slice(0, cut),
+        messages: context.messages.slice(0, cut),
         retiredMessages: [
-          ...(session.nativeContext.retiredMessages ?? []),
+          ...(context.retiredMessages ?? []),
           ...removed
         ],
         activeStartIndex: Math.max(0, Math.min(boundary.activeStartIndex ?? 0, cut)),
-        revision: (session.nativeContext.revision ?? 0) + 1,
+        revision: (context.revision ?? 0) + 1,
         compaction: boundary.compaction ? structuredClone(boundary.compaction) : undefined,
         acceptedQueueItemIds: structuredClone(boundary.acceptedQueueItemIds ?? []),
         acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
@@ -21117,7 +21137,7 @@ export class OrchestratorService extends EventEmitter {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot clear the context while a turn is running.')
     this.sessionAls.run(session, () => {
-      this.nativeContext = clearNativeContext(this.nativeContext)
+      this.nativeContext = clearNativeContext(session.nativeContextIfAvailable ?? createNativeContext())
       this.clearLastTurnUsage()
       const marker: ChatMessage = { id: uuidv4(), role: 'assistant', kind: 'context_cleared', content: 'Context cleared', timestamp: new Date().toISOString() }
       session.messages.push(marker)
@@ -21153,6 +21173,8 @@ export class OrchestratorService extends EventEmitter {
     const refusal = this.compactionRefusal(threadId)
     if (refusal) throw new Error(refusal)
     if (this.compactions.has(threadId)) throw new Error('The context is already being compacted.')
+    // Check the context before taking the queue hold. A result taken but not saved is undone to it.
+    const original = session.nativeContext
     const stop = new AbortController()
     this.compactions.set(threadId, stop)
     const timeout = setTimeout(() => stop.abort(), this.nativeCompactTimeoutMs)
@@ -21179,8 +21201,6 @@ export class OrchestratorService extends EventEmitter {
     // The hold is renewed while the compaction runs: one nobody renews is taken as left behind.
     const renewal = threadDir ? setInterval(() => this.renewCompactionHold(threadId, threadDir, note.id, stop), this.queueHoldRenewMs) : undefined
     renewal?.unref?.()
-    // The context as it was: a result taken but not saved is undone to it.
-    const original = session.nativeContext
     let native = false
     let instanceId: string | undefined
     let taken = false
@@ -21679,7 +21699,7 @@ export class OrchestratorService extends EventEmitter {
       const session = this.getOrCreateSession(threadId)
       session.load(
         data.messages,
-        data.llmContext ?? migrateLegacyContext(data.messages),
+        data.llmContext,
         data.messageQueue,
         data.agents,
         data.tasks,
@@ -21887,7 +21907,7 @@ export class OrchestratorService extends EventEmitter {
       const data = this.threadStore.loadThreadData(session.threadId)
       session.load(
         data.messages,
-        data.llmContext ?? migrateLegacyContext(data.messages),
+        data.llmContext,
         data.messageQueue,
         data.agents,
         data.tasks,
