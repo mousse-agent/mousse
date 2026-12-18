@@ -65,8 +65,6 @@ const MAX_PROJECT_ROWS = 500
 const REMOTE_PROJECT_ORDER_BASE = 1_000_000
 /** How long the answer of "which of your projects is this repository" is reused. */
 const SAME_AS_TTL_MS = 10 * 60_000
-/** A computer that cannot stream its lists (an older one) is read again this often. */
-const READ_POLL_MS = 30_000
 const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 5 * 60_000
 /**
@@ -116,9 +114,8 @@ interface Computer {
   snapshot?: unknown
   /**
    * The live snapshot its rows, places and statuses were last made from, and this computer's id then, while nothing
-   * else has changed them since (a thread's own update, a move, a status cleared, a project match). The same snapshot
-   * again then changes nothing and is not made into rows again: an older computer read now and then sends the same
-   * lists most times.
+   * else has changed them since (a thread's own update, a move, a status cleared, a project match). Repeated snapshots
+   * do not rebuild these rows.
    */
   settled?: { snapshot: unknown; self: NodeId | undefined }
   /** A digest of what was last written to disk, so an unchanged copy is not written again (and not held: up to 2 MiB). */
@@ -134,8 +131,6 @@ interface Computer {
   matchAgainAt: number
   /** A snapshot of the current stream has arrived: what follows are changes, not a first look. */
   live: boolean
-  /** `stream`: its private lists stream; `read`: an older computer, asked now and then; `none`: not reachable for lists. */
-  mode: 'stream' | 'read' | 'none'
   attached?: { close(): void }
   attaching?: Promise<void>
   retryAt: number
@@ -155,7 +150,6 @@ interface Computer {
   matching?: Promise<void>
   matchAgain?: boolean
   cacheTimer?: ReturnType<typeof setTimeout>
-  lastRead?: number
   /** A list of it is held: read in this run, or kept on disk from an earlier one. */
   listed: boolean
   /** Its projects were matched with this computer's once since they were listed (or the matches kept with them came back). */
@@ -172,7 +166,7 @@ interface Computer {
 
 export interface MergedListsOptions {
   services: MmsProfileServices
-  hub: Pick<BridgeHub, 'attach' | 'threads' | 'projects' | 'dropCopy'>
+  hub: Pick<BridgeHub, 'attach' | 'dropCopy'>
   client: Pick<RoutedClient, 'openStream' | 'closeStream' | 'call'>
   store: SqliteRemoteLists
   /** This computer's node. */
@@ -194,7 +188,6 @@ export interface MergedListsOptions {
   enabled(): boolean
   clock?: { now(): number }
   reconcileMs?: number
-  readPollMs?: number
   fanOutDeadlineMs?: number
   /** How long the copy of a computer's lists waits to be written (default 30 s). */
   cacheSettleMs?: number
@@ -325,7 +318,6 @@ export class MergedLists implements RemoteListsPort {
     node: NodeId
     online: boolean
     live: boolean
-    mode: string
     threads: number
     error?: string
   }> {
@@ -334,7 +326,6 @@ export class MergedLists implements RemoteListsPort {
       // Whether it can be reached is its status (`options.online`), never a copy kept here.
       online: this.options.online(c.node),
       live: c.live,
-      mode: c.mode,
       threads: c.threads.size,
       ...(c.error ? { error: c.error } : {})
     }))
@@ -356,7 +347,7 @@ export class MergedLists implements RemoteListsPort {
 
   /**
    * Reads the lists of `node` again now (a person pressed Retry): its wait between tries is dropped and, while it is
-   * online, the stream is opened (or an older computer read). Returns its state after that; a snapshot that follows
+   * online, the stream is opened. Returns its state after that; a snapshot that follows
    * comes as a push.
    */
   async retry(node: NodeId): Promise<ComputerProjectList | undefined> {
@@ -365,8 +356,7 @@ export class MergedLists implements RemoteListsPort {
     c.retryAt = 0
     c.failures = 0
     if (this.options.online(node)) {
-      if (c.mode === 'read') await this.readOlder(c)
-      else if (!c.attached) await this.attach(c)
+      if (!c.attached) await this.attach(c)
       if (c.listed && !c.matched) this.matchProjects(c)
     }
     this.noteLists()
@@ -428,7 +418,6 @@ export class MergedLists implements RemoteListsPort {
         positionsLoaded: false,
         ownerOrders: new Map(),
         live: false,
-        mode: 'none',
         retryAt: 0,
         failures: 0,
         sameAs: new Map(),
@@ -517,10 +506,7 @@ export class MergedLists implements RemoteListsPort {
         this.markOffline(c)
         continue
       }
-      if (c.mode === 'read') {
-        if (this.now() - (c.lastRead ?? 0) >= (this.options.readPollMs ?? READ_POLL_MS))
-          await this.readOlder(c)
-      } else if (!c.attached && !c.attaching && this.now() >= c.retryAt) await this.attach(c)
+      if (!c.attached && !c.attaching && this.now() >= c.retryAt) await this.attach(c)
     }
     this.noteLists()
   }
@@ -545,7 +531,6 @@ export class MergedLists implements RemoteListsPort {
       c.projects = new Map()
       c.activity = new Map()
       c.live = false
-      c.mode = 'none'
       c.listed = false
       c.matched = false
     }
@@ -589,8 +574,6 @@ export class MergedLists implements RemoteListsPort {
     if (c) {
       c.retryAt = 0
       c.failures = 0
-      // It may have been upgraded since it was read through the older API: try the stream again.
-      if (c.mode === 'read') c.mode = 'none'
     }
     void this.reconcile()
   }
@@ -732,16 +715,8 @@ export class MergedLists implements RemoteListsPort {
           return
         }
         c.attached = handle
-        c.mode = 'stream'
       } catch (error) {
         if (this.closed) return
-        if (error instanceof DomainRpcError && error.code === 'computer_outdated') {
-          // A computer from before the lists stream is read now and then through the API a phone uses.
-          c.mode = 'read'
-          await this.readOlder(c)
-          return
-        }
-        c.mode = 'none'
         const code = codeOf(error)
         this.failed(c, code)
         if (error instanceof DomainRpcError && error.code === 'computer_forbidden') {
@@ -841,30 +816,6 @@ export class MergedLists implements RemoteListsPort {
   private backOff(c: Computer): void {
     c.failures += 1
     c.retryAt = this.now() + Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** Math.min(c.failures - 1, 5))
-  }
-
-  /** An older computer's lists, as its phone API gives them: no subagents, no statuses, at most a few hundred threads. */
-  private async readOlder(c: Computer): Promise<void> {
-    c.lastRead = this.now()
-    try {
-      const [projects, threads] = await Promise.all([
-        this.options.hub.projects(c.node),
-        this.options.hub.threads(c.node)
-      ])
-      const snapshot = {
-        kind: 'mousse.lists',
-        version: 1,
-        projects: isRecord(projects) && Array.isArray(projects.projects) ? projects.projects : [],
-        threads: isRecord(threads) && Array.isArray(threads.threads) ? threads.threads : [],
-        status: {},
-        chats: []
-      }
-      this.ingest(c, snapshot, true)
-      this.worked(c)
-    } catch (error) {
-      this.failed(c, codeOf(error))
-      this.markOffline(c)
-    }
   }
 
   // ------------------------------------------------------------------ snapshots
@@ -1785,10 +1736,7 @@ export class MergedLists implements RemoteListsPort {
         weak: isRecord(found) && found.weak === true,
         at: this.now()
       }
-    } catch (error) {
-      // A computer that is older has no way to say: no match, asked again when the answer is stale.
-      if (error instanceof DomainRpcError && error.code === 'computer_outdated')
-        return { remote: null, weak: false, at: this.now() }
+    } catch {
       return undefined
     }
   }
