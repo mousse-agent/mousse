@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Read Aloud starts playing right away, pauses smoothly, and reads markdown, links, dates, numbers, and nested brackets naturally without speaking punctuation or paths.
 - Cancelling a bot terminal restart or retry no longer opens a shell on a computer from an earlier move.
 - The Working section grows smoothly on hover again instead of stuttering for over a second.
 - After you submit a sign-in code, Mousse shows progress and confirms when you are signed in.
