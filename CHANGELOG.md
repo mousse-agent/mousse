@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Add one of your bots to a chat Group, and choose who can mention it there.
 - Transfer Group ownership to another member from Group info.
 - Groups on your own server can now set how long messages are kept, mute a channel for yourself, let only admins post in a channel, and leave or delete a Group. A channel says when older messages were removed.
 - Live messages in an open chat Group now highlight mentioned bots as they arrive.

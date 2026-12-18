@@ -1,6 +1,6 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, type GroupBotBindingRecord, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
@@ -261,6 +261,112 @@ export function registerGroupWatch(
     async handle(context, params, binding) {
       const { connection, groups } = await local(context, binding?.profileId)
       groups.unwatch(params.groupId, connection.id)
+      return {}
+    }
+  })
+}
+
+const hex32 = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
+function bindingInput(params: unknown): GroupBotBindingRecord {
+  const p = params as Record<string, unknown>
+  if (
+    !p ||
+    typeof p !== 'object' ||
+    Object.keys(p).sort().join() !== 'allowed,botId,groupId,mousseBotId' ||
+    !hex32(p.groupId) ||
+    !hex32(p.botId) ||
+    typeof p.mousseBotId !== 'string' ||
+    !/^[A-Za-z0-9_:.-]{1,256}$/.test(p.mousseBotId) ||
+    !Array.isArray(p.allowed) ||
+    p.allowed.length > 256 ||
+    !p.allowed.every(hex32) ||
+    new Set(p.allowed).size !== p.allowed.length
+  )
+    throw new DomainRpcError('invalid_params', 'Invalid Group request')
+  return { groupId: p.groupId, botId: p.botId, mousseBotId: p.mousseBotId, allowed: [...(p.allowed as string[])] }
+}
+
+/**
+ * The bot bindings (issue #3287, D5): which of this profile's Group bots one of this computer's own Mousse bots answers,
+ * and who may mention it. Local windows only. A binding names only a Group bot this profile runs (the chat Group
+ * client holds its key) and a bot of this computer: owners add only their own bots.
+ */
+export function registerGroupBotBindings(
+  domains: DomainHandlerRegistry,
+  resolve: (profileId: string) => Promise<{
+    bindings: import('./bots/bindings').BotBindings
+    groups: Pick<GroupService, 'call'>
+    localBot: (mousseBotId: string) => boolean
+  }>
+) {
+  const local = async (context: Parameters<Parameters<typeof domains.register>[0]['handle']>[0], profileId?: string) => {
+    const connection = context.connection
+    if (!profileId || !connectionIsLocal(connection) || connection?.clientType !== 'gui' || connection.bridgeCaller || context.routedAgent)
+      throw new DomainRpcError('access_denied', 'A local window is required')
+    try {
+      return await resolve(profileId)
+    } catch {
+      throw new DomainRpcError('unavailable', 'Group profile unavailable')
+    }
+  }
+  const common = { refs: 'none' as const, scope: 'profile' as const, capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY] }
+  domains.register<Record<string, never>>({
+    ...common,
+    method: 'groups.bots.bindings.list',
+    validate(params) {
+      if (!params || typeof params !== 'object' || Reflect.ownKeys(params).length)
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return {}
+    },
+    async handle(context, _params, binding) {
+      const { bindings } = await local(context, binding?.profileId)
+      return { bindings: bindings.list() }
+    }
+  })
+  domains.register<GroupBotBindingRecord>({
+    ...common,
+    method: 'groups.bots.bindings.set',
+    validate: bindingInput,
+    async handle(context, params, binding) {
+      const { bindings, groups, localBot } = await local(context, binding?.profileId)
+      if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
+      const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
+      if (!runs.bots.some((b) => b.botId === params.botId))
+        throw new DomainRpcError('access_denied', 'Only a Group bot this profile runs')
+      bindings.set(params)
+      return { binding: params }
+    }
+  })
+  domains.register<GroupCalls['groups.bots.remove'][0]>({
+    ...common,
+    method: 'groups.bots.own.remove',
+    validate(params) {
+      if (!validInput('groups.bots.remove', params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(params)
+    },
+    async handle(context, params, binding) {
+      const { bindings, groups } = await local(context, binding?.profileId)
+      // Only a bot this profile runs: the server would let a moderator remove anyone's.
+      const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
+      if (!runs.bots.some((b) => b.botId === params.botId))
+        throw new DomainRpcError('access_denied', 'Only a bot of your own')
+      const removed = await groups.call('groups.bots.remove', params)
+      bindings.remove(params.groupId, params.botId)
+      return removed
+    }
+  })
+  domains.register<{ groupId: string; botId: string }>({
+    ...common,
+    method: 'groups.bots.bindings.remove',
+    validate(params) {
+      const p = params as Record<string, unknown>
+      if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId' || !hex32(p.groupId) || !hex32(p.botId))
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { groupId: p.groupId, botId: p.botId }
+    },
+    async handle(context, params, binding) {
+      const { bindings } = await local(context, binding?.profileId)
+      bindings.remove(params.groupId, params.botId)
       return {}
     }
   })

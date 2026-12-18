@@ -75,6 +75,10 @@ const HOSTED_EDITS: ReadonlySet<string> = new Set()
  * Whether one Group offers an edit. Capabilities belong to the Group's provider: a hosted Group never borrows the
  * chat client's list, even in a profile that has both.
  */
+/** A frozen add or remove of one of your bots in a Group (`GroupBots`). */
+export type GroupBotWrite =
+  | { kind: 'add'; opId: string; mousseBotId: string; name: string; allowed: string[] }
+  | { kind: 'remove'; opId: string; botId: string; name: string }
 export function offers(
   state: { edits: ReadonlySet<string> | null; groups: readonly GroupSummary[] },
   method: EditMethod | 'groups.invite',
@@ -411,6 +415,12 @@ interface GroupsState {
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
   transferAccept(view: GroupView, transferId: string): Promise<TransferAcceptResult>
   forgetTransfer(groupId: string): void
+  /**
+   * Adding or removing one of your bots in a Group, frozen with its opId until it has an answer (Rule 4): it outlives
+   * the Group info panel, so reopening still says "Can't confirm yet" and reads it back, never sending it again.
+   */
+  botWrites: ReadonlyMap<string, GroupBotWrite>
+  setBotWrite(groupId: string, write: GroupBotWrite | null): void
   /** The unsettled offer frozen for a Group, so a lost reply is read back by status, never resent (Rule 4). */
   frozenTransfer(groupId: string): { opId: string; successorMemberId: string } | undefined
   /** Sets the devices call and the receipt lookup its writes are read back with. */
@@ -435,6 +445,8 @@ interface GroupsState {
   chat: ProfileChat | null
   // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
   edits: ReadonlySet<string> | null
+  /** The chat Group client offers a member's own bots (Rule 7). */
+  botOps: boolean
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -460,6 +472,7 @@ const initial = {
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
+  botWrites: new Map<string, GroupBotWrite>(),
   departure: null,
   requests: new Map<string, JoinRequests>(),
   approvals: false,
@@ -471,6 +484,7 @@ const initial = {
   pendingCreation: null,
   chat: null,
   edits: null,
+  botOps: false,
   connected: false,
   online: false,
   groups: [],
@@ -989,8 +1003,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         ...initial,
         memberBots,
+        // Frozen bot writes outlive a reconnect: only another profile clears them (Rule 4).
+        botWrites: get().botWrites,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
+        botOps: !!(port && 'chat' in port && port.botOps),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
@@ -1383,6 +1400,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (settled(codeOf(error)) && transferAccepts.get(key) === request) transferAccepts.delete(key)
         throw error
       }
+    },
+    setBotWrite(groupId, write) {
+      const botWrites = new Map(get().botWrites)
+      if (write) botWrites.set(groupId, write)
+      else botWrites.delete(groupId)
+      set({ botWrites })
     },
     frozenTransfer(groupId) {
       for (const req of transferOffers.values())

@@ -17,6 +17,8 @@ import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { GroupConversation } from './GroupConversation'
 import { GroupMemberBotApproval } from './GroupMemberBotApproval'
+import { GroupBots } from './GroupBots'
+import { useBotsStore } from '../../stores/botsStore'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -117,6 +119,8 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const Icon = whole || channel.isGeneral ? Hash : Lock
   const title = whole ? 'Group info' : 'Channel info'
   const close = useRef<HTMLButtonElement>(null)
+  // Only this computer's own bots can answer here.
+  const localBots = useBotsStore((s) => s.bots).map((b) => ({ id: b.id, name: b.name }))
   useLayoutEffect(() => {
     const previous = document.activeElement
     close.current?.focus()
@@ -272,6 +276,9 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
       {whole && <JoinRequests view={view} />}
       {whole && <GroupTransfer view={view} />}
       {whole && <GroupDevices view={view} />}
+      {whole && state.botOps && !group.hosted && (
+        <GroupBots view={view} localBots={localBots} onChanged={() => void state.refresh()} />
+      )}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow
