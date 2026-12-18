@@ -61,7 +61,6 @@ import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from 
 import { RemoteAttachments, handedFileKey, handedFilePage, parseHandedFileKey, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { isThreadAttachmentPath } from '../../shared/bridge/threadFiles'
-import { browsedRootParams, browseSupport } from './browsedRoot'
 import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
@@ -4198,17 +4197,15 @@ export function registerGuiIpc(
     return (await guiMms.request<{ root: string }>('files.root', filesScope(undefined, id), undefined, { fresh: fresh === true })).root
   })
 
-  // `root` is a folder the Files panel browses instead of the thread's; the daemon accepts it from this computer's
-  // window only. It is sent only to a service that understands it: an older one would answer for the thread's folder.
-  const browseSupported = browseSupport(() => guiMms.hello?.instanceId, () => guiMms.request('capabilities'))
-  const browsedRoot = (root: unknown) => browsedRootParams(root, browseSupported)
+  // The daemon accepts an explicit browsed folder only from a window on this computer.
+  const browsedRoot = (root: unknown) => typeof root === 'string' && root ? { root } : {}
 
   registerHandler('fs:listDrives', () => guiMms.request<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }>('files.drives'))
 
   registerHandler(
     'fs:listDir',
     async (_e, dirPath?: string, projectId?: string, threadId?: string | null, root?: string) =>
-      (await guiMms.request<{ entries: FileEntry[] }>('files.list', { ...filesScope(projectId, threadId), ...await browsedRoot(root), path: dirPath ?? '' })).entries
+      (await guiMms.request<{ entries: FileEntry[] }>('files.list', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: dirPath ?? '' })).entries
   )
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
@@ -4216,7 +4213,7 @@ export function registerGuiIpc(
   registerHandler(
     'fs:readFile',
     async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
-      const params = { ...filesScope(projectId, threadId), ...await browsedRoot(root), path: filePath }
+      const params = { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath }
       // A thread's editor binds the read to the workspace it opened; a details read also names the file's canonical path.
       if (view && typeof view === 'object') return guiMms.readThreadEditorFile({ ...params, ...canonicalFileParams(true, threadId) }, view.expectedRoot)
       const details = view === true
@@ -4228,7 +4225,7 @@ export function registerGuiIpc(
     'fs:readAsset',
     // The daemon sends a preview in pieces that fit a message; they are joined here.
     async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false): Promise<FileAsset> => {
-      const browsed = await browsedRoot(root)
+      const browsed = browsedRoot(root)
       return readAssetInPieces((offset, length) =>
         guiMms.request('files.readAsset', {
           ...filesScope(projectId, threadId), ...browsed, ...canonicalFileParams(details && offset === 0, threadId),
@@ -4241,7 +4238,7 @@ export function registerGuiIpc(
     'fs:assetStamp',
     // A preview's size and write time without its bytes, so a picture read earlier is reread only when the file changed.
     async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string) => {
-      const browsed = await browsedRoot(root)
+      const browsed = browsedRoot(root)
       return readAssetStamp((offset, length) =>
         guiMms.request('files.readAsset', { ...filesScope(projectId, threadId), ...browsed, path: filePath, offset, length })
       )
@@ -4316,7 +4313,7 @@ export function registerGuiIpc(
     async (event, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false, thumbnail = false): Promise<FileMediaSource> => {
       // A window whose connection is being opened again is bound once its first request is answered.
       const early = guiMms.getWindowBindingForSender(event.sender.id) ? mediaCallerOf(event.sender) : undefined
-      const browsed = await browsedRoot(root)
+      const browsed = browsedRoot(root)
       const scope = filesScope(projectId, threadId)
       const first = await guiMms.request<AssetPiece>('files.readAsset', {
         ...scope, ...browsed, ...canonicalFileParams(details, threadId),
@@ -4499,7 +4496,7 @@ export function registerGuiIpc(
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
       const params = {
         ...filesScope(projectId, threadId),
-        ...await browsedRoot(root),
+        ...browsedRoot(root),
         path: filePath,
         content,
         expectedProfileId: guiMms.getWindowBinding()?.profileId
