@@ -2974,7 +2974,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         let actionChange: ProjectQuickActionChange | undefined
         if (isObject(raw)) {
           if (raw.op === 'remove' && isQuickActionId(raw.id)) actionChange = { op: raw.op, id: raw.id }
-          if (raw.op === 'save' || raw.op === 'edit' || raw.op === 'import') {
+          if (raw.op === 'save' || raw.op === 'edit') {
             const action = readProjectQuickAction(raw.action)
             if (action) actionChange = { op: raw.op, action }
           }

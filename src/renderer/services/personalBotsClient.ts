@@ -35,7 +35,6 @@ export interface PersonalBotsClient {
    * a copy here with those bytes is answered without asking that computer. `width`: a picture to show in a box that
    * many device pixels wide: its copy drawn that wide, when that computer draws one. `messageId`: the message the file
    * is opened from; a copy read for another message is read again unless that computer says its bytes are the same.
-   * An older service, which refuses it, is asked without it.
    */
   remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo; kept?: true }>
   /**
@@ -191,17 +190,9 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remoteList: () => elsewhere('bots.remote.list', {}),
     transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
-    remoteFile: async (botId, path, hash, width, messageId) => {
-      const params = { botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }
-      if (!messageId) return elsewhere('bots.remote.file', params)
-      try {
-        return await elsewhere('bots.remote.file', { ...params, messageId })
-      } catch (error) {
-        // An older service refuses the key: it compares the copy by its size and first page, as before.
-        if ((error as { code?: unknown } | null)?.code !== 'invalid_params' || !/messageId is not allowed/.test(String((error as { message?: unknown }).message))) throw error
-        return elsewhere('bots.remote.file', params)
-      }
-    },
+    remoteFile: (botId, path, hash, width, messageId) => elsewhere('bots.remote.file', {
+      botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}), ...(messageId ? { messageId } : {})
+    }),
     remoteFolder: (botId, path) => elsewhere('bots.remote.files', { botId, path }),
     remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),

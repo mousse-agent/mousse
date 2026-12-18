@@ -258,6 +258,3 @@ function findPendingQuestion(
   }
   return null;
 }
-
-// Legacy component alias kept for compatibility.
-export const AnAgentChat = AgentChat;

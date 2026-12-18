@@ -333,9 +333,7 @@ export const BOT_METHODS = {
   // checks its connection, as some depend on the params (`get` with `frame`). Watching is Use; taking over is Full.
   // Another device reads the state, takes over, sends input and opens the browser through these rows; its pictures
   // come on a `mousse.botview` stream of their own (`RemoteBotBrowsers`), never in a call, so `watch` has no row.
-  'bots.browser.get': { level: 'use', local: browser(['botId', 'frame', 'viewId']), remote: reads(['botId'], ['viewId']), refs: BY_BOT },
-  'bots.browser.control': { level: 'full', local: browser(['botId', 'control']), refs: BY_BOT },
-  'bots.browser.input': { level: 'full', local: browser(['botId', 'input']), refs: BY_BOT },
+  'bots.browser.get': { level: 'use', local: browser(['botId', 'viewId']), remote: reads(['botId'], ['viewId']), refs: BY_BOT },
   'bots.browser.open': { level: 'full', local: browser(['botId', 'url', 'viewId', 'platform']), remote: acts(['botId'], ['url', 'viewId', 'platform']), refs: BY_BOT },
   'bots.browser.close': { level: 'full', local: browser(['botId']), refs: BY_BOT },
   'bots.browser.watch': { level: 'use', local: browser(['botId', 'watchId', 'width', 'fps', 'viewId', 'page'], BOTS_BROWSER_STREAM_CAPABILITY), refs: BY_BOT },
