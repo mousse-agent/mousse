@@ -192,7 +192,34 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     const post = vi.spyOn(plus.transport,'post').mockResolvedValueOnce(reply('cancelling')).mockResolvedValueOnce(reply('cancelled'))
     expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
     expect(await managed.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
-    expect(post.mock.calls.map(([route])=>route)).toEqual(['reserve','status'])
+    expect(post.mock.calls.map(([,body]) => (decodeCbor(body) as CborMap).get(2))).toEqual(['cancel','cancel'])
+  })
+
+  it('replays only cancellation after both reserve and cancel lose their replies', async () => {
+    const { managed, plus, groups, dir } = setup(creationChild(), {
+      reserve: () => { throw new Error('offline') }, status: () => 'proxy'
+    })
+    const request = {target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'} as const
+    expect(await managed.create(request)).toEqual({state:'pending'})
+    expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
+    const reopened = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir)
+    const post = vi.spyOn(plus.transport, 'post').mockResolvedValueOnce({status:404,body:encodeCbor(new Map([[1,'not_found']]))})
+    expect(await reopened.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect((decodeCbor(post.mock.calls[0][1]) as CborMap).get(2)).toBe('cancel')
+  })
+
+  it('continues past an inaccessible Group', async () => {
+    const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
+    await expect(groups.call('groups.list', {})).resolves.toEqual({groups: [], next: GROUP})
+  })
+
+  it('retries initialization when the node has not loaded its assignment', async () => {
+    const child = creationChild()
+    let attempts = 0
+    const { managed } = setup(req => req.op === 'groups.create' && ++attempts === 2
+      ? {error:'pass_required'} : child(req))
+    const result = await managed.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})
+    expect(result.state).toBe('created')
   })
 
   it('maps the Plus wss origin to the https origin the child takes', () => {

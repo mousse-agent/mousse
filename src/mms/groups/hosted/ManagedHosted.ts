@@ -80,7 +80,7 @@ export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBro
 type Reservation = { devicePublicKey: string; spaceId: string }
 type Creation = { name: string; displayName: string } & (
   | { state: 'draft' }
-  | { state: 'reserving'; devicePublicKey: string }
+  | { state: 'reserving' | 'cancelling'; devicePublicKey: string }
   | ({ state: 'reserved' } & Reservation)
   | ({ state: 'created'; groupId: string; channelId: string } & Reservation)
   | { state: 'failed'; errorCode: string }
@@ -525,9 +525,15 @@ export class ManagedHosted {
 
   async cancel(opId: string): Promise<CancelCreation> {
     await this.inflight.get(opId)
+    return this.cancelOnce(opId)
+  }
+
+  private async cancelOnce(opId: string): Promise<CancelCreation> {
     const creation = this.load().creations[opId]
     if (creation.state === 'created') return { state: 'active' }
-    if (creation.state === 'reserved' || creation.state === 'reserving') {
+    if ('devicePublicKey' in creation) {
+      const { name, displayName, devicePublicKey } = creation
+      this.save(opId, { name, displayName, devicePublicKey, state: 'cancelling' })
       const reply = await this.transport.post(
         'reserve',
         encodeCbor(
@@ -536,14 +542,19 @@ export class ManagedHosted {
             [2, 'cancel']
           ])
         )
-      )
+      ).catch(() => undefined)
+      if (!reply) return { state: 'cancelling' }
       const answer = map(reply)
       const state = answer?.get(2)
-      if (reply.status === 404 && notFound(answer) && creation.state === 'reserving') {
+      if (reply.status === 404 && notFound(answer)) {
         this.finish(opId, 'cancelled')
         return { state: 'cancelled' }
       }
-      if (reply.status === 200 && state === 'active') return { state: 'active' }
+      const spaceId = hex(answer?.get(1), 16)
+      if (reply.status === 200 && state === 'active' && spaceId) {
+        this.save(opId, { name, displayName, devicePublicKey, state: 'reserved', spaceId })
+        return { state: 'active' }
+      }
       if (reply.status !== 200 || !['cancelled', 'expired', 'deleted'].includes(String(state)))
         return { state: 'cancelling' }
     }
@@ -560,6 +571,10 @@ export class ManagedHosted {
     const prior = this.load().creations[opId]
     if (prior && prior.name !== name) return { state: 'failed', errorCode: 'id_conflict' }
     if (prior?.state === 'created' || prior?.state === 'failed') return this.status(opId)
+    if (prior?.state === 'cancelling') {
+      const result = await this.cancelOnce(opId)
+      return result.state === 'cancelling' ? { state: 'pending' } : this.status(opId)
+    }
     const draft = { name, displayName: prior?.displayName ?? displayName }
     const input = { target: 'hosted', opId, ...draft }
     if (!prior) this.save(opId, { ...draft, state: 'draft' })
@@ -615,17 +630,14 @@ export class ManagedHosted {
           creationOpId: opId,
           spaceId
         })
+        const result = this.created(opId, await this.call('groups.create', input))
+        if (result) return result
       } catch (error) {
-        if (
-          state === 'reserved' &&
-          error instanceof SpacesTransportError &&
-          error.code === 'conflict'
-        )
+        const code = (error as { code?: string })?.code
+        if (state === 'reserved' && (code === 'conflict' || code === 'pass_required'))
           continue
         throw error
       }
-      const result = this.created(opId, await this.call('groups.create', input))
-      if (result) return result
     }
     return { state: 'pending' }
   }
