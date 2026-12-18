@@ -140,7 +140,8 @@ describe('remote composer methods', () => {
       threadId: 't',
       model: { instanceId: 'pi:anthropic', model: 'm:high' }
     })
-    bad('threads.setModel', { threadId: 't', model: { model: 'm' } })
+    bad('threads.setModel', { threadId: 't', model: { llmProvider: 'anthropic', model: 'm' } })
+    ok('threads.setModel', { threadId: 't', model: { instanceId: 'acp:work', llmProvider: '', model: 'm' } })
     bad('threads.setModel', {
       threadId: 't',
       model: { instanceId: 'pi:x', llmProvider: 'x', model: 'm', global: true }

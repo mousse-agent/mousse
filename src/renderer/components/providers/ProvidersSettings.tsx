@@ -290,7 +290,7 @@ function ProvidersPage({
     const next = await ensureValidProviderSelection(current, withoutHiddenModels(opts.llmProviders))
     const { instanceId, llmProvider, model } = next.provider
     if (instanceId === current.provider.instanceId && llmProvider === current.provider.llmProvider && model === current.provider.model) return
-    await updateSettings({ provider: { ...(instanceId ? { instanceId } : {}), llmProvider, model } })
+    await updateSettings({ provider: { instanceId, llmProvider, model } })
   }
 
   const guard = async (action: () => Promise<void>) => {
