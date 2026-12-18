@@ -43,7 +43,7 @@ export const REVIEWED_ASAR_SHA256 =
 export const REVIEWED_ASAR_BYTES = 209_391_401
 
 /** The daemon protocol (`MMS_PROTOCOL_VERSION`), kept in sync by `tests/protocolVersionConstants`. */
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 3
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024
 const REQUESTED_CAPABILITIES = [
   'profiles-v1',

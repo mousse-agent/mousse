@@ -76,7 +76,6 @@ import { cleanUpBlockedDevice } from './blockCleanup'
 import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
-import { withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
@@ -938,8 +937,6 @@ export class OwnerRoutes {
       // A durable reply can be replayed from the ledger after a bot's Reach changes.
       const reach = this.options.services.botReach
       if (!row.sequenced) result = withHiddenBots(result, reach?.hiddenFor(node), !reach || row.durable)
-      // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
-      if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')
         project = (result as { project?: { id?: string } }).project?.id ?? project
       if (opensTerminal) {

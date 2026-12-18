@@ -29,7 +29,7 @@ window.mousse = { platformRequest: { request: async (method: string) => {
     case 'bots.presence': return { state: 'workingPrivate' }
     case 'spaces.outbox': return { entries: [{ id: 'evt_pending', state: 'unknown' }], total: 1 }
     case 'netEngine.status': return { enabled: true, on: true, helper: { state: 'running' }, approvals: [], devices: [{ node: 'nod_studio', name: 'Studio Mac', shortId: 'ab12cd34', state: 'connected', online: true, route: 'lan' }] }
-    case 'net.status': return { self: { node, user: human, isAuthority: true }, enabled: true, features: { netBridge: true, netSpaces: true, netBridgeThreads: false }, protected: true, keystore: 'unlocked', rosterState: 'ok', peers: [], routes: [{ transport: 'cloudflared', address: 'wss://fixture.trycloudflare.com' }], transports: [{ id: 'cloudflared', enabled: true, state: 'ready', routes: [] }] }
+    case 'net.status': return { self: { node, user: human, isAuthority: true }, enabled: true, protected: true, keystore: 'unlocked', rosterState: 'ok', peers: [], routes: [{ transport: 'cloudflared', address: 'wss://fixture.trycloudflare.com' }], transports: [{ id: 'cloudflared', enabled: true, state: 'ready', routes: [] }] }
     case 'net.transport.list': return { manifests: [{ id: 'cloudflared', displayName: 'Cloudflare Tunnel', setupSteps: [{ title: 'Quick tunnel', detail: 'Use installed cloudflared.' }] }] }
     case 'bridge.nodes': return { nodes: [
       { node, name: 'This Mac', self: true, revoked: false, caps: ['read', 'write'], state: 'open', version: '0.1.3', platform: 'darwin', olderThanThis: false, routes: [] },

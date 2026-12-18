@@ -27,7 +27,6 @@ import { BOT_WORK_LEVELS } from '../../../../shared/bots/personal/definition'
 import { workLevelOf } from '../../../../shared/bots/personal/modelSlots'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
 import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
-import { archivedAtOf } from '../../../../shared/archivedAt'
 import { RemoteThreadRefusal, SEARCH_MS, type RemoteComputerReach, type RemoteTarget, type RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import { cutEnd, messageRows, nextAfterIndexOf, textOffsetProblem, type MessageRow } from './messageRows'
 import { fitPage as fitBytes, makeCursor, pageEnd, readCursor } from './paging'
@@ -1843,7 +1842,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         pullRequest: pullRequestOf(isRecordValue(thread.pullRequest) ? (thread.pullRequest as unknown as ThreadPullRequestLink) : null),
         messages: count.total,
         updatedAt: typeof thread.updatedAt === 'string' ? thread.updatedAt : null,
-        ...listedFlags({ archivedAt: archivedAtOf(thread) ?? null, hidden: thread.hidden === true }),
+        ...listedFlags({ archivedAt: thread.archivedAt ?? null, hidden: thread.hidden === true }),
         hint: SUMMARY_NEXT
       })
     }

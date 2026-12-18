@@ -7,7 +7,6 @@ import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { currentLifecycleOperation } from '../../shared/resourceLifecycle'
 import type { Thread } from '../../shared/types'
 import { assertLifecyclePath, isLifecycleIdentity, type ResourceLifecycleStore } from './ResourceLifecycleStore'
-import { withArchivedAt } from '../../shared/archivedAt'
 import type { ResourcePurgeService } from './ResourcePurgeService'
 import { deleteStep } from './deleteTiming'
 
@@ -304,7 +303,7 @@ export class ThreadDeleter {
       const path = join(record.location, 'meta.json')
       assertLifecyclePath(record.location, path)
       if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).size > 1024 * 1024) return undefined
-      const meta = withArchivedAt(JSON.parse(readFileSync(path, 'utf8')) as ThreadMeta)
+      const meta = JSON.parse(readFileSync(path, 'utf8')) as ThreadMeta
       return meta.id === taskId ? meta : undefined
     } catch { return undefined }
   }

@@ -7,7 +7,7 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024
  * The daemon protocol this checkout speaks (`MMS_PROTOCOL_VERSION`; `tests/protocolVersionConstants`
  * keeps it in sync). Not the owner lease's version, which is a separate contract.
  */
-export const DAEMON_PROTOCOL_VERSION = 2
+export const DAEMON_PROTOCOL_VERSION = 3
 /**
  * With several profiles the daemon refuses personal methods (`threads.list`) on an unbound
  * connection, so the probe asks for profiles and checks each one (`PROFILES_V1_CAPABILITY`).

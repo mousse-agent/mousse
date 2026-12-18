@@ -1284,11 +1284,6 @@
     "digest": "e86636c06ff0315e",
     "security": "926c4af141d1208d"
   },
-  "threads.settle": {
-    "version": 1,
-    "digest": "6be729e5bd94f2af",
-    "security": "ceacd93869361a7a"
-  },
   "threads.setWorktreeEnabled": {
     "version": 1,
     "digest": "d45007f32a42eb40",

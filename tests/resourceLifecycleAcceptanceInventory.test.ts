@@ -32,10 +32,7 @@ describe('public inventory and request identity', () => {
       const { project } = await f.rpc.request<{ project: { id: string } }>('projects.open', { path: repo })
       const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'inventory owner', projectId: project.id })
 
-      // `agents.spawn` is retired (SPEC §14.5) and answers `deprecated`. Isolated children that
-      // earlier versions spawned still exist on disk, so the legacy child is seeded the way the
-      // spawn path created it: a sparse worktree from the owned task checkout plus its registry row.
-      await expect(f.rpc.request('agents.spawn', { threadId: thread.id, cliType: 'mousse', task: 'Inspect PRIMARY.txt' })).rejects.toThrow(/retired|deprecated/)
+      // Seed an isolated child worktree and register it under the owning thread.
       const owner = f.services.orchestrator as unknown as {
         getOrCreateSession(threadId: string): { workspace: { workspacePath: string } | null; agents: { create(input: Omit<Agent, 'id' | 'createdAt' | 'updatedAt'>, id?: string): Agent } }
         withTaskWriter<T>(session: unknown, work: () => Promise<T>): Promise<T>

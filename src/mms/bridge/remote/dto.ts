@@ -194,12 +194,6 @@ export function validateRemoteParams(
       boolean('archived')
       boolean('force', true)
       break
-    // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
-    case 'threads.settle':
-      keys(['threadId', 'settled'])
-      text('threadId')
-      boolean('settled')
-      break
     case 'threads.regenerateTitle':
       keys(['threadId'])
       text('threadId')

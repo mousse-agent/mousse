@@ -211,11 +211,11 @@ function harness(
 }
 
 describe('rows of another computer', () => {
-  it('read as archived when a computer that runs an older Mousse names the archive time settledAt', async () => {
+  it('reads the archive time from another computer', async () => {
     const h = harness()
     await h.feed(
       snapshot([
-        { id: 'old', updatedAt: iso(20), settledAt: iso(5) },
+        { id: 'old', updatedAt: iso(20), archivedAt: iso(5) },
         { id: 'open', updatedAt: iso(10) }
       ])
     )

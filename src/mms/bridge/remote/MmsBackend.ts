@@ -37,7 +37,6 @@ import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities
 import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
-import { withLegacySettledAt, withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
 import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, SubagentWorkspaceBinding, Thread, ThreadStartedFrom } from '../../../shared/types'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
@@ -201,11 +200,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async execute(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     const result = await this.executeFor(method, params, caller)
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
-    // A device that runs an older Mousse reads a thread's archive time only as `settledAt`.
     const reach = this.services.botReach
     // A mutation's result can be replayed from the ledger after a bot's Reach changes.
     const omitAnsweredAs = !reach || !caller || BRIDGE_REMOTE_METHODS[method].mutating
-    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs))
+    const shown = withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs)
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**
@@ -818,7 +816,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       found = this.remoteThread(threadId)
     // A thread a bot started names that bot to a reader that reaches it; with no reader (a stream any device may read),
     // only when every device does.
-    const thread = found && withLegacySettledAt(withHiddenBots(found, s.botReach?.hiddenFor(options.reader), !s.botReach || !options.reader))
+    const thread = found && withHiddenBots(found, s.botReach?.hiddenFor(options.reader), !s.botReach || !options.reader)
     if (!thread) throw new NetError('stream_unknown', 'Thread not found.')
     const pause = s.orchestrator.getTurnState(threadId).pause
     const limits = snapshotLimits(options)

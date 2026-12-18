@@ -249,7 +249,6 @@ export const botLevelReaches = (level: BotLevel, needed: 'use' | 'full'): boolea
   level === 'full' || (level === 'use' && needed === 'use')
 export interface NetStatus {
   enabled: boolean
-  features?: import('../featureFlags').NetFeatureFlags
   /** Whether other computers of the user may work on this computer's threads (`bridge.workOnThreads`). On by default. */
   workOnThreads?: boolean
   /**
