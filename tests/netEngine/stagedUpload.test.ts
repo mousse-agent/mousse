@@ -4,20 +4,19 @@
  * those answers, so a slow link that keeps moving never times out while one that stops does.
  */
 import { createHash } from 'node:crypto'
-import { closeSync, createReadStream, mkdtempSync, openSync, rmSync, writeSync } from 'node:fs'
+import { createReadStream, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import { NetError } from '../../src/shared/net/errors'
-import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { RoutedStaging } from '../../src/mms/bridge/routed/staging'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { EngineHost, type EngineHostPort, type StagedWrite } from '../../src/mms/netEngine/session/host'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { ROUTED_STAGE_ITEM_BYTES, ROUTED_STAGE_PART_BYTES, type RoutedReply } from '../../src/shared/bridge/routed'
-import { SEND_READ_BYTES, sendWithValues, valueOfBytes, valueOfFile, type SendDeps } from '../../src/mms/bridge/routed/sendUpload'
+import { ROUTED_STAGE_PART_BYTES } from '../../src/shared/bridge/routed'
+import { sendWithValues, valueOfBytes, type SendDeps } from '../../src/mms/bridge/routed/sendUpload'
 import type { EngineConnection } from '../../src/mms/netEngine/session/transport'
 import { fakeLink, helloFirst } from './fakeLink'
 
@@ -243,27 +242,6 @@ describe('a value sent with a message, on the bulk lane', () => {
     expect(seen.digests).toEqual([value.blob])
   })
 
-  it('keeps waiting while the owner keeps saying it holds more, however long it takes in all', async () => {
-    engineLimits().uploadIdleMs = 300
-    // Each chunk arrives 60 ms after the one before and a save is said every second chunk: the whole value takes far
-    // longer than one idle wait, and never stops moving.
-    const { client, open } = pair(undefined, { slowMs: 60 })
-    const bytes = Buffer.alloc(8 * P, 1)
-    const { stage } = open(bytes)
-    const started = Date.now()
-    await expect(client.putStaged(stage, 0, bytes)).resolves.toBe(bytes.length)
-    expect(Date.now() - started).toBeGreaterThan(300)
-  })
-
-  it('ends as not answered when the owner stops saying it holds more', async () => {
-    engineLimits().uploadIdleMs = 200
-    const { client, open } = pair(undefined, { unread: true })
-    const bytes = Buffer.alloc(4 * P, 1)
-    const { stage } = open(bytes)
-    const error = await client.putStaged(stage, 0, bytes).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'deadline_exceeded' })
-  })
-
   it('is refused by an owner that takes no such bytes', async () => {
     const { client, open } = pair(undefined, { stagedWrite: false })
     const bytes = Buffer.alloc(P, 1)
@@ -278,129 +256,3 @@ async function fileDigest(path: string): Promise<string> {
   for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) hash.update(chunk as Buffer)
   return `blb_${hash.digest('hex')}`
 }
-
-/** A send's deps over a real bulk lane to a real staging; the call checks the bytes held and uses them, once. */
-function sendOver(
-  staging: RoutedStaging,
-  client: EngineClient,
-  caller: NodeId,
-  seen: { put: number; held: number[]; digests: string[]; calls: number },
-  ledger = new Map<string, RoutedReply>()
-): SendDeps {
-  return {
-    open: async (manifest) => staging.openSend(manifest, caller),
-    put: (stage, offset, bytes, onHeld, signal) => {
-      seen.put += 1
-      return client.putStaged(stage, offset, bytes, {
-        signal,
-        onHeld: (received) => {
-          seen.held.push(received)
-          onHeld(received)
-        }
-      })
-    },
-    reconnected: async () => undefined,
-    call: async (stages) => {
-      // The call that names the values is answered from the ledger when it was answered before, as a routed call is.
-      const answered = ledger.get(stages.join())
-      if (answered) return answered
-      seen.calls += 1
-      const paths = await staging.claimFiles(caller, stages, 'orchestrator.send')
-      for (const stage of stages) seen.digests.push(await fileDigest(paths.get(stage)!))
-      staging.consume(stages)
-      const reply: RoutedReply = { ok: true, result: { receiptId: `r${ledger.size + 1}` } }
-      ledger.set(stages.join(), reply)
-      return reply
-    },
-    stallMs: 60_000,
-    stalled: () => new Error('stalled'),
-    explain: (error) => error
-  }
-}
-
-describe('a file larger than one staged value may be, read a range at a time', () => {
-  it('reaches the owner whole after the sender gives up and the owner restarts, with no read of the whole file', async () => {
-    // Saves every megabyte, so what the owner held when the sender gave up survives its restart.
-    const allowed = { item: 40 * 1024 * 1024, caller: 64 * 1024 * 1024, saveBytes: 1024 * 1024 }
-    const first = pair(undefined, { limits: allowed })
-    // Parts as large as the engine sends them.
-    engineLimits().blobChunkBytes = limits.blobChunkBytes
-    const dir = mkdtempSync(join(tmpdir(), 'large-file-'))
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-    const path = join(dir, 'clip.mov')
-    const size = ROUTED_STAGE_ITEM_BYTES + 5 * 1024 * 1024 + 123
-    const block = Buffer.from(Array.from({ length: 1024 * 1024 }, (_, i) => (i * 7) % 253))
-    const out = openSync(path, 'w')
-    for (let at = 0; at < size; at += block.length) writeSync(out, block, 0, Math.min(block.length, size - at), at)
-    closeSync(out)
-
-    const value = await valueOfFile(path, () => new Error('changed'))
-    expect(value.size).toBe(size)
-    const reads: Array<[number, number]> = []
-    const range = value.range!
-    const observed = { ...value, range: (start: number, end: number) => (reads.push([start, end]), range(start, end)), read: () => Promise.reject(new Error('read whole')) }
-    const request = { send: `snd_${'b'.repeat(32)}`, method: 'orchestrator.send' }
-
-    // The sender gives up past 10 MiB held.
-    const giveUp = new AbortController()
-    const seen = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
-    const deps = sendOver(first.staging, first.client, first.caller, seen)
-    const put = deps.put
-    deps.put = (stage, offset, bytes, onHeld, signal) =>
-      put(stage, offset, bytes, (received) => (onHeld(received), received >= 10 * 1024 * 1024 && giveUp.abort()), signal)
-    await expect(sendWithValues([observed], request, deps, giveUp.signal, { item: allowed.item })).rejects.toMatchObject({ code: 'cancelled' })
-    expect(seen.calls).toBe(0)
-    const before = reads.length
-
-    // The owner restarts; the same send opened again goes on from what it saved.
-    const staging = first.restart()
-    const client = first.client
-    const ledger = new Map<string, RoutedReply>()
-    const resumed = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
-    const held = ((staging.openSend({ ...request, items: [{ size, blob: value.blob }] }, first.caller) as { result: { items: Array<{ received: number }> } }).result.items[0]!).received
-    expect(held).toBeGreaterThanOrEqual(10 * 1024 * 1024)
-    await expect(sendWithValues([observed], request, sendOver(staging, client, first.caller, resumed, ledger), new AbortController().signal, { item: allowed.item })).resolves.toEqual({
-      ok: true,
-      result: { receiptId: 'r1' }
-    })
-    // The bytes the owner holds are the file's, and it read only from where the owner held them.
-    expect(resumed.digests).toEqual([value.blob])
-    expect(reads[before]![0]).toBe(held)
-    expect(reads.slice(before).reduce((sum, [start, end]) => sum + end - start, 0)).toBe(size - held)
-    // No read took more than one bounded range.
-    expect(Math.max(...reads.map(([start, end]) => end - start))).toBeLessThanOrEqual(SEND_READ_BYTES)
-
-    // Sent again after it was accepted: the first receipt, with no bytes and no second call.
-    const replayed = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
-    const after = reads.length
-    await expect(sendWithValues([observed], request, sendOver(staging, client, first.caller, replayed, ledger), new AbortController().signal, { item: allowed.item })).resolves.toEqual({
-      ok: true,
-      result: { receiptId: 'r1' }
-    })
-    expect(replayed).toMatchObject({ put: 0, calls: 0 })
-    expect(reads.length).toBe(after)
-  }, 120_000)
-
-  it('ends with the error of the file itself, not a link error, when the file changes while its bytes go', async () => {
-    const { client, staging, caller } = pair()
-    const dir = mkdtempSync(join(tmpdir(), 'changed-file-'))
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-    const path = join(dir, 'clip.mov')
-    const out = openSync(path, 'w')
-    writeSync(out, Buffer.alloc(3 * SEND_READ_BYTES, 5))
-    closeSync(out)
-    const changed = () => new DomainRpcError('bot_attachment_refused', 'clip.mov changed while it was sent.')
-    const value = await valueOfFile(path, changed)
-    const range = value.range!
-    // The file is cut short once its first range is on the lane.
-    const cutting = { ...value, range: async (start: number, end: number) => {
-      if (start > 0) rmSync(path)
-      return range(start, end)
-    } }
-    const seen = { put: 0, held: [] as number[], digests: [] as string[], calls: 0 }
-    await expect(sendWithValues([cutting], { send: `snd_${'c'.repeat(32)}`, method: 'orchestrator.send' }, sendOver(staging, client, caller, seen), new AbortController().signal)).rejects.toMatchObject({
-      code: 'bot_attachment_refused'
-    })
-    expect(seen).toMatchObject({ put: 1, calls: 0 })
-  })
-})

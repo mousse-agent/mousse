@@ -115,52 +115,9 @@ async function listModels(projectIds: string[], options: { sonnetHidden?: boolea
   useProviderSnapshotsStore.setState({ profileId: 'prf_test', scopes: Object.fromEntries(projectIds.map((id) => [`project:${id}`, { snapshots, loading: false }])) })
 }
 
-async function showBlankChat(projectId: string): Promise<void> {
-  await listModels(['remembers', 'fresh'])
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({
-    activeThreadId: null,
-    projects: [project('remembers', { model: { llmProvider: 'claude-subscription', model: 'sonnet' }, permissionMode: 'full' }), project('fresh')],
-    composerWorkspaceDrafts: { __blank__: { projectId, worktreeEnabled: true } }
-  })
-  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
-  await act(async () => root.render(createElement(OrchestratorChat)))
-  await settle()
-}
-
-const modelButton = () => host.querySelector('.composer-model-btn')?.getAttribute('aria-label')
 const permissionChip = () => host.querySelector('.composer-permission-chip')?.getAttribute('aria-label')
 
 describe('a new chat in a project', () => {
-  it('shows the model and permission mode last picked in that project', async () => {
-    await showBlankChat('remembers')
-    expect(modelButton()).toBe('Model: Sonnet 5.5')
-    expect(permissionChip()).toBe('Permissions: Full access')
-    // Showing it reads settings once, as any composer does.
-    expect(reads).toEqual({ get: 1, getOptions: 1 })
-  })
-
-  it('shows the profile defaults in a project where nothing was picked yet', async () => {
-    await showBlankChat('fresh')
-    expect(modelButton()).toBe('Model: Opus 5.5')
-    expect(permissionChip()).toBe('Permissions: Auto-accept edits')
-  })
-
-  it('shows the model and mode last picked on this computer in a project where nothing was picked yet', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full', model: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' } } }, latest: {} } })
-    await showBlankChat('fresh')
-    expect(modelButton()).toBe('Model: Sonnet 5.5')
-    expect(permissionChip()).toBe('Permissions: Full access')
-    // The project's own last pick still comes first.
-    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'ask' } }, latest: {} } })
-    await settle()
-    act(() => root.unmount())
-    root = createRoot(host)
-    await showBlankChat('remembers')
-    expect(permissionChip()).toBe('Permissions: Full access')
-  })
-
   it('the empty thread New thread opened shows the mode last picked here, and its first send sets it and runs in it', async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     await listModels(['remembers', 'fresh'])
@@ -175,38 +132,6 @@ describe('a new chat in a project', () => {
     await send('Fix the parser')
     expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toEqual({ permissionMode: 'full' })
     expect(daemon.sentWith()?.[0]).toBe('full')
-  })
-
-  it('a project set to follow the profile mode ignores the last pick', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({ newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: {} } })
-    await listModels(['follows'])
-    useAppStore.setState({
-      activeThreadId: null,
-      projects: [{ ...project('follows'), threadDefaults: { permissionMode: null } }],
-      composerWorkspaceDrafts: { __blank__: { projectId: 'follows', worktreeEnabled: true } }
-    })
-    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
-    await act(async () => root.render(createElement(OrchestratorChat)))
-    await settle()
-    expect(permissionChip()).toBe('Permissions: Auto-accept edits')
-  })
-})
-
-describe('the thread list in the store', () => {
-  it('takes a list where only a thread permission mode changed, as a new thread gets its project mode that way', async () => {
-    const { sameThreadSnapshot } = await import('../../src/renderer/stores/appStore')
-    const thread = { id: 't1', name: 'New Chat', projectId: 'remembers', createdAt: '', updatedAt: '2026-11-10T00:00:00Z' } as Thread
-    expect(sameThreadSnapshot([thread], [{ ...thread }])).toBe(true)
-    expect(sameThreadSnapshot([thread], [{ ...thread, permissionMode: 'full' }])).toBe(false)
-  })
-  it('takes a list where only why a thread did not start changed, so its row and chat show it', async () => {
-    const { sameThreadSnapshot } = await import('../../src/renderer/stores/appStore')
-    const thread = { id: 't1', name: 'Fix it', projectId: 'p', createdAt: '', updatedAt: '2026-11-10T00:00:00Z' } as Thread
-    const failed = { ...thread, setupFailure: { reason: "Couldn't set up this thread's worktree.", at: '2026-11-19T00:00:00Z', retryable: true } }
-    expect(sameThreadSnapshot([thread], [failed])).toBe(false)
-    expect(sameThreadSnapshot([failed], [thread])).toBe(false)
-    expect(sameThreadSnapshot([failed], [{ ...failed, setupFailure: { ...failed.setupFailure, at: '2026-11-19T00:01:00Z' } }])).toBe(false)
   })
 })
 
@@ -346,35 +271,6 @@ async function mountComposer(): Promise<void> {
 }
 
 describe('the first send of a new chat runs with what the composer shows', () => {
-  it('starts the selected worktree for the current draft before Send', async () => {
-    await listModels(['worktree-pick'])
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({
-      projects: [project('worktree-pick')],
-      threads: [threadRow('draft', { projectId: 'worktree-pick', worktreeEnabled: false, modelOverride: OPUS })],
-      activeThreadId: 'draft',
-      messages: [],
-      composerWorkspaceDrafts: {}
-    })
-    const setWorktreeEnabled = vi.fn(async () => threadRow('draft', { worktreeEnabled: true }))
-    bridge.threads = { setWorktreeEnabled }
-    bridge.git = {
-      status: async () => ({ isRepo: true, branch: 'master' }),
-      branches: async () => ({ current: 'master', branches: ['master'] }),
-      log: async () => [],
-      diffStats: async () => ({ additions: 0, deletions: 0, filesChanged: 0 })
-    }
-    stubBridge()
-    await mountComposer()
-
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Where to work:"]')!.click() })
-    const worktree = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) => button.textContent?.trim() === 'New worktree')
-    expect(worktree).toBeDefined()
-    await act(async () => { worktree!.click() })
-    expect(setWorktreeEnabled).toHaveBeenCalledWith('draft', true)
-    expect(useAppStore.getState().messages).toEqual([])
-  })
-
   it('an empty thread whose checkout can no longer change: the send makes a new thread in the picked worktree', async () => {
     await listModels(['remembers'])
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -493,25 +389,6 @@ describe('the first send of a new chat runs with what the composer shows', () =>
     await settle()
     expect(daemon.sentWith()).toEqual(['full', 'opus'])
     expect(permissionChip()).toBe('Permissions: Full access')
-  })
-
-  it('a remembered model that is hidden is not shown, and the first send keeps the daemon fallback instead of stamping it back', async () => {
-    // Sonnet was remembered, then hidden in Settings → Providers; Claude Code itself is still on.
-    await listModels(['remembers'], { sonnetHidden: true })
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({
-      projects: [project('remembers', { model: { ...OPUS, model: 'sonnet' } })],
-      threads: [], activeThreadId: null, messages: [],
-      composerWorkspaceDrafts: { __blank__: { projectId: 'remembers', worktreeEnabled: true } }
-    })
-    // The daemon falls back to the profile default for the new thread.
-    const daemon = daemonForSend(threadRow('made', { worktreeEnabled: true, modelOverride: OPUS }))
-    await mountComposer()
-    expect(modelButton()).toBe('Model: Opus 5.5')
-
-    await send('Fix the parser')
-    expect(daemon.calls.some((call) => call[0] === 'setModel')).toBe(false)
-    expect(daemon.sentWith()?.[1]).toBe('opus')
   })
 })
 
@@ -664,14 +541,6 @@ describe('a first send that fails after its thread was made (review reproduction
     await send('Fix the parser')
     expect(daemon.sentWith()).toEqual(['ask', 'opus'])
   })
-
-  it('a thread made here needs no call after it: it is made in Ask, and the send runs in Ask', async () => {
-    const daemon = await askChatUnderFullDefault({})
-    await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ permissionMode: 'ask' })
-    expect(daemon.calls.some((call) => call[0] === 'applySettings')).toBe(false)
-    expect(daemon.sentWith()).toEqual(['ask', 'opus'])
-  })
 })
 
 describe('a new chat on another computer gets its settings in the same send, or sends nothing', () => {
@@ -743,19 +612,6 @@ describe('a new chat on another computer gets its settings in the same send, or 
     await send('Fix the parser')
     expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'accept_edits' })
     expect(daemon.sentWith()?.[0]).toBe('accept_edits')
-  })
-
-  it('a remembered model shows while that computer offers it, else that computer’s default', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const sonnet = { ...OPUS, model: 'sonnet' }
-    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { model: sonnet } }, latest: { model: sonnet } } })
-    await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' }, models: ['opus', 'sonnet'] })
-    expect(modelButton()).toBe('Model: Sonnet 5.5')
-    act(() => root.unmount())
-    root = createRoot(host)
-
-    await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' }, models: ['opus'] })
-    expect(modelButton()).toBe('Model: Opus 5.5')
   })
 
   it('sets the model and then Ask, each on the revision it last had, and sends in Ask', async () => {
@@ -872,44 +728,4 @@ describe('a new chat on another computer gets its settings in the same send, or 
     expect(daemon.calls.find((call) => call[0] === 'send')).toBeUndefined()
     expect(permissionChip()).toBe('Permissions: Ask before acting')
   })
-})
-
-it('keeps the shield usable during a run and saves a permission choice for the next turn', async () => {
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  const started = threadRow('run-1', { permissionMode: 'ask', worktreeEnabled: true, modelOverride: OPUS })
-  const setPermissionMode = vi.fn(async (_id: string, permissionMode: Thread['permissionMode']) => ({ ...started, permissionMode }))
-  bridge.threads = { setPermissionMode }
-  stubBridge()
-  await listModels(['remembers'])
-  useAppStore.setState({
-    projects: [project('remembers', { permissionMode: 'ask' })],
-    threads: [started],
-    activeThreadId: 'run-1',
-    messages: [{ id: 'u1', role: 'user', content: 'Check the build', timestamp: '2026-11-10T00:00:01Z' }],
-    turnStates: {},
-    threadActivity: {}
-  })
-  await mountComposer()
-  const chip = host.querySelector<HTMLButtonElement>('button[aria-label="Permissions: Ask before acting"]')!
-
-  act(() => useAppStore.setState({
-    turnStates: { 'run-1': { threadId: 'run-1', turnId: 't1', phase: 'streaming', updatedAt: '2026-11-10T00:00:02Z' } }
-  }))
-  expect(host.querySelector('button[aria-label="Permissions: Ask before acting"]')).toBe(chip)
-  expect(chip.disabled).toBe(false)
-  expect(chip.title).toContain('Changes apply from the next turn.')
-
-  act(() => chip.click())
-  await act(async () => {
-    document.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-label^="Auto-accept edits."]')!.click()
-  })
-  expect(setPermissionMode).toHaveBeenCalledExactlyOnceWith('run-1', 'accept_edits')
-  expect(chip.getAttribute('aria-label')).toBe('Permissions: Auto-accept edits')
-  expect(useAppStore.getState().turnStates['run-1']?.phase).toBe('streaming')
-
-  act(() => useAppStore.setState({
-    turnStates: { 'run-1': { threadId: 'run-1', turnId: 't1', phase: 'awaiting_input', updatedAt: '2026-11-10T00:00:03Z' } }
-  }))
-  expect(host.querySelector('button[aria-label="Permissions: Auto-accept edits"]')).toBe(chip)
-  expect(chip.disabled).toBe(false)
 })

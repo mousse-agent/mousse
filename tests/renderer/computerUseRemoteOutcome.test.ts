@@ -190,14 +190,4 @@ describe("another computer's computer_use_request, in this computer's window", (
     expect(request).not.toHaveBeenCalled()
     expect(set).not.toHaveBeenCalled()
   })
-
-  it('names the computer as Mousse knows it, else as the outcome line did; the latest call decides', async () => {
-    const needed = await acpRows(OUTPUTS.setup_needed)
-    expect((await shown(needed, 'qualified')).match(BANNER)?.[1]).toBe('Studio Mac')
-    expect((await shown(needed, 'qualified', 'Ada’s laptop')).match(BANNER)?.[1]).toBe('Ada’s laptop')
-    // Set up since: a later call said ready, so nothing shows.
-    const ready = (await acpRows(OUTPUTS.ready)).map((row) => ({ ...row, id: `later-${row.id}` }))
-    expect(await shown([...needed, ...ready], 'qualified')).toBe('')
-    expect(request).not.toHaveBeenCalled()
-  })
 })

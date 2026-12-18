@@ -30,31 +30,10 @@ describe('the secret tools', () => {
     if (current.modeFacts.readOnly || !current.projectPath) expect(run.available!(current)).not.toBe(true)
   })
 
-  it('are not listed or usable where the owner has no secret store', () => {
-    expect(requestOff.listed!({ readOnly: false })).toBe(false)
-    expect(runOff.listed!({ readOnly: false })).toBe(false)
-    expect(requestOff.available!(turn({}))).not.toBe(true)
-  })
-
   it('run a command only as an edit the permission mode allows or the person approves, and are not a bot tool', () => {
     expect(run.access).toBe('editsWorkspace')
     expect(request.asksUser).toBe('question')
     expect(BOT_APP_TOOLS.has('secret_request')).toBe(false)
     expect(BOT_APP_TOOLS.has('secret_run')).toBe(false)
-  })
-
-  // The wording is the behaviour here: agents held back from a token they were given because these said they could use
-  // it by name only. What a runtime lists to the model is each tool's definition.
-  it('tell the agent it may use the secret directly through its file, and not to insist on a card for a key the owner pasted', () => {
-    const asks = request.definition!().description
-    expect(asks).toMatch(/private file/)
-    expect(asks).toMatch(/--with-token < file/)
-    expect(asks).toMatch(/already pasted a key in chat and said to use it, do not insist on a card/)
-    expect(asks).not.toMatch(/never (print|echo|repeat)/i)
-    expect(asks).not.toMatch(/only its name/)
-    const runs = run.definition!().description
-    expect(runs).not.toMatch(/not your own shell/)
-    expect(runs).toMatch(/private file .* to commands you run yourself/)
-    expect(request.description).toBe(asks)
   })
 })

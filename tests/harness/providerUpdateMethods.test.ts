@@ -1,15 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { compareVersions, installOwnerOf, updateNeedsElevation, type HarnessDriver } from '../../src/mms/harness/driver'
+import { rmSync } from 'node:fs'
+import { afterEach, describe, expect, it } from 'vitest'
+import { installOwnerOf, updateNeedsElevation, type HarnessDriver } from '../../src/mms/harness/driver'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver, codexUpdateEnv } from '../../src/mms/harness/drivers/codex'
-import { latestSourceFor } from '../../src/mms/harness/gateway'
-import { brewInfoVersion, LatestVersionCache } from '../../src/mms/harness/latest'
+import { brewInfoVersion } from '../../src/mms/harness/latest'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
-import { rollbackOffer, updateAffordance } from '../../src/mms/harness/status'
-import type { InstallOwner, InstanceBinary } from '../../src/shared/harness/status'
+import type { InstallOwner } from '../../src/shared/harness/status'
 
 const homes: string[] = []
 afterEach(() => {
@@ -18,15 +14,6 @@ afterEach(() => {
 
 const claude = claudeCodeDriver()
 const codex = codexDriver({ builtIn: () => ({}) as never })
-
-describe('version comparison', () => {
-  it('compares numerically, and a pre-release counts as its release', () => {
-    expect(compareVersions('2.1.10', '2.1.9')).toBeGreaterThan(0)
-    expect(compareVersions('0.167.0', '0.167.999')).toBeLessThan(0)
-    expect(compareVersions('2.2.0', '2.1.999')).toBeGreaterThan(0)
-    expect(compareVersions('1.0.0-beta.1', '1.0.0')).toBe(0)
-  })
-})
 
 describe('the install method, from the executable path', () => {
   const links: Record<string, string> = {
@@ -205,90 +192,11 @@ describe('the command that goes back to a version, per install method', () => {
   })
 })
 
-describe('the roll back offered', () => {
-  const at = (version: string, owner: InstallOwner, extra: Partial<InstanceBinary> = {}): InstanceBinary => ({ path: '/x/claude', version, source: 'path', owner, ...extra })
-  type Earlier = Parameters<typeof rollbackOffer>[2]
-  // Installed version, owner, what Mousse knows of earlier versions, and the offer.
-  const ROWS: Array<[string, InstanceBinary, Earlier, ReturnType<typeof rollbackOffer>]> = [
-    ['the last version that worked', at('2.1.320', 'standalone'), { worked: '2.1.300' }, { version: '2.1.300', command: 'claude install 2.1.300' }],
-    ['the installed one worked: the one its update replaced', at('2.1.320', 'standalone'), { worked: '2.1.320', replaced: '2.1.300' }, { version: '2.1.300', command: 'claude install 2.1.300' }],
-    ['no turn yet: the one its update replaced', at('2.1.320', 'standalone'), { replaced: '2.1.300' }, { version: '2.1.300', command: 'claude install 2.1.300' }],
-    ['the one that worked before the replaced one', at('2.1.320', 'standalone'), { worked: '2.1.280', replaced: '2.1.300' }, { version: '2.1.280', command: 'claude install 2.1.280' }],
-    ['nothing earlier known', at('2.1.320', 'standalone'), {}, undefined],
-    ['only newer versions known (after a roll back): Update has them', at('2.1.300', 'standalone'), { worked: '2.1.320', replaced: '2.1.320' }, undefined],
-    ['no version read', { source: 'path', owner: 'npm', path: '/x/claude' }, { worked: '2.1.300' }, undefined],
-    ["Mousse's own install: the version it kept", at('0.165.0', 'managed'), { kept: '0.160.0', worked: '0.150.0' }, { version: '0.160.0', kept: true }],
-    ["Mousse's own install with nothing kept: never a worked one", at('0.165.0', 'managed'), { worked: '0.160.0' }, undefined],
-    ["Mousse's own install kept a newer one (after a roll back)", at('0.160.0', 'managed'), { kept: '0.165.0' }, undefined]
-  ]
-  it.each(ROWS)('%s', (_name, binary, earlier, offer) => {
-    expect(rollbackOffer(claude, binary, earlier)).toEqual(offer)
-  })
-
-  it('shows the command with administrator rights noted, and the version alone without a command', () => {
-    expect(rollbackOffer(codex, at('0.165.0', 'npm', { needsElevation: true }), { worked: '0.160.0' })).toEqual({ version: '0.160.0', command: 'npm install -g @openai/codex@0.160.0', manual: true })
-    expect(rollbackOffer(codex, at('0.165.0', 'brew'), { worked: '0.160.0' })).toEqual({ version: '0.160.0' })
-  })
-})
-
-describe('the update offered', () => {
-  const at = (version: string, owner: InstallOwner, extra: Partial<InstanceBinary> = {}): InstanceBinary => ({ path: '/x/claude', version, source: 'path', owner, ...extra })
-  const offer = (binary: InstanceBinary, latest: string, driver: HarnessDriver = claude) => updateAffordance(driver, binary, latest)
-
-  it('offers any newer version the same way, and nothing for the same or an older one', () => {
-    expect(offer(at('2.1.300', 'standalone'), '2.1.320')).toEqual({ kind: 'advisory', command: 'claude update', owner: 'standalone', latestVersion: '2.1.320' })
-    expect(offer(at('2.1.300', 'standalone'), '9.0.0')).toEqual({ kind: 'advisory', command: 'claude update', owner: 'standalone', latestVersion: '9.0.0' })
-    expect(offer(at('2.1.300', 'standalone'), '2.1.300')).toBeUndefined()
-    expect(offer(at('2.1.300', 'standalone'), '2.1.200')).toBeUndefined()
-  })
-
-  it('shows the command to copy when updating needs administrator rights', () => {
-    expect(offer(at('0.160.0', 'npm', { needsElevation: true }), '0.165.0', codex))
-      .toEqual({ kind: 'advisory', command: 'npm install -g @openai/codex@latest', owner: 'npm', latestVersion: '0.165.0', manual: true })
-  })
-
-  it('names who installed it: with the command, or alone when Mousse has none for that owner', () => {
-    expect(offer(at('0.160.0', 'winget'), '0.165.0', codex)).toMatchObject({ kind: 'advisory', owner: 'winget', command: expect.stringMatching(/^winget upgrade /) })
-    expect(offer(at('0.160.0', 'nix'), '0.165.0', codex)).toEqual({ kind: 'notice', owner: 'nix', latestVersion: '0.165.0' })
-    expect(offer(at('0.160.0', 'unknown'), '0.165.0', codex)).toEqual({ kind: 'notice', latestVersion: '0.165.0' })
-  })
-})
-
 describe('where the newest version is read', () => {
-  it('Homebrew copies ask Homebrew; everything else asks the driver source', () => {
-    expect(latestSourceFor(claude, at('/opt/homebrew/bin/claude', 'brew'))).toMatchObject({ kind: 'brew', name: 'claude-code' })
-    expect(latestSourceFor(codex, at('/usr/local/lib/node_modules/.bin/codex', 'npm'))).toEqual({ kind: 'npm', package: '@openai/codex' })
-    expect(latestSourceFor(claude, at('/Users/me/.local/bin/claude', 'standalone'))).toEqual({ kind: 'npm', package: '@anthropic-ai/claude-code' })
-  })
-
   it('reads the stable version of a formula or a cask from brew info', () => {
     expect(brewInfoVersion(JSON.stringify({ formulae: [{ versions: { stable: '0.165.0' } }], casks: [] }))).toBe('0.165.0')
     expect(brewInfoVersion(JSON.stringify({ formulae: [], casks: [{ version: '2.1.320,abc123' }] }))).toBe('2.1.320')
     expect(brewInfoVersion('not json')).toBeUndefined()
     expect(brewInfoVersion(JSON.stringify({ formulae: [], casks: [{ version: 'latest' }] }))).toBeUndefined()
   })
-
-  it('caches the Homebrew answer, and keeps quiet when brew fails', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'mousse-brew-latest-'))
-    homes.push(dir)
-    let now = Date.parse('2026-11-12T00:00:00Z')
-    const brewInfo = vi.fn(async (_brew: string, name: string) => JSON.stringify({ casks: [{ version: name === 'claude-code' ? '2.1.320' : 'x' }] }))
-    const cache = new LatestVersionCache(dir, { brewInfo, now: () => now, fetchImpl: () => Promise.reject(new Error('no network')) })
-    const source = { kind: 'brew' as const, name: 'claude-code', brew: '/opt/homebrew/bin/brew' }
-    expect(await cache.refresh(source)).toBe(true)
-    expect(cache.get(source)).toBe('2.1.320')
-    expect(brewInfo).toHaveBeenCalledWith('/opt/homebrew/bin/brew', 'claude-code', undefined)
-    // Within the time to live, no second lookup.
-    now += 60_000
-    expect(await cache.refresh(source)).toBe(false)
-    expect(brewInfo).toHaveBeenCalledTimes(1)
-    // A failing brew keeps the last version.
-    const failing = new LatestVersionCache(dir, { brewInfo: () => Promise.reject(new Error('brew: command not found')), now: () => now + 7 * 60 * 60_000 })
-    expect(await failing.refresh(source)).toBe(false)
-    expect(failing.get(source)).toBe('2.1.320')
-  })
 })
-
-function at(path: string, owner: InstallOwner): InstanceBinary {
-  return { path, version: '1.0.0', source: 'path', owner }
-}

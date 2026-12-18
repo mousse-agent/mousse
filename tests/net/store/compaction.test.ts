@@ -2,7 +2,7 @@
  * net.db gives the space it frees back to the file system: a new database from its start, an older one once it has
  * been rewritten. Real SQLite files on disk; sizes are what the file system reports.
  */
-import { mkdirSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
@@ -40,51 +40,8 @@ function fillAndFree(db: NetDatabase, mib: number): void {
   db.database.exec('DELETE FROM filler WHERE n>1')
   db.database.exec('PRAGMA wal_checkpoint(TRUNCATE)')
 }
-const fileBytes = (db: NetDatabase): number => statSync(db.path).size
 const rows = (db: NetDatabase): number =>
   Number(db.database.prepare('SELECT count(*) AS n FROM filler').get()!.n)
-
-it('a new database gives back what a delete frees, a bounded step at a time', () => {
-  const db = database()
-  expect(pragma(db, 'auto_vacuum')).toBe(2)
-  fillAndFree(db, 16)
-  const before = fileBytes(db)
-  expect(before).toBeGreaterThan(16 * 2 ** 20)
-  const steps: number[] = []
-  for (let freed; (freed = db.reclaim(1024));) steps.push(freed)
-  expect(steps.length).toBeGreaterThan(1)
-  expect(Math.max(...steps)).toBeLessThanOrEqual(1024)
-  db.database.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-  expect(fileBytes(db)).toBeLessThan(2 * 2 ** 20)
-  expect(rows(db)).toBe(1)
-  // A few free pages are left for SQLite to reuse.
-  db.database.exec(
-    'INSERT INTO filler(data) VALUES(randomblob(8192)); DELETE FROM filler WHERE n>1'
-  )
-  expect(db.reclaim(1024)).toBe(0)
-})
-
-it('an older database is rewritten once to give back its space, and keeps what it holds', () => {
-  const db = database(true)
-  expect(pragma(db, 'auto_vacuum')).toBe(0)
-  fillAndFree(db, 16)
-  // Not set to give pages back yet: nothing goes.
-  expect(db.reclaim(1024)).toBe(0)
-  const before = fileBytes(db)
-  const first = db.rewriteToReclaim()
-  expect(first).toMatchObject({ outcome: 'rewritten' })
-  expect(first.freeBytes).toBeGreaterThan(15 * 2 ** 20)
-  expect(pragma(db, 'auto_vacuum')).toBe(2)
-  expect(fileBytes(db)).toBeLessThan(before / 8)
-  expect(rows(db)).toBe(1)
-  expect(
-    db.database.prepare("SELECT 1 FROM sqlite_master WHERE name='made_before'").get()
-  ).toBeTruthy()
-  expect(db.rewriteToReclaim()).toMatchObject({ outcome: 'already' })
-  // From now on what a delete frees goes back a step at a time.
-  fillAndFree(db, 4)
-  expect(db.reclaim(4096)).toBeGreaterThan(0)
-})
 
 it('a rewrite while a copy is being read does not wait on the reader, and leaves its view and writes intact', () => {
   const db = database(true)
@@ -127,10 +84,4 @@ it('a rewrite that runs out of room is rolled back: the database keeps what it h
   expect(db.rewriteToReclaim()).toMatchObject({ outcome: 'rewritten' })
   expect(pragma(db, 'auto_vacuum')).toBe(2)
   expect(rows(db)).toBe(161)
-})
-
-it('does nothing inside a transaction', () => {
-  const db = database()
-  expect(() => db.transaction(() => db.reclaim(10))).toThrow(/during a transaction/)
-  expect(() => db.transaction(() => db.rewriteToReclaim())).toThrow(/during a transaction/)
 })

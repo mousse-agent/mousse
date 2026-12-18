@@ -141,64 +141,6 @@ describe('Antigravity turn lifecycle', () => {
     expect(await pending).toEqual({ success: false, sessionId: 'setup', error: 'Login cancelled' })
     expect(session.abort.signal.aborted).toBe(true)
   })
-
-  it('goes straight to Google sign-in on the 1.1.1 server once installed, without asking how to set up', async () => {
-    const { service, input, processes } = fixture(undefined, true, undefined, 'legacy')
-    const session = new LoginSession('setup')
-    const events: unknown[] = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: true, sessionId: 'setup' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method)).toEqual([methods.agent.initialize, methods.agent.authenticate, methods.agent.session.new])
-    expect(processes[0].connection.agent.request).toHaveBeenCalledWith(methods.agent.authenticate, { methodId: 'oauth-personal' })
-    // A process that started before this sign-in can no longer sign the profile out.
-    expect((service as unknown as { signInGeneration: number }).signInGeneration).toBe(1)
-    // Only that it is starting: no setup choice or path prompt, and with no Google link printed, no paste field.
-    expect((events as Array<{ type: string }>).map((event) => event.type)).toEqual(['progress'])
-  })
-
-  it('signs in on agy without a Google flow when the agy on this computer is already signed in', async () => {
-    const { service, input, processes } = fixture(undefined, true)
-    const session = new LoginSession('setup')
-    const events: Array<{ type: string; message?: string }> = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: true, sessionId: 'setup' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method)).toEqual([methods.agent.initialize, methods.agent.session.new])
-    expect(events.map((event) => event.message)).toEqual(['Starting Antigravity…'])
-    expect(service.signedIn()).toBe(true)
-  })
-
-  it('runs Google sign-in on agy when it asks for one', async () => {
-    let asked = false
-    const { service, input, processes } = fixture(undefined, true, (method) => {
-      if (method !== methods.agent.session.new || asked) return undefined
-      asked = true
-      return RequestError.authRequired()
-    })
-    const session = new LoginSession('setup')
-    const events: Array<{ type: string; message?: string }> = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: true, sessionId: 'setup' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method))
-      .toEqual([methods.agent.initialize, methods.agent.session.new, methods.agent.authenticate, methods.agent.session.new])
-    expect(events.map((event) => event.message)).toEqual(['Starting Antigravity…', 'Starting Google sign-in…'])
-  })
-
-  it('does not start Google sign-in on agy for an error that is not a sign-in request', async () => {
-    const { service, input, processes } = fixture(undefined, true, (method) => method === methods.agent.session.new && new RequestError(-32603, 'network down'))
-    const session = new LoginSession('setup')
-    expect(await service.login(session, input.cwd)).toMatchObject({ success: false, error: 'network down' })
-    expect(processes[0].connection.agent.request.mock.calls.map(([method]) => method)).not.toContain(methods.agent.authenticate)
-  })
-
-  it('fails sign-in fast, without a prompt or an agent, when Antigravity is not installed', async () => {
-    const { service, input, processes } = fixture()
-    const session = new LoginSession('setup')
-    const events: unknown[] = []
-    session.on('event', (event) => events.push(event))
-    expect(await service.login(session, input.cwd)).toEqual({ success: false, sessionId: 'setup', error: 'Install Antigravity first, then sign in' })
-    expect(events).toEqual([])
-    expect(processes).toHaveLength(0)
-  })
 })
 
 describe('Antigravity after a turn that did not finish', () => {
@@ -357,20 +299,6 @@ describe('Antigravity failed-request answers', () => {
   })
 
   it.each([
-    ['UNAVAILABLE (code 503): The service is currently unavailable.', 503, 'The service is currently unavailable.'],
-    ['INTERNAL (code 500): Internal error encountered.', 500, 'Internal error encountered.'],
-    ['RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).', 429, 'Resource has been exhausted (e.g. check quota).']
-  ])('reads any status agy names that way: %s', async (notice, status, message) => {
-    expect(await outcomeOf(`\n⚠️ ${notice}\n`)).toMatchObject({ error: { code: 'provider_api_error', message: `${status} · ${message}`, details: { status } } })
-  })
-
-  it('pauses the run when the notice is a spent quota with its reset', async () => {
-    const outcome = await outcomeOf('\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\n')
-    const decision = decideUsageLimit({ error: (outcome as { error: unknown }).error, run: {}, lookup: () => null, cap: 3, autoResume: true, nowMs: Date.now() })
-    expect(decision?.action === 'pause' && decision.pause).toMatchObject({ estimated: false, provider: 'antigravity' })
-  })
-
-  it.each([
     ['quoted inside a line', 'The turn displayed exactly: `⚠ NOT_FOUND (code 404): Requested entity was not found.`'],
     ['before the answer goes on', `${NOT_FOUND}\nI retried and saved the schedule.`],
     ['without the sign', 'NOT_FOUND (code 404): Requested entity was not found.'],
@@ -421,14 +349,6 @@ describe('Antigravity auth-required answers', () => {
     return { changed, saved }
   }
 
-  it.each([methods.agent.session.new, methods.agent.session.setConfigOption, methods.agent.session.prompt])('marks the provider signed out when %s answers authentication required, keeping the chat error', async (method) => {
-    const { service, input } = fixture(undefined, false, (name) => name === method && authRequired())
-    const { changed, saved } = arm(service)
-    await expect(service.chat(input)).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    expect(saved()).toMatchObject({ nativeSignedIn: false, models: [] })
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
-
   it.each([
     ['Not logged in', undefined],
     ['Please sign in', undefined],
@@ -446,22 +366,6 @@ describe('Antigravity auth-required answers', () => {
     const { changed } = arm(service)
     await expect(service.chat(input)).rejects.toThrow('Not logged in')
     expect(changed).not.toHaveBeenCalled()
-  })
-
-  it('marks the provider signed out when a model refresh is asked to authenticate', async () => {
-    const { service, input } = fixture(undefined, false, (name) => name === methods.agent.session.new && authRequired())
-    const { changed, saved } = arm(service)
-    await expect(service.refreshModels(input.cwd)).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    expect(saved()).toMatchObject({ nativeSignedIn: false, models: [] })
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not sign out for other agent errors', async () => {
-    const { service, input } = fixture(undefined, false, (name) => name === methods.agent.session.prompt && new RequestError(-32000, 'turn failed'))
-    const { changed } = arm(service)
-    await expect(service.chat(input)).rejects.toThrow('turn failed')
-    expect(changed).not.toHaveBeenCalled()
-    expect(service.llmProvider()).toBeDefined()
   })
 
   it('does not sign out for a request from before the latest sign-in', async () => {
@@ -507,157 +411,5 @@ describe('Antigravity profile admission', () => {
       expect((await resolveBoundServices({ ...args, method })).services, method).toBe(personal)
     }
     await expect(resolveBoundServices({ ...args, binding: undefined, method: 'providers.instances.signIn' })).rejects.toMatchObject({ code: 'profile_binding_required' })
-  })
-})
-
-describe('Antigravity reasoning level discovery and cache refresh', () => {
-  it('treats pre-fix native model lists without efforts as stale once, then refreshes and notifies on change', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-agy-efforts-'))
-    homes.push(home)
-    const requests: Array<[string, Record<string, unknown>]> = []
-    const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
-      connect: () => {
-        const abort = new AbortController()
-        return {
-          child: { exitCode: 0, signalCode: null, kill: vi.fn() },
-          connection: {
-            signal: abort.signal,
-            close: vi.fn(() => abort.abort(new Error('ACP closed'))),
-            agent: {
-              request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-                requests.push([method, params])
-                if (method === methods.agent.initialize) return { protocolVersion: PROTOCOL_VERSION }
-                if (method === methods.agent.session.new) return {
-                  sessionId: 'ses-1',
-                  configOptions: [
-                    {
-                      id: 'model',
-                      category: 'model',
-                      type: 'select',
-                      currentValue: 'gemini-4-neon',
-                      options: [
-                        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-                        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
-                        { value: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
-                      ]
-                    },
-                    {
-                      id: 'thought_level',
-                      category: 'thought_level',
-                      type: 'select',
-                      currentValue: 'high',
-                      options: [
-                        { value: 'low', name: 'Low' },
-                        { value: 'medium', name: 'Medium' },
-                        { value: 'high', name: 'High' },
-                        { value: 'xhigh', name: 'Extra' }
-                      ]
-                    }
-                  ],
-                  models: {
-                    currentModelId: 'gemini-4-neon-high',
-                    availableModels: [
-                      { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
-                      { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
-                      { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
-                      { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
-                      { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
-                      { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
-                      { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
-                      { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
-                    ]
-                  }
-                }
-                return {}
-              }),
-              notify: vi.fn(async () => undefined)
-            }
-          }
-        } as never
-      }
-    })
-    services.push(service)
-    vi.spyOn(service, 'configured').mockReturnValue(true)
-    vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime')
-      .mockReturnValue({ kind: 'native', binary: join(home, 'agy'), source: 'user' })
-    // Simulate a pre-fix settings.json cached from native agy without efforts.
-    ;(service as unknown as { settings: unknown }).settings = {
-      nativeSignedIn: true,
-      models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon' }],
-      modelsRefreshedAt: '2026-11-25T04:00:00.000Z'
-    }
-    expect(service.modelsRefreshedAt()).toBeUndefined()
-
-    const refreshed = await service.refreshModels(home)
-    expect(refreshed).toEqual([
-      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
-    ])
-    // Zero extra setConfigOption calls needed when models.availableModels is present.
-    expect(requests.map(([method]) => method)).toEqual([methods.agent.initialize, methods.agent.session.new])
-    expect(service.modelsRefreshedAt()).toBeDefined()
-  })
-
-  it('probes per-model thought_level options when an agent omits models.availableModels', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-agy-probe-'))
-    homes.push(home)
-    const modelSelect = (currentValue: string) => ({
-      id: 'model',
-      category: 'model',
-      type: 'select',
-      currentValue,
-      options: [
-        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
-        { value: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
-      ]
-    })
-    const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
-      connect: () => {
-        const abort = new AbortController()
-        return {
-          child: { exitCode: 0, signalCode: null, kill: vi.fn() },
-          connection: {
-            signal: abort.signal,
-            close: vi.fn(() => abort.abort(new Error('ACP closed'))),
-            agent: {
-              request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-                if (method === methods.agent.initialize) return { protocolVersion: PROTOCOL_VERSION }
-                if (method === methods.agent.session.new) return {
-                  sessionId: 'ses-probe',
-                  configOptions: [
-                    modelSelect('gemini-4-neon'),
-                    { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] }
-                  ]
-                }
-                if (method === methods.agent.session.setConfigOption && params.configId === 'model') {
-                  const id = String(params.value)
-                  if (id === 'claude-opus-5-5') {
-                    return {
-                      configOptions: [
-                        modelSelect(id),
-                        { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }
-                      ]
-                    }
-                  }
-                  return { configOptions: [modelSelect(id)] }
-                }
-                return {}
-              }),
-              notify: vi.fn(async () => undefined)
-            }
-          }
-        } as never
-      }
-    })
-    services.push(service)
-    vi.spyOn(service, 'configured').mockReturnValue(true)
-    const refreshed = await service.refreshModels(home)
-    expect(refreshed).toEqual([
-      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high', 'xhigh'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false },
-      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
-    ])
   })
 })

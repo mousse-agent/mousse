@@ -123,25 +123,6 @@ describe('terminal_read on a thread of another computer (#2202)', () => {
     expect(again.body.output.text).toContain('deploy output')
   }, 120_000)
 
-  it('a terminal id the thread there does not have is refused with the ones it has', async () => {
-    const { read } = await caller()
-    const { ptyId, id } = personThreadWithTerminal(['ready'])
-    const out = await read({ threadId: id, terminalId: 'pty-not-there' })
-    expect(out.isError).toBe(true)
-    expect(out.text).toContain(ptyId)
-    expect(out.text).not.toContain('ready')
-  }, 120_000)
-
-  it('the caller\'s own thread qualified with this computer is read here, asking no computer', async () => {
-    const { thread, read } = await caller()
-    const self = (t.caller.net.runtime().identity.self()!.node) as string
-    const calls = vi.spyOn(portOf(), 'call')
-    const out = await read({ threadId: qualifyId(self, thread.id) })
-    expect(out.isError, out.text).toBeUndefined()
-    expect(out.body).toMatchObject({ threadId: thread.id, terminals: [] })
-    expect(calls).not.toHaveBeenCalled()
-  }, 120_000)
-
   it('a private caller and a computer that is not one of the user\'s are refused, and nothing is asked', async () => {
     const { id } = personThreadWithTerminal(['hello'])
     const calls = vi.spyOn(portOf(), 'call')

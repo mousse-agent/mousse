@@ -4,15 +4,7 @@
  * The end-to-end path (provider events → saved row → rendered row) is `tests/run/cuaTranscriptPrivacy.test.ts`.
  */
 import { describe, expect, it } from 'vitest'
-import {
-  classifyCuaCall,
-  cuaCallWords,
-  cuaFailureLabel,
-  guardedTitle,
-  sanitizeCuaInput,
-  sanitizeCuaOutput,
-  useToolTargetOf
-} from '../src/shared/cuaActivity'
+import { classifyCuaCall, sanitizeCuaInput, sanitizeCuaOutput, useToolTargetOf } from '../src/shared/cuaActivity'
 
 const SECRET = 'hunter2-SECRET-7f3a'
 
@@ -116,38 +108,5 @@ describe('what a row keeps of the result', () => {
     expect(sanitizeCuaOutput(tool, output, failed)).toBe(expected)
     // Kept again (a saved row read by the window), it stays the same.
     if (expected) expect(sanitizeCuaOutput(tool, expected, failed)).toBe(expected)
-  })
-
-  it('a failure with no text, or one that is not text, is the fixed label', () => {
-    expect(cuaFailureLabel(undefined)).toBe('Computer action failed')
-    expect(sanitizeCuaOutput('computer_use', undefined, true)).toBe('Computer action failed')
-  })
-
-  it('a list of many tools stays within 300 characters', () => {
-    const listing = Array.from({ length: 80 }, (_, index) => `- tool_number_${index}: Does a thing.`).join('\n')
-    const kept = sanitizeCuaOutput('computer_tools', listing)!
-    expect(kept.length).toBeLessThanOrEqual(300)
-    expect(kept).toMatch(/^Listed 80 tools: tool_number_0, .*, …$/)
-  })
-})
-
-describe('the words a row shows', () => {
-  it.each([
-    [{ tool: 'mouse_click', arguments: { x: 420, y: 180, app: 'Notes' } }, { action: 'Mouse click', detail: '(420, 180)' }],
-    [{ tool: 'screenshot' }, { action: 'Screenshot' }],
-    [{ tool: 'launch_app', arguments: { app: 'Figma' } }, { action: 'Launch app', detail: 'Figma' }],
-    [{ tool: 'hotkey', arguments: { keys: ['cmd', 'c'] } }, { action: 'Hotkey', detail: 'cmd+c' }],
-    [{ tool: 'run_steps', arguments: { stepCount: 1, stepTools: ['click'] } }, { action: 'Run steps', detail: '1 step' }],
-    [{ tool: 'getWindowState' }, { action: 'Get window state' }],
-    [{}, {}]
-  ])('%j', (input, words) => {
-    expect(cuaCallWords('computer_use', input)).toEqual(words)
-  })
-
-  it('the title Mousse writes in place of a runtime’s', () => {
-    expect(guardedTitle({ kind: 'cua', tool: 'computer_use' }, { tool: 'click' })).toBe('Computer: click')
-    expect(guardedTitle({ kind: 'cua', tool: 'computer_use' }, undefined)).toBe('Using the computer')
-    expect(guardedTitle({ kind: 'use_tool_cua', tool: 'computer_use' }, { tool: 'computer_use', arguments: { tool: 'zoom' } })).toBe('Computer: zoom')
-    expect(guardedTitle({ kind: 'use_tool_pending' })).toBe('Using tool')
   })
 })

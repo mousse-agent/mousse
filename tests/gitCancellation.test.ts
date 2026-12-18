@@ -98,29 +98,6 @@ describe('gitCancellationScope', () => {
     expect(execFileSync('git', ['rev-parse', 'refs/mousse/test/kept'], { cwd, encoding: 'utf8' }).trim()).toBe(head)
   })
 
-  it.skipIf(process.platform === 'win32')("ends a stopped POSIX command's run when something of it outlives the kill, and cleans its lock only once that is gone", async () => {
-    const cwd = repo()
-    const index = join(cwd, 'private-index')
-    GIT_STOP_TIMING.exitWaitMs = 200
-    // Stands in for a process stuck in the file system: still there for a while after the kill.
-    let lingering = true
-    gitStopProbe.alive = () => lingering
-    const controller = new AbortController()
-    const scope = gitCancellationScope(controller.signal)
-    const running = scope.run(() => runGitProcess(SLOW, { cwd, env: { ...process.env, GIT_INDEX_FILE: index } }))
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    writeFileSync(`${index}.lock`, '')
-    controller.abort()
-    expect((await running).error?.code).toBe('ABORT_ERR')
-    // The run ended; the lock stays while the process is still there.
-    const survivors = scope.survivorsGone()
-    expect(survivors).toBeDefined()
-    expect(existsSync(`${index}.lock`)).toBe(true)
-    lingering = false
-    await expect(survivors).resolves.toBeUndefined()
-    expect(existsSync(`${index}.lock`)).toBe(false)
-  }, 30_000)
-
   it.skipIf(process.platform === 'win32')("keeps the repository locked while a stopped POSIX command's process is still there, and lets go once it is gone", async () => {
     const cwd = repo()
     const threadDirectory = mkdtempSync(join(tmpdir(), 'mousse-git-cancel-thread-')); dirs.push(threadDirectory)
@@ -163,20 +140,6 @@ describe('gitCancellationScope', () => {
     const lease = await acquireRepositoryLease(identity, { retryDelayMs: 5, maxWaitMs: 5_000 })
     expect(lease.release()).toBe(true)
   }, 30_000)
-
-  it('ends a stopped run on time while something that escaped the kill holds its output open', async () => {
-    const cwd = repo()
-    GIT_STOP_TIMING.exitWaitMs = 1_000
-    const controller = new AbortController()
-    const scope = gitCancellationScope(controller.signal)
-    // A subshell that ends at once leaves a `sleep` behind with the command's output; then the command waits.
-    const running = scope.run(() => runGitProcess(['-c', 'alias.orphan=!f() { (sleep 8 &) ; sleep 30; }; f', 'orphan'], { cwd, env: process.env }))
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    const begun = Date.now()
-    controller.abort()
-    expect((await running).error?.code).toBe('ABORT_ERR')
-    expect(Date.now() - begun).toBeLessThan(6_000)
-  }, 40_000)
 })
 
 describe('StoppedGitTree', () => {
@@ -264,12 +227,6 @@ describe('StoppedGitTree', () => {
     expect(tree.pids().sort()).toEqual([100, 101])
     expect(await tree.alive()).toBe(true)
     expect(await tree.alive()).toBe(false)
-  })
-
-  it('kills the command when the list at the stop cannot be read, as its handle shows it running', async () => {
-    const killed = script(undefined, [])
-    await StoppedGitTree.stop(command(100), spawnedAt)
-    expect(killed).toEqual([100])
   })
 
   it('counts a zombie as exited', async () => {

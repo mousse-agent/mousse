@@ -130,24 +130,6 @@ describe('a keyless local server keeps its Pi session between turns', () => {
     return created.id
   }
 
-  it('keeps the session for every follow-up of a keyless connection', async () => {
-    const id = thread('keyless')
-    await send(id)
-    expect(await send(id)).toEqual([])
-    expect(await send(id)).toEqual([])
-    const [latest] = engine.listRuns(id)
-    expect(engine.bindingForRun(latest.runId)?.accountId).toBeDefined()
-  })
-
-  it('hands the history over once a key is saved for the server', async () => {
-    const id = thread('keyed later')
-    await send(id)
-    keys.set('local-ollama', 'server-key')
-    expect(await send(id)).toEqual([id])
-    // The key is the account from now on: the next follow-up keeps the new session.
-    expect(await send(id)).toEqual([])
-  })
-
   it('names each connection apart, and a removed one not at all', async () => {
     const ollama = await options().identity('local-ollama')
     expect(ollama).toMatch(/^local:/)
@@ -155,13 +137,6 @@ describe('a keyless local server keeps its Pi session between turns', () => {
     expect(await options().identity('local-vllm')).not.toBe(ollama)
     connections.delete('local-ollama')
     expect(await options().identity('local-ollama')).toBeUndefined()
-  })
-
-  it('control: a provider with no credential and no connection still hands the history over on every turn', async () => {
-    provider = 'groq'
-    const id = thread('no credential')
-    await send(id)
-    expect(await send(id)).toEqual([id])
   })
 
   function options() {

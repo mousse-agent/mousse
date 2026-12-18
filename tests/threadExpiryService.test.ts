@@ -59,14 +59,6 @@ describe('thread expiry', () => {
     await h.service.stop()
   })
 
-  it('sleeps at most an hour, so a changed clock is noticed', async () => {
-    const h = harness([thread('later', { expiresAt: at(3 * 24 * 3_600_000) })])
-    h.service.start()
-    await h.service.pass()
-    expect(h.timers.at(-1)!.ms).toBe(3_600_000)
-    await h.service.stop()
-  })
-
   it('leaves a subagent to its root thread', async () => {
     const h = harness([thread('child', { expiresAt: at(-1), lineage: { parentThreadId: 'root', rootThreadId: 'root', relationship: 'subagent' } })])
     h.service.start()
@@ -125,16 +117,6 @@ describe('thread expiry', () => {
     h.endRun('busy')
     await h.service.pass()
     expect(h.archived).toEqual([])
-    await h.service.stop()
-  })
-
-  it('looks at no thread list when a run ends while no thread waits to expire', async () => {
-    const h = harness([thread('a'), thread('sub', { lineage: { rootThreadId: 'a', parentThreadId: 'a', relationship: 'subagent' } as Thread['lineage'] })])
-    h.service.start()
-    await h.service.pass()
-    const listThreads = vi.spyOn(h.deps, 'listThreads')
-    for (let i = 0; i < 50; i += 1) h.endRun(i % 2 ? 'a' : 'sub')
-    expect(listThreads).not.toHaveBeenCalled()
     await h.service.stop()
   })
 })

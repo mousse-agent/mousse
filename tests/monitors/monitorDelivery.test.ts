@@ -66,27 +66,4 @@ describe('monitor notices', () => {
     expect(text).not.toContain(forged)
     expect(text).toContain('3 more events')
   })
-
-  it.each([
-    [{ reason: 'exit', code: 3 }, 'command', /exited with code 3/],
-    [{ reason: 'closed', code: 1011, detail: 'going away' }, 'url', /closed with code 1011 \(going away\)/],
-    [{ reason: 'failed', message: 'spawn sh ENOENT' }, 'command', /could not run: spawn sh ENOENT/],
-    [{ reason: 'timeout', minutes: 10 }, 'command', /time limit of 10 minutes.*Start it again with monitor_start/],
-    [{ reason: 'timeout', minutes: 30 }, 'background', /ran out of time after 30 minutes/],
-    [{ reason: 'timeout', minutes: 360 }, 'keep_working', /Call keep_working again/],
-    [{ reason: 'chatty', limit: 'more than 600 events in a minute' }, 'command', /reported too much \(more than 600 events in a minute\).*filter/],
-    [{ reason: 'stopped' }, 'command', /The user stopped it/],
-    [{ reason: 'thread_stopped' }, 'url', /the thread was stopped/],
-    [{ reason: 'restart' }, 'background', /Mousse restarted\. Start it again/]
-  ] as const)('end %j of a %s says why', (end, monitorKind, expected) => {
-    const text = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorKind, end }) } as never]).text
-    expect(text).toMatch(expected)
-  })
-
-  it('a background command\'s end notice quotes the end of its output, or says it printed nothing', () => {
-    const withTail = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorKind: 'background', end: { reason: 'exit', code: 1 }, tail: '1 test failed' }) } as never]).text
-    expect(withTail).toMatch(/<quoted from="command output">\n1 test failed\n<\/quoted>/)
-    const silent = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorKind: 'background', end: { reason: 'exit', code: 0 } }) } as never]).text
-    expect(silent).toContain('It printed nothing.')
-  })
 })

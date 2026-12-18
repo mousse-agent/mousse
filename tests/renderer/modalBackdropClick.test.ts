@@ -42,23 +42,6 @@ describe('dialog outside clicks', () => {
   const click = (target: Element) =>
     act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
 
-  it('closes on a click that started on the dimmed area when nothing was typed', () => {
-    const onClose = vi.fn()
-    open(onClose)
-    press(overlay())
-    click(overlay())
-    expect(onClose).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps the dialog open when the press started inside it, even if the click lands outside', () => {
-    const onClose = vi.fn()
-    open(onClose)
-    const panel = host.querySelector('.modal')!
-    press(panel)
-    click(overlay())
-    expect(onClose).not.toHaveBeenCalled()
-  })
-
   it('keeps the dialog open on an outside click while a text field holds what was typed', () => {
     const onClose = vi.fn()
     open(onClose, undefined, createElement(WithInput))
@@ -71,14 +54,6 @@ describe('dialog outside clicks', () => {
     click(overlay())
     expect(onClose).not.toHaveBeenCalled()
     expect((host.querySelector('input') as HTMLInputElement).value).toBe('half typed')
-  })
-
-  it('closes on an outside click when the text field is empty', () => {
-    const onClose = vi.fn()
-    open(onClose, undefined, createElement(WithInput))
-    press(overlay())
-    click(overlay())
-    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('never closes on an outside click with keepOnBackdrop, typed or not', () => {
@@ -94,10 +69,4 @@ describe('dialog outside clicks', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('still closes on Escape whatever the dialog holds', () => {
-    const onClose = vi.fn()
-    open(onClose, true, createElement(WithInput))
-    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(onClose).toHaveBeenCalledTimes(1)
-  })
 })

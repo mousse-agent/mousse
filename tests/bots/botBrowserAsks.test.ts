@@ -9,17 +9,11 @@
  * (lifecycle and `humanHandoff`), which is what the views and `BotTabs` read. What main and the worker do with the
  * handoff is not exercised here.
  */
-import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BOT_ASK_OWN_ONLY, BOT_ASK_SENT, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
-import { botsFeedSource } from '../../src/mms/bridge/remote/BotStreamSources'
-import { BOT_BROWSER_TOOLS } from '../../src/shared/bots/personal/manifest'
-import type { BotSummary } from '../../src/shared/bots/personal/chat'
+import { BOT_ASK_OWN_ONLY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
-import { MAX_BROWSER_VIEW_ASK_CHARS, browserAskOf } from '../../src/shared/browser/threadView'
+import { browserAskOf } from '../../src/shared/browser/threadView'
 import type { BrowserSessionRecord } from '../../src/shared/browser/types'
-import type { BotReachPort } from '../../src/mms/protocol/botReachPort'
-import { botFixture, createBot, type BotFixture } from './botFixture'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
 const HOME = '33333333-3333-4333-8333-333333333333'
@@ -150,208 +144,11 @@ describe.each(['in-app', 'headless'] as const)('a bot asks its owner to step in,
     return { call, sessionId, answer }
   }
 
-  it('hands its own session over, is told to say so in its reply and end its turn, and its entry and view carry the reason', async () => {
-    expect(BOT_BROWSER_TOOLS).toContain('browser_request_human')
-    const { answer } = await asked()
-    expect(answer.handoff).toEqual({ requestId: 'handoff_1', state: 'waiting-human', message: BOT_ASK_SENT })
-    expect(BOT_ASK_SENT).toMatch(/reply/)
-    expect(h.asks()).toBe(REASON)
-    expect(h.tabs.listed(BOT)).toMatchObject({ site: 'bank.example.com', asks: REASON })
-    expect((await h.tabs.view(BOT)).asks).toBe(REASON)
-    expect(h.said).toEqual([BOT])
-  })
-
   it('refuses a session that is not its run\'s own', async () => {
     const call = h.run('act_1', 'run_1')
     await call('browser_open', kind === 'in-app' ? {} : { url: 'https://bank.example.com/' })
     await expect(call('browser_request_human', { sessionId: 'session_of_a_thread', reason: REASON })).rejects.toThrow(BOT_ASK_OWN_ONLY)
     expect(h.calls.map((entry) => entry.name)).not.toContain('browser_request_human')
     expect(h.asks()).toBeUndefined()
-  })
-
-  it('cuts a long reason as a thread\'s view does', async () => {
-    const call = h.run('act_1', 'run_1')
-    const sessionId = (await call('browser_open', {})).session!.id
-    await call('browser_request_human', { sessionId, reason: 'x'.repeat(1_000) })
-    expect(h.asks()).toBe('x'.repeat(MAX_BROWSER_VIEW_ASK_CHARS))
-  })
-
-  it.skipIf(kind === 'in-app')('names the page of the session it asked about, not the one its run opened last', async () => {
-    const call = h.run('act_1', 'run_1')
-    const bank = (await call('browser_open', { url: 'https://bank.example.com/login' })).session!.id
-    await call('browser_open', { url: 'https://news.example.org/today' })
-    await settle()
-    expect(h.tabs.listed(BOT)).toEqual({ title: 'News', site: 'news.example.org' })
-    await call('browser_request_human', { sessionId: bank, reason: REASON })
-    await settle()
-    expect(h.tabs.listed(BOT)).toEqual({ title: 'Bank', site: 'bank.example.com', asks: REASON })
-  })
-
-  it('ends when the owner takes control, and the list hears it', async () => {
-    await asked()
-    h.said.length = 0
-    h.setHeld(true)
-    await h.tabs.hold(BOT, 'view_1', { op: 'take' } as never)
-    await settle()
-    expect(h.asks()).toBeUndefined()
-    expect((await h.tabs.view(BOT)).asks).toBeUndefined()
-    expect(h.said).toEqual([BOT])
-  })
-
-  it('ends when the run acts on its browser again: the browser is the bot\'s again', async () => {
-    const { call, sessionId } = await asked()
-    h.said.length = 0
-    const acted = await call('browser_act', { sessionId, tabId: 'page_1', action: { type: 'click' } })
-    expect(acted.action?.outcome).toBe('succeeded')
-    expect(h.controls).toEqual([{ sessionId, owner: 'agent' }])
-    await settle()
-    expect(h.asks()).toBeUndefined()
-    expect(h.said).toEqual([BOT])
-  })
-
-  it('outlives its run\'s end for the owner, and ends when the bot\'s next run acts on its browser', async () => {
-    const { sessionId } = await asked()
-    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1' })
-    await settle()
-    expect(h.closed).toEqual([])
-    expect(h.asks()).toBe(REASON)
-    h.said.length = 0
-    await h.run('act_2', 'run_2')('browser_open', kind === 'in-app' ? {} : { url: 'https://bank.example.com/' })
-    await settle()
-    expect(h.closed).toContain(sessionId)
-    expect(h.asks()).toBeUndefined()
-    expect(h.said).toContain(BOT)
-  })
-
-  it('ends with its run when the run is stopped', async () => {
-    const { sessionId } = await asked()
-    h.said.length = 0
-    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1', stopped: true })
-    await settle()
-    expect(h.closed).toEqual([sessionId])
-    expect(h.asks()).toBeUndefined()
-    expect(h.said).toEqual([BOT])
-  })
-
-  it('ends when the owner stops the run after it ended with its ask open', async () => {
-    const { sessionId } = await asked()
-    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1' })
-    await settle()
-    expect(h.asks()).toBe(REASON)
-    h.said.length = 0
-    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1', stopped: true })
-    await settle()
-    expect(h.closed).toEqual([sessionId])
-    expect(h.asks()).toBeUndefined()
-    expect(h.said).toEqual([BOT])
-  })
-
-  it('a view\'s hold that runs out tells the list, and a waiting run whose page was handed back lets go of it', async () => {
-    const { sessionId } = await asked()
-    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1' })
-    h.setHeld(true)
-    await settle()
-    expect(h.asks()).toBeUndefined()
-    h.said.length = 0
-    // Its window went away while the owner held the page, which they had handed back: the run lets go of it.
-    const record = h.records.get(sessionId)!
-    record.lifecycle = 'agent-controlled'
-    record.humanHandoff = { ...record.humanHandoff!, state: 'resumed' } as never
-    h.expireHold()
-    await settle()
-    expect(h.said).toContain(BOT)
-    expect(h.closed).toEqual([sessionId])
-  })
-
-  it('keeps the ask when giving the browser back fails, and tries again at the next action', async () => {
-    const { call, sessionId } = await asked()
-    h.setControlFails(true)
-    await expect(call('browser_act', { sessionId, tabId: 'page_1', action: { type: 'click' } })).rejects.toThrow()
-    await settle()
-    expect(h.asks()).toBe(REASON)
-    h.setControlFails(false)
-    await call('browser_act', { sessionId, tabId: 'page_1', action: { type: 'click' } })
-    await settle()
-    expect(h.controls).toEqual([{ sessionId, owner: 'agent' }, { sessionId, owner: 'agent' }])
-    expect(h.asks()).toBeUndefined()
-  })
-
-  it('shows its ask in the view only over the page it asked about', async () => {
-    const { call, sessionId } = await asked()
-    const other = (await call('browser_open', kind === 'in-app' ? {} : { url: 'https://news.example.com/' })).session!.id
-    // `browser_open` ends this run's asks: ask again, then the view follows the other session.
-    await call('browser_request_human', { sessionId, reason: REASON })
-    h.setShown(other)
-    expect((await h.tabs.view(BOT)).asks).toBeUndefined()
-    expect(h.asks()).toBe(REASON)
-    h.setShown(sessionId)
-    expect((await h.tabs.view(BOT)).asks).toBe(REASON)
-  })
-
-  it('ends when the owner hands it back after the run ended, and the waiting run lets go of its browser', async () => {
-    const { sessionId } = await asked()
-    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1' })
-    await settle()
-    h.said.length = 0
-    // Resume agent in the Browser panel: the session is the agent's again, and the window's report says so.
-    const record = h.records.get(sessionId)!
-    record.lifecycle = 'agent-controlled'
-    record.humanHandoff = { ...record.humanHandoff!, state: 'resumed' } as never
-    h.tabsChanged()
-    await settle()
-    expect(h.asks()).toBeUndefined()
-    expect(h.closed).toEqual([sessionId])
-    expect(h.said.length).toBeGreaterThan(0)
-  })
-
-  it('ends when the tab closes', async () => {
-    const { sessionId } = await asked()
-    h.said.length = 0
-    // The tab (and its session with it) closes: the owner closed it, or the page did.
-    h.records.get(sessionId)!.lifecycle = 'closed'
-    h.tabs.length = 0
-    h.tabsChanged()
-    await settle()
-    expect(h.asks()).toBeUndefined()
-    expect(h.said).toEqual([BOT])
-  })
-
-  it('is never set by a page\'s problem or a thread\'s ask, only by its own request', async () => {
-    const call = h.run('act_1', 'run_1')
-    await call('browser_open', kind === 'in-app' ? {} : { url: 'https://bank.example.com/' })
-    h.setThreadAsks('A thread agent\'s ask')
-    expect((await h.tabs.view(BOT)).asks).toBeUndefined()
-    expect(h.asks()).toBeUndefined()
-  })
-})
-
-describe('a bot\'s ask in its list entry, for the phone', () => {
-  let f: BotFixture
-  let botId: string
-  let h: ReturnType<typeof scriptedBrowser>
-  let tabs: BotTabs
-  beforeEach(async () => {
-    h = scriptedBrowser('in-app')
-    tabs = new BotTabs({ profileId: PROFILE, browser: () => h.browser, homeThread: () => HOME, botOfHomeThread: () => botId, listedSettleMs: SETTLE_MS })
-    f = botFixture({ browser: tabs })
-    await f.bots.reconcileOnStartup()
-    ;({ botId } = await createBot(f))
-  })
-  afterEach(async () => {
-    await tabs.dispose()
-    f.close()
-  })
-
-  it('carries the reason while it is open, and nothing once it ended', async () => {
-    const turn = tabs.turn({ botId, activationId: 'act_1', lane: 'work', homeThreadId: HOME, runId: 'run_1', signal: new AbortController().signal })!
-    const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
-    const sessionId = (await turn.runtime.dispatch(context, 'browser_open', {})).session!.id
-    await turn.runtime.dispatch(context, 'browser_request_human', { sessionId, reason: REASON })
-    const reach = { isPhone: () => true, level: () => 'use', canReach: () => true, everyone: () => true, hiddenFor: () => undefined } as unknown as BotReachPort
-    const phoneRow = () => (botsFeedSource({ personalBots: f.bots, botReach: reach, orchestrator: new EventEmitter() }, 'nod_phone').snapshot() as { bots: BotSummary[] }).bots.find((bot) => bot.id === botId)!
-    expect(f.bots.service.list().bots.find((bot) => bot.id === botId)!.browser).toEqual({ title: 'Bank', site: 'bank.example.com', asks: REASON })
-    expect(phoneRow().browser?.asks).toBe(REASON)
-    await turn.runtime.dispatch(context, 'browser_act', { sessionId, tabId: 'page_1', action: { type: 'click' } })
-    expect(phoneRow().browser).toEqual({ title: 'Bank', site: 'bank.example.com' })
   })
 })

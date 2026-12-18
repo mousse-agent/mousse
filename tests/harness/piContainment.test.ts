@@ -169,12 +169,6 @@ describe('Pi containment evidence (real pinned Pi child)', () => {
   const warmProcess = (): { process: PiProcess; readyReport: PiReadyRequest } =>
     (engine as unknown as { threads: Map<string, { process: PiProcess; readyReport: PiReadyRequest }> }).threads.get('t1')!
 
-  it('both turns ran on one warm process', () => {
-    expect(allowed).toMatchObject({ text: 'hello', aborted: false })
-    expect(deniedResult).toMatchObject({ text: 'refused', aborted: false })
-    expect(launches).toHaveLength(1)
-  })
-
   it('1. only Mousse’s extension loads', () => {
     const args = launches[0].args
     expect(args).toContain('--no-extensions')
@@ -243,15 +237,5 @@ describe('Pi containment evidence (real pinned Pi child)', () => {
     // A call of an earlier turn that does reach the server is refused before any handler by the
     // app-tool registry (`_mousse_turn`): `piRpcLifecycle` "the turn handed to the extension carries
     // the registered turn token" and the PR 220 `piMcpBinding` coverage.
-  })
-
-  it('9. every available model is guarded', async () => {
-    const thread = warmProcess()
-    const guarded = new Set(thread.readyReport.guarded)
-    const { models } = (await thread.process.client.send({ type: 'get_available_models' })) as unknown as { models: Array<{ provider: string }> }
-    expect(models.length).toBeGreaterThan(0)
-    for (const provider of new Set(models.map((model) => model.provider))) expect(guarded.has(provider), provider).toBe(true)
-    // Across every API and with Anthropic OAuth tokens: `piAnthropicGuardProcess` "guards every
-    // available model and refuses an Anthropic OAuth token on every API".
   })
 })

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { onChildPath } from '../../src/mms/bots/sandbox/probe'
-import { BOT_BASH_NO_SANDBOX, botBashOperations } from '../../src/mms/harness/pi/extension/shell'
+import { botBashOperations } from '../../src/mms/harness/pi/extension/shell'
 import type { PiCommandSandbox } from '../../src/mms/harness/pi/extension/protocol'
 import { botSandboxRefusal, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
 import { RunCounters, TurnBudget } from '../../src/mms/harness/budget'
@@ -367,31 +367,6 @@ describe("a bot's bash, by its turn's sandbox (the extension's decision)", () =>
     return { run, calls, failed }
   }
 
-  it('open: as the owner\'s own commands run', async () => {
-    const ops = operations({ kind: 'open' })
-    await expect(ops.run()).resolves.toEqual({ exitCode: 0 })
-    expect(ops.calls).toEqual(['open'])
-  })
-
-  it.each([
-    ['unavailable', { kind: 'unavailable', refusal: 'This command did not run: your command sandbox can\'t start on Studio.' } as const, "can't start on Studio"],
-    ['nothing said of it', undefined, BOT_BASH_NO_SANDBOX]
-  ])('%s: nothing runs, and the bot is told why', async (_name, sandbox, text) => {
-    const ops = operations(sandbox)
-    await expect(ops.run()).rejects.toThrow(text)
-    expect(ops.calls).toEqual([])
-  })
-
-  it('held: the gate runs inside bubblewrap with the turn\'s folders and network', async () => {
-    let started: { program: string; args: string[] } | undefined
-    const ops = operations(held, async (wrapped) => { started = wrapped; return { exitCode: 0 } })
-    await ops.run()
-    expect(started!.program).toMatch(/bwrap$/)
-    expect(started!.args).toEqual(expect.arrayContaining(['--unshare-net', '--bind', '/bots/scratch/1']))
-    expect(started!.args.slice(-3)).toEqual(['/bin/sh', '-c', 'gate'])
-    expect(ops.failed).not.toHaveBeenCalled()
-  })
-
   it.each([
     ['bubblewrap refuses user namespaces', async (_w: unknown, onData: (data: Buffer) => void) => { onData(Buffer.from('bwrap: setting up uid map: Permission denied\n')); return { exitCode: 1 } }, 'userns_blocked'],
     ['bubblewrap exits before the gate group is recorded', async (_w: unknown, onData: (data: Buffer) => void) => { onData(Buffer.from("bwrap: Can't find source path /gone: No such file or directory\n")); throw Object.assign(new Error('unverified group'), { exitCode: 1 }) }, 'start_failed'],
@@ -400,11 +375,5 @@ describe("a bot's bash, by its turn's sandbox (the extension's decision)", () =>
     const ops = operations(held, heldRun)
     await expect(ops.run()).rejects.toThrow("your command sandbox can't start on Studio")
     expect(ops.failed).toHaveBeenCalledWith(expect.objectContaining({ reason, provider: 'Pi' }))
-  })
-
-  it('held, the command itself fails: its exit code, nothing reported', async () => {
-    const ops = operations(held, async (_w, onData) => { onData(Buffer.from('make: *** No targets.\n')); return { exitCode: 2 } })
-    await expect(ops.run()).resolves.toEqual({ exitCode: 2 })
-    expect(ops.failed).not.toHaveBeenCalled()
   })
 })

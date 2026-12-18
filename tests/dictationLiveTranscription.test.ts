@@ -97,14 +97,6 @@ describe('local dictation transcribed while the user speaks', () => {
     expect(transcribeLocalSamples.mock.calls[1][1].length / RATE).toBeCloseTo(1.3, 1)
   })
 
-  it('sends no piece of silence to the model', async () => {
-    const { capture, state } = fakeCapture()
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture })
-    state.send(silence(2))
-    expect(await live.finish().text).toBe('')
-    expect(transcribeLocalSamples).not.toHaveBeenCalled()
-  })
-
   it('ignores audio that arrives after the stop', async () => {
     transcribeLocalSamples.mockResolvedValue('hello')
     const { capture, state } = fakeCapture()

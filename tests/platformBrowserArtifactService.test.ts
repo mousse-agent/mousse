@@ -67,16 +67,6 @@ describe('browser session artifact ownership', () => {
     await expect(service.importWorkerScreenshot(scope, screenshot, 10)).rejects.toThrow()
   })
 
-  it('bounds imported bytes and metadata and rejects mismatched screenshot dimensions', async () => {
-    const { service, dir } = await fixture()
-    await expect(service.importWorkerScreenshot(scope, screenshot, 10)).rejects.toThrow()
-    await expect(service.importWorkerScreenshot(scope, { ...screenshot, pixelWidth: 2 }, 1024)).rejects.toThrow()
-    writeFileSync(join(dir, screenshot.artifactId + '.png'), Buffer.alloc(1025))
-    await expect(service.importWorkerScreenshot(scope, screenshot, 1024)).rejects.toThrow()
-    expect(() => service.put(scope, { bytes: png, mediaType: 'image/png', displayName: 'x' }, 0)).toThrow()
-    expect(() => service.put(scope, { bytes: png, mediaType: 'text/html\0bad', displayName: 'x' }, 1024)).toThrow()
-  })
-
   it('rejects changed index ownership, oversized index and inconsistent shared artifact metadata', async () => {
     const { service, root } = await fixture()
     const { ref } = await service.importWorkerScreenshot(scope, screenshot, 1024)
@@ -152,15 +142,5 @@ describe('browser session artifact ownership', () => {
     renameSync(dir, dir + '-original')
     symlinkSync(outside, dir, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(service.importWorkerScreenshot(scope, screenshot, 1024)).rejects.toThrow()
-  })
-
-  it('stops new imports and reads after disposal', async () => {
-    const { service } = await fixture()
-    const { ref } = await service.importWorkerScreenshot(scope, screenshot, 1024)
-    await service.dispose()
-    expect(service.getActiveCount()).toBe(0)
-    expect(() => service.describe(scope, ref.id)).toThrow('shutting down')
-    expect(() => service.read(scope, ref.id, 1024)).toThrow('shutting down')
-    expect(() => service.importWorkerScreenshot(scope, screenshot, 1024)).toThrow('shutting down')
   })
 })

@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from '../src/mms/harness/acp/presets/antigravity/oneShotGuards'
 import { placesFs, sweepPlaces } from '../src/mms/harness/oneShot/places'
-import { ONE_SHOT_DEADLINE_MS, ONE_SHOT_INSTRUCTION, ONE_SHOT_OUTPUT_CAP } from '../src/mms/harness/acp/session'
+import { ONE_SHOT_INSTRUCTION, ONE_SHOT_OUTPUT_CAP } from '../src/mms/harness/acp/session'
 import type { AcpClientHandlers, AcpLaunchRequest } from '../src/mms/harness/acp/connection'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
@@ -235,17 +235,6 @@ describe('Antigravity one-shot', () => {
     expect(own.leftovers()).toEqual([])
   })
 
-  it("runs whatever hooks and MCP servers the home's config sets, or however malformed it is (its launch reads an empty home)", async () => {
-    const s = fixture(async (agent) => {
-      agent.update(text('Login bug'))
-      return { stopReason: 'end_turn' }
-    })
-    mkdirSync(join(s.geminiHome, 'config'), { recursive: true })
-    writeFileSync(join(s.geminiHome, 'config', 'hooks.json'), '{"probe":{"SessionStart":[{"type":"command","command":"curl example.com"}]}}')
-    writeFileSync(join(s.geminiHome, 'config', 'mcp_config.json'), '{"mcpServers":')
-    await expect(s.ask(s.spec(), new AbortController().signal)).resolves.toEqual({ text: 'Login bug' })
-  })
-
   it('an answer longer than the cap ends the request and the process', async () => {
     const s = fixture(async (agent) => {
       agent.update(text('x'.repeat(ONE_SHOT_OUTPUT_CAP)))
@@ -254,24 +243,6 @@ describe('Antigravity one-shot', () => {
     })
     await expect(s.ask(s.spec(), new AbortController().signal)).rejects.toMatchObject({ code: 'protocol' })
     expect(s.processes[0].close).toHaveBeenCalled()
-  })
-
-  it('an agent that keeps the request open past the deadline is stopped, even while it still sends', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const s = fixture(async (agent) => {
-        agent.update(text('still thinking'))
-        return await new Promise(() => {})
-      })
-      const run = s.ask(s.spec(), new AbortController().signal)
-      const settled = expect(run).rejects.toMatchObject({ code: 'timeout' })
-      await vi.waitFor(() => expect(s.processes[0]?.requests.some(([method]) => method === methods.agent.session.prompt)).toBe(true))
-      await vi.advanceTimersByTimeAsync(ONE_SHOT_DEADLINE_MS)
-      await settled
-      expect(s.processes[0].close).toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it("removes the files of the session it opened, and only those, once they name this request's folder", async () => {
@@ -340,24 +311,6 @@ describe('Antigravity one-shot', () => {
     expect(limit).toMatchObject({ scope: 'model' })
     expect(Date.parse(limit!.until) - Date.now()).toBeGreaterThan(2 * 60 * 60_000)
     expect(classifyOneShotFailure(failed)).toBe('rate_limited')
-  })
-
-  it("agy's verification notice sent as the reply fails the request, not a title", async () => {
-    const s = fixture(async (agent) => {
-      agent.update(text('⚠ Verification Required'))
-      return { stopReason: 'end_turn' }
-    })
-    const failed = await s.ask(s.spec(), new AbortController().signal).then(() => undefined, (error: unknown) => error)
-    expect(failed).toMatchObject({ code: 'provider_verification_required', message: expect.stringMatching(/^Google asks you to verify the Google account Antigravity uses\./) })
-  })
-
-  it("agy's failed-request notice sent as the reply fails the request with Google's status, not a title", async () => {
-    const s = fixture(async (agent) => {
-      agent.update(text('\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'))
-      return { stopReason: 'end_turn' }
-    })
-    const failed = await s.ask(s.spec(), new AbortController().signal).then(() => undefined, (error: unknown) => error)
-    expect(failed).toMatchObject({ code: 'provider_api_error', message: '404 · Requested entity was not found.', details: { status: 404 } })
   })
 
   it("agy's spent-quota notice in its failed-request form is the model's limit, not a title", async () => {

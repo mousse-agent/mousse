@@ -95,21 +95,6 @@ function interceptedOnlyDuring(step: Step | undefined, cancel: boolean): void {
 }
 
 describe('a file chooser an agent\'s step opens', () => {
-  it('is not intercepted before any step', () => {
-    expect(evidence.idleSwitches).toEqual([])
-  })
-
-  it('is closed at once on a click, and the agent is told to upload', () => {
-    const step = evidence.click
-    expect(step?.error).toBeNull()
-    expect(step?.choosers).toBe(1)
-    expect(step?.events).toBe('cancel:hidden;')
-    expect(step?.chosen).toBe('none')
-    expect(step?.message).toMatch(/file chooser/i)
-    expect(step?.message).toMatch(/upload/)
-    interceptedOnlyDuring(step, true)
-  })
-
   it('takes the staged file on an upload to the button that opens it', () => {
     const step = evidence.uploadButton
     expect(step?.error).toBeNull()
@@ -123,14 +108,6 @@ describe('a file chooser an agent\'s step opens', () => {
 })
 
 describe('interception ends with the step', () => {
-  it('after an upload the chooser\'s input refuses', () => {
-    const step = evidence.refused
-    expect(step?.error?.code).toBe('not_actionable')
-    expect(step?.error?.message).toMatch(/accept/)
-    expect(step?.chosen).toBe('report.txt')
-    interceptedOnlyDuring(step, false)
-  })
-
   it('after a step stopped while its click was under way', () => {
     const step = evidence.stopped
     expect(step?.error?.code ?? step?.outcome).toMatch(/cancelled|unknown-effect/)

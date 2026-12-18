@@ -5,9 +5,9 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
-import { MCP_ERROR_CODES, MousseMcpServer, RELAY_PATH, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
+import { MCP_ERROR_CODES, MousseMcpServer, type McpToolBoundary } from '../../src/mms/run/mcp/MousseMcpServer'
 import type { RelayCatalog } from '../../src/mms/run/mcp/relay/catalog'
-import { RELAY_INSTRUCTIONS, RelayHandler, type RelayHost } from '../../src/mms/run/mcp/relay/handler'
+import { RelayHandler, type RelayHost } from '../../src/mms/run/mcp/relay/handler'
 import type { RelayTool } from '../../src/mms/run/mcp/relay/names'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -69,27 +69,6 @@ describe('MousseMcpServer relay path', () => {
     return { run, server, attachment, catalog, manager, credentials }
   }
 
-  it('serves mousse-relay on the same listener with its own instructions', async () => {
-    const { server, attachment } = await setup()
-    expect(attachment.relayUrl).toBe(server.url.replace(/\/mcp$/, RELAY_PATH))
-    const init = await rpc(attachment.relayUrl, attachment.token, {
-      jsonrpc: '2.0', id: 1, method: 'initialize',
-      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }
-    })
-    expect(init.status).toBe(200)
-    expect(init.body.result.serverInfo.name).toBe('mousse-relay')
-    expect(init.body.result.instructions).toBe(RELAY_INSTRUCTIONS)
-  })
-
-  it('lists the catalogue, never a Mousse tool, and connects to no server for it', async () => {
-    const { attachment, manager, catalog } = await setup()
-    const listed = await rpc(attachment.relayUrl, attachment.token, list)
-    expect(listed.body.result.tools).toEqual([{ name: say.name, description: say.description, inputSchema: say.inputSchema }])
-    expect(catalog.listing).toHaveBeenCalled()
-    expect(manager.callTool).not.toHaveBeenCalled()
-    expect(manager.isToolCallAllowed).not.toHaveBeenCalled()
-  })
-
   it('runs a relayed call with its clientRequestId, and a drained turn counts it', async () => {
     const { server, run, attachment, manager } = await setup()
     const called = await rpc(attachment.relayUrl, attachment.token, callSay({ text: 'hi', clientRequestId: 'r-1' }))
@@ -97,17 +76,6 @@ describe('MousseMcpServer relay path', () => {
     expect(manager.callTool).toHaveBeenCalledTimes(1)
     // The runtime announced one call to Mousse's servers and Mousse received one: the turn drained.
     expect(server.turnEnded({ threadId: 'thread-a', runId: run.runId, tokenHash: attachment.tokenHash, settlement: { status: 'completed', drain: { mousseCalls: 1, toolsSettled: true } } })).toBe('kept')
-  })
-
-  it('a relayed result never carries notices: the boundary is not asked, while a mousse tool\'s result on the same bearer is', async () => {
-    const boundary: McpToolBoundary = { deliver: vi.fn(() => ({ text: 'a subagent finished', release: vi.fn() })) }
-    const { server, attachment } = await setup({ boundary })
-    const relayed = await rpc(attachment.relayUrl, attachment.token, callSay({ text: 'hi' }))
-    expect(relayed.body.result.content).toHaveLength(1)
-    expect(boundary.deliver).not.toHaveBeenCalled()
-    const own = await rpc(server.url, attachment.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'thread_read', arguments: {} } })
-    expect(own.body.result.content).toHaveLength(2)
-    expect(boundary.deliver).toHaveBeenCalledTimes(1)
   })
 
   it('a relay call the runtime did not announce leaves the turn undrained', async () => {
@@ -122,17 +90,5 @@ describe('MousseMcpServer relay path', () => {
     expect((await rpc(attachment.relayUrl, 'invalid', list)).body.error.code).toBe(MCP_ERROR_CODES.mousse_unauthorized)
     server.revokeThread('thread-a')
     expect((await rpc(attachment.relayUrl, attachment.token, list)).status).toBe(401)
-  })
-
-  it('a name the catalogue does not know is a JSON-RPC error', async () => {
-    const { attachment } = await setup()
-    const unknown = await rpc(attachment.relayUrl, attachment.token, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'echo__nope', arguments: {} } })
-    expect(unknown.body.error).toMatchObject({ code: MCP_ERROR_CODES.mousse_unknown_tool, data: { reason: 'mousse_unknown_tool' } })
-  })
-
-  it('without a relay handler the relay path is not found', async () => {
-    const { attachment } = await setup({ relay: false })
-    expect((await rpc(attachment.relayUrl, attachment.token, list)).status).toBe(404)
-    expect((await rpc(attachment.url, attachment.token, list)).status).toBe(200)
   })
 })

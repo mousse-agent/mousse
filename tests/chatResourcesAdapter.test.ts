@@ -64,22 +64,6 @@ describe('real daemon group resource adapters', () => {
     expect(await readFile(outside, 'utf8')).toBe('Outside')
   })
 
-  it('refreshes agent/external filesystem edits and invalidates old file cursors for another viewer', async () => {
-    const { service, context, workspace } = await fixture()
-    const path = 'notes.txt'
-    await writeFile(join(workspace, path), 'Original')
-    const original = await service.fileRead(context, path)
-    await service.presenceUpdate(context, { kind: 'file', id: path }, { kind: 'file', revision: original.revision, line: 1, column: 2 })
-    await writeFile(join(workspace, path), 'Agent changed this file')
-    const secondViewer = await service.snapshot({ ...context, clientId: 'client-b' })
-    expect(secondViewer.files).toEqual([{ path, content: 'Agent changed this file', revision: chatFileRevision('Agent changed this file') }])
-    expect(secondViewer.presence[0].cursor).toBeUndefined()
-    await rm(join(workspace, path))
-    const afterDeletion = await service.snapshot({ ...context, clientId: 'client-b' })
-    expect(afterDeletion.files).toHaveLength(0)
-    expect(afterDeletion.presence).toHaveLength(0)
-  })
-
   it('shares a real shell PTY and releases its workspace writer lease only after close', async () => {
     const { service, context, workspace } = await fixture()
     await writeFile(join(workspace, 'notes.txt'), 'Original')

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
-import { requestOpenAiTranscription, transcriptionFilename } from '../src/mms/providers/providerTranscription'
+import { requestOpenAiTranscription } from '../src/mms/providers/providerTranscription'
 
 const AUDIO = new Uint8Array([1, 2, 3, 4, 5])
 
@@ -19,50 +19,6 @@ function recordingFetch(response: () => Response) {
 const jsonResponse = (text: string) => new Response(JSON.stringify({ text }), { headers: { 'content-type': 'application/json' } })
 
 describe('requestOpenAiTranscription', () => {
-  it('posts multipart form data to /audio/transcriptions and returns trimmed text', async () => {
-    const { calls, fetchImpl } = recordingFetch(() => jsonResponse('  hello world \n'))
-    const result = await requestOpenAiTranscription({
-      baseUrl: 'https://api.example.test/v1/',
-      apiKey: 'sk-test',
-      model: 'whisper-1',
-      audio: AUDIO,
-      mimeType: 'audio/webm;codecs=opus',
-      providerLabel: 'Example',
-      fetchImpl
-    })
-    expect(result).toEqual({ text: 'hello world' })
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.url).toBe('https://api.example.test/v1/audio/transcriptions')
-    expect(calls[0]!.init.method).toBe('POST')
-    const headers = calls[0]!.init.headers as Record<string, string>
-    expect(headers.Authorization).toBe('Bearer sk-test')
-    expect(Object.keys(headers).map((key) => key.toLowerCase())).not.toContain('content-type')
-    const form = calls[0]!.init.body as FormData
-    expect(form).toBeInstanceOf(FormData)
-    expect(form.get('model')).toBe('whisper-1')
-    expect(form.get('response_format')).toBe('json')
-    const file = form.get('file') as File
-    expect(file.name).toBe('recording.webm')
-    expect(file.type).toBe('audio/webm;codecs=opus')
-    expect(file.size).toBe(AUDIO.byteLength)
-    expect(Array.from(new Uint8Array(await file.arrayBuffer()))).toEqual(Array.from(AUDIO))
-  })
-
-  it('names the file after the container', () => {
-    expect(transcriptionFilename('audio/webm')).toBe('recording.webm')
-    expect(transcriptionFilename('audio/ogg;codecs=opus')).toBe('recording.ogg')
-    expect(transcriptionFilename('audio/mp4')).toBe('recording.m4a')
-    expect(transcriptionFilename('audio/mpeg')).toBe('recording.mp3')
-    expect(transcriptionFilename('audio/wav')).toBe('recording.wav')
-    expect(transcriptionFilename('audio/x-unknown')).toBe('recording.webm')
-  })
-
-  it('accepts an empty transcript', async () => {
-    const { fetchImpl } = recordingFetch(() => jsonResponse('  '))
-    const result = await requestOpenAiTranscription({ baseUrl: 'https://a.test', apiKey: 'k', model: 'm', audio: AUDIO, mimeType: 'audio/webm', providerLabel: 'X', fetchImpl })
-    expect(result.text).toBe('')
-  })
-
   it('rejects a response without text', async () => {
     const { fetchImpl } = recordingFetch(() => new Response('{}'))
     await expect(

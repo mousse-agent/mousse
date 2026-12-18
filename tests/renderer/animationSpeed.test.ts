@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ACCENT_COLORS, getDefaultSettings, normalizeAppearance, THEME_OPTIONS, type AnimationSpeed } from '../../src/shared/settings'
+import { ACCENT_COLORS, THEME_OPTIONS } from '../../src/shared/settings'
 
 // A native <select> stands in for ui/Select so the test can pick an option.
 vi.mock('../../src/renderer/components/ui/Select', () => ({
@@ -22,8 +22,6 @@ vi.mock('../../src/renderer/components/ui/Select', () => ({
 }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-
-const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 
 /** Installs a controllable prefers-reduced-motion query and loads a fresh motion module. */
 async function loadMotion(reduced = false) {
@@ -49,68 +47,6 @@ const root = () => document.documentElement
 afterEach(() => {
   root().removeAttribute('data-motion')
   root().style.removeProperty('--ui-motion-scale')
-})
-
-describe('animation speed setting', () => {
-  it('defaults to Normal and keeps only a known speed', () => {
-    expect(getDefaultSettings().appearance.animationSpeed).toBe('normal')
-    expect(normalizeAppearance({}).animationSpeed).toBe('normal')
-    expect(normalizeAppearance({ animationSpeed: 'off' }).animationSpeed).toBe('off')
-    expect(normalizeAppearance({ animationSpeed: 'slow' }).animationSpeed).toBe('slow')
-    expect(normalizeAppearance({ animationSpeed: 'warp' as AnimationSpeed }).animationSpeed).toBe('normal')
-  })
-})
-
-describe('motion helper', () => {
-  it('returns 0 / 0.6 / 1 / 1.6 and sets the variable and attribute on <html>', async () => {
-    const motion = await loadMotion()
-    const cases: [AnimationSpeed, number][] = [['off', 0], ['fast', 0.6], ['normal', 1], ['slow', 1.6]]
-    for (const [speed, scale] of cases) {
-      motion.setAnimationSpeed(speed)
-      expect(motion.motionScale()).toBe(scale)
-      expect(motion.motionOff()).toBe(scale === 0)
-      expect(root().style.getPropertyValue('--ui-motion-scale')).toBe(String(scale))
-      expect(root().getAttribute('data-motion')).toBe(scale === 0 ? 'off' : null)
-    }
-    motion.setAnimationSpeed('slow')
-    expect(motion.scaleMotionMs(250)).toBe(400)
-    motion.setAnimationSpeed('fast')
-    expect(motion.scaleMotionMs(250)).toBe(150)
-  })
-
-  it('treats an unknown speed as Normal', async () => {
-    const motion = await loadMotion()
-    motion.setAnimationSpeed('warp' as AnimationSpeed)
-    expect(motion.motionScale()).toBe(1)
-  })
-
-  it('turns motion off while the OS reduces motion, whatever the speed', async () => {
-    const motion = await loadMotion(true)
-    expect(motion.motionScale()).toBe(0)
-    motion.setAnimationSpeed('slow')
-    expect(motion.motionScale()).toBe(0)
-    expect(root().getAttribute('data-motion')).toBe('off')
-    expect(root().style.getPropertyValue('--ui-motion-scale')).toBe('0')
-
-    motion.setReduced(false)
-    expect(motion.motionScale()).toBe(1.6)
-    expect(root().getAttribute('data-motion')).toBeNull()
-    expect(root().style.getPropertyValue('--ui-motion-scale')).toBe('1.6')
-
-    motion.setReduced(true)
-    expect(root().getAttribute('data-motion')).toBe('off')
-  })
-
-  it('stretches the side card exit wait when slow and never shortens it', async () => {
-    const motion = await loadMotion()
-    const { sideCardFadeMs } = await import('../../src/renderer/components/sideCard/sideCardPresence')
-    motion.setAnimationSpeed('slow')
-    expect(sideCardFadeMs()).toBe(288)
-    motion.setAnimationSpeed('fast')
-    expect(sideCardFadeMs()).toBe(180)
-    motion.setAnimationSpeed('off')
-    expect(sideCardFadeMs()).toBe(180)
-  })
 })
 
 describe('Settings › Appearance › Window', () => {
@@ -181,29 +117,5 @@ describe('Settings › Appearance › Window', () => {
 
     const reloaded = new SettingsStore(MousseConfigStore.load(home))
     expect(reloaded.get().appearance.animationSpeed).toBe('slow')
-  })
-})
-
-describe('motion styles', () => {
-  const global = read('../../src/renderer/styles/global.css')
-
-  it('has an Off rule that stops transitions and animations but keeps spinners', () => {
-    const rule = /(\[data-motion='off'\] \*[^{]*)\{([^}]*)\}/.exec(global)
-    expect(rule).not.toBeNull()
-    const [, selector, body] = rule!
-    expect(selector).toContain('::before')
-    expect(selector).toContain('::after')
-    expect(selector).toContain(':not(.spin)')
-    expect(selector).toContain(':not(.icon-spin)')
-    expect(body).toMatch(/transition-duration:\s*0\.01ms !important/)
-    expect(body).toMatch(/animation-duration:\s*0\.01ms !important/)
-    expect(body).toMatch(/animation-iteration-count:\s*1 !important/)
-  })
-
-  it('keeps the Off rule at the reduced-motion rule\'s specificity so the side card still beats it', () => {
-    const count = (selector: string) => (selector.match(/:not\(/g) ?? []).length + (selector.match(/\[data-motion/g) ?? []).length
-    const off = /(\[data-motion='off'\] \*[^,{]+)/.exec(global)![1]
-    const reduced = /@media \(prefers-reduced-motion: reduce\) \{\s*(\*:not[^,{]+)/.exec(global)![1]
-    expect(count(off)).toBe(count(reduced))
   })
 })

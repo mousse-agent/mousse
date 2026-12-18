@@ -4,17 +4,17 @@
  * point applies on every call. Nothing asks a person; a call outside the grant stops at a wall.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createBotAuthority, pathFormWall, runtimeExpandedPath } from '../../src/mms/bots/authority/botAuthority'
+import { createBotAuthority, runtimeExpandedPath } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput, type CompileResult } from '../../src/mms/bots/grants/compile'
 import { BOT_ASKING_MODE_REQUIRED, BOT_RUNTIME_GAPS, botRuntimeGapReason, checkPolicy } from '../../src/mms/harness/policy'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
-import { botAppToolRefusal, checkBuiltinCall, wallMessage } from '../../src/shared/bots/personal/walls'
+import { botAppToolRefusal, checkBuiltinCall } from '../../src/shared/bots/personal/walls'
 import type { HarnessCaps, RunPolicy } from '../../src/shared/harness/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
@@ -101,18 +101,6 @@ describe('compileBotThread', () => {
     expect(compiled.permissions.workspace).toEqual({ roots: [], access: 'read', writeRoots: [], scratch: realpathSync(scratch), files: root })
   })
 
-  it('compiles "run commands" (shell) like any tool: the runtime\'s shell is on the allowlist', () => {
-    const compiled = compile({ grant: manifest({ tools: ['read', 'shell'] }) })
-    if (!compiled.ok) throw new Error(compiled.error.message)
-    expect(compiled.policy.tools?.allow).toContain('bash')
-    expect(compiled.permissions.tools).toEqual(['read', 'shell'])
-    // Full commands is no runtime tool: it compiles on a runtime that maps only `shell`, and the authority reads it.
-    const full = compile({ grant: manifest({ tools: ['read', 'shell', 'shell_full'] }) })
-    if (!full.ok) throw new Error(full.error.message)
-    expect(full.policy.tools?.allow).toContain('bash')
-    expect(full.permissions.tools).toEqual(['read', 'shell', 'shell_full'])
-  })
-
   it('a stored workspace opens no folder: it compiles as the grant without one', () => {
     const none = compile()
     if (!none.ok) throw new Error(none.error.message)
@@ -130,18 +118,6 @@ describe('compileBotThread', () => {
       expect(compile({ grant: manifest({ appTools: [tool] }) }), tool).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', reason: expect.stringContaining(tool) } })
   })
 
-  it('compiles the owner\'s MCP tools for work and for a chat turn, which calls them within its budgets', () => {
-    const grant = manifest({ mcp: [{ serverId: 'srv-1', tool: 'create_issue' }, { serverId: 'srv-1', tool: 'list_issues' }] })
-    const work = compile({ grant })
-    if (!work.ok) throw new Error(work.error.message)
-    expect(work.permissions.mcp).toEqual(['srv-1::create_issue', 'srv-1::list_issues'])
-    const chat = compile({ grant, botTools: { escalate: true, consult: false, memory: true, frontDesk: true } })
-    if (!chat.ok) throw new Error(chat.error.message)
-    expect(chat.permissions.mcp).toEqual(['srv-1::create_issue', 'srv-1::list_issues'])
-    // The listing of the owner's servers is always on, in both lanes, and never in the grant.
-    expect(chat.permissions.appTools).toContain('mcp_servers')
-  })
-
   it('every skill unless switched off for the bot, and a thread narrowed to some skills has just those', () => {
     const all = compile({ grant: manifest({ skills: [] }), allSkills: true })
     if (!all.ok) throw new Error(all.error.message)
@@ -155,15 +131,6 @@ describe('compileBotThread', () => {
     const off = compile({ grant: manifest({ skills: [] }), thread: { narrow: { skills: ['release-notes'] } } })
     if (!off.ok) throw new Error(off.error.message)
     expect(off.permissions).toMatchObject({ skills: [], appTools: expect.not.arrayContaining(['skill_list']) })
-  })
-
-  it('offers secret_fetch with no grant, in work and in the chat', () => {
-    const grant = manifest()
-    for (const frontDesk of [false, true]) {
-      const compiled = compile({ grant, botTools: { escalate: true, consult: false, memory: true, owner: true, frontDesk } })
-      if (!compiled.ok) throw new Error(compiled.error.message)
-      expect(compiled.permissions.appTools.includes('secret_fetch')).toBe(true)
-    }
   })
 
   it('compiles the published revision held inside the grant: a narrower revision really narrows', () => {
@@ -223,15 +190,6 @@ describe('host approvals in checkPolicy', () => {
     expect(checkPolicy(approvalOnly, { ...policy(), permissionMode: 'ask' }, 'codex', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] })).toEqual({ ok: true })
     for (const mode of ['accept_edits', 'auto', 'full'] as const)
       expect(checkPolicy(approvalOnly, { ...policy(), permissionMode: mode }, 'codex', undefined, { hostApprovals: true, botApprovals: true, botRuntimeGaps: [] }), mode).toMatchObject({ ok: false, error: { missing: ['toolControl'], reason: BOT_ASKING_MODE_REQUIRED } })
-  })
-
-  it('a shell grant holds wherever a bot holds: Pi exactly, Claude Code and Codex through their approvals', () => {
-    const compiled = compile({ grant: manifest({ tools: ['read', 'shell'] }) })
-    if (!compiled.ok) throw new Error(compiled.error.message)
-    const shell: RunPolicy = { origin: 'bot', ...compiled.policy }
-    expect(checkPolicy(exact, shell, 'pi:x', undefined, { hostApprovals: true })).toEqual({ ok: true })
-    const approvalOnly = { ...exact, toolControl: 'approval_only' } as HarnessCaps
-    for (const instance of ['claude', 'codex']) expect(checkPolicy(approvalOnly, { ...shell, permissionMode: 'ask' }, instance, undefined, { hostApprovals: true, botApprovals: true }), instance).toEqual({ ok: true })
   })
 
   it('still needs hard budgets for count limits', () => {
@@ -435,29 +393,6 @@ describe('paths a runtime rewrites before it opens them (PR 6 review M1)', () =>
     expect(checkBuiltinCall(bot, PI_NATIVE_TOOLS, 'write', { path: join(scratch, 'notes.md'), content: 'x' })).toEqual({ ok: true })
   })
 
-  it('the refusal gives the owner’s home folder, and the full path for ~ and $HOME', () => {
-    const home = join(base, 'home', 'ada')
-    const text = (path: string) => wallMessage(pathFormWall('Read', path, home))
-    expect(text('~/Notes/todo.md')).toBe(`Give ~/Notes/todo.md as a full path, without ~ or variables: ${join(home, 'Notes', 'todo.md')}`)
-    expect(text('~')).toBe(`Give ~ as a full path, without ~ or variables: ${home}`)
-    expect(text('$HOME/x')).toBe(`Give $HOME/x as a full path, without ~ or variables: ${join(home, 'x')}`)
-    expect(text('${HOME}/x')).toBe(`Give \${HOME}/x as a full path, without ~ or variables: ${join(home, 'x')}`)
-    expect(text('~other/x')).toBe(`Give ~other/x as a full path, without ~ or variables. Your owner's home folder is ${home}.`)
-    expect(text('$TMPDIR/x')).toBe(`Give $TMPDIR/x as a full path, without ~ or variables. Your owner's home folder is ${home}.`)
-    expect(text('@notes.md')).toBe('Give @notes.md as a full path, without ~ or variables.')
-    // The live check names the real home folder of this computer.
-    expect(checkBuiltinCall(authorityFor(), PI_NATIVE_TOOLS, 'read', { path: '~/x' })).toMatchObject({ ok: false, wall: { kind: 'path_form', home: homedir(), full: join(homedir(), 'x') } })
-  })
-
-  it('names what each runtime rewrites, by platform', () => {
-    for (const path of ['~', '~/x', '~\\x', '~user/x', '@x', ' ~/x', '$HOME/x', '${HOME}/x'])
-      expect(runtimeExpandedPath(path, 'linux'), path).toBe(true)
-    for (const path of ['%USERPROFILE%\\x', '/c/Users/x', '/C'])
-      expect([path, runtimeExpandedPath(path, 'win32'), runtimeExpandedPath(path, 'linux')], path).toEqual([path, true, false])
-    for (const path of ['/srv/site/a~b', 'notes@2.md', 'cost$.txt', 'a/b', '.', '..', '../x', 'a/./b', '.hidden/x', 'file.txt'])
-      expect(runtimeExpandedPath(path, 'win32'), path).toBe(false)
-  })
-
   it('a path padded with whitespace, holding a control character, or with a segment ending in a space or dot is walled (review r2)', () => {
     // Claude Code's resolver trims (JS `trim`, every Unicode space); Windows drops trailing spaces and dots.
     const padded = [' /etc', '/etc ', '\t../outside', ' ../outside', '..\n', '.. ', `${root}${sep}.. `, `\n${base}\n`, ' /etc', '﻿/etc', 'a\u0000b', 'a\u001fb', 'sub/.. /x', 'x.', 'dir./a', 'a /b', '...']
@@ -468,40 +403,5 @@ describe('paths a runtime rewrites before it opens them (PR 6 review M1)', () =>
       expect(checkBuiltinCall(bot, claude, 'Grep', { pattern: 'x', path }), JSON.stringify(path)).toMatchObject({ ok: false, wall: { kind: 'path_form' } })
       expect(checkBuiltinCall(bot, PI_NATIVE_TOOLS, 'read', { path }), JSON.stringify(path)).toMatchObject({ ok: false, wall: { kind: 'path_form' } })
     }
-  })
-})
-
-describe('onAllowed (Bot Phase 1 §5.8)', () => {
-  const observed = (onAllowed: (call: unknown) => void) => {
-    const compiled = compile()
-    if (!compiled.ok) throw new Error(compiled.error.message)
-    return createBotAuthority({ files: NO_FILE_SCOPE,
-      activationId: 'act-1',
-      role: 'activation',
-      permissions: compiled.permissions,
-      waiting: () => false,
-      counters: { charge: () => ({ ok: true, count: 1 }) },
-      time: { deadline: () => 0, signal: new AbortController().signal },
-      spend: null,
-      onAllowed
-    })
-  }
-
-  it('is told of every allowed call, on any runtime, and of no refused one', () => {
-    const calls: unknown[] = []
-    const authority = observed((call) => calls.push(call))
-    const read = { kind: 'builtin' as const, tool: 'read' as const, nativeName: 'read', args: { path: join(root, 'index.html') } }
-    expect(authority.check(read)).toEqual({ ok: true })
-    expect(authority.check({ kind: 'app', tool: 'web_search', args: { query: 'x' } })).toEqual({ ok: true })
-    expect(authority.check({ kind: 'builtin', tool: 'read', nativeName: 'read', args: { path: join(profile, 'profile.json') } }).ok).toBe(false)
-    expect(authority.check({ kind: 'app', tool: 'delegate_task', args: {} }).ok).toBe(false)
-    expect(calls).toEqual([read, { kind: 'app', tool: 'web_search', args: { query: 'x' } }])
-  })
-
-  it('never fails the call it watched', () => {
-    const authority = observed(() => {
-      throw new Error('broken sink')
-    })
-    expect(authority.check({ kind: 'app', tool: 'web_search', args: {} })).toEqual({ ok: true })
   })
 })

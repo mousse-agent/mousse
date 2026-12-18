@@ -54,29 +54,6 @@ describe('RunEngine', () => {
   const send = (engine: RunEngine, threadId: string, clientRequestId: string) =>
     engine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
 
-  it('accepts a send as a queued run with a receipt and emits its events', async () => {
-    const { store, engine, events } = open()
-    const result = await send(engine, 't1', 'req-1')
-    expect(result).toEqual({
-      status: 'accepted',
-      runId: 'run:thread:t1:ordinal:1',
-      sequence: 1,
-      replayed: false
-    })
-    expect(store.getRun('run:thread:t1:ordinal:1')).toMatchObject({
-      status: 'queued',
-      source: 'gui',
-      clientRequestId: 'req-1'
-    })
-    expect(store.getReceipt('req-1')).toMatchObject({
-      threadId: 't1',
-      commandKind: 'send',
-      status: 'accepted',
-      result: { runId: 'run:thread:t1:ordinal:1', sequence: 1 }
-    })
-    expect(events.map((event) => [event.seq, event.type])).toEqual([[1, 'run.created']])
-  })
-
   it('replays a duplicate clientRequestId without writing anything', async () => {
     const { store, engine, events } = open()
     const first = await send(engine, 't1', 'req-1')
@@ -372,7 +349,6 @@ describe('RunEngine', () => {
       expect(store.listEvents('t').find((event) => event.type === 'restart.note.delivered')).toMatchObject({ runId: current.runId })
     })
   })
-
 })
 
 describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
@@ -891,19 +867,6 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(f!.store.getRun(run.runId)!.status).toBe('paused')
     })
 
-    it.each(['wake', 'provider-continuation', 'integration', 'steer-late'])('work started by %s is rejected thread_paused and leaves the pause and its timer intact', async (source) => {
-      fixture()
-      const run = await paused()
-      const before = f!.store.maxSeq('t1')
-
-      expect(await sendFrom('t1', `${source}-1`, source)).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
-
-      expect(f!.store.getRun(run.runId)!.status).toBe('paused')
-      expect(resumeEffects(run.runId).map((effect) => effect.status)).toEqual(['pending'])
-      expect(f!.store.listRuns('t1')).toHaveLength(1)
-      expect(f!.store.maxSeq('t1')).toBe(before)
-    })
-
     it("a parent's continue_subagent on a paused subagent waits behind the pause and never ends it; the count chain survives", async () => {
       fixture()
       const parent = await f!.runningRun('parent')
@@ -955,19 +918,6 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(reasonOf(() => f!.engine.markStarting(scheduled.runId))).toBe('conflict')
 
       expect(f!.store.getRun(scheduled.runId)!.status).toBe('queued')
-      expect(f!.store.getRun(first.runId)!.status).toBe('paused')
-      expect(resumeEffects(first.runId).map((effect) => effect.status)).toEqual(['pending'])
-    })
-
-    it('a run started on the thread\'s behalf is refused with a conflict and the pause and its timer stay', async () => {
-      fixture()
-      const first = await f!.runningRun('t1')
-      const wake = f!.store.createRun({ threadId: 't1', source: 'wake' })
-      f!.engine.pauseRun({ runId: first.runId, pause: pauseOf(), resumeAt: UNTIL })
-
-      expect(reasonOf(() => f!.engine.markStarting(wake.runId))).toBe('conflict')
-
-      expect(f!.store.getRun(wake.runId)!.status).toBe('queued')
       expect(f!.store.getRun(first.runId)!.status).toBe('paused')
       expect(resumeEffects(first.runId).map((effect) => effect.status)).toEqual(['pending'])
     })

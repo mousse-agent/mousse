@@ -166,33 +166,3 @@ describe('a Merge or Close question in the pull request panel', () => {
     expect(merge.mock.calls[0][1]).toBe('ccc3333')
   })
 })
-
-describe("the Changes tab's more menu", () => {
-  it('toggles Ignore whitespace from a check-mark row, staying open, and closes on Escape', async () => {
-    useAppStore.setState({ reviewIgnoreWhitespace: false })
-    const Menu = () => {
-      const ignore = useAppStore((s) => s.reviewIgnoreWhitespace)
-      return createElement(MenuButton, {
-        label: 'More',
-        items: [{ label: 'Ignore whitespace', checked: ignore, onSelect: () => useAppStore.getState().setReviewIgnoreWhitespace(!ignore) }],
-        children: '…'
-      })
-    }
-    await act(async () => root.render(createElement(Menu)))
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More"]')
-    expect(trigger?.getAttribute('aria-haspopup')).toBe('menu')
-
-    await click(trigger)
-    const item = () => document.querySelector('[role="menuitemcheckbox"]')
-    expect(item()?.textContent).toContain('Ignore whitespace')
-    expect(item()?.getAttribute('aria-checked')).toBe('false')
-
-    await click(item())
-    expect(useAppStore.getState().reviewIgnoreWhitespace).toBe(true)
-    expect(item()?.getAttribute('aria-checked')).toBe('true')
-
-    await act(async () => { item()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(item()).toBeNull()
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false')
-  })
-})

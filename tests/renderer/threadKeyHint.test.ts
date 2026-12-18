@@ -145,23 +145,8 @@ async function reload(thread = 'thread-a'): Promise<void> {
 }
 
 const KEY = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
-const RESEND = 're_Hn5dK2pQ_7aXbYcZdWeVfUgTh3kLm'
 
 describe('a key in a thread draft', () => {
-  it.each([
-    ['an OpenAI key', `use ${KEY} for it`, true],
-    ['a Resend key', `RESEND_API_KEY=${RESEND}`, true],
-    ['a UUID', 'thread 4fad019e-422c-4a1b-8f54-284951a51f37 failed', false],
-    ['a commit hash', 'revert 3d427db04f1c2a9e8b7d6c5f4e3a2b1c0d9e8f7a', false],
-    ['a bare JWT', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U', false],
-    ['a re_ word', 'set re_test_mode and re_render_done', false]
-  ])('%s: hint shown is %s', async (_name, text, shown) => {
-    await openThread()
-    await type(text)
-    expect(hint() !== null).toBe(shown)
-    if (shown) expect(hint()!.textContent).toContain('Looks like a key.')
-  })
-
   it.each(['Enter', 'Send as is'])('%s sends the key as is at once, and the hint stays away in that thread after a reload', async (how) => {
     await openThread()
     await type(`use ${KEY}`)

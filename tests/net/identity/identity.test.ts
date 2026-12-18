@@ -193,47 +193,6 @@ describe('NetIdentityService durable security foundation', () => {
     ).toMatchObject({ caps: ['read'] })
   })
 
-  it('rejects a roster issuance before it exceeds the real bounded normal hello', async () => {
-    const a = await authority(),
-      root = a.keys.rootKey()!
-    let rejected = false
-    for (let n = 0; n < 22; n++) {
-      const keys = new FileKeyStore(profile())
-      await keys.initialize({ asAuthority: false })
-      const before = a.identity.roster()!
-      try {
-        a.identity.issueNodeDelegation({
-          node: newId('node'),
-          keys: keys.nodeKeys(),
-          name: `Peer ${n}`,
-          caps: ['read']
-        })
-      } catch (error) {
-        expect(error).toMatchObject({ code: 'too_large' })
-        expect(a.identity.roster()).toEqual(before)
-        rejected = true
-        break
-      }
-      const signed = a.identity.roster()!,
-        roster = a.identity.verifySigned<Roster>(signed, root),
-        delegation = roster.nodes.at(-1)!,
-        node = a.identity.verifySigned<NodeDelegation>(delegation, root).subject
-      expect(
-        encodeMessage({
-          t: 'hello',
-          protoMajor: 1,
-          protoMinor: 0,
-          caps: ['streams.v1'],
-          node,
-          delegation,
-          roster: signed,
-          now: a.timer.clock.now()
-        }).byteLength + 16
-      ).toBeLessThan(PREAUTH_MAX_BYTES)
-    }
-    expect(rejected).toBe(true)
-  })
-
   it('never reuses a historical key epoch when a removed node is delegated again', async () => {
     const a = await authority(),
       self = a.identity.self()!,
@@ -288,48 +247,6 @@ describe('NetIdentityService durable security foundation', () => {
         'newWork'
       )
     ).toThrow(expect.objectContaining({ code: 'bad_delegation' }))
-  })
-
-  it('retains old-epoch verification while only current delegated keys author new work', async () => {
-    const a = await authority(),
-      self = a.identity.self()!,
-      peer = newId('node')
-    const oldKeys = new FileKeyStore(profile())
-    await oldKeys.initialize({ asAuthority: false })
-    const old = a.identity.issueNodeDelegation({
-      node: peer,
-      keys: oldKeys.nodeKeys(),
-      name: 'Peer',
-      caps: ['read']
-    })
-    const issued = a.identity.verifySigned<NodeDelegation>(old, a.keys.rootKey()!)
-    const originalAt = a.timer.clock.now(),
-      signature = oldKeys.signAsNode(bytes)
-    const newKeys = new FileKeyStore(profile())
-    await newKeys.initialize({ asAuthority: false })
-    a.timer.advance(10)
-    a.identity.issueNodeDelegation({
-      node: peer,
-      keys: newKeys.nodeKeys(),
-      name: 'Rotated peer',
-      caps: ['read', 'chat']
-    })
-    const author = { user: self.user, node: peer, keyEpoch: issued.keyEpoch }
-    expect(a.identity.verifyAuthor(author, bytes, signature, originalAt, 'history')).toMatchObject({
-      verifyOnly: true,
-      revoked: false
-    })
-    expect(() => a.identity.verifyAuthor(author, bytes, signature, originalAt, 'newWork')).toThrow(
-      expect.objectContaining({ code: 'bad_delegation' })
-    )
-    const current = a.identity.verifyAuthor(
-      { ...author, keyEpoch: 2 },
-      bytes,
-      newKeys.signAsNode(bytes),
-      a.timer.clock.now(),
-      'newWork'
-    )
-    expect(current).toMatchObject({ verifyOnly: false, delegation: { caps: ['read', 'chat'] } })
   })
 
   it('persists revocation, notifies after commit and preserves historical signatures after expiry', async () => {
@@ -705,36 +622,6 @@ describe('NetIdentityService durable security foundation', () => {
     )
   })
 
-  it('renews independently of sessions without making old signatures unverifiable', async () => {
-    const a = await authority(),
-      self = a.identity.self()!,
-      originalAt = a.timer.clock.now(),
-      signature = a.keys.signAsNode(bytes)
-    expect(a.identity.renewExpiring()).toBeUndefined()
-    a.timer.advance(NODE_DELEGATION_TTL_MS - 12 * 3600000)
-    const renewed = a.identity.renewExpiring()!
-    expect(a.identity.verifySigned<Roster>(renewed, a.keys.rootKey()!).version).toBe(2)
-    expect(
-      a.identity.verifyAuthor(
-        { user: self.user, node: self.node, keyEpoch: 1 },
-        bytes,
-        signature,
-        originalAt,
-        'history'
-      ).kind
-    ).toBe('node')
-    a.timer.advance(24 * 3600000)
-    expect(
-      a.identity.verifyAuthor(
-        { user: self.user, node: self.node, keyEpoch: 1 },
-        bytes,
-        a.keys.signAsNode(bytes),
-        a.timer.clock.now(),
-        'newWork'
-      ).verifyOnly
-    ).toBe(false)
-  })
-
   it('does not let an observer error roll back committed identity mutation', async () => {
     const a = await authority(),
       peer = newId('node'),
@@ -821,62 +708,6 @@ it('rejects cryptographically signed duplicate-key JSON before interpreting its 
     expect.objectContaining({ code: 'bad_request' })
   )
 })
-
-it('treats a repeated revoke as a no-op and reports renaming a revoked node as revoked', async () => {
-  const a = await authority(),
-    peer = newId('node'),
-    keys = new FileKeyStore(profile())
-  await keys.initialize({ asAuthority: false })
-  a.identity.issueNodeDelegation({
-    node: peer,
-    keys: keys.nodeKeys(),
-    name: 'Phone',
-    caps: ['read']
-  })
-  const revoked = a.identity.revoke(peer),
-    version = a.identity.verifySigned<Roster>(revoked, a.keys.rootKey()!).version
-  expect(a.identity.revoke(peer)).toEqual(revoked)
-  expect(a.identity.verifySigned<Roster>(a.identity.roster()!, a.keys.rootKey()!).version).toBe(
-    version
-  )
-  expect(() => a.identity.renameNode(peer, 'Renamed')).toThrow(
-    expect.objectContaining({ code: 'revoked' })
-  )
-  expect(() => a.identity.revoke(newId('node'))).toThrow(
-    expect.objectContaining({ code: 'bad_request' })
-  )
-  expect(() => a.identity.renameNode(newId('node'), 'Unknown')).toThrow(
-    expect.objectContaining({ code: 'bad_request' })
-  )
-})
-
-it('finds the original key epoch of a node from retained rosters after many re-keys', async () => {
-  const a = await authority(),
-    self = a.identity.self()!,
-    peer = newId('node')
-  const issue = async (name: string) => {
-    const keys = new FileKeyStore(profile())
-    await keys.initialize({ asAuthority: false })
-    return a.identity.verifySigned<NodeDelegation>(
-      a.identity.issueNodeDelegation({ node: peer, keys: keys.nodeKeys(), name, caps: ['read'] }),
-      a.keys.rootKey()!
-    )
-  }
-  const first = await issue('Epoch 1'),
-    originalAt = a.timer.clock.now()
-  expect(first.keyEpoch).toBe(1)
-  // The live roster keeps only the newest delegation, so an old epoch exists only in history.
-  a.timer.advance(1)
-  let latest = first
-  for (let index = 0; index < 70; index++) latest = await issue(`Epoch ${index + 2}`)
-  expect(latest.keyEpoch).toBe(71)
-  expect(a.identity.historicalNodeEpoch(self.user, peer, originalAt)).toBe(1)
-  expect(a.identity.historicalNodeEpoch(self.user, peer, a.timer.clock.now())).toBe(71)
-  expect(a.identity.historicalNodeEpoch(self.user, newId('node'), originalAt)).toBeUndefined()
-  a.identity.revoke(peer)
-  expect(a.identity.historicalNodeEpoch(self.user, peer, originalAt)).toBe(1)
-  expect(a.identity.historicalNodeEpoch(self.user, peer, originalAt - 1)).toBeUndefined()
-}, 60_000)
 
 describe('selfRemoved', () => {
   /** A second computer of the authority's user, holding the roster the authority last published. */

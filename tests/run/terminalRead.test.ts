@@ -87,10 +87,6 @@ describe('an agent reads its thread\'s terminals', () => {
     pty.on('exit', (event: { ptyId: string }) => { if (event.ptyId === ptyId) resolve() })
   })
 
-  it('is listed to the thread\'s agent', () => {
-    expect(listed()).toContain('terminal_read')
-  })
-
   it('quotes the error a failed command printed, without colors, with its exit code, after the shell exited, and hides a saved secret', async () => {
     const failed = await shell('t1', {
       sh: `printf '> build\\n\\033[31mnpm ERR! Missing script: "bild"\\033[0m\\ndeploy with ${TOKEN}\\n'; exit 3`,
@@ -137,27 +133,6 @@ describe('an agent reads its thread\'s terminals', () => {
     expect(() => pty.write(server, 'echo hi\n')).not.toThrow()
   })
 
-  it('names the terminal with the newest output by default, and reads any other by id', async () => {
-    const older = await shell('t1', { sh: `printf 'old build failed\\n'; exit 1`, ps: `'old build failed'; exit 1` }, 'failed')
-    await exited(older)
-    await new Promise((resolve) => setTimeout(resolve, 15))
-    const newer = await shell('t1', { sh: `printf 'tests: 3 passed\\n'; sleep 30`, ps: `'tests: 3 passed'; Start-Sleep 30` }, 'passed')
-    expect((await read({})).body.output.terminalId).toBe(newer)
-    const picked = await read({ terminalId: older })
-    expect(picked.body.output.text).toContain('old build failed')
-    // The running one is numbered as the panel numbers its tabs; one that ended is numbered apart (its tab may run a new shell).
-    expect(picked.body.terminals.map((terminal: { terminalId: string; title: string }) => [terminal.terminalId, terminal.title])).toEqual([[newer, 'Terminal'], [older, 'Ended terminal']])
-  })
-
-  it('pages back through long output by line number', async () => {
-    const long = await shell('t1', { sh: `i=1; while [ $i -le 300 ]; do echo "row $i"; i=$((i+1)); done`, ps: '1..300 | ForEach-Object { "row $_" }' }, 'row 300')
-    const last = await read({ terminalId: long, lines: 100 })
-    expect(last.body.output).toMatchObject({ fromLine: 201, toLine: 300, more: expect.stringContaining('before 201') })
-    const back = await read({ terminalId: long, lines: 100, before: last.body.output.fromLine })
-    expect(back.body.output.text.split('\n')[0]).toBe('row 101')
-    expect(back.body.output.toLine).toBe(200)
-  })
-
   it('reads only the thread\'s own terminals', async () => {
     const theirs = await shell('t2', { sh: `printf 'other thread\\n'; sleep 30`, ps: `'other thread'; Start-Sleep 30` }, 'other')
     const { body } = await read({})
@@ -174,14 +149,5 @@ describe('an agent reads its thread\'s terminals', () => {
     expect(isError).toBe(true)
     expect(text).toMatch(/connected to your other computers/)
     expect(text).not.toContain('local output')
-  })
-
-  it('forgets a thread\'s terminals, ended ones too, when the thread goes away', async () => {
-    const done = await shell('t1', { sh: `printf 'x\\n'; exit 0`, ps: `'x'; exit 0` }, 'x')
-    await exited(done)
-    const live = await shell('t1', { sh: `printf 'y\\n'; sleep 30`, ps: `'y'; Start-Sleep 30` }, 'y')
-    pty.killByThreadId('t1')
-    await exited(live)
-    expect((await read({})).body.terminals).toEqual([])
   })
 })

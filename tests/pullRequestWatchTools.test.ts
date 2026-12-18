@@ -46,35 +46,4 @@ describe('pull request watch agent tools', () => {
       expect(tool.available?.({ subagent: false } as never)).toBe(true)
     }
   })
-
-  it('starts a watch from an explicit PR, an omitted PR, and reports already-ended or already-passing PRs', async () => {
-    const { call, startAgentWatch } = setup()
-    expect(await call('watch_pull_request', { pr: 'not a pr' })).toMatchObject({ isError: true })
-
-    const explicit = await call('watch_pull_request', { pr: 'https://github.com/acme/app/pull/12' })
-    expect(explicit.isError).toBeFalsy()
-    expect(startAgentWatch).toHaveBeenLastCalledWith('thread-a', { repo: 'acme/app', number: 12 })
-    expect(JSON.parse(explicit.text)).toMatchObject({ watching: true, number: 12, next: expect.stringContaining('End your turn now') })
-
-    const passing = await call('watch_pull_request', { pr: 'acme/app#13' })
-    expect(JSON.parse(passing.text)).toMatchObject({ watching: true, checks: 'passing', next: expect.stringContaining('Checks already pass') })
-
-    const merged = await call('watch_pull_request', { pr: 'acme/app#50' })
-    expect(JSON.parse(merged.text)).toMatchObject({ watching: false, state: 'merged', next: expect.stringContaining('already merged') })
-
-    const implicit = await call('watch_pull_request', {})
-    expect(implicit.isError).toBeFalsy()
-    expect(startAgentWatch).toHaveBeenLastCalledWith('thread-a', undefined)
-
-    const missingProject = await call('watch_pull_request', { pr: 'other/repo#99' })
-    expect(missingProject).toMatchObject({ isError: true, text: expect.stringContaining('not one of the person') })
-  })
-
-  it('stops only the caller thread\'s watch', async () => {
-    const { call, stopAgentWatch } = setup()
-    const stopped = await call('unwatch_pull_request', {})
-    expect(stopped.isError).toBeFalsy()
-    expect(stopAgentWatch).toHaveBeenLastCalledWith('thread-a')
-    expect(JSON.parse(stopped.text)).toMatchObject({ watching: false, wasWatching: true, number: 12 })
-  })
 })

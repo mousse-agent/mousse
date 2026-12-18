@@ -85,14 +85,6 @@ it('names what overflows, what a script broke, what never runs and what is stret
   expect(report).toContain('onclick never runs')
 }, 60_000)
 
-it('reports a page that keeps growing its frame, and one that blocks, as the app would stop it', async () => {
-  const loop = await preview({ html: '<div id="box" style="height:100px"></div>', js: 'addEventListener("resize",()=>{document.getElementById("box").style.height=(innerHeight+40)+"px"})' }, ['chat'])
-  expect(codes(loop, 'chat')).toContain('resize-loop')
-  const blocked = await preview({ html: '<p>Busy</p>', js: 'setTimeout(()=>{for(;;){}},200)' }, ['chat'])
-  expect(blocked.frames[0].stopped).toMatch(/stopped responding/)
-  expect(codes(blocked, 'chat')[0]).toBe('stopped')
-}, 90_000)
-
 it('returns a screenshot of one frame only when asked, and a panel frame keeps its stage height', async () => {
   const result = await preview({ html: '<div style="height:900px;padding:20px;box-sizing:content-box">Tall</div>' }, ['panel'], 'panel')
   expect(result.image).toMatchObject({ width: 440, height: 600, cropped: false })

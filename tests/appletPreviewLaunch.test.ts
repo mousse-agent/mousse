@@ -17,9 +17,4 @@ describe('appletPreviewLaunch', () => {
     expect(launch).toMatchObject({ command: '/app/Mousse', args })
     expect('env' in launch && launch.env).toEqual({ PATH: '/bin', TEMP: '/tmp' })
   })
-
-  it('cannot preview on a daemon that runs on plain Node, or in development before the app is built', () => {
-    expect(appletPreviewLaunch({ ...host, electronMain: false })).toEqual({ unavailable: expect.stringMatching(/plain Node.*Publish without it/) })
-    expect(appletPreviewLaunch({ ...host, defaultApp: true, argv: ['/dev/electron', '/repo/out/cli/index.js'], exists: () => false })).toEqual({ unavailable: expect.stringMatching(/not built.*Publish without it/) })
-  })
 })

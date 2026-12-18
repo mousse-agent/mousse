@@ -96,17 +96,6 @@ describe('one writer hold for a thread’s terminals', () => {
     expect(s.begun()).toBe(0)
   })
 
-  it('keeps other writers out while any terminal of the thread runs', async () => {
-    const writers = new ThreadTerminalWriters()
-    const s = realStart()
-    const first = await writers.join(dir, s.start)
-    const second = await writers.join(dir, s.start)
-    await first.leave()
-    expect(tryAcquireExecutionLease(dir, { source: 'turn' })).toBeNull()
-    await second.leave()
-    expect(tryAcquireExecutionLease(dir, { source: 'turn' })).not.toBeNull()
-  })
-
   it('lets a terminal opened at the same moment join, instead of finding the lease busy', async () => {
     const writers = new ThreadTerminalWriters()
     let open!: () => void

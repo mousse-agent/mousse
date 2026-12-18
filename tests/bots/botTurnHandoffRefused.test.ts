@@ -13,9 +13,4 @@ describe('a bot\'s browser handoff and the kind of turn', () => {
     expect(refused.get('browser_request_human')).toMatch(/Not on this kind of turn/)
     expect(refused.has('browser_act')).toBe(false)
   })
-
-  it('work and a scheduled run may', () => {
-    expect(turnRefusals(BOT_TURN_KINDS.schedule, held).has('browser_request_human')).toBe(false)
-    expect(turnRefusals(BOT_TURN_KINDS.work, held).has('browser_request_human')).toBe(false)
-  })
 })

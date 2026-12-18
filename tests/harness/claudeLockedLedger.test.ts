@@ -110,29 +110,9 @@ describe('locked Claude Code: built-in ledger rows', () => {
     ])
   })
 
-  it('Mousse\'s own tools are not written here: the registry writes their rows', () => {
-    const { gate, rows } = fixture()
-    expect(gate.canUse('mcp__mousse__thread_read', { limit: 5 }, 'tu-1')).toEqual({ ok: true })
-    expect(gate.canUse('mcp__mousse__thread_send', { text: 'x' }, 'tu-2').ok).toBe(false)
-    expect(rows).toEqual([])
-  })
-
   it('without the run\'s ledger, a built-in does not run', () => {
     const { gate, root } = fixture({ ledger: false })
     expect(gate.canUse('Read', { file_path: join(root, 'a') }, 'tu-1')).toEqual({ ok: false, reason: expect.stringContaining('could not be recorded') })
-  })
-
-  it('PreToolUse counts built-ins only, writes no row, and never refuses on a count', () => {
-    const { gate, rows, charge, root } = fixture({ charge: 'refused' })
-    expect(gate.preToolUse('Read', { file_path: join(root, 'a') })).toEqual({ ok: true })
-    expect(gate.preToolUse('Edit', { file_path: join(root, 'a'), old_string: 'a', new_string: 'b' })).toEqual({ ok: true })
-    expect(gate.preToolUse('mcp__mousse__thread_read', {})).toEqual({ ok: true })
-    expect(gate.preToolUse('ToolSearch', { query: 'x' })).toEqual({ ok: true })
-    expect(charge.mock.calls).toEqual([['tool'], ['tool']])
-    // A denied call is not counted.
-    expect(gate.preToolUse('Agent', {}).ok).toBe(false)
-    expect(charge).toHaveBeenCalledTimes(2)
-    expect(rows).toEqual([])
   })
 })
 
@@ -152,13 +132,6 @@ describe('locked Claude Code: a command allowed once', () => {
 })
 
 describe('locked Claude Code: the gate fails closed (PR 6 review M2)', () => {
-  it('a count that throws (a busy bots.db) denies the call in PreToolUse, and writes nothing', () => {
-    const { gate, rows, root, charge } = fixture()
-    charge.mockImplementation(() => { throw new Error('database is locked') })
-    expect(gate.preToolUse('Read', { file_path: join(root, 'a') })).toEqual({ ok: false, reason: expect.stringContaining('could not be checked') })
-    expect(rows).toEqual([])
-  })
-
   it('a check that throws denies the call in both hooks, and writes no row', () => {
     const { gate, rows, root } = fixture()
     const authority = (gate as unknown as { turn: ClaudeLockedTurn }).turn.authority

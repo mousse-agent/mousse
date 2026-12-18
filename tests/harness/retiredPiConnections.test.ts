@@ -19,7 +19,6 @@ import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
 import { CODEX_CAPABILITIES } from '../../src/mms/harness/drivers/codex/adapter'
 import { adapterDriver } from '../../src/mms/run/testkit/harness'
-import { FOLDED_INTO_AGENT } from '../../src/shared/harness/move'
 import { describeStatus } from '../../src/shared/harness/status'
 import { pickerProviders } from '../../src/renderer/lib/providerSnapshots'
 import { FakeIssuer, plainCodec } from './chatgpt/fakeIssuer'
@@ -231,10 +230,6 @@ function turnSpec(binding: TurnSpec['binding']): TurnSpec {
 }
 
 describe('retired legacy-only Pi connections', () => {
-  it('the table is the agents table for every retired provider', () => {
-    for (const [providerId, retired] of Object.entries(PI_RETIRED)) expect(FOLDED_INTO_AGENT[providerId]).toBe(retired.moveTo)
-  })
-
   it.each([false, true])('startup, the providers page and the usage page make no request (sign-in expired: %s)', async (expired) => {
     const profile = await upgraded({ expired })
     const snapshots = await settledSnapshots(profile)
@@ -298,16 +293,6 @@ describe('retired legacy-only Pi connections', () => {
     expect(profile.authUnchanged()).toBe(true)
   })
 
-  it('turned off, or with a binding signed out in Mousse, the refusal still points to Move', async () => {
-    const profile = await upgraded()
-    const { harness } = profile
-    const pinned = read('thread.json').modelOverride
-    const binding = await harness.bind(harness.resolveStored(pinned, { purpose: 'turn', allowDisabled: true }), { mode: 'agent' })
-    harness.instanceMap.setEntry('pi:openai-codex', { driver: 'pi', enabled: false, config: { displayName: 'ChatGPT', signedOutInMousse: true } })
-    expect(refusal(() => harness.resolveStored(pinned, { purpose: 'turn' }))).toMatchObject({ code: 'provider_retired' })
-    await expect(harness.startTurn(turnSpec(binding)).result).rejects.toMatchObject({ code: 'provider_retired' })
-  })
-
   it('offers no sign-in: the gateway and the credential service (the protocol and CLI path) refuse it, and the stored sign-in stays', async () => {
     const profile = await upgraded()
     await expect(profile.harness.instances.signIn('pi:openai-codex', 'api_key')).rejects.toMatchObject({ code: 'provider_retired' })
@@ -317,17 +302,6 @@ describe('retired legacy-only Pi connections', () => {
     await expect(profile.providerAuth.setApiKey('cursor', 'typed-key')).rejects.toThrow('Move it to Grok Build')
     expect(profile.authUnchanged()).toBe(true)
     expect(requests).toEqual([])
-  })
-
-  it('shows a Codex entry still saved under the old default name as Codex, and keeps a name the person typed', async () => {
-    const profile = await upgraded()
-    profile.harness.instanceMap.setEntry('codex:old-default', { driver: 'codex', enabled: false, config: { displayName: 'ChatGPT subscription 2', setup: 'managed' } })
-    profile.harness.instanceMap.setEntry('codex:typed', { driver: 'codex', enabled: false, config: { displayName: 'ChatGPT subscription for work', setup: 'managed' } })
-    const names = Object.fromEntries((await profile.harness.instances.snapshots(device)).map((entry) => [entry.instanceId, entry.displayName]))
-    expect(names['codex:old-default']).toBe('Codex 2')
-    expect(names['codex:typed']).toBe('ChatGPT subscription for work')
-    // Only what is shown changes: the stored name stays until the person renames the entry.
-    expect(profile.stored()['codex:old-default']).toMatchObject({ config: { displayName: 'ChatGPT subscription 2' } })
   })
 
   it('keeps the history and lets running work be read or stopped', async () => {

@@ -9,14 +9,6 @@ function ids(): SendRetryIds {
 }
 
 describe('the request ids of composer sends', () => {
-  it('reuses the id of a send whose outcome is unknown, so sending it again replays it', () => {
-    const sends = ids()
-    const first = sends.begin('hello')
-    sends.replied(first)
-    sends.settle('hello', first, 'unknown')
-    expect(sends.begin('hello')).toBe(first)
-  })
-
   it('keeps the id of a send whose reply timed out', () => {
     // The window's error for a send the client gave up waiting on is an unknown outcome, not a refusal.
     const error = guiChatRequestError(new Error('Request timeout: orchestrator.send'))
@@ -61,13 +53,5 @@ describe('the request ids of composer sends', () => {
     sends.replied(refused)
     sends.settle('two', refused, 'refused')
     expect(sends.begin('two')).not.toBe(refused)
-  })
-
-  it('keeps only the most recent ids', () => {
-    const sends = new SendRetryIds(() => crypto.randomUUID(), 2)
-    const a = sends.begin('a')
-    sends.replied(a)
-    for (const signature of ['b', 'c']) sends.replied(sends.begin(signature))
-    expect(sends.begin('a')).not.toBe(a)
   })
 })

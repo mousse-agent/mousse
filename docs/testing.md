@@ -85,6 +85,19 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 
 The list is for the wait between finding a failure and fixing it. It is not a place to park a test: a flaky test still gets its cause found (`moostack/skills/debug/SKILL.md`).
 
+## What the suite keeps
+
+Mousse is used all day to build Mousse, so a broken screen or a wrong label is seen within minutes. A leaked secret, a lost file or a dropped message is not. The suite keeps tests for failures of the second kind:
+
+- **Security and privacy:** secrets, keys and tokens never leak; permission, grant and trust refusals; path containment; quoting and injection; signatures.
+- **A person's work or data:** git state, worktrees, undo and restore, delete and purge, storage, migrations, crash and restart recovery, sync between devices, no lost or doubled messages, turns or queue items.
+- **Ordering and races** in the run engine, queue, steer, cancel and leases.
+- **Compatibility** between processes, devices and app versions.
+- **Real external programs and platforms:** what git, gh and the agent CLIs really produce, Windows, macOS and Linux differences, input methods.
+- **Repository rules** with nothing to observe at runtime: import boundaries, privacy bans, the no-GPU audit, the test-selection table.
+
+Do not add tests that only check what a component renders or a simple interaction with it, wording, stylesheets or source text, small pure helpers, shapes and constants TypeScript already checks, which mocks were called, timers and fixed waits, or something another test already covers. Check those in the real app.
+
 ## Adding tests for a feature
 
 Follow the [test-the-claim skill](../moostack/skills/test-the-claim/SKILL.md) first: it picks the level from what the PR claims. The rules below are about where the tests then go.
@@ -94,3 +107,5 @@ Follow the [test-the-claim skill](../moostack/skills/test-the-claim/SKILL.md) fi
 - For a test above the deciding module, answer: which incorrect change would fail this test while every lower test still passed? If there is no specific answer, the test belongs lower or not at all.
 - If the test spawns built output or reads a data file, add a rule to `tests/test-dependencies.json` and run `npm run test:plan` to see it selected. A test that reads a renderer source or stylesheet from disk counts: list it in the renderer rule, and `tests/testSelect.test.ts` fails until you do.
 - Keep gates visible: `it.skipIf` or `it.runIf` with the reason, never an early `return` inside the test.
+- No real time: wait for the event, the file or a deferred promise, never a sleep, a fixed wait or a poll that ends at a timeout. A test that has to prove nothing happens checks the state the rule decides from, not a quiet period.
+- A new test file is for a behaviour no file covers yet. Otherwise add rows or a case to the file that does.

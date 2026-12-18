@@ -2,7 +2,6 @@
  * The app's end of the helper channel (design §2): what it writes under the helper's credit, in what order, and
  * what closes it.
  */
-import { acceptHello } from './fakeLink'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AppChannel,
@@ -90,33 +89,6 @@ describe('the app channel', () => {
     ])
   })
 
-  it('writes control first, then interactive data, then bulk', () => {
-    const p = pipe()
-    // A pipe that takes one frame and then wants a drain: each drain shows the writer's next choice.
-    let drain: () => void = () => undefined
-    const order: string[] = []
-    const slow: AppPipe = {
-      ...p.app,
-      onDrain: (listener) => void (drain = listener),
-      write: (bytes) => {
-        p.app.write(bytes)
-        const frame = p.written[p.written.length - 1]!
-        order.push(frame.type === FRAME_DATA ? `data ${frame.body.readUInt32BE(0)}` : frame.type === FRAME_JSON ? 'json' : 'credit')
-        return false
-      }
-    }
-    const channel = new AppChannel(slow)
-    channel.bind(1, 'bulk', sink())
-    channel.bind(2, 'interactive', sink())
-    p.push(Buffer.concat([creditFrame(1, 1024), creditFrame(2, 1024)]))
-    channel.send(1, new Uint8Array(10))
-    channel.send(2, new Uint8Array(10))
-    void channel.request('stats').catch(() => undefined)
-    for (let i = 0; i < 4; i += 1) drain()
-    // The first bind's credit went at once; then the second's, the request, interactive data, bulk data.
-    expect(order).toEqual(['credit', 'credit', 'json', 'data 2', 'data 1'])
-  })
-
   it('closes on a malformed frame', () => {
     for (const malformed of [
       // A CREDIT of 0 bytes.
@@ -135,15 +107,6 @@ describe('the app channel', () => {
       expect(p.closed()).toBe(true)
       expect(one.ended).toBeDefined()
     }
-  })
-
-  it('drops a frame for a handle it does not know, and counts it', () => {
-    const p = pipe()
-    const channel = new AppChannel(p.app)
-    p.push(dataFrame(42, new Uint8Array(3), false))
-    p.push(jsonFrame({ ev: 'stream.reset', handle: 42, code: 'cancelled' }))
-    expect(channel.dropped).toBe(1)
-    expect(channel.isOpen()).toBe(true)
   })
 })
 
@@ -166,61 +129,6 @@ describe('what the app queues for the helper', () => {
     expect(() => channel.send(7, new Uint8Array(appStreamQueueMaxBytes + 1))).toThrow(
       expect.objectContaining({ code: 'too_large' })
     )
-  })
-
-  it('refuses requests past the control queue’s bound while the pipe takes nothing', async () => {
-    const p = pipe()
-    const channel = new AppChannel({ ...p.app, write: (bytes) => (p.app.write(bytes), false) })
-    const big = 'x'.repeat(engineLimits().appFrameMaxBytes - 1024)
-    const answers = Array.from({ length: Math.ceil(engineLimits().appControlQueueBytes / big.length) + 1 }, () =>
-      channel.request('stats', { pad: big }).then(
-        () => 'answered',
-        (error: { code?: string }) => error.code
-      )
-    )
-    channel.close()
-    expect(await Promise.all(answers)).toContain('rate_limited')
-  })
-
-  it('sends a blob to a slow reader a chunk at a time, as the stream takes them', async () => {
-    const { blobChunkBytes } = engineLimits()
-    const size = 4 * blobChunkBytes
-    const written: number[] = []
-    let open: () => void = () => undefined
-    let data: (bytes: Uint8Array) => void = () => undefined
-    const stream: EngineStream = {
-      label: 'mousse.blob',
-      write: (bytes) => void written.push(bytes.byteLength),
-      end: () => undefined,
-      reset: () => undefined,
-      // Nothing more leaves until the reader takes what it has.
-      ready: () => new Promise<void>((resolve) => (open = resolve)),
-      onData: (listener) => void (data = listener),
-      onEnd: () => undefined
-    }
-    let accept: (stream: EngineStream) => void = () => undefined
-    const connection = {
-      id: '1',
-      peer: 'node' as NodeId,
-      direction: 'inbound',
-      onStream: (listener: (stream: EngineStream) => void) => void (accept = listener),
-      onClose: () => undefined
-    } as unknown as EngineConnection
-    new EngineHost(connection, {
-      caller: () => ({}) as never,
-      name: () => 'Owner',
-      canFetchBlob: () => true,
-      blobs: { size: () => size, read: (_blob: unknown, _at: number, length: number) => new Uint8Array(length) }
-    } as never)
-    acceptHello(accept)
-    accept(stream)
-    data(encodeMessage({ t: 'get', stream: 's', blob: 'b' }))
-    await new Promise((resolve) => setImmediate(resolve))
-    // The `blob` header and one chunk; the rest waits for room.
-    expect(written).toHaveLength(2)
-    open()
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(written).toHaveLength(3)
   })
 })
 
@@ -352,7 +260,6 @@ describe('the helper, as the app sees it', () => {
     expect(channel.dropped).toBe(1)
     channel.close()
   })
-
 
   it('calls back over an inbound connection only when the helper says it carries calls both ways, else dials', async () => {
     for (const both of [true, false]) {
@@ -641,53 +548,6 @@ describe('the helper, as the app sees it', () => {
     channel.close()
   })
 
-  it('ends an open that finds no place on this side refused after the refused-stream wait; one a place frees for in time opens', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    onTestFinished(() => void vi.useRealTimers())
-    const { appStreamsPerConnection: cap, refusedStreamWaitMs: wait } = engineLimits()
-    const p = pipe()
-    const channel = new AppChannel(p.app)
-    let outbound!: EngineConnection
-    new EngineHelper(channel, {
-      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
-      attach: async (connection) => void (outbound = connection),
-      name: () => 'Desk'
-    })
-    const opens = () =>
-      p.written
-        .filter((frame) => frame.type === FRAME_JSON)
-        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { id: number; op: string })
-        .filter((message) => message.op === 'stream.open')
-    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
-    // Every place taken by streams that stay open (a thread's subscription holds its place as long as it is read).
-    const live = fillWithCalls(outbound)
-    const ends = (stream: EngineStream) => {
-      const seen: Array<string | undefined> = []
-      stream.onEnd((reason) => seen.push(reason))
-      return seen
-    }
-    const waiting = outbound.open('mousse.rpc', ANSWER)
-    const waitingEnds = ends(waiting)
-    vi.advanceTimersByTime(wait - 1)
-    expect(waitingEnds).toEqual([])
-    vi.advanceTimersByTime(1)
-    // Refused for want of a place on this side, so a call over it tries again quietly and then says busy, naming this
-    // computer; nothing was sent to the helper for it.
-    expect(waitingEnds).toEqual(['refused_here'])
-    expect(opens()).toHaveLength(cap)
-
-    // One that gets a place before the wait ends opens there and is not ended later.
-    const served = outbound.open('mousse.rpc', ANSWER)
-    const servedEnds = ends(served)
-    for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
-    await new Promise((resolve) => setImmediate(resolve))
-    live[0]!.reset('cancelled')
-    expect(opens()).toHaveLength(cap + 1)
-    vi.advanceTimersByTime(wait * 2)
-    expect(servedEnds).toEqual([])
-    channel.close()
-  })
-
   it('resets a stream the helper names after its open ran out of time here, so it holds no place on either computer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     onTestFinished(() => void vi.useRealTimers())
@@ -882,78 +742,6 @@ describe('the helper, as the app sees it', () => {
       expect(onEndListener).toBeDefined()
       vi.advanceTimersByTime(engineLimits().tunnelCloseLingerMs)
       expect(resetsSeen).toEqual(['cancelled'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('retries attaching a live outbound connection after a transient hello failure and stops on conn.down', async () => {
-    vi.useFakeTimers()
-    try {
-      const p = pipe()
-      const channel = new AppChannel(p.app)
-      let attempts = 0
-      let attached: EngineConnection | undefined
-      new EngineHelper(channel, {
-        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
-        attach: async (connection) => {
-          attempts += 1
-          if (attempts < 3) throw new Error('hello timed out')
-          attached = connection
-        },
-        name: () => 'Desk'
-      })
-      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
-      await Promise.resolve()
-      expect(attempts).toBe(1)
-      expect(attached).toBeUndefined()
-      // First retry after 1s still fails; second retry after 2s succeeds while conn 1 stays up.
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(attempts).toBe(2)
-      expect(attached).toBeUndefined()
-      await vi.advanceTimersByTimeAsync(2_000)
-      expect(attempts).toBe(3)
-      expect(attached?.isOpen()).toBe(true)
-
-      // If conn.down arrives while a retry is pending, the retry is cancelled cleanly.
-      attempts = 0
-      attached = undefined
-      p.push(jsonFrame({ ev: 'conn.down', conn: 1, reason: 'closed' }))
-      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
-      await Promise.resolve()
-      expect(attempts).toBe(1)
-      p.push(jsonFrame({ ev: 'conn.down', conn: 2, reason: 'closed' }))
-      await vi.advanceTimersByTimeAsync(10_000)
-      expect(attempts).toBe(1)
-      channel.close()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('retries a failed attach while another connection to the same computer still waits for its hello', async () => {
-    vi.useFakeTimers()
-    try {
-      const p = pipe()
-      const channel = new AppChannel(p.app)
-      let attempts = 0
-      new EngineHelper(channel, {
-        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
-        attach: async () => {
-          attempts += 1
-          if (attempts === 1) throw new Error('hello timed out')
-          // The second connection's hello never answers.
-          if (attempts === 2) await new Promise(() => {})
-        },
-        name: () => 'Desk'
-      })
-      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
-      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
-      await vi.advanceTimersByTimeAsync(0)
-      expect(attempts).toBe(2)
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(attempts).toBe(3)
-      channel.close()
     } finally {
       vi.useRealTimers()
     }

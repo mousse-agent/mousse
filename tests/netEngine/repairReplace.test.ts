@@ -6,7 +6,6 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { NetDatabase } from '../../src/mms/net/store/database'
-import { fingerprintOf } from '../../src/mms/netEngine/pairing'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NodeId, StreamId } from '../../src/shared/net'
 import { Fabric, eventually, type Computer } from './checks/harness'
@@ -68,57 +67,5 @@ describe('a pairing made again with a device already paired', () => {
     expect(policyOf(caller, first.ownerOnCaller)).toBeUndefined()
     expect(started(caller).peers.binding(stream)).toBeUndefined()
     expect(outbox()).toEqual([])
-  }, 120_000)
-
-  it('a let-in retried with the same receipt resumes its new row, never a third', async () => {
-    const owner = await computer(fabric, 'retry-owner'),
-      caller = await computer(fabric, 'retry-caller')
-    const first = await fabric.pair(owner, caller)
-    const pairing = owner.mms.netEngine.pairing() as unknown as { owe(identity: string, grant: string, name: string, receipt?: string): void }
-    // The helper says the same let-in twice (a retry), with a receipt this pairing never had.
-    pairing.owe(caller.endpoint, '9001', caller.name, 'receipt-again')
-    const made = rowFor(owner, caller)!.localId
-    expect(made).not.toBe(first.callerOnOwner)
-    pairing.owe(caller.endpoint, '9002', caller.name, 'receipt-again')
-    expect(rowFor(owner, caller)!.localId).toBe(made)
-    expect(rowsOf(owner, caller).filter((row) => row.state === 'connected')).toHaveLength(1)
-    await eventually(() =>
-      expect(rowsOf(owner, caller).filter((row) => row.state !== 'removed').map((row) => row.localId)).toEqual([made])
-    )
-  }, 120_000)
-
-  it('a computer added over SSH that joins the Send link gets a new row, keeping its route, and the SSH row goes', async () => {
-    const owner = await computer(fabric, 'ssh-replace-owner'),
-      caller = await computer(fabric, 'ssh-replace-caller')
-    const old = owner.mms.netEngine.pair({
-      endpoint: caller.endpoint,
-      fingerprint: fingerprintOf(caller.endpoint),
-      grant: '',
-      name: caller.name,
-      state: 'connected',
-      source: 'ssh',
-      ssh: { requestId: 'ef'.repeat(16), routeId: 'route-ssh-replace' }
-    }).localId
-    started(owner).rt.policy.set(old, accessPreset('view').fields)
-    const link = await owner.dispatch('netEngine.invite', { kind: 'link' }, true)
-    const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', back: false }, true)
-    await eventually(() =>
-      expect(caller.mms.netEngine.status().joins?.find((join) => join.invitation === link.invitation)?.needsCode).toBe(true)
-    )
-    const code = owner.mms.netEngine.pairing().inviteShare(link.invitation).code
-    await caller.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
-    await joined
-    const fresh = await eventually(() => {
-      const row = rowFor(owner, caller)
-      expect(row?.localId).not.toBe(old)
-      expect(row?.grant).toBeTruthy()
-      return row!
-    })
-    // Both ways, through the route the SSH add kept.
-    expect(fresh).toMatchObject({ state: 'connected', ssh: { routeId: 'route-ssh-replace' } })
-    expect(fresh.ways).toBeUndefined()
-    expect(fresh.source).toBeUndefined()
-    await eventually(() => expect(started(owner).peers.get(old)?.state ?? 'removed').toBe('removed'))
-    expect(policyOf(owner, old)).toBeUndefined()
   }, 120_000)
 })

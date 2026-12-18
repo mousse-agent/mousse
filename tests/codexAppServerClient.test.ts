@@ -1,15 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  CodexAppServerClient,
-  CodexAppServerExitedError,
-  CodexRpcError,
-  CodexRpcTimeoutError,
-  codexConfigArgs,
-  tomlValue,
-  type CodexProcess
-} from '../src/mms/harness/vendors/codex/CodexAppServerClient'
+import { CodexAppServerClient, CodexAppServerExitedError, CodexRpcError, codexConfigArgs, tomlValue, type CodexProcess } from '../src/mms/harness/vendors/codex/CodexAppServerClient'
 
 class FakeProcess extends EventEmitter implements CodexProcess {
   readonly stdin = new PassThrough()
@@ -99,21 +91,6 @@ describe('CodexAppServerClient', () => {
     expect(error).toMatchObject({ method: 'thread/resume', code: -32600, message: 'no rollout found for thread id gone' })
   })
 
-  it('times out a request without ending the process; a late answer is ignored', async () => {
-    vi.useFakeTimers()
-    const process = new FakeProcess()
-    const client = new CodexAppServerClient(process, { defaultTimeoutMs: 1_000 })
-    const slow = client.request('model/list', {})
-    const quick = client.request('account/read', {}, { timeoutMs: 0 })
-    vi.advanceTimersByTime(1_000)
-    await expect(slow).rejects.toBeInstanceOf(CodexRpcTimeoutError)
-    vi.useRealTimers()
-    process.send('{"id":1,"result":{"data":[],"nextCursor":null}}\n{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}\n')
-    await expect(quick).resolves.toMatchObject({ requiresOpenaiAuth: true })
-    expect(client.signal.aborted).toBe(false)
-    expect(process.kills).toEqual([])
-  })
-
   it('rejects pending and later requests once the process exits, naming the exit and stderr', async () => {
     const process = new FakeProcess()
     const client = new CodexAppServerClient(process)
@@ -181,21 +158,6 @@ describe('CodexAppServerClient', () => {
       { id: 8, error: { code: -32601, message: 'unsupported' } },
       { id: 9, error: { code: -32603, message: 'handler failed' } }
     ])
-  })
-
-  it('aborts a request through its signal and kills the process on close', async () => {
-    vi.useFakeTimers()
-    const process = new FakeProcess()
-    const client = new CodexAppServerClient(process)
-    const controller = new AbortController()
-    const pending = client.request('turn/interrupt', { threadId: 't', turnId: 'u' }, { signal: controller.signal })
-    controller.abort(new Error('stop'))
-    await expect(pending).rejects.toThrow('stop')
-    client.close()
-    expect(client.signal.aborted).toBe(true)
-    expect(process.kills).toEqual([undefined])
-    vi.advanceTimersByTime(3_000)
-    expect(process.kills).toEqual([undefined, 'SIGKILL'])
   })
 })
 

@@ -22,7 +22,6 @@ import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bot
 import { canonicalToolName, isBotVariant } from '../../src/shared/toolAliases'
 import { appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
-import { oldToolNamesIn } from './oldToolNames'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const THREAD = 'thread-a'
@@ -255,13 +254,5 @@ describe('who holds each Mousse tool, by kind of turn', () => {
 
   it('matches the pinned table', async () => {
     await expect(`${JSON.stringify(table, null, 1)}\n`).toMatchFileSnapshot('./__snapshots__/toolAuthorityParity.json')
-  })
-
-  // docs/plans/bot-turn-capabilities.md, rule 1: what a turn is told names only tools it can call by that name.
-  it('names no old tool in what any kind of turn is listed or answered', () => {
-    for (const [name, texts] of Object.entries(told)) {
-      const wrong = texts.filter((text) => oldToolNamesIn(text).length).map((text) => `${oldToolNamesIn(text).join(', ')} in: ${text.slice(0, 200)}`)
-      expect(wrong, name).toEqual([])
-    }
   })
 })

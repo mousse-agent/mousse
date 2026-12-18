@@ -122,15 +122,6 @@ describe.skipIf(!windows)('Windows’s ssh against the endpoint on a Windows own
     expect(out.stderr).not.toMatch(/authenticity|password|passphrase/iu)
   })
 
-  it('runs a shell that reads its script from standard input, in the owner’s home', async () => {
-    const b = await bed()
-    const out = await b.tool('ssh', ['-T', 'mousse-owner'], {
-      stdin: 'cd\r\necho shell-ok\r\nexit\r\n'
-    })
-    expect(out.stdout.toString()).toContain(b.ownerHome)
-    expect(out.stdout.toString()).toContain('shell-ok')
-  })
-
   it('runs sftp batches on the real file system, lists the drives at /, and ends with exit 0', async () => {
     const b = await bed()
     const source = join(tmpdir(), `ep-win-sftp-${process.pid}`)

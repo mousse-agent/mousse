@@ -6,7 +6,7 @@
  * finish" row; and a `mousse://` link that opened Mousse, with the profile choice when more than one profile has
  * networking on. The daemon is stubbed at `platformRequest`.
  */
-import { act, createElement, Fragment } from 'react'
+import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
@@ -224,21 +224,6 @@ describe('Let a device in while networking starts', () => {
     await click(button('Save'))
     expect(d.called('netEngine.phoneBots.set')).toEqual([{ node: 'joined', yes: enabled }])
   })
-
-  it('waits with how far it is, no error, and shows the code once the helper runs', async () => {
-    const d = daemon({ on: false, helper: { state: 'starting', step: 'launch' } })
-    const update = await dialog(d, 'in')
-    expect(d.called('netEngine.invite')).toEqual([])
-    expect(document.querySelector('[role="alert"]')).toBeNull()
-    expect(text()).toContain('Getting ready to connect… 25%')
-
-    await update({ helper: { state: 'starting', step: 'hello' } })
-    expect(text()).toContain('50%')
-
-    await update({ on: true, helper: { state: 'running' } })
-    expect(d.called('netEngine.invite')).toEqual([{}])
-    expect(field('Link').value).toBe(LINK)
-  })
 })
 
 describe('Scan or paste a sent link (§5.3)', () => {
@@ -302,18 +287,6 @@ describe('Scan or paste a sent link (§5.3)', () => {
     await click(button('Connect'))
     expect(d.called('netEngine.join')[0]).toMatchObject({ back: true, share: ['tcp://203.0.113.7:7443'] })
   })
-
-  it('says a damaged link is damaged, and joins nothing', async () => {
-    const d = daemon({}, { damaged: true })
-    await dialog(d, 'out')
-    await type(field('Pairing link'), LINK)
-    await submit(field('Pairing link'))
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-      'This link is damaged. Ask for a new one.'
-    )
-    expect(button('Connect')).toBeUndefined()
-    expect(d.called('netEngine.join')).toEqual([])
-  })
 })
 
 describe('a Send link that did not finish (§5.4)', () => {
@@ -325,14 +298,6 @@ describe('a Send link that did not finish (§5.4)', () => {
     online: false,
     unfinished: true,
     ...fields
-  })
-  it.each([
-    ['the link is still valid', { linkValid: true }, ['retry', 'remove']],
-    ['the link has expired', {}, ['remove']]
-  ] as const)('reads "Pairing didn\'t finish" when %s', (_name, fields, actions) => {
-    const view = engineRow(device(fields))
-    expect(view.line).toBe("Pairing didn't finish")
-    expect(view.actions).toEqual(actions)
   })
 
   it('asks for the code of a join Retry repeated, in Settings → Devices', async () => {
@@ -346,38 +311,5 @@ describe('a Send link that did not finish (§5.4)', () => {
     await type(boxes[0]!, '654321')
     await click(button('Confirm'))
     expect(d.called('netEngine.join.code')).toEqual([{ invitation: 'inv-r', code: '654321' }])
-  })
-})
-
-describe('a mousse:// link that opened Mousse (§5.2)', () => {
-  const both = () =>
-    createElement(Fragment, null, createElement(PairLinkHost), createElement(EngineDevicesSection))
-
-  it('opens Scan or paste with it in Settings → Devices', async () => {
-    const d = daemon()
-    d.state.profiles = [{ id: 'p1', displayName: 'Work', networked: true }]
-    useAppStore.setState({ profileId: 'p1' })
-    await mount(both())
-    await d.arrive(LINK)
-    expect(d.called('netEngine.join.preview')).toContainEqual({ ticket: LINK })
-    expect(text()).toContain('Use the computer in this link from here?')
-  })
-
-  it('asks which profile joins when more than one has networking on', async () => {
-    const d = daemon()
-    d.state.profiles = [
-      { id: 'p1', displayName: 'Work', networked: true },
-      { id: 'p2', displayName: 'Home', networked: true },
-      { id: 'p3', displayName: 'Off' }
-    ]
-    useAppStore.setState({ profileId: 'p1' })
-    await mount(both())
-    await d.arrive(LINK)
-    expect(text()).toContain('Which profile joins?')
-    expect(button('Home')).toBeTruthy()
-    expect(button('Off')).toBeUndefined()
-    expect(d.called('netEngine.join.preview')).toEqual([])
-    await click(button('Work'))
-    expect(d.called('netEngine.join.preview')).toContainEqual({ ticket: LINK })
   })
 })

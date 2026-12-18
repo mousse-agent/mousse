@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { watchAgentChoosers, withChooserGuidance, FILE_CHOOSER_GUIDANCE } from '../src/browser-worker/action/fileChooser'
+import { watchAgentChoosers } from '../src/browser-worker/action/fileChooser'
 import type { CdpEventListener, CdpTransport } from '../src/browser-worker/cdp/transport'
 
 /** A CDP port that records what is sent and lets the test raise `Page.fileChooserOpened` on a session. */
@@ -21,43 +21,6 @@ function fakeCdp(options: { failEnable?: boolean } = {}) {
 }
 
 describe('an agent step\'s file-chooser watch', () => {
-  it('turns interception on for the step\'s sessions and off when it stops', async () => {
-    const { cdp, sent, listeners } = fakeCdp()
-    const watch = await watchAgentChoosers(cdp, { sessionIds: ['', 'frame-1'] })
-    await watch.stop()
-    expect(sent.map((entry) => [entry.sessionId, entry.params])).toEqual([
-      ['', { enabled: true, cancel: true }], ['frame-1', { enabled: true, cancel: true }],
-      ['', { enabled: false }], ['frame-1', { enabled: false }]
-    ])
-    expect(listeners.size).toBe(0)
-  })
-
-  it('counts only its own sessions\' choosers, and none after it stopped', async () => {
-    const { cdp, sent, open } = fakeCdp()
-    const watch = await watchAgentChoosers(cdp, { sessionIds: [''] })
-    open(undefined)
-    open('another-tab')
-    expect(watch.opened).toBe(1)
-    await watch.stop()
-    // A stray chooser after the step: nothing answers it from here, and nothing waits on it.
-    open(undefined)
-    expect(watch.opened).toBe(1)
-    expect(await watch.take(1_000)).toBeUndefined()
-    expect(sent.filter((entry) => entry.method !== 'Page.setInterceptFileChooserDialog')).toEqual([])
-  })
-
-  it('hands an upload the chooser its click opens, or nothing once the wait or the step ends', async () => {
-    const { cdp, open } = fakeCdp()
-    const watch = await watchAgentChoosers(cdp, { sessionIds: [''], upload: { sessionId: '' } })
-    const taken = watch.take(1_000)
-    open(undefined, 42)
-    expect(await taken).toEqual({ backendNodeId: 42, mode: 'selectSingle', sessionId: '' })
-    expect(await watch.take(10)).toBeUndefined()
-    const pending = watch.take(60_000)
-    await watch.stop()
-    expect(await pending).toBeUndefined()
-  })
-
   it('leaves interception on for a person who holds the tab\'s chooser, and never throws on a gone tab', async () => {
     const held = fakeCdp()
     const watch = await watchAgentChoosers(held.cdp, { sessionIds: [''], keep: () => true })
@@ -72,16 +35,6 @@ describe('an agent step\'s file-chooser watch', () => {
     const refused = fakeCdp({ failEnable: true })
     await expect(watchAgentChoosers(refused.cdp, { sessionIds: [''] })).rejects.toThrow('Target closed')
     expect(refused.listeners.size).toBe(0)
-  })
-
-  it('adds the upload guidance to a step that opened a chooser, never to an upload', async () => {
-    const { cdp, open } = fakeCdp()
-    const watch = await watchAgentChoosers(cdp, { sessionIds: [''] })
-    expect(withChooserGuidance(undefined, { type: 'click' }, watch)).toBeUndefined()
-    open(undefined)
-    expect(withChooserGuidance(undefined, { type: 'click' }, watch)).toBe(FILE_CHOOSER_GUIDANCE)
-    expect(withChooserGuidance('Expected state was not observed', { type: 'click' }, watch)).toBe(`Expected state was not observed. ${FILE_CHOOSER_GUIDANCE}`)
-    expect(withChooserGuidance(undefined, { type: 'upload' }, watch)).toBeUndefined()
   })
 
   it('gives an upload only its own frame\'s chooser, and closes the page\'s around it', async () => {

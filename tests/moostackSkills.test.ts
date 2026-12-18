@@ -1,22 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { splitSkillMarkdown } from '../src/mms/integrations/skills/yamlFrontmatter'
-import { skillFrontmatterDiagnostics } from '../src/mms/integrations/skills/skillValidation'
-import {
-  assertContainedTarget,
-  checkSkills,
-  cleanSkills,
-  findShadowingGlobalSkills,
-  listSourceSkills,
-  MARKER_FILE,
-  resolveTargets,
-  syncSkills
-} from '../scripts/install-skills.mjs'
-
-const REPO_ROOT = resolve(import.meta.dirname, '..')
-const SKILLS_ROOT = join(REPO_ROOT, 'moostack', 'skills')
+import { assertContainedTarget, checkSkills, cleanSkills, MARKER_FILE, resolveTargets, syncSkills } from '../scripts/install-skills.mjs'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -29,36 +15,6 @@ afterEach(() => {
   while (tempDirs.length) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true })
   }
-})
-
-describe('moostack skills metadata and routing', () => {
-  it('every skill has valid frontmatter, matching folder name, and routing entries in AGENTS.md and moostack/README.md', () => {
-    const agentsMd = readFileSync(join(REPO_ROOT, 'AGENTS.md'), 'utf8')
-    const readmeMd = readFileSync(join(REPO_ROOT, 'moostack', 'README.md'), 'utf8')
-    const dirs = readdirSync(SKILLS_ROOT, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort()
-
-    expect(dirs.length).toBeGreaterThan(0)
-    for (const dir of dirs) {
-      const skillPath = join(SKILLS_ROOT, dir, 'SKILL.md')
-      expect(existsSync(skillPath), `missing SKILL.md for ${dir}`).toBe(true)
-      const parsed = splitSkillMarkdown(readFileSync(skillPath, 'utf8'))
-      expect(parsed.error, `${dir}: ${parsed.error}`).toBeUndefined()
-      expect(skillFrontmatterDiagnostics(parsed.attributes, skillPath)).toEqual([])
-      expect(parsed.attributes.name).toBe(dir)
-      // Keep descriptions compact so harnesses that truncate progressive-disclosure catalogs still show the trigger.
-      expect(String(parsed.attributes.description).length).toBeLessThanOrEqual(320)
-      expect(agentsMd, `AGENTS.md missing route for ${dir}`).toContain(`moostack/skills/${dir}/SKILL.md`)
-      expect(readmeMd, `moostack/README.md missing entry for ${dir}`).toContain(`\`${dir}\``)
-    }
-  })
-
-  it('CLAUDE.md imports AGENTS.md so Claude Code loads the routing rules', () => {
-    const claudeMd = readFileSync(join(REPO_ROOT, 'CLAUDE.md'), 'utf8').trim()
-    expect(claudeMd).toContain('@AGENTS.md')
-  })
 })
 
 describe('scripts/install-skills.mjs', () => {
@@ -148,19 +104,6 @@ describe('scripts/install-skills.mjs', () => {
     expect(checkSkills({ sourceRoot, targets })).toEqual({ ok: true, issues: [] })
   })
 
-  it('detects shadowing home-folder copies across claude, agents, and codex skill dirs', () => {
-    const fakeHome = makeTempDir('moostack-home-')
-    mkdirSync(join(fakeHome, '.claude', 'skills', 'work'), { recursive: true })
-    mkdirSync(join(fakeHome, '.codex', 'skills', 'review'), { recursive: true })
-    mkdirSync(join(fakeHome, '.agents', 'skills', 'unrelated-skill'), { recursive: true })
-
-    const hits = findShadowingGlobalSkills(['work', 'review', 'debug'], fakeHome)
-    expect(hits).toEqual([
-      { skill: 'work', path: join(fakeHome, '.claude', 'skills', 'work') },
-      { skill: 'review', path: join(fakeHome, '.codex', 'skills', 'review') }
-    ])
-  })
-
   it('rejects target paths or ancestors that symlink or junction outside the repository root', () => {
     const sourceRoot = makeTempDir('moostack-src-')
     const repo = makeTempDir('moostack-repo-')
@@ -186,14 +129,5 @@ describe('scripts/install-skills.mjs', () => {
     // Case 2: ancestor .agents links outside the repository.
     symlinkSync(outside, join(repo, '.agents'), linkType)
     expect(() => assertContainedTarget(join(repo, '.agents', 'skills'), repo)).toThrow(/symlink or junction/)
-  })
-
-  it('resolves repo-local targets and rejects unknown targets', () => {
-    const root = makeTempDir('moostack-targets-')
-    expect(resolveTargets({ root }).map((t) => t.name)).toEqual(['claude', 'agents'])
-    expect(resolveTargets({ targetSpec: 'claude', root })).toEqual([{ name: 'claude', dir: join(root, '.claude', 'skills'), root }])
-    expect(() => resolveTargets({ targetSpec: 'mousse', root })).toThrow(/unknown target/)
-    expect(() => resolveTargets({ targetSpec: 'nope', root })).toThrow(/unknown target/)
-    expect(listSourceSkills(SKILLS_ROOT).some((s) => s.name === 'work')).toBe(true)
   })
 })

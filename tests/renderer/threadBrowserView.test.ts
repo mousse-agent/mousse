@@ -136,29 +136,6 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     await vi.waitFor(() => expect(releases()).toBe(1))
   })
 
-  it('typing in the page\'s prompt dialog stays in its field and takes nothing; its OK takes the browser and answers with the text', async () => {
-    views.thread_a = { ...agentHas, dialog: { type: 'prompt', message: 'Your name?', defaultPrompt: '' } }
-    act(() => root.render(createElement(BrowserPanel)))
-    await vi.waitFor(() => expect(button('View')).toBeDefined())
-    act(() => button('View')!.click())
-    await settle()
-    const field = await vi.waitFor(() => host.querySelector<HTMLInputElement>('input[aria-label="Your answer"]')!)
-    const typed = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', keyCode: 74, bubbles: true, cancelable: true })
-    act(() => { field.dispatchEvent(typed) })
-    await settle()
-    expect(typed.defaultPrevented).toBe(false)
-    expect(methods()).not.toContain('browser.view.hold')
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Jo')
-      field.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    act(() => button('OK')!.click())
-    await vi.waitFor(() => expect(methods()).toContain('browser.view.send'))
-    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ request: { op: 'take' } })
-    const sent = calls.find((call) => call.method === 'browser.view.send')!
-    expect((sent.params.inputs as Array<{ input: unknown }>).map((entry) => entry.input)).toEqual([{ kind: 'dialog', accept: true, text: 'Jo' }])
-  })
-
   it('the person closes it from its line, whichever turn opened it: the line goes, and nothing is left open', async () => {
     act(() => root.render(createElement(BrowserPanel)))
     await vi.waitFor(() => expect(button('Close the agent\'s browser')).toBeDefined())
@@ -166,34 +143,5 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     await vi.waitFor(() => expect(host.querySelector('[aria-label="The agent\'s browser"]')).toBeNull())
     expect(calls.filter((call) => call.method === 'browser.view.close').map((call) => call.params)).toEqual([{ threadId: 'thread_a' }])
     expect(useThreadBrowserStore.getState().views.thread_a).toMatchObject({ open: false })
-  })
-
-  it('a Close that fails says why on the line, and the browser stays listed', async () => {
-    setThreadBrowserTransport((async (method: string, params: Record<string, unknown>) => {
-      if (method === 'browser.view.close') throw new Error('The browser did not answer')
-      return { browser: views[params.threadId as string] }
-    }) as never)
-    act(() => root.render(createElement(BrowserPanel)))
-    await vi.waitFor(() => expect(button('Close the agent\'s browser')).toBeDefined())
-    act(() => button('Close the agent\'s browser')!.click())
-    await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('The browser did not answer'))
-    expect(host.querySelector('[aria-label="The agent\'s browser"]')).not.toBeNull()
-  })
-
-  it('offers no Close for a thread of another computer: that computer closes its browser', async () => {
-    views['nod_aaaaaaaaaaaaaaaaaaaaaaaaaa:thread_c'] = agentHas
-    useAppStore.setState({ activeThreadId: 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa:thread_c' })
-    act(() => root.render(createElement(BrowserPanel)))
-    await vi.waitFor(() => expect(button('View')).toBeDefined())
-    expect(button('Close the agent\'s browser')).toBeUndefined()
-  })
-
-  it('shows no line for a thread whose agent has no browser open', async () => {
-    useAppStore.setState({ activeThreadId: 'thread_b' })
-    act(() => root.render(createElement(BrowserPanel)))
-    await vi.waitFor(() => expect(methods()).toContain('browser.view.get'))
-    await settle()
-    expect(host.querySelector('[aria-label="The agent\'s browser"]')).toBeNull()
-    expect(button('View')).toBeUndefined()
   })
 })

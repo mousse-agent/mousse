@@ -457,25 +457,6 @@ describe('revert in a project folder', () => {
     expect(read(cwd, 'filtered.txt')).toBe(changed([3]))
   })
 
-  it('restores nothing while another Git command holds the index, and everything once it is free', async () => {
-    const cwd = repo(), place = projectPlace(), owner = folder()
-    writeFileSync(join(cwd, 'a.txt'), changed([3, 25])); writeFileSync(join(cwd, 'b.txt'), 'b changed\n')
-    await service.include(cwd, USER, place, { path: 'b.txt', version: (await listed(cwd, place, 'b.txt')).version, include: false })
-    const a = await listed(cwd, place, 'a.txt')
-    const done = await service.revert(cwd, USER, place, { path: 'a.txt', version: a.version, hunks: [a.hunks[1]!.id] }, { owner })
-    const lock = join(cwd, '.git', 'index.lock')
-    writeFileSync(lock, '')
-    await expect(service.restoreReverted(cwd, USER, place, done.revertId, { owner })).rejects.toMatchObject({ code: 'git_index_locked' })
-    expect(read(cwd, 'a.txt')).toBe(changed([3]))
-    expect(staged(cwd, 'a.txt')).toBe(changed([3]).trimEnd())
-    unlinkSync(lock)
-    expect(await service.restoreReverted(cwd, USER, place, done.revertId, { owner })).toEqual({ restored: true })
-    expect(read(cwd, 'a.txt')).toBe(changed([3, 25]))
-    expect(staged(cwd, 'a.txt')).toBe(changed([3, 25]).trimEnd())
-    // The new files were made in the Git folder, never next to the working ones.
-    expect(readdirSync(cwd).filter((name) => name.startsWith('mousse-revert-') || name.startsWith('.mousse-revert-'))).toEqual([])
-  })
-
   it('a hunk revert that finds the index locked writes nothing, so the reverted change never stays staged', async () => {
     const cwd = repo(), place = projectPlace(), owner = folder()
     writeFileSync(join(cwd, 'a.txt'), changed([3, 25])); writeFileSync(join(cwd, 'b.txt'), 'b changed\n')

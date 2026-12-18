@@ -8,9 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { InstanceCounterStore } from '../../src/mms/harness/instances'
-import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { claudeAccountSubject } from '../../src/mms/harness/vendors/claude/accountSubject'
-import { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
@@ -67,14 +65,6 @@ describe('Claude account subject', () => {
     expect(subject({}, read({}))).toBeUndefined()
   })
 
-  it('ignores cloud variables while their route is off: a claude.ai switch still reads as another account', () => {
-    const cloud = { AWS_PROFILE: 'default', AWS_ACCESS_KEY_ID: 'AKIAONE', GOOGLE_APPLICATION_CREDENTIALS: '/keys/sa.json', ANTHROPIC_VERTEX_PROJECT_ID: 'p1' }
-    const a = subject(cloud, workHome(claudeJson('user-a')))
-    const b = subject(cloud, workHome(claudeJson('user-b')))
-    expect(a).toMatch(/^claude\.ai:user-a:/)
-    expect(a).not.toBe(b)
-  })
-
   it('on Bedrock, reads the AWS access key the calls are signed with; a profile without static keys is unknown', () => {
     const stored = claudeJson('user-a')
     const credentials = (key: string) => `[default]\naws_access_key_id = AKIADEFAULT\n\n[work]\naws_access_key_id = ${key}\naws_secret_access_key = secret\n`
@@ -91,59 +81,11 @@ describe('Claude account subject', () => {
     expect(subject({ CLAUDE_CODE_USE_BEDROCK: '1' }, workHome(stored))).toBeUndefined()
   })
 
-  it('on Bedrock, a named profile wins over key variables, as in the AWS SDK default chain', () => {
-    const stored = claudeJson('user-a')
-    const files = (key: string) => workHome(stored, { [join('/users/me', '.aws', 'credentials')]: `[work]
-aws_access_key_id = ${key}
-aws_secret_access_key = secret
-` })
-    const mixed = { CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'work', AWS_ACCESS_KEY_ID: 'AKIAENV', AWS_SECRET_ACCESS_KEY: 'env-secret' }
-    const one = subject(mixed, files('AKIAONE'))
-    expect(one).toMatch(/^bedrock:key:/)
-    // The profile's key changes between turns, the variables do not: another account.
-    expect(subject(mixed, files('AKIATWO'))).not.toBe(one)
-    expect(one).toBe(subject({ CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'work' }, files('AKIAONE')))
-    // A named profile without static keys is unknown, even with key variables set.
-    expect(subject({ ...mixed, AWS_PROFILE: 'sso' }, files('AKIAONE'))).toBeUndefined()
-  })
-
-  it('on Vertex, reads the principal of the Google credentials file, not its path', () => {
-    const vertex = { CLAUDE_CODE_USE_VERTEX: '1', GOOGLE_APPLICATION_CREDENTIALS: '/keys/sa.json', ANTHROPIC_VERTEX_PROJECT_ID: 'p1' }
-    const key = (email: string) => workHome(claudeJson('user-a'), { '/keys/sa.json': JSON.stringify({ type: 'service_account', client_email: email, private_key: 'k' }) })
-    const one = subject(vertex, key('one@p1.iam.gserviceaccount.com'))
-    expect(one).toMatch(/^vertex:sa:one@/)
-    // Another service account at the same path is another account.
-    expect(subject(vertex, key('two@p1.iam.gserviceaccount.com'))).not.toBe(one)
-    // A credential of another kind, or none (the metadata server): unknown.
-    expect(subject(vertex, workHome(claudeJson('user-a'), { '/keys/sa.json': JSON.stringify({ type: 'external_account' }) }))).toBeUndefined()
-    expect(subject({ CLAUDE_CODE_USE_VERTEX: '1' }, workHome(claudeJson('user-a')))).toBeUndefined()
-  })
-
   it('an apiKeyHelper or route in Claude Code\'s settings is honoured: the stored sign-in is not taken for the account', () => {
     const settings = (value: unknown) => workHome(claudeJson('user-a'), { [join('/homes/work', 'settings.json')]: JSON.stringify(value) })
     expect(subject({}, settings({ apiKeyHelper: '~/bin/get-key.sh' }))).toBeUndefined()
     expect(subject({}, settings({ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }))).toBeUndefined()
     expect(subject({}, settings({ env: { ANTHROPIC_API_KEY: 'sk-ant-api-one' } }))).toMatch(/env:/)
-  })
-})
-
-describe('Codex account subject', () => {
-  it('tells two ChatGPT accounts on the same plan apart', () => {
-    const service = new CodexProviderService(home(), new UserQuestionService(), {})
-    try {
-      const at = Date.now()
-      ;(service as unknown as { probeResult: unknown }).probeResult = { at, result: { kind: 'signed_in', planType: 'plus', email: 'a@example.com' } }
-      const a = service.account()
-      ;(service as unknown as { probeResult: unknown }).probeResult = { at, result: { kind: 'signed_in', planType: 'plus', email: 'b@example.com' } }
-      const b = service.account()
-      expect(a?.label).toBe('ChatGPT Plus')
-      expect(b?.label).toBe('ChatGPT Plus')
-      expect(a?.subject).not.toBe(b?.subject)
-      ;(service as unknown as { probeResult: unknown }).probeResult = { at, result: { kind: 'signed_in', planType: 'plus', email: null } }
-      expect(service.account()?.subject).toBeUndefined()
-    } finally {
-      service.stop()
-    }
   })
 })
 

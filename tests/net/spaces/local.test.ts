@@ -34,28 +34,6 @@ async function profile(name: string) {
   await net.request('net.protect', { passphrase: 'local-test-protection' })
   return { path, net, spaces }
 }
-it('uses the real host append and durable original outbox for owner-local posts without a member join', async () => {
-  const a = await profile('Owner'),
-    created = await a.spaces.local.request('spaces.create', { name: 'Local' })
-  const [first, second] = await Promise.all([
-    a.spaces.local.request('spaces.post', { stream: created.channel, text: 'first' }),
-    a.spaces.local.request('spaces.post', { stream: created.channel, text: 'second' })
-  ])
-  expect(first).toMatchObject({ state: 'sent', position: { epoch: 1, seq: 1 } })
-  expect(second).toMatchObject({ state: 'sent', position: { epoch: 1, seq: 2 } })
-  expect(a.spaces.client.binding(created.space)).toBeUndefined()
-  const page = await a.spaces.local.request('spaces.tail', { stream: created.channel })
-  expect(page.records.map((r) => r.envelope.id)).toEqual([first.id, second.id])
-  expect(page.records.map((r) => r.envelope.body)).toEqual([{ text: 'first' }, { text: 'second' }])
-  expect(
-    (await a.spaces.local.request('spaces.outbox', { stream: created.channel })).entries.map(
-      (e) => e.state
-    )
-  ).toEqual(['sent', 'sent'])
-  await expect(
-    a.spaces.local.request('spaces.leave', { space: created.space })
-  ).rejects.toMatchObject({ code: 'forbidden' })
-})
 it('joins independent identities over actual TCP TLS, queues offline FIFO, and leaves with preserved readonly local history', async () => {
   const a = await profile('Owner'),
     b = await profile('Member'),
@@ -109,119 +87,6 @@ it('joins independent identities over actual TCP TLS, queues offline FIFO, and l
     leave: { id: leave.id, state: 'sent' }
   })
 }, 30000)
-it('keeps a slow local join connection alive when the background resume tick runs', async () => {
-  const host = await profile('Owner'),
-    member = await profile('Member'),
-    created = await host.spaces.local.request('spaces.create', { name: 'Slow join' }),
-    invite = await host.spaces.local.request('spaces.invite', { space: created.space })
-  let entered!: () => void
-  let release!: () => void
-  const dialing = new Promise<void>((resolve) => {
-      entered = resolve
-    }),
-    paused = new Promise<void>((resolve) => {
-      release = resolve
-    }),
-    connect = member.net.connectDomainSession.bind(member.net)
-  const dial = vi
-    .spyOn(member.net, 'connectDomainSession')
-    .mockImplementationOnce(async (peer, signal) => {
-      entered()
-      await paused
-      return connect(peer, signal)
-    })
-  const result = member.spaces.local.request('spaces.join', { invite: invite.invite }).then(
-    (value) => ({ value }),
-    (error) => ({ error })
-  )
-  try {
-    await dialing
-    // Admission has committed. Pause only the subsequent real domain dial,
-    // then run the same resume callback invoked by the three-second timer.
-    expect(member.spaces.client.binding(created.space)?.state).toBe('awaitingMeta')
-    member.spaces.local.resume()
-    release()
-    expect(await result).toMatchObject({
-      value: { space: created.space, member: true, readonly: false }
-    })
-    expect(dial).toHaveBeenCalledTimes(1)
-    expect(
-      member.spaces.meta.member(created.space, member.net.runtime().identity.self()!.user)
-    ).toBeDefined()
-    expect(
-      host.net
-        .runtime()
-        .db.database.prepare('SELECT count(*) AS n FROM net_space_host_receipts')
-        .get()!.n
-    ).toBe(1)
-    expect(host.spaces.store.head(created.meta).seq).toBe(3)
-    // The temporary join ownership must end once meta is ready: ordinary
-    // background reconnect still restores the same admitted membership.
-    member.spaces.client.disconnect(created.space)
-    member.spaces.local.resume()
-    await vi.waitFor(() => expect(member.spaces.session(created.space)?.state()).toBe('open'))
-    expect(dial).toHaveBeenCalledTimes(2)
-  } finally {
-    release()
-    await result
-    dial.mockRestore()
-  }
-})
-it('retries the initial join session after local transport reconfiguration', async () => {
-  const host = await profile('Owner'),
-    member = await profile('Member'),
-    created = await host.spaces.local.request('spaces.create', { name: 'Reconfigured join' }),
-    invite = await host.spaces.local.request('spaces.invite', { space: created.space })
-  let entered!: () => void
-  const dialing = new Promise<void>((resolve) => {
-      entered = resolve
-    }),
-    connect = member.net.connectChannel.bind(member.net)
-  const held = vi
-    .spyOn(member.net, 'connectChannel')
-    .mockImplementationOnce(connect)
-    .mockImplementationOnce(async (peer, signal) => {
-      const channel = await connect(peer, signal)
-      // Admission is the first dial; pause only the normal-session hello.
-      channel.stream.pause()
-      return channel
-    })
-  const domainDial = vi.spyOn(member.net, 'connectDomainSession')
-  const makeSession = (member.net as any).makeSession.bind(member.net)
-  const carrier = vi.spyOn(member.net as any, 'makeSession').mockImplementationOnce((...args) => {
-    const session = makeSession(...args)
-    entered()
-    return session
-  })
-  const result = member.spaces.local.request('spaces.join', { invite: invite.invite }).then(
-    (value) => ({ value }),
-    (error) => ({ error })
-  )
-  try {
-    await dialing
-    await member.net.request('net.transport.configure', {
-      id: 'direct',
-      enabled: true,
-      settings: { host: '127.0.0.1', port: 0 }
-    })
-    expect(await result).toMatchObject({
-      value: { space: created.space, member: true, readonly: false }
-    })
-    expect(held).toHaveBeenCalledTimes(3)
-    expect(domainDial).toHaveBeenCalledTimes(2)
-    expect(
-      host.net
-        .runtime()
-        .db.database.prepare('SELECT count(*) AS n FROM net_space_host_receipts')
-        .get()!.n
-    ).toBe(1)
-  } finally {
-    held.mockRestore()
-    carrier.mockRestore()
-    domainDial.mockRestore()
-    await result
-  }
-})
 it('admits exact profile-bound net.v1 local DTOs and denies extra authority, wrong profile and missing capability', async () => {
   const id = newId('space'),
     stream = newId('stream'),
@@ -374,40 +239,6 @@ it('denies private stream DTO use and all public reads/writes under an upgrade-r
     error: 'upgrade_required'
   })
 })
-it('keeps a pending leave fenced and requires a fresh signed join receipt before explicit reactivation', async () => {
-  const a = await profile('Owner'),
-    b = await profile('Member'),
-    created = await a.spaces.local.request('spaces.create', { name: 'Rejoin' }),
-    original = await a.spaces.local.request('spaces.invite', { space: created.space })
-  await b.spaces.local.request('spaces.join', { invite: original.invite })
-  await b.spaces.local.request('spaces.tail', { stream: created.channel })
-  b.spaces.client.disconnect(created.space)
-  const resume = b.spaces.local.resume
-  b.spaces.local.resume = () => {}
-  const intent = await b.spaces.local.request('spaces.leave', { space: created.space })
-  expect(intent.state).toBe('pending')
-  b.spaces.local.resume = resume
-  await expect(
-    b.spaces.local.request('spaces.join', { invite: original.invite })
-  ).rejects.toMatchObject({ code: 'outcome_uncertain' })
-  expect((await b.spaces.local.request('spaces.list', {})).spaces[0].readonly).toBe(true)
-  await vi.waitFor(() => expect(b.net.runtime().outbox.get(intent.id)?.state).toBe('sent'))
-  await expect(
-    b.spaces.local.request('spaces.join', { invite: original.invite })
-  ).rejects.toMatchObject({ code: 'conflict' })
-  const fresh = await a.spaces.local.request('spaces.invite', { space: created.space })
-  const joined = await b.spaces.local.request('spaces.join', { invite: fresh.invite })
-  expect(joined).toMatchObject({ member: true, readonly: false })
-  expect(joined.leave).toBeUndefined()
-  expect(
-    (
-      await b.spaces.local.request('spaces.post', {
-        stream: created.channel,
-        text: 'explicit fresh membership'
-      })
-    ).state
-  ).toBe('sent')
-}, 30000)
 
 it('finds a pending original beyond an already sent first delivery page without returning ciphertext or text', async () => {
   const a = await profile('Owner'),

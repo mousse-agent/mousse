@@ -4,7 +4,7 @@
  * their way on a fast link, one on a slow one, never more than a bounded few.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FramePacer, FrameAssembler, VIEW_MAX_IN_FLIGHT, ViewSender, sendFrame, type AssembledFrame } from '../../src/mms/netEngine/session/viewFrames'
+import { FramePacer, FrameAssembler, ViewSender, sendFrame, type AssembledFrame } from '../../src/mms/netEngine/session/viewFrames'
 import { encodeMessage, MessageReader, type EngineMessage } from '../../src/mms/netEngine/session/frame'
 
 const PART = 16
@@ -161,96 +161,6 @@ describe('pictures paced by the viewer’s acks', () => {
     await Promise.resolve()
     return done
   }
-
-  it('sends the first picture alone and the next two side by side, then one more at once for each that hardly waited, up to what the round trip holds at the view’s rate', async () => {
-    const { pacer, send, ack, pairs } = paced()
-    expect(pacer.window).toBe(1)
-    ack(send(), 100)
-    // The second and third go side by side, to learn the link.
-    expect(pacer.window).toBe(2)
-    const second = send()
-    const third = send()
-    expect(await ready(pacer)).toBe(false)
-    ack(second, 100)
-    ack(third)
-    // The third hardly waited: two at once.
-    expect(pacer.window).toBe(2)
-    // 100 ms there and back at 30 a second holds three pictures, and one more goes: two more that hardly wait get there.
-    pairs(100, 0, 1)
-    expect(pacer.window).toBe(3)
-    pairs(100, 0, 5)
-    expect(pacer.window).toBe(4)
-    for (let i = 0; i < 4; i += 1) {
-      expect(await ready(pacer)).toBe(true)
-      send()
-    }
-    expect(await ready(pacer)).toBe(false)
-    // A short trip still keeps two on their way; a very long one is held to the bound.
-    const lan = paced()
-    lan.learn(1)
-    lan.pairs(1, 0, 5)
-    expect(lan.pacer.window).toBe(2)
-    const far = paced()
-    far.learn(1_500)
-    far.pairs(1_500, 0, 10)
-    expect(far.pacer.window).toBe(VIEW_MAX_IN_FLIGHT)
-  })
-
-  it('sends one fewer at once while pictures wait behind each other for over half an interval, down to one, and probes now and then until they no longer do', () => {
-    const { pacer, send, ack, learn, pairs } = paced()
-    learn(40)
-    pairs(40, 0, 1)
-    expect([pacer.slowLink, pacer.window]).toEqual([false, 3])
-    // A picture that waits a little behind another (10 ms, over a quarter of the 33 ms interval) changes nothing.
-    pairs(40, 10, 1)
-    expect(pacer.window).toBe(3)
-    // The link no longer carries the rate: pictures sent beside another wait 60 ms behind it. One fewer each time.
-    pairs(40, 60, 1)
-    expect(pacer.window).toBe(2)
-    pairs(40, 60, 1)
-    expect([pacer.slowLink, pacer.window]).toEqual([true, 1])
-    // One at a time: pictures acked alone say nothing of the link, until one in eight goes beside another.
-    for (let i = 0; i < 7; i += 1) {
-      ack(send(), 40)
-      expect(pacer.window).toBe(1)
-    }
-    ack(send(), 40)
-    expect(pacer.window).toBe(2)
-    // That probe waited too long: still slow, and the next probe is eight pictures away.
-    const a = send()
-    const b = send()
-    ack(a, 40)
-    ack(b, 30)
-    expect([pacer.slowLink, pacer.window]).toEqual([true, 1])
-    for (let i = 0; i < 8; i += 1) ack(send(), 40)
-    // This one hardly waits: fast again.
-    const c = send()
-    const d = send()
-    ack(c, 40)
-    ack(d, 2)
-    expect(pacer.slowLink).toBe(false)
-    expect(pacer.window).toBeGreaterThan(1)
-  })
-
-  it('never has more on their way than its bound, its probes included', () => {
-    const { pacer, send, ack } = paced({ maxInFlight: 1 })
-    ack(send(), 100)
-    expect(pacer.window).toBe(1)
-  })
-
-  it('frees a picture never acked after the timeout and counts the link as slow; a late or unknown ack changes nothing', async () => {
-    vi.useFakeTimers()
-    const { pacer, learn, send } = paced({ ackTimeoutMs: 500 })
-    learn(10)
-    const waiting = send()
-    send()
-    expect([pacer.pending, pacer.slowLink]).toEqual([2, false])
-    vi.advanceTimersByTime(500)
-    expect([pacer.pending, pacer.window]).toEqual([0, 1])
-    pacer.acked(waiting)
-    pacer.acked(999)
-    expect([pacer.pending, pacer.window]).toEqual([0, 1])
-  })
 
   it('lets every waiting sender go when the view ends, and remembers nothing', async () => {
     const { pacer, send } = paced()

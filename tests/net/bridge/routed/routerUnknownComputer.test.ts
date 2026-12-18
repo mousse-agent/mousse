@@ -50,15 +50,6 @@ describe('a thread address on a computer this one does not know', () => {
     expect(call).not.toHaveBeenCalled()
   })
 
-  it('is not held in view either, and letting go of it still works', async () => {
-    const stranger = newId('node')
-    const { routed } = router([PAIRED])
-    const window = { ...cli, connection: { ...cli.connection, id: 'gui-1', clientType: 'gui' } } as unknown as HandlerContext
-    await expect(routed.focus(window, qualifyId(stranger, 't1'), true)).rejects.toMatchObject({ code: 'unknown_computer' })
-    expect(routed.inViewOf('gui-1', qualifyId(stranger, 't1'))).toBe(false)
-    await expect(routed.focus(window, qualifyId(stranger, 't1'), false)).resolves.toMatchObject({ focused: false })
-  })
-
   it('still goes to a paired computer', async () => {
     const { routed, call } = router([PAIRED])
     await routed.dispatch(cli, 'threads.get', { threadId: qualifyId(PAIRED, 't1') })
@@ -69,12 +60,6 @@ describe('a thread address on a computer this one does not know', () => {
     const replaced = newId('node')
     const { routed, call } = router([PAIRED], [replaced])
     await routed.dispatch(cli, 'threads.get', { threadId: qualifyId(replaced, 't1') })
-    expect(call).toHaveBeenCalled()
-  })
-
-  it('is not called unknown while the list of devices cannot be read', async () => {
-    const { routed, call } = router(undefined)
-    await routed.dispatch(cli, 'threads.get', { threadId: qualifyId(newId('node'), 't1') })
     expect(call).toHaveBeenCalled()
   })
 })

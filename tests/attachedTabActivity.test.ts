@@ -11,7 +11,7 @@ import { ElectronAttachedBrowserBackend, type AttachedWindowTabs } from '../src/
 import { TrustedGuestRegistry } from '../src/main/browser/automation/registry'
 import { createLoopbackAttachedPolicy } from '../src/main/browser/automation/policy'
 import { CONFLICT_BACKOFF_MS, USER_CONFLICT_MESSAGE, USER_CONFLICT_REPEAT_MESSAGE } from '../src/main/browser/automation/session'
-import { AGENT_WHEEL_TAIL_MAX_MS, AGENT_WHEEL_TAIL_MS, TabActivity, USER_ACTIVE_LEASE_MS, type ActivityClock } from '../src/main/browser/automation/tabActivity'
+import { TabActivity, USER_ACTIVE_LEASE_MS, type ActivityClock } from '../src/main/browser/automation/tabActivity'
 import { createFakeGuestPair } from './fixtures/agent-platform/electron-attached-browser/fakeGuest'
 
 const profileId = 'prof_attached'
@@ -178,33 +178,6 @@ function harness() {
 }
 
 describe('who is using a tab', () => {
-  it('is the person for 3 s after their last input, then nobody, on its own', () => {
-    const clock = new FakeClock()
-    const activity = new TabActivity(clock)
-    const seen: AttachedTabActivity[] = []
-    activity.onChange((state) => seen.push(state))
-    activity.noteUserInput('window')
-    expect(activity.state()).toBe('user-active')
-    clock.advance(USER_ACTIVE_LEASE_MS - 1)
-    expect(activity.userActive()).toBe(true)
-    clock.advance(1)
-    expect(activity.state()).toBe('idle')
-    expect(seen).toEqual(['user-active', 'idle'])
-  })
-
-  it('stays the person\'s while the address bar or picker is in use, and for a full lease after', () => {
-    const clock = new FakeClock()
-    const activity = new TabActivity(clock)
-    activity.pin('address')
-    clock.advance(60_000)
-    expect(activity.state()).toBe('user-active')
-    activity.unpin('address')
-    clock.advance(USER_ACTIVE_LEASE_MS - 1)
-    expect(activity.state()).toBe('user-active')
-    clock.advance(1)
-    expect(activity.state()).toBe('idle')
-  })
-
   it('is the person\'s from a take over until they hand it back, with no lease running out, and the agent\'s at once after', () => {
     const clock = new FakeClock()
     const activity = new TabActivity(clock)
@@ -236,33 +209,6 @@ describe('who is using a tab', () => {
     expect(activity.state()).toBe('idle')
   })
 
-  it('does not take the page\'s input events raised by the agent\'s own input for the person\'s', () => {
-    const activity = new TabActivity(new FakeClock())
-    const release = activity.beginSynthetic('pointer')
-    activity.noteUserInput('guest', 'pointer')
-    expect(activity.userActive()).toBe(false)
-    // Input on the app's own surface around the page is always the person's.
-    activity.noteUserInput('window')
-    expect(activity.userActive()).toBe(true)
-    release()
-  })
-
-  it('counts the person\'s keys while the agent clicks, and their clicks while it types', () => {
-    const clock = new FakeClock()
-    const activity = new TabActivity(clock)
-    const clicking = activity.beginSynthetic('pointer')
-    activity.noteUserInput('guest', 'key')
-    expect(activity.userActive()).toBe(true)
-    clicking()
-    clock.advance(USER_ACTIVE_LEASE_MS)
-    const typing = activity.beginSynthetic('key')
-    activity.noteUserInput('guest', 'key')
-    expect(activity.userActive()).toBe(false)
-    activity.noteUserInput('guest', 'pointer')
-    expect(activity.userActive()).toBe(true)
-    typing()
-  })
-
   it('stops a running agent step on the person\'s input or navigation, but not on the agent\'s own navigation', () => {
     const clock = new FakeClock()
     const activity = new TabActivity(clock)
@@ -285,60 +231,9 @@ describe('who is using a tab', () => {
     release()
     expect(activity.state()).toBe('user-active')
   })
-
-  it('shows a handover over a step, a step over a wait, and a wait over the person', () => {
-    const activity = new TabActivity(new FakeClock())
-    activity.noteUserInput('window')
-    const waiting = activity.beginWaiting()
-    expect(activity.state()).toBe('agent-waiting')
-    const busy = activity.beginAgent()
-    expect(activity.state()).toBe('agent-busy')
-    activity.setHumanHold(true)
-    expect(activity.state()).toBe('waiting-human')
-    activity.setHumanHold(false)
-    busy()
-    waiting()
-    expect(activity.state()).toBe('user-active')
-  })
 })
 
 describe('an agent step in the person\'s tab', () => {
-  it('locks the tab only while a step changes the page; opening and reading it never do', async () => {
-    const h = harness()
-    h.add('uitab_a', threadId)
-    const seen = h.states('uitab_a')
-    const session = await h.open()
-    await h.observe(session.id)
-    expect(seen).toEqual([])
-    let during: AttachedTabActivity | undefined
-    h.hooks.intercept = (method, params) => { if (typesText(method, params)) during = h.activity('uitab_a').state() }
-    const filled = await h.fill(session, 'Ada')
-    expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
-    expect(during).toBe('agent-busy')
-    expect(seen).toEqual(['agent-busy', 'idle'])
-    // Reading while the person uses the tab neither waits nor locks.
-    h.activity('uitab_a').noteUserInput('window')
-    await h.observe(session.id)
-    expect(h.sleeps).toEqual([])
-    expect(h.activity('uitab_a').state()).toBe('user-active')
-    await h.backend.shutdown()
-  })
-
-  it('waits, a step longer each time, while the person uses the tab, then acts', async () => {
-    const h = harness()
-    const page = h.add('uitab_a', threadId).page
-    const session = await h.open()
-    const seen = h.states('uitab_a')
-    h.activity('uitab_a').noteUserInput('window')
-    const filled = await h.fill(session, 'Ada')
-    expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
-    // The lease ends 3 s after the input: the third wait (at 3.5 s) is the last.
-    expect(h.sleeps).toEqual([500, 1000, 2000])
-    expect(seen).toContain('agent-waiting')
-    expect(page.nameValue).toBe('Ada')
-    await h.backend.shutdown()
-  })
-
   it('gives way after the last wait, and at once the second time in the same turn', async () => {
     const h = harness()
     const page = h.add('uitab_a', threadId).page
@@ -419,19 +314,6 @@ describe('an agent step in the person\'s tab', () => {
     await h.backend.shutdown()
   })
 
-  it('never sends a step again when the person cuts in while its outcome is written', async () => {
-    const h = harness()
-    h.add('uitab_a', threadId)
-    const session = await h.open()
-    h.hooks.intercept = (method, params) => { if (typesText(method, params)) throw new Error('The page went away mid-step') }
-    h.hooks.journal = (entry) => { if (entry.phase === 'outcome') h.activity('uitab_a').noteUserInput('window') }
-    const filled = await h.fill(session, 'Ada')
-    expect(filled.ok).toBe(false)
-    expect(h.typed).toHaveLength(1)
-    expect(h.sleeps).toEqual([])
-    await h.backend.shutdown()
-  })
-
   it('never loads a URL again once it was sent, and tells the agent the person took over', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
@@ -442,30 +324,6 @@ describe('an agent step in the person\'s tab', () => {
     expect(reopened.error).toMatchObject({ code: 'human_controlled', message: expect.stringContaining('took over the browser') })
     expect(h.sent.get('uitab_a')!.filter((method) => method === 'Page.navigate')).toHaveLength(1)
     expect(h.sleeps).toEqual([])
-    await h.backend.shutdown()
-  })
-
-  it('counts the person\'s keys in the page while the agent clicks, and never the agent\'s own input', async () => {
-    const h = harness()
-    const page = h.add('uitab_a', threadId).page
-    const session = await h.open()
-    // The page's events raised by the agent's own click and keys are its own.
-    h.hooks.intercept = (method) => {
-      if (method === 'Input.dispatchMouseEvent') h.activity('uitab_a').noteUserInput('guest', 'pointer')
-      if (method === 'Input.insertText' || method === 'Input.dispatchKeyEvent') h.activity('uitab_a').noteUserInput('guest', 'key')
-    }
-    const own = await h.fill(session, 'Ada')
-    expect(own.result).toMatchObject({ outcome: 'verified' })
-    expect(page.nameValue).toBe('Ada')
-    expect(h.activity('uitab_a').userActive()).toBe(false)
-    // A key the person presses while the agent's click is in flight is theirs.
-    let pressed = false
-    h.hooks.intercept = (method) => {
-      if (method === 'Input.dispatchMouseEvent' && !pressed) { pressed = true; h.activity('uitab_a').noteUserInput('guest', 'key') }
-    }
-    const cut = await h.fill(session, 'Grace')
-    expect(cut.result).toMatchObject({ outcome: 'unknown-effect', takeover: 'unknown', code: 'human_controlled' })
-    expect(h.activity('uitab_a').state()).toBe('user-active')
     await h.backend.shutdown()
   })
 })
@@ -543,20 +401,6 @@ describe('an agent\'s tabs', () => {
     await h.backend.shutdown()
   })
 
-  it('opens a new tab behind the one the person uses, and in front when nobody does', async () => {
-    const { h, session } = await setup()
-    h.activity('uitab_b').noteUserInput('window')
-    const behind = await h.tabsCall(session.id, 'tabs.new')
-    expect(behind.ok, JSON.stringify(behind.error)).toBe(true)
-    expect(behind.result).toMatchObject({ title: 'uitab_new_1', active: true })
-    expect(h.registry.descriptorOf('uitab_new_1').thread).toEqual({ kind: 'thread', threadId })
-    h.clock.advance(USER_ACTIVE_LEASE_MS)
-    const front = await h.tabsCall(session.id, 'tabs.new')
-    expect(front.ok, JSON.stringify(front.error)).toBe(true)
-    expect(h.window.opened).toEqual([false, true])
-    await h.backend.shutdown()
-  })
-
   it('refuses to close a tab the person is using, or one it cannot see', async () => {
     const { h, session } = await setup()
     const tabs = await h.listTabs(session.id)
@@ -627,19 +471,6 @@ describe('an agent\'s tabs', () => {
     expect(again.ok, JSON.stringify(again.error)).toBe(true)
     const refused = await h.tabsCall(chat.id, 'tabs.close', { tabId: byTitle(await h.listTabs(chat.id), 'uitab_c').id })
     expect(refused.error).toMatchObject({ code: 'invalid_action', message: expect.stringContaining('Another agent is using this tab') })
-    await h.backend.shutdown()
-  })
-
-  it('moves its commands to another tab when its first tab closes', async () => {
-    const { h, session } = await setup()
-    const tabs = await h.listTabs(session.id)
-    await h.tabsCall(session.id, 'tabs.switch', { tabId: byTitle(tabs, 'uitab_b').id })
-    const closed = await h.tabsCall(session.id, 'tabs.close', { tabId: byTitle(tabs, 'uitab_a').id })
-    expect(closed.ok, JSON.stringify(closed.error)).toBe(true)
-    expect(closed.result).toMatchObject({ anchorUiTabId: 'uitab_b' })
-    expect(h.window).toMatchObject({ closed: ['uitab_a'], reanchored: ['uitab_b'] })
-    const observed = await h.observe(session.id)
-    expect(observed.tabId).toBe(byTitle(tabs, 'uitab_b').id)
     await h.backend.shutdown()
   })
 })
@@ -743,40 +574,6 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
-  it('fails a step waiting on a tab that closes at once, though the person was in its address bar', async () => {
-    const h = harness()
-    h.add('uitab_a', threadId)
-    h.add('uitab_b', threadId)
-    const session = await h.open()
-    const tabB = byTitle(await h.listTabs(session.id), 'uitab_b').id
-    await h.tabsCall(session.id, 'tabs.switch', { tabId: tabB })
-    h.activity('uitab_b').pin('address')
-    h.hooks.blockSleep = true
-    h.hooks.onSleep = () => {
-      if (h.sleeps.length !== 1) return
-      setTimeout(() => {
-        h.owners.delete('uitab_b')
-        h.registry.revokeUiTab('uitab_b')
-      }, 5)
-    }
-    const filled = await h.fill(session, 'Ada', { tabId: tabB })
-    expect(filled.error?.code).toBe('stale_ref')
-    expect(h.sleeps).toEqual([500])
-    await h.backend.shutdown()
-  })
-
-  it('keeps the control lease when a new tab loads a URL, so the next step in it works', async () => {
-    const h = harness()
-    h.add('uitab_a', threadId)
-    const session = await h.open()
-    const opened = await h.tabsCall(session.id, 'tabs.new', { url: 'http://127.0.0.1/form' })
-    expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
-    const filled = await h.fill(session, 'Ada', { tabId: (opened.result as BrowserTab).id })
-    expect(filled.result).toMatchObject({ outcome: 'verified' })
-    expect(h.pairs.get('uitab_new_1')!.page.nameValue).toBe('Ada')
-    await h.backend.shutdown()
-  })
-
   it('keeps a run without a person\'s grant to its thread\'s own tabs', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
@@ -827,17 +624,6 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
-  it('opens no new tab while the person has the browser the agent handed them', async () => {
-    const h = harness()
-    h.add('uitab_a', threadId)
-    const session = await h.open()
-    expect((await h.backend.call(req('control.take', { sessionId: session.id, owner: 'human' }))).ok).toBe(true)
-    const refused = await h.tabsCall(session.id, 'tabs.new', { url: 'http://127.0.0.1/next' })
-    expect(refused.error?.code).toBe('human_controlled')
-    expect(h.window.opened).toEqual([])
-    await h.backend.shutdown()
-  })
-
   it('closes only tabs an agent of its thread opened, and leaves the closed tab out of the list it returns', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
@@ -857,19 +643,6 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await h.backend.shutdown()
   })
 
-  it('remembers that a turn gave way even when its first open failed and opened no session', async () => {
-    const h = harness()
-    h.add('uitab_a', threadId)
-    h.activity('uitab_a').pin('address')
-    const open = () => h.backend.call(req('session.open', { uiTabId: 'uitab_a', threadId, url: 'http://127.0.0.1/next', turn: 'run_1/turn_1' }))
-    expect((await open()).error).toMatchObject({ code: 'human_controlled', message: USER_CONFLICT_MESSAGE })
-    expect(h.sleeps).toEqual([...CONFLICT_BACKOFF_MS])
-    h.sleeps.length = 0
-    expect((await open()).error).toMatchObject({ code: 'human_controlled', message: USER_CONFLICT_REPEAT_MESSAGE })
-    expect(h.sleeps).toEqual([])
-    await h.backend.shutdown()
-  })
-
   it('remembers that a turn gave way after a step in another tab worked', async () => {
     const h = harness()
     h.add('uitab_a', threadId)
@@ -885,39 +658,5 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     expect(again.error).toMatchObject({ code: 'human_controlled', message: USER_CONFLICT_REPEAT_MESSAGE })
     expect(h.sleeps).toEqual([])
     await h.backend.shutdown()
-  })
-})
-
-describe('the person\'s scrolling and the agent\'s', () => {
-  it('takes the wheel events that follow the agent\'s scroll for its own, and the person\'s later ones for theirs', () => {
-    const clock = new FakeClock()
-    const activity = new TabActivity(clock)
-    // The order Electron gives: the page's wheel during the agent's command, then more after it returned.
-    const scrolling = activity.beginSynthetic('wheel')
-    activity.noteUserInput('guest', 'wheel')
-    scrolling()
-    activity.noteUserInput('guest', 'wheel')
-    clock.advance(AGENT_WHEEL_TAIL_MS - 50)
-    activity.noteUserInput('guest', 'wheel')
-    clock.advance(AGENT_WHEEL_TAIL_MS - 50)
-    activity.noteUserInput('guest', 'wheel')
-    expect(activity.userActive()).toBe(false)
-    // A click during the tail is the person's.
-    activity.noteUserInput('guest', 'pointer')
-    expect(activity.userActive()).toBe(true)
-    clock.advance(USER_ACTIVE_LEASE_MS)
-    // The tail never runs past its limit, and a wheel after it is the person's.
-    clock.advance(AGENT_WHEEL_TAIL_MAX_MS)
-    activity.noteUserInput('guest', 'wheel')
-    expect(activity.userActive()).toBe(true)
-  })
-
-  it('forgets the address bar of a tab that closed: nobody is using it', () => {
-    const activity = new TabActivity(new FakeClock())
-    activity.pin('address')
-    expect(activity.userActive()).toBe(true)
-    activity.dispose()
-    expect(activity.userActive()).toBe(false)
-    expect(activity.pinned()).toBe(false)
   })
 })

@@ -14,7 +14,6 @@ import type { Harness, TurnSpec } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import { testHarness } from '../../src/mms/run/testkit/harness'
-import { describeStatus } from '../../src/shared/harness/status'
 import type { TurnInput } from '../../src/mms/harness/adapter'
 
 const homes: string[] = []
@@ -103,61 +102,6 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
 }
 
 describe('the generic ACP driver', () => {
-  it('checks a new Custom command with an initialize-only handshake and then lists its models', async () => {
-    const { harness, calls, agent } = fixture([], { model: 'listed' })
-    const added = await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath, args: ['agent.js'] } })
-    expect(added.instanceId).toBe('acp:fake-agent')
-    await vi.waitFor(async () => {
-      const [snapshot] = await harness.instances.snapshots({ kind: 'device' })
-      expect(snapshot).toMatchObject({ runs: { state: 'yes' }, binary: { version: '1.2.3', source: 'override' }, caps: { toolControl: 'uncontrolled' }, auth: { state: 'not_required' } })
-      expect(snapshot?.models.entries.some((model) => model.id === 'listed')).toBe(true)
-      expect(agent.connections.map(({ request, killed }) => [request.purpose, killed])).toEqual([['handshake', true], ['models', true]])
-    })
-    expect(calls).toEqual(['initialize', 'initialize', 'session/new'])
-  })
-
-  it('offers Sign in from Settings before the account is checked, and Sign out after a Mousse sign-in', async () => {
-    const { harness, calls } = fixture([{ id: 'browser', name: 'Sign in with your account' }])
-    await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath } })
-    const snapshot = async () => (await harness.instances.snapshots({ kind: 'device' }))[0]!
-    await vi.waitFor(async () => expect((await snapshot()).auth).toMatchObject({ state: 'unknown', canSignIn: true }))
-    expect(describeStatus(await snapshot()).nextStep).toMatchObject({ action: 'sign_in', label: 'Sign in' })
-    await harness.instances.signIn('acp:fake-agent')
-    await vi.waitFor(async () => expect((await snapshot()).auth).toMatchObject({ state: 'signed_in', methodLabel: 'Sign in with your account', canSignOut: true }))
-    expect(calls).toContain('authenticate')
-    await harness.instances.signOut('acp:fake-agent')
-    expect(calls).toContain('logout')
-    expect((await snapshot()).auth.state).not.toBe('signed_in')
-  })
-
-  it('keeps a failed start-up check until the next one succeeds, through periodic checks', async () => {
-    let starts = false
-    const { harness, tick } = fixture([], { starts: () => starts })
-    await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath } })
-    const snapshot = async () => (await harness.instances.snapshots({ kind: 'device' }))[0]!
-    await vi.waitFor(async () => expect((await snapshot()).runs).toMatchObject({ state: 'no', failure: 'exited' }))
-    // A periodic check runs no start-up check for a command without a version flag.
-    tick(11 * 60_000)
-    await snapshot()
-    await vi.waitFor(async () => expect((await snapshot()).checkedAt).toBeDefined())
-    tick(11 * 60_000)
-    await harness.instances.snapshots({ kind: 'device' })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect((await snapshot()).runs).toMatchObject({ state: 'no', failure: 'exited' })
-    starts = true
-    await harness.instances.recheck('acp:fake-agent')
-    expect((await snapshot()).runs).toMatchObject({ state: 'yes' })
-  })
-
-  it('reports a command that cannot run as runs: no, never a fallback', async () => {
-    const { harness } = fixture()
-    await harness.instances.add({ driver: 'acp', config: { displayName: 'Missing', binaryPath: 'mousse-no-such-agent-command' } })
-    await vi.waitFor(async () => {
-      const [snapshot] = await harness.instances.snapshots({ kind: 'device' })
-      expect(snapshot.runs).toMatchObject({ state: 'no', failure: 'override_not_found' })
-    })
-  })
-
   it('runs a person’s turn, refuses delegation, and tells the thread it approves tools itself', async () => {
     const { harness, calls, notices, spec } = fixture()
     await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath } })
@@ -168,32 +112,6 @@ describe('the generic ACP driver', () => {
     await expect(harness.startTurn(spec(binding)).result).resolves.toMatchObject({ text: 'hello' })
     expect(calls.filter((call) => call.startsWith('prompt'))).toHaveLength(1)
     expect(notices).toEqual(['Fake agent approves tools itself.'])
-  })
-
-  it('shows the agent’s thoughts as they come, one row before each tool call and one after, then its reply', async () => {
-    const thought = (text: string): Update => ({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } })
-    const { harness, spec } = fixture([], {
-      updates: [
-        thought('Reading the '), thought('switcher.'),
-        { sessionUpdate: 'tool_call', toolCallId: 'read1', title: 'Read SideChatsPanel.tsx', status: 'in_progress' },
-        { sessionUpdate: 'tool_call_update', toolCallId: 'read1', status: 'completed' },
-        thought('Found the race.'),
-        say('Fixed.')
-      ]
-    })
-    await harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath } })
-    const binding = await harness.bind(harness.resolveStored({ instanceId: 'acp:fake-agent', llmProvider: '', model: 'default' }, { purpose: 'turn' }), { mode: 'agent', permissionMode: 'full' })
-    const turn = spec(binding)
-    await expect(harness.startTurn(turn).result).resolves.toMatchObject({ text: 'Fixed.' })
-    const thinking = vi.mocked(turn.sink.thinking).mock.calls.map(([event]) => event)
-    const rows = thinking.filter((event) => event.phase === 'complete').map((event) => event.content)
-    expect(rows).toEqual(['Reading the switcher.', 'Found the race.'])
-    // The first thought is on screen before the tool call starts, not held to the end of the turn.
-    const firstThought = vi.mocked(turn.sink.thinking).mock.invocationCallOrder[0]!
-    const toolStart = vi.mocked(turn.sink.tool).mock.invocationCallOrder[0]!
-    expect(firstThought).toBeLessThan(toolStart)
-    // A thought is never the reply.
-    expect(vi.mocked(turn.sink.text).mock.calls.map(([event]) => event).filter((event) => event.phase === 'complete').map((event) => event.content)).toEqual(['Fixed.'])
   })
 
   it('keeps the reply an agent writes just before it answers the prompt', async () => {

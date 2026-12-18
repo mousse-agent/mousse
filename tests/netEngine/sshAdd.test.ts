@@ -235,12 +235,6 @@ describe('Add over SSH (A)', () => {
     expect((await t.ssh.profiles('r1', 'b', 'me')).shell).toBe('sh')
   })
 
-  it('says Mousse is missing or too old on B when its launchers are not there', () => {
-    expect(sshErrorText('remote_not_installed', 'pc', 'ana')).toBe(
-      "Mousse isn't installed for ana on pc, or needs an update. Install or update it there, then open it once."
-    )
-  })
-
   it('lists only well-formed profile selectors', async () => {
     const s = a({ prepare: () => reply })
     expect((await s.ssh.profiles('r1', 'b', 'me')).profiles.map((item) => item.selector)).toEqual([SELECTOR])

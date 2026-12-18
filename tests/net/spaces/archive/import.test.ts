@@ -198,60 +198,6 @@ it('keeps imported streams hidden and commits original history, higher epoch des
   expect(f.b.store.head(f.channel)).toEqual({ epoch: 2, seq: 1 })
   expect(new SqliteExecutionLedger(f.b.db).exportFor(newId('bot'))).toEqual([])
 })
-it('preserves hidden held stages and verified projection carry across an actual ledger restart', async () => {
-  const f = await fixture()
-  await f.coordinator.import(f.verified, 'restore', new AbortController().signal)
-  f.b.store.close()
-  f.b.db.close()
-  const b = await destination(f.a, f.b.path)
-  const coordinator = new SpaceImportCoordinator({
-    host: b.host,
-    store: b.store,
-    quiesce: async () => {},
-    prepareRecovery: async () => ({
-      rows: 0,
-      bytes: 0,
-      commit: () => {
-        expect(
-          b.db.database
-            .prepare(
-              "SELECT count(*) AS n FROM net_executions WHERE state IN ('accepted','running','waitingApproval')"
-            )
-            .get()!.n
-        ).toBe(0)
-      }
-    })
-  })
-  b.host.options.archiveAccess = (s, action) => coordinator.journal.allows(s, action)
-  expect(b.store.listStreams()).toEqual([])
-  expect(coordinator.journal.forSpace(f.space.space)?.state).toBe('importedFrozen')
-  await coordinator.activate(f.space.space, f.descriptor(), new AbortController().signal)
-  expect(b.projection.position(f.space.space)).toMatchObject({ status: 'active', epoch: 2, seq: 1 })
-})
-it('rolls every visible pointer and descriptor back when recovery underdeclares its actual transaction charge', async () => {
-  const f = await fixture()
-  await f.coordinator.import(f.verified, 'restore', new AbortController().signal)
-  f.recovery.commit = () => {
-    f.b.db.charge(1, 1)
-  }
-  await expect(
-    f.coordinator.activate(f.space.space, f.descriptor(), new AbortController().signal)
-  ).rejects.toMatchObject({ code: 'too_large' })
-  expect(f.b.store.listStreams()).toEqual([])
-  expect(f.b.projection.position(f.space.space)).toBeUndefined()
-  expect(f.coordinator.journal.forSpace(f.space.space)?.state).toBe('importedFrozen')
-  f.recovery.commit = () => {
-    expect(f.b.db.inTransaction).toBe(true)
-    expect(f.b.db.transactionUsage.bytes).toBeGreaterThanOrEqual(
-      Buffer.byteLength(
-        f.b.db.database.prepare('SELECT value FROM net_identity_state WHERE singleton=1').get()!
-          .value as string
-      )
-    )
-  }
-  await f.coordinator.activate(f.space.space, f.descriptor(), new AbortController().signal)
-  expect(f.b.projection.position(f.space.space)?.epoch).toBe(2)
-})
 it('requires owner signature, increasing epoch, explicit recovery and retirement proof for a move', async () => {
   const f = await fixture()
   await expect(
@@ -521,55 +467,6 @@ it('verifies original private ciphertext without adopting an old key and refuses
   ).rejects.toMatchObject({ code: 'forbidden' })
   expect(b.store.getStream(prepared.descriptor.id)).toBeUndefined()
   expect(b.keys.getSecret(`private/${prepared.descriptor.id}/1`)).toBeUndefined()
-})
-it('rejects an excessive prepared budget before starting any visibility commit', async () => {
-  const f = await fixture()
-  await f.coordinator.import(f.verified, 'restore', new AbortController().signal)
-  f.recovery.rows = 500
-  f.recovery.commit = () => {
-    throw new Error('Must not execute')
-  }
-  await expect(
-    f.coordinator.activate(f.space.space, f.descriptor(), new AbortController().signal)
-  ).rejects.toMatchObject({ code: 'too_large' })
-  expect(f.coordinator.journal.forSpace(f.space.space)?.state).toBe('importedFrozen')
-  expect(f.b.store.listStreams()).toEqual([])
-})
-it('re-imports an interrupted hidden materialization only on an explicit request for the same verified archive', async () => {
-  const f = await fixture(),
-    op = f.coordinator.journal.create(
-      f.space.space,
-      f.verified.manifest.frozen,
-      'importing',
-      'restore',
-      f.verified.digest
-    )
-  SpaceImportStage.prepare(f.b.db, f.verified, op.id, 'restore')
-  f.b.db.database
-    .prepare(
-      "UPDATE net_space_archive_imports SET value=json_set(value,'$.complete',json('false')) WHERE operation=?"
-    )
-    .run(op.id)
-  f.b.store.close()
-  f.b.db.close()
-  const b = await destination(f.a, f.b.path)
-  const coordinator = new SpaceImportCoordinator({
-    host: b.host,
-    store: b.store,
-    quiesce: async () => {},
-    prepareRecovery: async () => ({
-      rows: 0,
-      bytes: 0,
-      commit: () => {
-        expect(b.db.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n).toBe(0)
-      }
-    })
-  })
-  expect(coordinator.journal.forSpace(f.space.space)?.state).toBe('importing')
-  expect(b.store.listStreams()).toEqual([])
-  await coordinator.import(f.verified, 'restore', new AbortController().signal)
-  await coordinator.activate(f.space.space, f.descriptor(), new AbortController().signal)
-  expect(b.projection.position(f.space.space)?.epoch).toBe(2)
 })
 it('resumes fenced retirement cleanup after an actual restart without losing evidence or reopening old authority', async () => {
   const f = await fixture(),

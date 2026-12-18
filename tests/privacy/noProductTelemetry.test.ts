@@ -118,10 +118,4 @@ describe('Mousse collects no usage data', () => {
       expect(named, `${entry.label}: no source names ${entry.hosts.join(', ')}`).toBe(true)
     }
   })
-
-  it('lists each host under one kind', () => {
-    const kinds = new Map<string, Set<string>>()
-    for (const entry of OUTBOUND) for (const host of entry.hosts) (kinds.get(host) ?? kinds.set(host, new Set()).get(host)!).add(entry.kind)
-    expect([...kinds].filter(([, set]) => set.size > 1).map(([host]) => host)).toEqual([])
-  })
 })

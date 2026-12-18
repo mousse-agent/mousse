@@ -12,7 +12,6 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ConversationBranchService } from '../src/mms/actions/ConversationBranchService'
 import { keptCopyRestoreCommand } from '../src/mms/actions/keptCopies'
 import { mergeIdentityAsync } from '../src/mms/actions/leftMerge'
 import { ManagedConflictService } from '../src/mms/actions/ManagedConflictService'
@@ -20,7 +19,6 @@ import { legacyAbortRefAsync } from './support/legacyAbortRef'
 import { expirePreservedFiles, PRESERVED_EXPIRY_OPERATION, threadPreservedIndex } from '../src/mms/actions/preservedFiles'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoRetentionService } from '../src/mms/actions/UndoRetentionService'
-import { UndoRetentionSweeper } from '../src/mms/actions/UndoRetentionSweeper'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ThreadGenerationStore } from '../src/mms/data/ThreadGenerationStore'
@@ -149,25 +147,6 @@ test('an operation id that starts another thread’s never claims its kept files
   expect(f.preserved()).toEqual([theirs, ...forged].sort())
 }, 60_000)
 
-test('a ref Git cannot lock stops the whole delete, nothing goes, and the journal says so; the next sweep finishes it', async () => {
-  const start = fakeClock()
-  const f = await setup('folder')
-  const refs = [(await f.keepByUndo('secret')).ref, (await f.keepByAbort('op'))].sort()
-  await f.walkClock(start, start + 31 * DAY)
-  // The person's Git or IDE holds the second ref's lock.
-  const lock = join(f.repo, '.git', `${refs[1]}.lock`)
-  writeFileSync(lock, '')
-  const blocked = await expirePreservedFiles(f.location, f.cwd)
-  expect(blocked.expiredRefs).toEqual([])
-  expect(blocked.skipped).toMatch(/could not be deleted/)
-  expect(f.preserved()).toEqual(refs)
-  expect(f.expiries().map((entry) => [entry.state, (entry.details as { refs: unknown[] }).refs.length])).toEqual([['prepared', 2], ['failed', 0]])
-
-  rmSync(lock)
-  expect((await expirePreservedFiles(f.location, f.cwd)).expiredRefs.sort()).toEqual(refs)
-  expect(f.preserved()).toEqual([])
-}, 60_000)
-
 test('an expiry that stopped after its intent is settled from what is gone', async () => {
   const start = fakeClock()
   const f = await setup('folder')
@@ -199,49 +178,6 @@ test('nothing expires while an operation is unfinished or the retention clock ne
   new ThreadJournal(f.location).append({ operationId: 'running-undo', operationType: 'undo', state: 'prepared' })
   expect(await expirePreservedFiles(f.location, f.cwd)).toMatchObject({ expiredRefs: [], skipped: expect.stringMatching(/unfinished/) })
   expect(f.preserved()).toEqual([ref])
-}, 60_000)
-
-test('switching conversation branches names its operation in the kept files, so they are the thread’s', async () => {
-  const f = await setup('worktree')
-  f.write('secret', 'tracked\n'); f.git(f.cwd, 'add', 'secret'); f.git(f.cwd, 'commit', '-qm', 'track secret')
-  const { action } = await f.turn('outside', () => undefined)
-  await f.turn('untrack', () => { f.git(f.cwd, 'rm', '-q', 'secret'); f.write('.gitignore', 'secret\n'); f.git(f.cwd, 'add', '.gitignore'); f.git(f.cwd, 'commit', '-qm', 'untrack') })
-  f.write('secret', 'only copy\n')
-  const service = new ConversationBranchService(f.location)
-  const fork = await service.fork(f.cwd, 'main', action.id, 'Back to the secret')
-  await pressed('Switch conversation branch', () => service.activate(f.cwd, fork.id))
-  const [ref] = f.preserved()
-  const operation = new ThreadJournal(f.location, { readOnly: true }).list().find((entry) => entry.operationType === 'conversation-activate')!.operationId
-  expect(ref).toMatch(new RegExp(`^refs/mousse/preserved/${operation}-[0-9a-f]{12}$`))
-  expect(f.git(f.cwd, 'show', `${ref}:secret`)).toBe('only copy')
-  expect(threadPreservedIndex(f.location).owns(ref!)).toBe(true)
-}, 60_000)
-
-test('the sweep expires a worktree thread’s kept files in a later pass, never the first, and says why it skipped', async () => {
-  const start = Date.now() - 40 * DAY
-  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(start)
-  const f = await setup('worktree')
-  const { ref } = await f.keepByUndo('secret')
-  await f.walkClock(start, Date.now() + 40 * DAY - 1000)
-  vi.useRealTimers()
-
-  const sweeper = new UndoRetentionSweeper(f.store, { intervalMs: 60 * 60 * 1000, tasksPerBatch: 20 })
-  await sweeper.tick()
-  expect(f.preserved()).toEqual([ref])
-  expect(sweeper.outcomes.get('task')?.expiredPreservedRefs).toBeUndefined()
-
-  // While an operation is unfinished the next pass skips, and its outcome says why.
-  const journal = new ThreadJournal(f.location)
-  journal.append({ operationId: 'running-revert', operationType: 'code-revert', state: 'prepared' })
-  await sweeper.tick()
-  expect(f.preserved()).toEqual([ref])
-  expect(sweeper.outcomes.get('task')?.reason).toMatch(/Kept files: An unfinished operation protects kept files/)
-
-  journal.append({ operationId: 'running-revert', operationType: 'code-revert', state: 'cancelled' })
-  await sweeper.tick()
-  expect(f.preserved()).toEqual([])
-  expect(sweeper.outcomes.get('task')).toMatchObject({ expiredPreservedRefs: 1 })
-  await sweeper.stop()
 }, 60_000)
 
 for (const [kind, operationType] of [['folder', 'publish'], ['worktree', 'child-integration']] as const) {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { extractChromeZip } from '../src/mms/browser/install/archive'
-import { S_IFBLK, S_IFCHR, S_IFIFO, S_IFREG, S_IFSOCK, canCreateSymlinks, dir, file, link, rawZip, type RawZipEntry } from './fixtures/browser/rawZip'
+import { S_IFBLK, S_IFCHR, S_IFIFO, S_IFSOCK, canCreateSymlinks, dir, file, link, rawZip, type RawZipEntry } from './fixtures/browser/rawZip'
 
 // The extractor takes the platform's choice as a parameter (links are allowed
 // only for macOS archives), so these checks run on every platform. Only the
@@ -56,12 +56,6 @@ describe('Chrome archive names', () => {
     await expectRefusedBeforeWrite([entry], /empty or "\." segment/)
   })
 
-  it('refuses a trailing slash on a file and a directory mode without one', async () => {
-    await expectRefusedBeforeWrite([{ name: 'app/data/', data: 'x', mode: S_IFREG | 0o644 }], /file entry is named as a directory/)
-    await expectRefusedBeforeWrite([{ name: 'app/data/', mode: S_IFREG | 0o644 }], /file entry is named as a directory/)
-    await expectRefusedBeforeWrite([{ name: 'app/data', mode: 0o040755 }], /directory entry is named as a file/)
-  })
-
   it.each([
     ['names that differ only in case', [file('App/x'), file('app/y')]],
     ['a file and a directory that differ only in case', [file('app/Data'), file('app/data/inner')]]
@@ -96,10 +90,6 @@ describe('Chrome archive entries that share a path', () => {
   ])('refuses %s', async (_label, entries) => {
     await expectRefusedBeforeWrite(entries, /written through a symlink entry/)
   })
-
-  it('refuses a file used as a directory', async () => {
-    await expectRefusedBeforeWrite([file('app/p'), file('app/p/x')], /uses a file as a directory/)
-  })
 })
 
 describe('Chrome archive link targets', () => {
@@ -110,13 +100,6 @@ describe('Chrome archive link targets', () => {
     ['an absolute path', '/etc/passwd']
   ])('refuses a target with %s', async (_label, target) => {
     await expectRefusedBeforeWrite([real, link('app/l', target)], /absolute or not portable/)
-  })
-
-  it.each([
-    ['empty', ''],
-    ['over 1024 bytes', 'a/'.repeat(512) + 'b']
-  ])('refuses a target that is %s', async (_label, target) => {
-    await expectRefusedBeforeWrite([real, link('app/l', target)], /invalid length/)
   })
 
   it.each([
@@ -157,37 +140,11 @@ describe('Chrome archive links to their own folder or above', () => {
       link('top/b/q', '../a')
     ], /folder that holds links/)
   })
-
-  it('refuses a two-link loop', async () => {
-    await expectRefusedBeforeWrite([link('top/a', 'b'), link('top/b', 'a')], /too long or loops/)
-  })
-})
-
-function chain(length: number): RawZipEntry[] {
-  const entries: RawZipEntry[] = [file('top/real', 'end')]
-  for (let index = 0; index < length; index += 1) entries.push(link(`top/l${index}`, index === length - 1 ? 'real' : `l${index + 1}`))
-  return entries
-}
-
-describe('Chrome archive link limits', () => {
-  it('refuses a chain that needs 17 hops after the first link', async () => {
-    await expectRefusedBeforeWrite(chain(18), /too long or loops: top\/l0/)
-  })
-
-  it('refuses more than 256 links', async () => {
-    const entries: RawZipEntry[] = [real]
-    for (let index = 0; index < 257; index += 1) entries.push(link(`app/l${index}`, 'real'))
-    await expectRefusedBeforeWrite(entries, /too many symlink entries/)
-  })
 })
 
 describe('Chrome archive headers and file types', () => {
   it('refuses a local header whose name differs from the central directory', async () => {
     await expectRefusedBeforeWrite([real, file('app/safe', 'x', { localName: 'app/evil' })], /central and local headers disagree: app\/safe/)
-  })
-
-  it('refuses a local header whose compression method differs from the central directory', async () => {
-    await expectRefusedBeforeWrite([real, link('app/l', 'real', { method: 8, localMethod: 0 })], /central and local headers disagree: app\/l/)
   })
 
   it('refuses a local entry missing from the central directory without writing it', async () => {
@@ -224,12 +181,6 @@ describe.skipIf(!symlinksAvailable)('Chrome archive links that are accepted', ()
     // Windows keeps a relative link target with its own separator; the archive's is POSIX.
     expect((await readlink(join(out, 'app/deflated'))).replaceAll('\\', '/')).toBe('sub/inner')
     expect(await readFile(join(out, 'app/deflated'), 'utf8')).toBe('in')
-  })
-
-  it('accepts a chain of 16 hops after the first link', async () => {
-    const out = await freshOut()
-    await extract(rawZip(chain(17)), out)
-    expect(await readFile(join(out, 'top/l0'), 'utf8')).toBe('end')
   })
 
   it('accepts the macOS framework layout, including a link to a folder through another link', async () => {

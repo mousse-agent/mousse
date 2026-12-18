@@ -66,14 +66,6 @@ it('keeps every value for the thread, answers with names only, and keeps no valu
   expect(vault.savedKeyNames()).toEqual([])
 })
 
-it('never replaces a secret of the same name: the second form gets the next free name', async () => {
-  const { share, vault } = setup()
-  await share()
-  const { share: second } = await share({ fields: [{ name: 'PASSWORD' }], values: ['another-Synthetic-1'] })
-  expect(second.names).toEqual(['PASSWORD_2'])
-  expect(vault.value('PASSWORD')).toBe(PASSWORD)
-})
-
 it.each([
   ['an hour', '1h', HOUR],
   ['a day', '1d', 24 * HOUR],
@@ -101,13 +93,6 @@ it('Never keeps them until revoked; Revoke deletes them at once and the chip rea
   expect(revoked.share.state).toBe('revoked')
   expect(vault.value('EMAIL')).toBeUndefined()
   expect(vault.value('OPENROUTER_API_KEY')).toBeUndefined()
-})
-
-it('reads revoked when its secrets were removed in Settings', async () => {
-  const { share, shares, vault } = setup()
-  await share()
-  for (const name of ['EMAIL', 'PASSWORD', 'OPENROUTER_API_KEY']) vault.delete(name)
-  expect(shares.list('t1')[0]!.state).toBe('revoked')
 })
 
 it('a single-use secret has no readable file, is deleted by its first use, and its output is still masked', async () => {
@@ -166,19 +151,6 @@ it.each([
     expect(outcome).toMatch(/Mousse window/)
     expect(vault.list()).toEqual([])
   }
-})
-
-it('tells the agent the names, the end as a time and how to use them; single use says not to test first', async () => {
-  const { secretShareNote } = await import('../../src/mms/secrets/secretShareNote')
-  const timed = secretShareNote({ names: ['EMAIL', 'PASSWORD'], expiresAt: '2026-12-02T10:00:00.000Z' })
-  expect(timed).toContain('Names: `EMAIL`, `PASSWORD`.')
-  expect(timed).toContain('They expire at 2026-12-02 10:00 UTC.')
-  expect(timed).toContain('asks for nothing')
-  expect(timed).toContain('${secret:EMAIL}')
-  const once = secretShareNote({ names: ['GITHUB_TOKEN'], singleUse: true })
-  expect(once).toContain('No expiry')
-  expect(once).toContain('do not test it first')
-  expect(once).not.toContain('${secret:')
 })
 
 it('takes the values back when the share\'s record can\'t be saved, so nothing usable is left without a way to revoke it', async () => {

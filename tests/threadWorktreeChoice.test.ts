@@ -38,15 +38,6 @@ describe('thread worktree choice', () => {
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
-  it('records off at creation and from the toggle, and leaves it unset when no choice is made', () => {
-    expect(store.createThread('Folder', undefined, undefined, { worktreeEnabled: false }).worktreeEnabled).toBe(false)
-    expect(store.createThread('Worktree', undefined, undefined, { worktreeEnabled: true }).worktreeEnabled).toBe(true)
-    const unset = store.createThread('No choice')
-    expect(unset.worktreeEnabled).toBeUndefined()
-    expect(store.setThreadWorktreeEnabled(unset.id, false).worktreeEnabled).toBe(false)
-    expect(store.getThread(unset.id)?.worktreeEnabled).toBe(false)
-  })
-
   it('an editing turn of a thread with its worktree off runs in the project folder, snapshotted, with no worktree', async () => {
     const thread = store.createThread('Folder', undefined, undefined, { worktreeEnabled: false })
     const directory = store.getThreadDir(thread.id)

@@ -2,16 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  clampBashTimeoutSeconds,
-  DEFAULT_BASH_TIMEOUT_SECONDS,
-  isFilesystemWideBashCommand,
-  isPathInsideCwd,
-  MAX_BASH_TIMEOUT_SECONDS,
-  normalizeOsPath,
-  resolveToolPath,
-  sanitizeToolArgs
-} from '../src/mms/orchestrator/toolPathSafety'
+import { DEFAULT_BASH_TIMEOUT_SECONDS, isFilesystemWideBashCommand, isPathInsideCwd, normalizeOsPath, resolveToolPath, sanitizeToolArgs } from '../src/mms/orchestrator/toolPathSafety'
 import { ProjectFileTools } from '../src/mms/workflows/tools/ProjectFileTools'
 
 describe('toolPathSafety', () => {
@@ -102,12 +93,6 @@ describe('toolPathSafety', () => {
 
   it.each(rows)('$command refused: $refused (was refused: $wasRefused)', ({ command, refused }) => {
     expect(isFilesystemWideBashCommand(command)).toBe(refused)
-  })
-
-  it('clamps bash timeouts and defaults when missing', () => {
-    expect(clampBashTimeoutSeconds(undefined)).toBe(DEFAULT_BASH_TIMEOUT_SECONDS)
-    expect(clampBashTimeoutSeconds(30)).toBe(30)
-    expect(clampBashTimeoutSeconds(99999)).toBe(MAX_BASH_TIMEOUT_SECONDS)
   })
 
   it.skipIf(process.platform !== 'win32')('sanitizes write args and refuses escapes outside cwd', () => {

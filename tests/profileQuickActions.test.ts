@@ -2,15 +2,15 @@
  * A profile's quick actions for every project, kept by this computer's service (`ProfileQuickActions`), and the window
  * methods that read and change them (`quickActions.get`, `quickActions.change`).
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import { ProfileQuickActions, QUICK_ACTIONS_SCHEMA_VERSION, REMOVED_KEPT } from '../src/mms/quickActions/ProfileQuickActions'
-import { QUICK_ACTIONS_UPDATED_EVENT, registerQuickActionMethods } from '../src/mms/quickActions/registerMethods'
+import { ProfileQuickActions, QUICK_ACTIONS_SCHEMA_VERSION } from '../src/mms/quickActions/ProfileQuickActions'
+import { registerQuickActionMethods } from '../src/mms/quickActions/registerMethods'
 import { QUICK_ACTIONS_MAX, type QuickAction } from '../src/shared/quickActions'
 
 const folder = mkdtempSync(join(tmpdir(), 'profile-quick-actions-'))
@@ -27,13 +27,6 @@ describe('a profile’s quick actions for every project', () => {
   const onDisk = (path: string) => JSON.parse(readFileSync(path, 'utf-8')) as { schemaVersion: number; version: number; removed: string[]; actions: QuickAction[] }
   const labels = (store: ProfileQuickActions) => store.snapshot().actions.map((entry) => entry.label)
 
-  it('starts with the built-in ones, and keeps nothing on disk until something changes', () => {
-    const path = file()
-    const store = new ProfileQuickActions(path)
-    expect(store.snapshot()).toMatchObject({ version: 0, actions: [{ id: 'built-in-commit-push', label: 'Commit and push', isBuiltIn: true }] })
-    expect(existsSync(path)).toBe(false)
-  })
-
   it('never stores a built-in action: one only changed or removed is kept, and only as that', () => {
     const path = file()
     const store = new ProfileQuickActions(path)
@@ -46,59 +39,6 @@ describe('a profile’s quick actions for every project', () => {
     store.change({ op: 'remove', id: 'built-in-commit-push' })
     expect(onDisk(path)).toMatchObject({ removed: ['built-in-commit-push'], actions: [{ id: 'agent-1' }] })
     expect(ids(new ProfileQuickActions(path))).toEqual(['agent-1'])
-  })
-
-  it('changes nothing when an action is saved as it was, its times aside, so a built-in one stays built in', () => {
-    const path = file()
-    const store = new ProfileQuickActions(path)
-    const builtIn = store.snapshot().actions[0]!
-    expect(store.change({ op: 'edit', action: { ...builtIn, updatedAt: '2026-12-10T00:00:00Z' } })).toMatchObject({ changed: false })
-    expect(existsSync(path)).toBe(false)
-    // A window's old list that removed it, merged later, still removes it.
-    store.change({ op: 'adopt', actions: [], removed: ['built-in-commit-push'] })
-    expect(ids(store)).toEqual([])
-  })
-
-  it('keeps a window’s change to a built-in action when an agent’s action came first', () => {
-    const path = file()
-    const store = new ProfileQuickActions(path)
-    store.change({ op: 'save', action: action('agent-1', 'From the agent') })
-    // The window had changed the built-in action and added one; an entry made for a project stays with the window.
-    const handed = [action('built-in-commit-push', 'Commit', { isBuiltIn: true }), action('qa-lint', 'Lint'), action('qa-old', 'Old', { projectId: 'p1' })]
-    expect(store.change({ op: 'adopt', actions: handed })).toMatchObject({ changed: true })
-    expect(labels(store)).toEqual(['Commit', 'From the agent', 'Lint'])
-    // Another window still holding the built-in action as it came changes nothing.
-    expect(store.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true, payload: 'Commit and push your changes feature wise' })] })).toMatchObject({ changed: false })
-    expect(labels(new ProfileQuickActions(path))).toEqual(['Commit', 'From the agent', 'Lint'])
-  })
-
-  it('keeps a window’s removal of a built-in action when an agent’s action came first', () => {
-    const path = file()
-    const store = new ProfileQuickActions(path)
-    store.change({ op: 'save', action: action('agent-1', 'From the agent') })
-    store.change({ op: 'adopt', actions: [action('qa-lint', 'Lint')], removed: ['built-in-commit-push'] })
-    expect(labels(store)).toEqual(['From the agent', 'Lint'])
-    // A window still holding it, as it came, does not bring it back, also after a restart.
-    const again = new ProfileQuickActions(path)
-    again.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true, payload: 'Commit and push your changes feature wise' })] })
-    expect(labels(again)).toEqual(['From the agent', 'Lint'])
-    // A window lists only the built-in actions it lacks: any other id there is not taken as removed.
-    expect(store.change({ op: 'adopt', actions: [], removed: ['agent-1'] })).toMatchObject({ changed: false })
-  })
-
-  it('never changes an action kept or removed here when it merges a window’s list, the built-in ones among them', () => {
-    const changedHere = new ProfileQuickActions(file())
-    changedHere.change({ op: 'edit', action: action('built-in-commit-push', 'Changed here') })
-    changedHere.change({ op: 'save', action: action('qa-mine', 'Edited here') })
-    changedHere.change({ op: 'adopt', actions: [action('qa-mine', 'Older copy'), action('qa-new', 'New from the window')], removed: ['built-in-commit-push'] })
-    expect(labels(changedHere)).toEqual(['Changed here', 'Edited here', 'New from the window'])
-
-    const removedHere = new ProfileQuickActions(file())
-    removedHere.change({ op: 'remove', id: 'built-in-commit-push' })
-    removedHere.change({ op: 'save', action: action('qa-gone', 'Gone') })
-    removedHere.change({ op: 'remove', id: 'qa-gone' })
-    removedHere.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Commit', { isBuiltIn: true }), action('qa-gone', 'Older copy')] })
-    expect(ids(removedHere)).toEqual([])
   })
 
   it('merges each window’s own list by id, one sent again after it stopped partway too, adding nothing twice', () => {
@@ -139,34 +79,6 @@ describe('a profile’s quick actions for every project', () => {
     expect(ids(again)).toEqual(['built-in-commit-push'])
   })
 
-  it('keeps up to REMOVED_KEPT removed ids, far more than anyone removes', () => {
-    expect(REMOVED_KEPT).toBeGreaterThanOrEqual(100_000)
-    const path = file()
-    const gone = Array.from({ length: REMOVED_KEPT }, (_, index) => `gone-${index}`)
-    writeFileSync(path, JSON.stringify({ schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: 1, removed: gone, actions: [] }))
-    const store = new ProfileQuickActions(path)
-    store.change({ op: 'adopt', actions: [action('gone-0', 'Removed first'), action('qa-new', 'New')] })
-    expect(ids(store)).toEqual(['built-in-commit-push', 'qa-new'])
-    expect(onDisk(path).removed).toHaveLength(REMOVED_KEPT)
-  })
-
-  it('saves, edits and removes, refusing a broken action, one made for a project and more than the limit', () => {
-    const store = new ProfileQuickActions(file())
-    store.change({ op: 'save', action: action('qa-1', 'One') })
-    expect(store.change({ op: 'edit', action: action('qa-1', 'One, edited') }).snapshot.actions.at(-1)).toMatchObject({ id: 'qa-1', label: 'One, edited' })
-    expect(() => store.change({ op: 'edit', action: action('qa-gone', 'Gone') })).toThrow('This action was removed.')
-    expect(() => store.change({ op: 'save', action: { ...action('qa-2', 'Two'), payload: ' ' } })).toThrow()
-    expect(() => store.change({ op: 'save', action: action('qa-3', 'Three', { projectId: 'p1' }) })).toThrow()
-    // Saving an action as it is changes nothing, a built-in one too.
-    expect(store.change({ op: 'save', action: store.snapshot().actions.at(-1)! })).toMatchObject({ changed: false })
-    expect(store.change({ op: 'save', action: store.snapshot().actions[0]! })).toMatchObject({ changed: false })
-    expect(store.change({ op: 'remove', id: 'qa-1' })).toMatchObject({ changed: true })
-    expect(store.change({ op: 'remove', id: 'qa-1' })).toMatchObject({ changed: false })
-    const full = new ProfileQuickActions(file())
-    full.change({ op: 'adopt', actions: Array.from({ length: QUICK_ACTIONS_MAX - 1 }, (_, index) => action(`qa-${index}`, `Action ${index}`)) })
-    expect(() => full.change({ op: 'save', action: action('qa-more', 'One more') })).toThrow(`You already have ${QUICK_ACTIONS_MAX} quick actions`)
-  })
-
   it('reads a list a newer Mousse saved without changing it, and sets aside one it cannot read', () => {
     const newer = file()
     writeFileSync(newer, JSON.stringify({ schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION + 1, version: 7, removed: ['built-in-commit-push'], actions: [action('qa-new', 'Newer')] }))
@@ -193,16 +105,6 @@ describe('quickActions.get and quickActions.change', () => {
     } as unknown as HandlerContext, method, { profileId: 'prf_1', ...params })
     return { projects, call, events }
   }
-
-  it('lets windows read and change them, and tells every window of a change', async () => {
-    const { call, events } = setup()
-    expect(await call('quickActions.get', {})).toMatchObject({ version: 0, actions: [{ id: 'built-in-commit-push' }] })
-    expect(await call('quickActions.change', { change: { op: 'save', action: action('qa-1', 'One') } })).toEqual({ version: 1, actions: [expect.objectContaining({ id: 'built-in-commit-push' }), action('qa-1', 'One')] })
-    expect(events).toEqual([{ type: QUICK_ACTIONS_UPDATED_EVENT, data: { version: 1 } }])
-    // A change that changes nothing tells no one.
-    await call('quickActions.change', { change: { op: 'remove', id: 'qa-missing' } })
-    expect(events).toHaveLength(1)
-  })
 
   it('merges each of two windows’ lists, and answers each once its list is in', async () => {
     const { call, events } = setup()

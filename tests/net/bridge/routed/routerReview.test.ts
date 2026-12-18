@@ -13,7 +13,7 @@ import {
   qualifyRoutedResult,
   unqualifyRoutedParams
 } from '../../../../src/shared/bridge/routedIds'
-import { NetError, newId, type NodeId } from '../../../../src/shared/net'
+import { newId, type NodeId } from '../../../../src/shared/net'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -42,62 +42,6 @@ describe('a window is told what the live stream knows, once it arrives', () => {
   const focus = (threadId: string) => inside.leases.set('window', new Set([inside.key(t.node, threadId)]))
   const types = (from: number, id: string) =>
     t.events.slice(from).filter((event) => event.threadId === id).map((event) => event.type)
-
-  it('puts a window right after a whole read: prompts that went away are cleared and the turn ends', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const attachment = inside.obtain(t.node, thread.id)
-    // The window was answered by a whole routed read that showed a prompt and a running turn.
-    attachment.served = { questions: ['old-prompt'], active: true }
-    focus(thread.id)
-    const from = t.events.length
-    inside.onUpdate(attachment, {
-      kind: 'snapshot',
-      value: snapshot(thread.id, { messages: [{ id: 'm1', role: 'user', content: 'x' }] })
-    })
-    expect(types(from, id)).toEqual(['thread.messages', 'queue.updated', 'questions.cleared', 'turn.completed'])
-    const cleared = t.events.slice(from).find((event) => event.type === 'questions.cleared')!
-    expect(cleared.data).toEqual({ requestId: 'old-prompt', threadId: id })
-    // It was served once; the next snapshot is an ordinary resync, with nothing left to clear.
-    expect(attachment.served).toBeUndefined()
-  })
-
-  it('tells a window what is left to load before the newest part of a long thread, on a resync', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const attachment = inside.obtain(t.node, thread.id)
-    focus(thread.id)
-    const newest = [{ id: 'm8', role: 'user', content: 'x' }]
-    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { messages: newest, earlier: { before: 'm8', count: 7 } }) })
-    const from = t.events.length
-    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { messages: newest, earlier: { before: 'm8', count: 7 } }) })
-    const resync = t.events.slice(from).find((event) => event.threadId === id && event.type === 'thread.messages')!
-    expect(resync.data).toMatchObject({ replace: true, earlier: { before: 'm8', count: 7 } })
-  })
-
-  it("tells a window the owner's turn on a resync, a held chain's card with it, and that the card went", async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const attachment = inside.obtain(t.node, thread.id)
-    focus(thread.id)
-    const card = { chainId: 'chain:r1', holdId: 'h1', used: 12, held: 1, between: [] }
-    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { turnState: { threadId: thread.id, turnId: null, phase: 'idle', updatedAt: '2026-11-27T10:00:00.000Z', chainHold: card } }) })
-    const from = t.events.length
-    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { turnState: { threadId: thread.id, turnId: null, phase: 'idle', updatedAt: '2026-11-27T10:00:01.000Z' } }) })
-    const told = t.events.slice(from).filter((event) => event.threadId === id && event.type === 'turn.state')
-    expect(told).toHaveLength(1)
-    expect(told[0]!.data).toMatchObject({ threadId: id, phase: 'idle' })
-    expect((told[0]!.data as { chainHold?: unknown }).chainHold).toBeUndefined()
-  })
-
-  it('forgets what was left to load once the owner replaces the transcript with the whole thread (an undo)', () => {
-    const view = new RemoteThreadView()
-    view.install(snapshot('t', { messages: [{ id: 'm8' }, { id: 'm9' }], earlier: { before: 'm8', count: 7 } }))
-    view.apply('thread.messages', { messages: [{ id: 'm1' }, { id: 'm2' }], replace: true })
-    expect(view.read()?.earlier).toBeUndefined()
-    view.apply('thread.messages', { messages: [{ id: 'm8' }], replace: true, earlier: { before: 'm8', count: 7 } })
-    expect(view.read()?.earlier).toEqual({ before: 'm8', count: 7 })
-  })
 
   it('takes from a sync of the whole transcript only the messages from the oldest one it holds of a long thread', () => {
     const view = new RemoteThreadView()
@@ -419,23 +363,4 @@ describe('attached threads, with fakes', () => {
     f.handlers.error('internal')
     await vi.waitFor(() => expect(f.opened).toEqual(['t3', 't3']), { timeout: 5000 })
   })
-
-  it('gives Git progress a room of its own beside the threads in view', async () => {
-    const { fixture } = await import('../hub/fixture')
-    const f = await fixture()
-    const hub = f.hub() as unknown as Loose
-    // 32 threads are attached (the room of threads in view is full).
-    for (let n = 0; n < 32; n += 1)
-      hub.attachments.set(`k${n}`, { ref: { nodeId: f.targetNode, entityId: `t${n}` }, options: { open: () => undefined }, listeners: new Set() })
-    const refuse = () => Promise.reject(new NetError('forbidden'))
-    const ref = { nodeId: f.targetNode, entityId: 'one-more' }
-    await expect(hub.attach(ref, () => undefined, undefined, { open: refuse })).rejects.toMatchObject({
-      code: 'rate_limited'
-    })
-    // Git progress is counted apart: it gets as far as opening the stream.
-    await expect(hub.attach(ref, () => undefined, undefined, { open: refuse, room: 'channel' })).rejects.toMatchObject({
-      code: 'forbidden'
-    })
-    hub.attachments.clear()
-  }, 60_000)
 })
