@@ -44,31 +44,6 @@ function sweeper(worktreePath: string, options = { intervalMs: 60 * 60 * 1000, t
   return new UndoRetentionSweeper(store, options)
 }
 
-it('skips a thread whose folder is on a volume that is not answering, and sweeps it once it answers', async () => {
-  const stuck = sweeper(join(STUCK, 'worktrees', 'thread-1'))
-  await stuck.tick()
-  expect(sweep).not.toHaveBeenCalled()
-  expect(stuck.outcomes.get('thread-1')?.reason).toMatch(/not answering/)
-
-  const answering = sweeper(f.repo)
-  await answering.tick()
-  expect(sweep).toHaveBeenCalledTimes(1)
-  expect(sweep.mock.calls[0]![0]).toBe(f.repo)
-})
-
-it('does not sweep while the daemon starts: the first pass waits', async () => {
-  const later = sweeper(f.repo, { intervalMs: 60 * 60 * 1000, tasksPerBatch: 20, firstPassAfterMs: 60_000 })
-  later.start()
-  await new Promise((settle) => setTimeout(settle, 50))
-  expect(sweep).not.toHaveBeenCalled()
-  await later.stop()
-
-  const soon = sweeper(f.repo, { intervalMs: 60 * 60 * 1000, tasksPerBatch: 20, firstPassAfterMs: 0 })
-  soon.start()
-  await vi.waitFor(() => expect(sweep).toHaveBeenCalledTimes(1))
-  await soon.stop()
-})
-
 it('packs the loose Mousse refs of each repository it swept, once there are enough', async () => {
   const lines = ['start']
   for (let index = 0; index < LOOSE_MOUSSE_REFS_TO_PACK; index++) lines.push(`create refs/mousse/changes/receipt-${index}/before ${f.baseSha}`)

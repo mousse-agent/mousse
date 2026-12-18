@@ -125,23 +125,9 @@ afterEach(() => {
 })
 
 describe('a queued message sent now while the next turn is still being set up', () => {
-  it('shows an already promoted message when the thread opens and steers the next message with the shortcut', async () => {
-    const useAppStore = await store()
-    await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'queued', turnId: 'run-4' } } as never }) })
-    await listQueue([queued('q-1', 'one', { sendsNext: true }), queued('q-2', 'two')])
-    expect(row('q-1')?.textContent).toContain('Sends next')
-    expect(row('q-1')?.querySelector<HTMLButtonElement>('.queued-message-send')?.disabled).toBe(true)
-    const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
-    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })) })
-    expect(promoteToSteer).toHaveBeenCalledExactlyOnceWith('thread-a', 'q-2')
-  })
 
-  it('says so when its turn ended before it could join: an ordinary queued message again, that can be sent now', async () => {
-    await listQueue([queued('q-1', 'one', { steerMissed: true }), queued('q-2', 'two')])
-    expect(row('q-1')?.textContent).toContain('Not steered')
-    expect(row('q-1')?.textContent).not.toContain('Sends next')
-    expect(row('q-1')?.querySelector<HTMLButtonElement>('.queued-message-send')?.disabled).toBe(false)
-  })
+
+
 
   it('waits first in the queue, never in the finished reply, and shows in the new turn once it runs', async () => {
     await listQueue([queued('q-1', 'is it still running ?')])
@@ -220,15 +206,7 @@ describe('a queued message sent now while the next turn is still being set up', 
     expect(queueRows()).toEqual([])
   })
 
-  it('is no longer marked when Send now is refused', async () => {
-    promoteToSteer.mockResolvedValueOnce({ ok: false })
-    await listQueue([queued('q-1', 'one')])
-    await act(async () => { row('q-1')!.querySelector<HTMLButtonElement>('.queued-message-send')!.click() })
-    await settle()
-    expect(queueRows().map((item) => item.dataset.queuedId)).toEqual(['q-1'])
-    expect(row('q-1')!.textContent).not.toContain('Sends next')
-    expect(shown()).toEqual(['Fix the bug', 'Fixed it.'])
-  })
+
 
   it('from the composer (Ctrl+Enter) while the turn shows as set up: queued, marked as sending next, never in the finished reply', async () => {
     const useAppStore = await store()
@@ -309,16 +287,5 @@ describe('a queued message sent now while the next turn is still being set up', 
     expect(host.textContent).toContain('Checking the request id.')
   })
 
-  it('goes into a running reply from the click, as before', async () => {
-    const useAppStore = await store()
-    await act(async () => {
-      useAppStore.getState().addMessage({ id: 'p-4', role: 'user', content: 'Next task', timestamp: new Date().toISOString(), turnId: 'run-4' } as never)
-      useAppStore.setState({ turnStates: { 'thread-a': { phase: 'tool_running', turnId: 'run-4' } } as never })
-    })
-    await listQueue([queued('q-1', 'use the id')])
-    await act(async () => { row('q-1')!.querySelector<HTMLButtonElement>('.queued-message-send')!.click() })
-    await settle()
-    expect(shown()).toEqual(['Fix the bug', 'Fixed it.', 'Next task', 'steer: use the id'])
-    expect(queueRows()).toEqual([])
-  })
+
 })

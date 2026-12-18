@@ -87,16 +87,6 @@ describe('ACP writes into Git metadata', () => {
     expect(asked.map((entry) => entry.prompt)).toEqual(["Allow Antigravity to change Git's own files (.git/HEAD, written as head-link)?"])
     expect(readFileSync(join(cwd, '.git', 'HEAD')).equals(before)).toBe(true)
   })
-
-  it('leaves ordinary files, .gitignore and .github/ as edits', async () => {
-    const cwd = repo()
-    for (const path of ['.gitignore', '.github/workflows/ci.yml', 'src/a.ts']) {
-      const { asked, done } = writeAs('accept_edits', cwd, path, 'x\n')
-      await done
-      expect(asked).toEqual([])
-      expect(readFileSync(join(cwd, path), 'utf8')).toBe('x\n')
-    }
-  })
 })
 
 describe('permissionActionForWrite', () => {

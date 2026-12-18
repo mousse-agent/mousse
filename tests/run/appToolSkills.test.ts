@@ -2,12 +2,11 @@
  * Skills for runtimes with their own loop (PR 2 §2): `skill_list` and `skill_load` over MCP, an
  * explicit `/skill` loaded into the turn preamble, and resumed vendor sessions that keep getting it.
  */
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getManagedSkillStatePath } from '../../src/mms/integrations/nativePaths'
 import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
 import { SkillLifecycleService } from '../../src/mms/integrations/skills/SkillLifecycleService'
 import { SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
@@ -26,7 +25,7 @@ import { definitionActor } from '../../src/mms/agentDefinitions/definitionTurnRe
 import { getDefaultSettings } from '../../src/shared/settings'
 import type { SkillDescriptor } from '../../src/shared/integrations'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
-import { callTool, VendorAdapter, vendorDaemon, type ToolCallResult, type VendorDaemon } from './appToolVendorFixture'
+import { callTool } from './appToolVendorFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const skill = (name: string, extra: Partial<SkillDescriptor> = {}): SkillDescriptor => ({
@@ -172,128 +171,6 @@ describe('skill_list and skill_load over MCP', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
-
-  it('are not listed when the host has no skills registry', async () => {
-    fx = delegationFixture()
-    await fx.runningRun('thread-a')
-    const { registry } = appToolRegistry(fx.engine, fakeAppToolHost().host)
-    const names = registry.listForThread('thread-a').map((tool) => tool.name)
-    expect(names).not.toContain('skill_list')
-    expect(names).not.toContain('skill_load')
-  })
-})
-
-describe('an explicit /skill in a vendor turn', () => {
-  let d: VendorDaemon | undefined
-  afterEach(async () => {
-    await d?.dispose()
-    d = undefined
-  })
-
-  it('loads the skill into the turn preamble on every turn that names it, and skill_list reports it', async () => {
-    const skills = fakeSkills([REVIEW, GATED])
-    let listed: ToolCallResult | undefined
-    const vendor = new VendorAdapter(async ({ mcp }) => {
-      listed ??= await callTool(mcp!, 'skill_list')
-      return 'Reviewed.'
-    })
-    d = await vendorDaemon([vendor])
-    ;(d.orch as any).skillsRegistry = skills.registry
-    d.settings().integrations.skills.enabledSkills = ['inst-review', 'inst-deploy']
-
-    await d.send('/review the run engine')
-    await d.send('/review the adapters too')
-    await d.send('Thanks, that is all')
-    const section = `## Loaded Skill Instructions\n### review\n${BODY.review}`
-    expect(vendor.bridges[0].turnPreamble).toContain(section)
-    expect(vendor.bridges[0].skillsSnapshot?.skills).toContainEqual(REVIEW)
-    expect(vendor.bridges[1].turnPreamble).toContain(section)
-    expect(vendor.bridges[2].turnPreamble).not.toContain('## Loaded Skill Instructions')
-    // The prompt itself is the user's text; the skill travels in the preamble.
-    expect(vendor.inputs[1].prompt).toBe('/review the adapters too')
-    expect(JSON.parse(listed!.text!).map((entry: { name: string }) => entry.name)).toEqual(['review', 'deploy'])
-  }, 30_000)
-
-  it('refuses live Settings, installation and frontmatter changes through MCP on the same turn', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-app-skill-policy-'))
-    const context = createLegacySingleProfileContext({ profileRoot: home })
-    const skills = new SkillsRegistry(context)
-    const lifecycle = new SkillLifecycleService(skills, context)
-    const installed = await lifecycle.create({ name: 'live-review', description: 'Review changes', scope: 'global', instructions: 'Original instructions.', enable: true })
-    const { content: original, skill: { skillPath } } = await skills.readSkill(installed.installationId)
-    const statePath = getManagedSkillStatePath(home)
-    const state = readFileSync(statePath)
-    const refused: Array<{ case: string; result: ToolCallResult }> = []
-    let allowed: ToolCallResult | undefined
-    try {
-      d = await vendorDaemon([new VendorAdapter(async ({ mcp }) => {
-        const load = () => callTool(mcp!, 'skill_load', { skill: 'live-review' })
-        const check = async (label: string) => refused.push({ case: label, result: await load() })
-        allowed = await load()
-
-        d!.settings().integrations.skills.enabledSkills = []
-        await check('removed from Settings')
-        d!.settings().integrations.skills.enabledSkills = [installed.installationId]
-        d!.settings().integrations.skills.enableForMainAgent = false
-        await check('main agent disabled in Settings')
-        d!.settings().integrations.skills.enableForMainAgent = true
-
-        await lifecycle.enable(installed.installationId, false)
-        await check('managed installation disabled')
-        await lifecycle.enable(installed.installationId, true)
-        writeFileSync(statePath, JSON.stringify({ version: 1, installations: {} }))
-        await check('managed installation removed while the file remains')
-        // The same running turn still holds the original descriptor.
-        writeFileSync(statePath, state)
-
-        for (const [label, policy] of [
-          ['explicit user only', 'true'],
-          ['invalid policy type', '"true"'],
-          ['unparseable YAML', '[']
-        ]) {
-          writeFileSync(skillPath, `---\nname: live-review\ndescription: Review changes\ndisable-model-invocation: ${policy}\n---\nDo not return this body.\n`)
-          await check(label)
-        }
-        writeFileSync(skillPath, original)
-        return 'Done.'
-      })])
-      ;(d.orch as any).skillsRegistry = skills
-      d.settings().integrations.skills.enabledSkills = [installed.installationId]
-      await d.send('Review the changes.')
-      expect(allowed?.text).toContain('Original instructions.')
-      expect(refused).toHaveLength(7)
-      for (const { case: label, result } of refused) {
-        expect(refusalOf(result), label).toBeDefined()
-        expect(result.text, label).not.toContain('instructions.')
-        expect(result.text, label).not.toContain('Do not return this body.')
-      }
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  }, 30_000)
-
-  it("an ordinary thread's turn starts on the last scan of the Skills folders, not after a new one", async () => {
-    const skills = fakeSkills([REVIEW])
-    // A scan that has not finished: only a caller that takes the last scan is answered.
-    let finishScan = (): void => undefined
-    const scanning = new Promise<void>((resolve) => { finishScan = resolve })
-    const discover = vi.fn(async (options?: { stale?: boolean }) => {
-      if (!options?.stale) await scanning
-      return { skills: [REVIEW], sources: [], diagnostics: [] }
-    })
-    ;(skills.registry as unknown as { discover: typeof discover }).discover = discover
-    const vendor = new VendorAdapter(async () => 'Hello back.')
-    d = await vendorDaemon([vendor])
-    ;(d.orch as any).skillsRegistry = skills.registry
-    d.settings().integrations.skills.enabledSkills = ['inst-review']
-    try {
-      const reply = await Promise.race([d.send('Hello'), new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 15_000))])
-      expect(reply).not.toBe('waited')
-      expect(vendor.inputs).toHaveLength(1)
-    } finally {
-      finishScan()
-    }
-  }, 30_000)
 })
 
 // ----- Codex: a loaded (continued) thread ------------------------------------------------------

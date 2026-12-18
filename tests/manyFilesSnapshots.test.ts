@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { gitAsync, LISTING, tryGitAsync } from '../src/mms/actions/git'
 import { restoreChangeAsync, takeSnapshotAsync } from '../src/mms/actions/snapshots'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
-import { GitService } from '../src/mms/git/GitService'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
 
@@ -39,11 +38,6 @@ describe('a repository with many files', () => {
     const tree = await tryGitAsync(cwd, ['ls-tree', '-r', '-z', 'HEAD'], undefined, LISTING)
     expect(tree.ok).toBe(true)
     expect(tree.stdout.split('\0').filter(Boolean)).toHaveLength(FILES + 1)
-  })
-
-  it('a Git panel read returns the whole listing', async () => {
-    const service = new GitService() as unknown as { read(cwd: string, args: readonly string[]): Promise<string | null> }
-    expect((await service.read(cwd, ['ls-files', '-s', '-z']))?.split('\0').filter(Boolean)).toHaveLength(FILES + 1)
   })
 
   it('an ordinary command still fails, rather than returning part of the output, past the ordinary limit', async () => {

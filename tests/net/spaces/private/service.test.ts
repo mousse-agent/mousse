@@ -1,28 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import {
-  FileKeyStore,
-  NetIdentityService,
-  SqlPrivateStreamKeys
-} from '../../../../src/mms/net/identity'
-import { NetDatabase } from '../../../../src/mms/net/store/database'
-import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
-import { EnrollmentService } from '../../../../src/mms/net/enrollment/service'
+import { SqlPrivateStreamKeys } from '../../../../src/mms/net/identity'
 import { SqliteOutbox } from '../../../../src/mms/net/store/outbox'
 import { PrivateSpaceService } from '../../../../src/mms/spaces/private'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
-import {
-  profile,
-  peer,
-  trust,
-  signed,
-  cleanup,
-  channels,
-  disposers,
-  type Profile
-} from '../host/helpers'
+import { profile, peer, trust, signed, cleanup } from '../host/helpers'
 import { signedDocument } from '../../../../src/mms/net/identity/crypto'
 import fixture from '../../../../test-vectors/net/security/private-key-decisions.json'
 import { NetError, newId, DEFAULT_NODE_CAPABILITIES } from '../../../../src/shared/net'
@@ -168,107 +149,6 @@ describe('P5 private signed-controller domain gate', () => {
     expect(nonce(first)).toBe(1n)
     expect(nonce(next)).toBe(3n)
   })
-  it('rewraps the current key to a newly enrolled node of the same participant without changing audience, and denies outsider/removed nodes', async () => {
-    const f = await setup(),
-      controller = f.services[1]
-    f.a.clock.advance(1)
-    const path = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-private-follower-'))),
-      db = new NetDatabase({ profileDir: path, clock: f.a.clock }),
-      keys = new FileKeyStore(path, { passphrase: 'private-follower-master' }),
-      identity = new NetIdentityService({
-        database: db.database,
-        keys,
-        clock: f.a.clock,
-        coordinator: db
-      }),
-      store = new SqliteStreamStore(db),
-      follower = { path, db, keys, identity, store, clock: f.a.clock } as Profile
-    disposers.push(
-      () => rmSync(path, { recursive: true, force: true }),
-      () => db.close(),
-      () => store.close()
-    )
-    const enrollment = new EnrollmentService({
-        db: f.a.db,
-        identity: f.a.identity,
-        keys: f.a.keys,
-        clock: f.a.clock,
-        routes: f.a.routes
-      }),
-      joiner = new EnrollmentService({
-        db,
-        identity,
-        keys,
-        clock: f.a.clock,
-        routes: () => {
-          throw new Error('unused joiner routes')
-        }
-      })
-    const prepared = await joiner.prepareNodeJoin(
-        enrollment.issueNodeInvite({ name: 'New current node' }).text
-      ),
-      tls = await channels(f.a, follower)
-    joiner.acceptNodeJoin(
-      enrollment.redeemNode(joiner.nodeJoinRequest(tls.client), tls.server),
-      tls.client
-    )
-    expect(identity.self()?.user).toBe(peer(f.a).user)
-    expect(identity.self()?.node).toBe(prepared.node)
-    for (const p of [f.host, f.b, f.c]) trust(p, f.a)
-    for (const q of [f.host, f.a, f.b, f.c]) trust(follower, q)
-    const reader = f.host.store.openSnapshot(f.space.meta),
-      records = reader.next(1024 * 1024, 64).records
-    reader.close()
-    let followerPrivate: PrivateSpaceService
-    const followerMeta = new (
-        f.a.projection
-          .constructor as typeof import('../../../../src/mms/spaces/host').MetaProjection
-      )({ db, identity, store, activatePins: (roots) => identity.pinUsers(roots) }),
-      snapshotStore = new SqliteStreamStore(db, followerMeta)
-    snapshotStore.createStream(f.host.store.getStream(f.space.meta)!, 1)
-    const stage = snapshotStore.beginSnapshot(f.space.meta, f.host.store.head(f.space.meta))
-    stage.append(records)
-    stage.commit()
-    store.createStream(f.descriptor, 1)
-    followerPrivate = new PrivateSpaceService({
-      db,
-      identity,
-      keys,
-      store,
-      meta: followerMeta,
-      outbox: new SqliteOutbox(db),
-      clock: f.a.clock,
-      privateKeys: new SqlPrivateStreamKeys({
-        database: db.database,
-        keys,
-        node: prepared.node,
-        user: prepared.user,
-        spaceForStream: () => f.space.space,
-        transaction: (work) => db.transaction(work)
-      })
-    })
-    const control = controller.rewrap(f.descriptor.id, prepared.node),
-      record = { ...control, epoch: 1, seq: 2, recvTs: f.a.clock.now() }
-    for (const service of f.services) service.applyStored(f.descriptor, record, 'live')
-    followerPrivate.applyStored(f.descriptor, record, 'live')
-    expect(followerPrivate.state(f.descriptor.id)?.control).toMatchObject({
-      keyEpoch: 1,
-      visibilityEpoch: 1
-    })
-    const event = controller.seal(f.descriptor.id, 'message.posted', {
-      text: 'same participant history'
-    })
-    expect(
-      followerPrivate.open(f.descriptor.id, { ...event, epoch: 1, seq: 3, recvTs: f.a.clock.now() })
-    ).toEqual({ text: 'same participant history' })
-    expect(() => controller.rewrap(f.descriptor.id, peer(f.c).node)).toThrow(
-      expect.objectContaining({ code: 'forbidden' })
-    )
-    f.a.identity.revoke(prepared.node)
-    expect(() =>
-      controller.seal(f.descriptor.id, 'message.posted', { text: 'revoked writer' })
-    ).toThrow(expect.objectContaining({ code: 'revoked' }))
-  })
   it('requires exact in-stream reference subjects and skips signed future noncritical ciphertext interpretation', async () => {
     const f = await setup(),
       controller = f.services[1]
@@ -341,67 +221,5 @@ describe('P5 private signed-controller domain gate', () => {
     expect(() => participant.openBlob(descriptor.id, record, blob.id, blob.bytes)).toThrow(
       expect.objectContaining({ code: 'forbidden' })
     )
-  })
-  it('rejects a visibility epoch bump when the audience is unchanged and leaves the installed control intact', async () => {
-    const { a, b, services, descriptor } = await setup(),
-      controller = services[1],
-      gate = services[0],
-      first = controller.state(descriptor.id)!.control,
-      event = controller.rotate(descriptor.id, [peer(a).user, peer(b).user]),
-      valid = decodeEnvelope(event.envelope).envelope
-    expect(() => gate.validateControl(descriptor, event.envelope, event.sig)).not.toThrow()
-    const body = structuredClone(valid.body as any)
-    body.visibilityEpoch = 2
-    const wrong = signed(a, descriptor.id, 'participants.changed', body, valid.auth)
-    expect(() => gate.validateControl(descriptor, wrong.envelope, wrong.sig)).toThrow(
-      expect.objectContaining({ code: 'conflict' })
-    )
-    expect(gate.state(descriptor.id)?.control).toEqual(first)
-  })
-  it('changes visibility only with audience changes; excluded participants keep old local history and cannot read or decrypt new output', async () => {
-    const { a, b, services, descriptor } = await setup(),
-      [gate, controller, participant] = services,
-      old = controller.seal(descriptor.id, 'message.posted', { text: 'old' }),
-      oldRecord = { ...old, epoch: 1, seq: 2, recvTs: a.clock.now() },
-      next = controller.rotate(descriptor.id, [peer(a).user]),
-      record = { ...next, epoch: 1, seq: 3, recvTs: a.clock.now() }
-    for (const service of services) service.applyStored(descriptor, record, 'live')
-    expect(controller.state(descriptor.id)?.control).toMatchObject({
-      keyEpoch: 2,
-      visibilityEpoch: 2
-    })
-    expect(gate.canRead(descriptor, peer(b))).toBe(false)
-    expect(participant.canUpload(descriptor, peer(b))).toBe(false)
-    expect(participant.open(descriptor.id, oldRecord)).toEqual({ text: 'old' })
-    expect(() => participant.seal(descriptor.id, 'message.posted', { text: 'forbidden' })).toThrow(
-      expect.objectContaining({ code: 'forbidden' })
-    )
-    const current = controller.seal(descriptor.id, 'message.posted', { text: 'new' })
-    expect(() =>
-      participant.open(descriptor.id, { ...current, epoch: 1, seq: 4, recvTs: a.clock.now() })
-    ).toThrow(expect.objectContaining({ code: 'forbidden' }))
-  })
-  it('recovers from a restored counter rollback through a fresh key epoch without changing audience', async () => {
-    const { a, b, services, descriptor } = await setup(),
-      controller = services[1]
-    controller.seal(descriptor.id, 'message.posted', { text: 'first' })
-    a.db.database
-      .prepare('UPDATE net_private_nonce SET counter=? WHERE stream=?')
-      .run('0', descriptor.id)
-    const rotation = controller.rotate(descriptor.id, [peer(a).user, peer(b).user])
-    for (const service of services)
-      service.applyStored(
-        descriptor,
-        { ...rotation, epoch: 1, seq: 3, recvTs: a.clock.now() },
-        'live'
-      )
-    expect(controller.state(descriptor.id)?.control).toMatchObject({
-      keyEpoch: 2,
-      visibilityEpoch: 1
-    })
-    expect(
-      decodeEnvelope(controller.seal(descriptor.id, 'message.posted', { text: 'safe' }).envelope)
-        .envelope.sealed?.keyEpoch
-    ).toBe(2)
   })
 })

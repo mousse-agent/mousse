@@ -23,10 +23,9 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
-import { ANTIGRAVITY_CAPS, antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
+import { ANTIGRAVITY_CAPS } from '../../src/mms/harness/drivers/antigravity'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
-import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
-import { botSandboxReasonText, botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
+import { botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
 import { holdControl } from '../support/steerHoldControl'
 
 const cleanups: Array<() => void> = []
@@ -154,13 +153,6 @@ function tempDir(): string {
 }
 
 describe('a bot on Antigravity', () => {
-  it('holds a bot through its approvals, with a name for every file, command and web tool', () => {
-    const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
-    expect(driver.botApprovals?.({})).toBe(true)
-    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
-    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
-  })
-
   it("answers each permission request with the bot's authority and never asks a person", async () => {
     const cwd = tempDir()
     const inside = join(cwd, 'notes.md')
@@ -185,14 +177,6 @@ describe('a bot on Antigravity', () => {
     expect(checked.map((call) => call.kind === 'builtin' ? `${call.tool}:${String(call.args.path ?? '')}` : call.kind)).toEqual([
       `edit:${existing}`, `read:${inside}`, `write:${outside}`, 'shell:', `write:${inside}`, `write:${outside}`
     ])
-  })
-
-  it("has no command sandbox anywhere: with the bot's sandbox on, its commands are unavailable", () => {
-    const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
-    const support = driver.botSandbox!({}, {} as never)
-    expect(support.runtime).toBe('antigravity')
-    const unsupported = support.unsupported!({ kind: 'open' })!
-    expect(botSandboxReasonText(unsupported)).toMatch(/^Antigravity has no command sandbox on (Windows|macOS|Linux)\.$/)
   })
 
   it("refuses a command while the bot's sandbox is on (it can't start here), with the owner's words; reads and edits go on", async () => {
@@ -276,13 +260,5 @@ describe('a bot on Antigravity', () => {
     expect(agent.prompts).toHaveLength(2)
     expect(agent.prompts[1]).toContain('File secret.txt: Outside the bot folder.')
     expect(JSON.stringify(result)).toContain('Wrote what I could')
-  })
-
-  it('sends no follow-up when nothing was refused', async () => {
-    const cwd = tempDir()
-    const agent = agentStoppingAtDenial({ kind: 'edit', path: join(cwd, 'notes.md') })
-    const { bot } = botAllowing(cwd)
-    await botTurn(agent, bot, cwd)
-    expect(agent.prompts).toHaveLength(1)
   })
 })

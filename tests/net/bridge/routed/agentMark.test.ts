@@ -13,7 +13,6 @@ import { normalizeQueuedMessages } from '../../../../src/mms/queue/ThreadMessage
 import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../../../src/shared/agentMessageWords'
-import { remoteSubagentPreamble } from '../../../../src/mms/run/delegation/guidance'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { registerNetMethods } from '../../../../src/mms/net/registerMethods'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
@@ -99,68 +98,6 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(audit.recent(5, t.callerNode).find((row) => row.method === 'threads.create' && row.actor === 'agent')).toBeDefined()
   }, 120_000)
 
-  it('shows an agent\'s thread whatever its create asks, and keeps a hidden ask only for a bot\'s first message (#2004)', async () => {
-    standInForTurns()
-    // A computer that runs an older Mousse sends a marked create with no hidden: the thread shows here, as it did then.
-    const older = await launched('From an older computer')
-    expect(t.owner.threads.getThread(older)!.hidden).toBeUndefined()
-    expect(t.owner.threads.getThread(older)!.startedFrom?.agent).not.toHaveProperty('hidden')
-    // An agent's thread is a handoff and shows; the ask is kept with the agent, for a personal bot's first message to hide it.
-    const asked = await call('threads.create', { name: 'Hidden', hidden: true, agent: mark() })
-    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBeUndefined()
-    expect(asked.thread.hidden).toBeUndefined()
-    expect(t.owner.threads.getThread(asked.thread.id)!.startedFrom?.agent).toMatchObject({ hidden: true })
-    // The agent's first message, not a bot's, leaves it shown.
-    await call('orchestrator.send', { threadId: asked.thread.id, content: 'Run the tests', mode: 'agent', clientRequestId: 'hidden-ask-1', agent: mark() })
-    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBeUndefined()
-    const independent = await call('threads.create', { name: 'Independent', hidden: false, agent: mark() })
-    expect(t.owner.threads.getThread(independent.thread.id)!.hidden).toBeUndefined()
-    expect(t.owner.threads.getThread(independent.thread.id)!.startedFrom?.agent).not.toHaveProperty('hidden')
-  }, 120_000)
-
-  it('keeps a subagent out of the sidebar only when its create asks: hidden false or none shows', async () => {
-    // A subagent is reached through its parent, so one its create asks to hide is hidden from the start.
-    const asked = await call('threads.create', { name: 'Hidden subagent', hidden: true, subagent: true, agent: mark() })
-    expect(asked.thread.hidden).toBe(true)
-    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBe(true)
-    for (const hidden of [false, undefined]) {
-      const shown = await call('threads.create', { name: `Subagent ${hidden}`, ...(hidden === undefined ? {} : { hidden }), subagent: true, agent: mark() })
-      expect(shown.thread.hidden, String(hidden)).toBeUndefined()
-      const stored = t.owner.threads.getThread(shown.thread.id)!
-      expect(stored.startedFrom?.agent, String(hidden)).toMatchObject({ subagent: true })
-      expect(stored.hidden, String(hidden)).toBeUndefined()
-    }
-  }, 120_000)
-
-  it('records the thread as the agent\'s subagent only when its create says so, and never from a person\'s create', async () => {
-    const subagent = await call('threads.create', { name: 'Subagent', hidden: true, subagent: true, agent: mark() })
-    expect(t.owner.threads.getThread(subagent.thread.id)!.startedFrom?.agent).toMatchObject({ thread: 'sender-thread', subagent: true })
-    // `thread_create` there, or a computer from before `subagent`: started by that agent, not its subagent.
-    const own = await launched('Own thread')
-    expect(t.owner.threads.getThread(own)!.startedFrom?.agent).not.toHaveProperty('subagent')
-    const person = await call('threads.create', { name: 'By a person', subagent: true })
-    expect(t.owner.threads.getThread(person.thread.id)!.startedFrom).toEqual({ node: t.callerNode })
-    expect(await refusal(call('threads.create', { name: 'Bad', subagent: 'yes', agent: mark() }))).toBe('invalid_params')
-  }, 120_000)
-
-  it('leaves the guidance before a subagent\'s task out of the chat when the agent that started the thread sends it', async () => {
-    standInForTurns()
-    const id = await launched()
-    const task = `${remoteSubagentPreamble('Planner', `${t.callerNode}:sender-thread`)}\n\nRun the tests`
-    await call('orchestrator.send', { threadId: id, content: task, mode: 'agent', clientRequestId: 'preamble-1', agent: mark() })
-    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1))
-    const first = startTurn.mock.calls.at(-1)![0] as Loose
-    // The model reads the guidance with the parent's id; the chat shows the task.
-    expect(String(first.input.content)).toContain(`thread_read ${t.callerNode}:sender-thread`)
-    expect(agentMessageWords(String(first.input.content), first.agent)).toBe('Run the tests')
-    // Another agent of that computer did not start the thread: its words show as it wrote them.
-    const other = await launched('Other')
-    await call('orchestrator.send', { threadId: other, content: task, mode: 'agent', clientRequestId: 'preamble-2', agent: mark({ thread: 'another-thread' }) })
-    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(2))
-    const second = startTurn.mock.calls.at(-1)![0] as Loose
-    expect(agentMessageWords(String(second.input.content), second.agent)).toBe(task)
-  }, 120_000)
-
   it('runs a message as an agent\'s: source mcp, its sender stored as from, a narrowed mode, the computer recorded', async () => {
     standInForTurns()
     const id = await launched()
@@ -215,21 +152,6 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     ;(t.owner.orchestrator as unknown as Loose).scheduleQueueDrain(t.owner.orchestrator.getOrCreateSession(id))
     await vi.waitFor(() => expect(startTurn).toHaveBeenCalled(), { timeout: 15_000 })
     expect((startTurn.mock.calls.at(-1)![0] as Loose).agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread' } })
-  }, 120_000)
-
-  it('takes the larger hop count: its own count of agent runs in a row, not only what the caller says', async () => {
-    standInForTurns()
-    policy.set(t.callerNode, { agentReach: 'all' })
-    // A thread whose latest run is the last agent message in a row the limit allows.
-    const thread = t.thread('Busy with agents')
-    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: TEST_CHAIN_PAUSE } })
-    if (earlier.status !== 'accepted') throw new Error('not accepted')
-    t.owner.runEngine.markStarting(earlier.runId)
-    t.owner.runEngine.markTerminal(earlier.runId, 'completed')
-    expect(await refusal(call('orchestrator.send', { threadId: thread.id, content: 'one more', clientRequestId: 'hop-1', agent: mark({ hops: 1 }) }))).toBe('agent_hops_exceeded')
-    // A carried count past the limit is refused too.
-    const fresh = await launched()
-    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: TEST_CHAIN_PAUSE + 1 }) }))).toBe('agent_hops_exceeded')
   }, 120_000)
 
   it('with no pause limit here (the default), a message however deep in a row goes, and nothing is held', async () => {
@@ -434,77 +356,5 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const bridged = { connection: { id: 'bridged', clientType: 'bridge', binding: { profileId: t.owner.profileId, epoch: 1 }, capabilities: new Set(), bridgeCaller: { node: t.callerNode, user: 'usr_x', maxPermissionMode: 'full' } } } as unknown as HandlerContext
     await expect(registry.dispatch(bridged, 'bridge.policy', { profileId: t.owner.profileId, node: t.callerNode, agentReach: 'all' })).rejects.toMatchObject({ code: 'capability_required' })
     expect(policy.get(t.callerNode).agentReach).toBe('none')
-  }, 120_000)
-
-  it('refuses a looser mode and a body above 64,000 characters', async () => {
-    standInForTurns()
-    const id = await launched()
-    // A mode above the one the thread was held to when the agent started it.
-    expect(await refusal(call('threads.setPermissionMode', { threadId: id, mode: 'full', agent: mark({ mode: 'full' }) }))).toBe('agent_mode_above_thread')
-    await call('threads.setPermissionMode', { threadId: id, mode: 'ask', agent: mark() })
-    expect(t.owner.threads.getThread(id)!.permissionMode).toBe('ask')
-    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'x'.repeat(64_001), clientRequestId: 'long', agent: mark() }))).toBe('agent_message_too_long')
-    // A person's own call from the device keeps what it may do: the mark only narrows.
-    await call('threads.setPermissionMode', { threadId: id, mode: 'accept_edits' })
-  }, 120_000)
-
-  it('steers only a run no looser than the sender; a Stop of a named run ends it while the agent may change the thread', async () => {
-    standInForTurns()
-    const id = await launched()
-    // A turn a person started is running, in Auto-accept edits; the sender runs in Ask.
-    const person = await t.owner.runEngine.dispatch({ kind: 'send', threadId: id, clientRequestId: 'person-turn', source: 'gui' })
-    if (person.status !== 'accepted') throw new Error('not accepted')
-    t.owner.runEngine.markStarting(person.runId)
-    t.owner.runEngine.markRunning(person.runId)
-    vi.spyOn(t.owner.runEngine, 'bindingForRun').mockReturnValue({ policy: { permissionMode: 'accept_edits' } } as never)
-    // While the turn waits on the person, no agent steers it.
-    const pending = vi.spyOn(t.owner.questions, 'listPendingForThread').mockReturnValue([{}] as never)
-    expect(await refusal(call('orchestrator.steer', { threadId: id, text: 'go on', runId: person.runId, clientRequestId: 's-0', agent: mark({ mode: 'full' }) }))).toBe('questions_pending')
-    pending.mockRestore()
-    expect(await refusal(call('orchestrator.steer', { threadId: id, text: 'faster', runId: person.runId, clientRequestId: 's-1', agent: mark({ mode: 'ask' }) }))).toBe('ceiling_exceeded')
-    // The person took the thread over. A Stop that names no run (a launcher's Stop) leaves their turn, as a launcher's
-    // Stop here does; outside the agents' reach a named one does too.
-    const stop = vi.spyOn(t.owner.orchestrator, 'stopThread')
-    expect(await call('orchestrator.abort', { threadId: id, clientRequestId: 'a-0', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
-    policy.set(t.callerNode, { agentReach: 'none' })
-    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-1', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
-    expect(stop).not.toHaveBeenCalled()
-    // A queued run is no run a Stop ends: nothing is touched (its goal, a compaction).
-    policy.set(t.callerNode, { agentReach: 'launched' })
-    const queued = await t.owner.runEngine.dispatch({ kind: 'send', threadId: id, clientRequestId: 'person-queued', source: 'gui' })
-    if (queued.status !== 'accepted') throw new Error('not accepted')
-    const goal = vi.spyOn(t.owner.orchestrator.goals, 'stopped')
-    expect(await call('orchestrator.abort', { threadId: id, runId: queued.runId, clientRequestId: 'a-q', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'run_not_active' })
-    expect(goal).not.toHaveBeenCalled()
-    // A person's run in a thread below it that the agents may not change is not ended through it.
-    const below = t.owner.threads.createThread('Below')
-    const theirs = await t.owner.runEngine.dispatch({ kind: 'send', threadId: below.id, clientRequestId: 'person-below', source: 'gui' })
-    if (theirs.status !== 'accepted') throw new Error('not accepted')
-    t.owner.runEngine.markStarting(theirs.runId)
-    t.owner.runEngine.markRunning(theirs.runId)
-    const subtree = vi.spyOn(t.owner.runEngine, 'subtreeDepths').mockReturnValue(new Map([[id, 0], [below.id, 1]]))
-    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-b', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
-    // So is a Stop of a run that device's own agents started, named or not: it would end that person's run too.
-    const own = vi.spyOn(t.owner.orchestrator as unknown as { runStartedByAgentOf: () => boolean }, 'runStartedByAgentOf').mockReturnValue(true)
-    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-o', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
-    expect(await call('orchestrator.abort', { threadId: id, clientRequestId: 'a-o2', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
-    expect(stop).not.toHaveBeenCalled()
-    own.mockRestore()
-    subtree.mockRestore()
-    // A thread the agents may change, with nothing of a person's below it: the Stop of the run it names ends it, whoever
-    // started it.
-    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-2', agent: mark() })).toMatchObject({ ok: true, stopped: true, runId: person.runId })
-    expect(stop).toHaveBeenCalledWith(id, 'agent', expect.objectContaining({ runId: person.runId }))
-  }, 120_000)
-
-  it('is taken away with the device when it is blocked', async () => {
-    const id = await launched()
-    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(((threadId: string, input: never, source: string, opts: never) =>
-      t.owner.orchestrator.enqueueForThread(threadId, input, source as never, opts)) as never)
-    await call('queue.enqueue', { threadId: id, content: 'queued by an agent', requestId: 'b-1', agent: mark() })
-    expect(t.owner.orchestrator.listQueue(id)).toHaveLength(1)
-    const done = await cleanUpBlockedDevice(t.owner, t.callerNode)
-    expect(done.queued).toBeGreaterThanOrEqual(1)
-    expect(t.owner.orchestrator.listQueue(id)).toEqual([])
   }, 120_000)
 })

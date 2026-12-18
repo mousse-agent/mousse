@@ -1,5 +1,5 @@
 {
-  "$comment": "Which agent setups Mousse has been tested with. Edit this file, then run `node scripts/gen-setup-matrix.mjs` to write setup-matrix.md. tests/docs/setupMatrix.test.ts checks both.",
+  "$comment": "Which agent setups Mousse has been tested with. Edit this file, then run `node scripts/gen-setup-matrix.mjs` to write setup-matrix.md.",
   "agents": [
     {
       "id": "claude",

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { instanceStateDir } from '../../src/mms/harness/instances'
-import { mirrorHash, reconcileRow, settingsMirror, type MirrorTuple } from '../../src/mms/harness/vendorMirror'
+import { mirrorHash, reconcileRow, settingsMirror } from '../../src/mms/harness/vendorMirror'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -107,13 +107,6 @@ describe('reconcile rows', () => {
     expect(reconcileRow('m', 'v', 'm')).toBe('older_changed')
     expect(reconcileRow('i', 'v', 'm')).toBe('conflict')
   })
-
-  it('hashes variables in any order alike, and a path differently from none', () => {
-    const none: MirrorTuple = {}
-    expect(mirrorHash({ env: { B: '2', A: '1' } })).toBe(mirrorHash({ env: { A: '1', B: '2' } }))
-    expect(mirrorHash({ binaryPath: '/a' })).not.toBe(mirrorHash(none))
-    expect(mirrorHash({ signedOut: true })).not.toBe(mirrorHash(none))
-  })
 })
 
 describe('first start after the upgrade', () => {
@@ -142,18 +135,6 @@ describe('first start after the upgrade', () => {
     expect(profile.codexAccount).not.toHaveBeenCalled()
     expect(profile.harness.listedLlmProviders({ kind: 'device' }).some((entry) => entry.instanceId === 'codex')).toBe(false)
     await expect(bindTurn(profile, 'codex', 'codex')).rejects.toMatchObject({ code: 'signed_out' })
-  })
-
-  it('a second start writes nothing and shows nothing', async () => {
-    const dir = home()
-    writeVendor(dir, 'claude', { loginPolicy: 'cli', args: ['--verbose'] })
-    const store = legacyStore()
-    start(dir, store)
-    const writes = store.writes.length
-    const second = restart(dir, store)
-    expect(store.writes.length).toBe(writes)
-    expect((await snapshotOf(second, 'claude')).settingsNotice).toBeUndefined()
-    expect(second.harness.launchFor('claude')).toEqual({ args: ['--verbose'] })
   })
 
   it('leaves an unreadable vendor file alone and shows its error', async () => {

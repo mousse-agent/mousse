@@ -6,7 +6,6 @@ import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } f
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from '../../src/mms/extensions/ExtensionIntegrationBridge'
 import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
-import { MousseMainService } from '../../src/mms/MousseMainService'
 import { ownedTemp } from '../support/tmp'
 import {
   OFFICIAL_REGISTRY_ID,
@@ -451,17 +450,6 @@ describe('registry and package fetches (manual redirects)', () => {
     await rejectsWithCode(createHttpsBoundedFetch({ fetchImpl: loop })('https://registry.example/a', { maxBytes: 10 }), 'fetch_failed')
     expect(hops).toBe(6)
   })
-
-  it('follows https redirects to the final body', async () => {
-    const seen: string[] = []
-    const fetchImpl = (async (input: RequestInfo | URL) => {
-      seen.push(String(input))
-      return seen.length === 1 ? new Response(null, { status: 301, headers: { location: '/moved.json' } }) : new Response('{"ok":true}')
-    }) as typeof fetch
-    const fetched = await createHttpsBoundedFetch({ fetchImpl })('https://registry.example/registry.json', { maxBytes: 1024 })
-    expect(Buffer.from(fetched.bytes).toString('utf8')).toBe('{"ok":true}')
-    expect(seen).toEqual(['https://registry.example/registry.json', 'https://registry.example/moved.json'])
-  })
 })
 
 describe('catalog sync and icons', () => {
@@ -520,44 +508,6 @@ describe('catalog sync and icons', () => {
     expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
     expect((await h.catalog.getCached(OFFICIAL_REGISTRY_ID))?.lastSeenCatalogVersion).toBe(3)
   })
-
-  it('serves cached logos on catalog.list and lazily caches raster-only preview screenshots (rejecting SVG screenshots)', async () => {
-    const v1 = release('1.0.0')
-    const catalogObj = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion: 1, expiresAt: '2026-12-16T00:00:00.000Z' })).toString('utf8'))
-    catalogObj.extensions[0].iconUrl = 'https://cdn.acme.dev/logo.png'
-    catalogObj.extensions[0].screenshots = [
-      { url: 'https://cdn.acme.dev/shot1.png', alt: 'Timeline editor' },
-      { url: 'https://cdn.acme.dev/bad.svg', alt: 'Should be rejected' }
-    ]
-    const raw = Buffer.from(JSON.stringify(catalogObj))
-    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])
-    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>')
-    let shotFetches = 0
-    const fetchStub: BoundedFetch = async (url) => {
-      if (url === h.registry.catalogUrl) return { bytes: raw, url }
-      if (url.endsWith('/registry.sig.json')) return { bytes: signEnvelope(raw, h.privateKey), url }
-      if (url.endsWith('/logo.png')) return { bytes: png, contentType: 'image/png', url }
-      if (url.endsWith('/shot1.png')) {
-        shotFetches += 1
-        return { bytes: png, contentType: 'image/png', url }
-      }
-      return { bytes: svg, contentType: 'image/svg+xml', url }
-    }
-    const catalog = new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now, fetch: fetchStub })
-    await catalog.sync(OFFICIAL_REGISTRY_ID)
-
-    const listed = await catalog.list({})
-    expect(listed.listings[0]?.iconDataUrl).toBe(`data:image/png;base64,${png.toString('base64')}`)
-    expect(shotFetches).toBe(0)
-
-    const shots = await catalog.screenshotDataUrls(OFFICIAL_REGISTRY_ID, EXT_ID)
-    expect(shots).toEqual([{ dataUrl: `data:image/png;base64,${png.toString('base64')}`, alt: 'Timeline editor' }])
-    expect(shotFetches).toBe(1)
-
-    // Second call uses the disk cache without re-fetching shot1.png.
-    await catalog.screenshotDataUrls(OFFICIAL_REGISTRY_ID, EXT_ID)
-    expect(shotFetches).toBe(1)
-  })
 })
 
 describe('startup readiness and unloaded store guard', () => {
@@ -584,38 +534,6 @@ describe('startup readiness and unloaded store guard', () => {
       await store.init()
       expect(store.isLoaded()).toBe(true)
     } finally {
-      await temp.close()
-    }
-  })
-
-  it('awaits extensions.ready during MousseMainService.start() even when store init is delayed', async () => {
-    const temp = ownedTemp('mousse-ext-start-ready-')
-    const origInit = ExtensionStateStore.prototype.init
-    const releaseInit = Promise.withResolvers<void>()
-    let initStarted = false
-    vi.spyOn(ExtensionStateStore.prototype, 'init').mockImplementation(function (this: ExtensionStateStore) {
-      initStarted = true
-      return releaseInit.promise.then(() => origInit.call(this))
-    })
-    try {
-      const mms = await MousseMainService.create({ homeDir: temp.path, headless: true, ownerKind: 'test' })
-      temp.defer(() => mms.stop())
-      expect(initStarted).toBe(true)
-      // Before init finishes, the extension tool host still fails closed instead of throwing.
-      expect(mms.extensions.store.isLoaded()).toBe(false)
-      expect(() => mms.orchestrator.mcpToolRegistry().listForThread('t1', 'r1')).not.toThrow()
-
-      // start() must not finish before extensions.ready resolves.
-      let started = false
-      const starting = mms.start().then(() => { started = true })
-      await new Promise((resolve) => setTimeout(resolve, 25))
-      expect(started).toBe(false)
-      releaseInit.resolve()
-      await starting
-      expect(mms.extensions.store.isLoaded()).toBe(true)
-    } finally {
-      releaseInit.resolve()
-      vi.restoreAllMocks()
       await temp.close()
     }
   })

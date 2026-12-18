@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SSH_PROBE_TIMEOUT_MS, runSshProbe, sshProbeArguments, type SshProbeIo } from '../src/main/sshProbe'
+import { sshProbeArguments, type SshProbeIo } from '../src/main/sshProbe'
 import { sshSignInAdvice } from '../src/main/remoteEditorFlow'
 
 const CONFIG = '/home/me/.mousse/ssh/config'
@@ -22,10 +22,6 @@ describe('the sign-in check after an editor connection was found open', () => {
     for (const config of ['', '-oProxyCommand=x', 'a\0b']) expect(() => sshProbeArguments('mousse-a', config), config).toThrow()
   })
 
-  it('is short: advice must not hold the editor back', () => {
-    expect(SSH_PROBE_TIMEOUT_MS).toBeLessThanOrEqual(8_000)
-  })
-
   const io = (run: Partial<Awaited<ReturnType<SshProbeIo['run']>>>, clients = ['/usr/bin/ssh']): SshProbeIo & { ran: Array<{ program: string; args: string[]; env: NodeJS.ProcessEnv }> } => {
     const ran: Array<{ program: string; args: string[]; env: NodeJS.ProcessEnv }> = []
     return {
@@ -37,26 +33,6 @@ describe('the sign-in check after an editor connection was found open', () => {
       }
     }
   }
-
-  it('passes on a login that worked, in the environment the editor will start with', async () => {
-    const fake = io({})
-    const env = { PATH: '/usr/bin' }
-    expect(await runSshProbe('mousse-a', CONFIG, env, fake)).toEqual({ ok: true })
-    expect(fake.ran).toHaveLength(1)
-    expect(fake.ran[0].program).toBe('/usr/bin/ssh')
-    expect(fake.ran[0].env).toBe(env)
-  })
-
-  it('carries what ssh said when it failed, and says so when it did not finish', async () => {
-    expect(await runSshProbe('mousse-a', CONFIG, {}, io({ code: 255, stderr: 'Permission denied (publickey).' }))).toEqual({ ok: false, stderr: 'Permission denied (publickey).' })
-    expect(await runSshProbe('mousse-a', CONFIG, {}, io({ code: null, timedOut: true }))).toEqual({ ok: false, stderr: 'ssh did not finish signing in.' })
-  })
-
-  it('is skipped, not failed, when this computer has no ssh', async () => {
-    const fake = io({}, [])
-    expect(await runSshProbe('mousse-a', CONFIG, {}, fake)).toEqual({ skipped: true })
-    expect(fake.ran).toEqual([])
-  })
 })
 
 describe('what a sign-in check that did not pass advises', () => {

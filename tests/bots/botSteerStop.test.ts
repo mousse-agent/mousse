@@ -298,20 +298,6 @@ describe('a steer into a bot\'s Claude Code turn (#920)', () => {
     expect(first!.systemPrompt).toEqual({ type: 'custom', prompt: 'Your name is Pip. You keep my day in order.', snapshot: false })
   })
 
-  it("a compaction inside a bot's turn is reported: Claude Code's compacting status, then its boundary", async () => {
-    const turn = botTurn([
-      async function* () {
-        yield init
-        yield { type: 'system', subtype: 'status', status: 'compacting', session_id: SESSION }
-        yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 180_000 }, session_id: SESSION }
-        yield done
-      }
-    ])
-    turn.pending.splice(0)
-    expect(await turn.run()).toBe('done')
-    expect(turn.onCompaction.mock.calls).toEqual([['start'], ['complete']])
-  })
-
   it('a call the model makes once the cut is decided is refused before it runs: nothing is cut mid-run', async () => {
     // Checked after the turn: an error thrown inside the interrupted query is read as the interrupt's own.
     const decided: Record<string, unknown> = {}

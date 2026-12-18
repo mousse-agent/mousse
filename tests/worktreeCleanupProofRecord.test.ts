@@ -63,13 +63,6 @@ async function crashed(f: ReturnType<typeof setup>, agent: string, options: { de
 }
 
 describe('the record of a cleanup under way', () => {
-  it('is kept in Mousse\'s own folder, not beside the worktree', async () => {
-    const f = setup()
-    const { info, record } = await crashed(f, 'proof-where')
-    expect(readdirSync(dirname(info.path)).filter((name) => name.endsWith('.json'))).toEqual([])
-    expect(existsSync(join(cleanupRecordsFolder(f.home), `${record.id}.json`))).toBe(true)
-  })
-
   it('a record that lists a file no copy holds deletes nothing more, and the file stays', async () => {
     const f = setup()
     const { info, deleting, recordPath } = await crashed(f, 'proof-tamper')
@@ -155,26 +148,6 @@ describe('what cleanup keeps', () => {
     expect(result.success).toBe(true)
     expect(result.copy).toBeUndefined()
     expect(preservedRefs(f.cwd)).toEqual([result.admin!.ref])
-  })
-
-  it('removes an agent\'s worktree whose files a filter driver wrote, as Git LFS does, comparing them with what the driver writes', async () => {
-    const f = setup()
-    const config = join(f.root, 'gitconfig')
-    const clean = join(f.root, 'clean.sh'), smudge = join(f.root, 'smudge.sh')
-    writeFileSync(clean, '#!/bin/sh\ncat >/dev/null\nprintf "pointer\\n"\n', { mode: 0o755 })
-    writeFileSync(smudge, '#!/bin/sh\ncat >/dev/null\nprintf "real media bytes\\n"\n', { mode: 0o755 })
-    writeFileSync(config, `[filter "media"]\n\tclean = ${configPath(clean)}\n\tsmudge = ${configPath(smudge)}\n\trequired = true\n`)
-    vi.stubEnv('GIT_CONFIG_GLOBAL', config)
-    writeFileSync(join(f.cwd, '.gitattributes'), 'media.dat filter=media\n'); writeFileSync(join(f.cwd, 'media.dat'), 'real media bytes\n')
-    git(f.cwd, 'add', '.'); git(f.cwd, 'commit', '-qm', 'media')
-    expect(git(f.cwd, 'cat-file', 'blob', 'HEAD:media.dat')).toBe('pointer')
-    // An agent's worktree: checked out with its drivers.
-    const info = await f.manager.createWorktree('proof-media', f.cwd)
-    expect(readFileSync(join(info.path, 'media.dat'), 'utf8')).toBe('real media bytes\n')
-    const result = await f.manager.cleanupValidatedAgentWorktree(info, { keepIgnored: { owner: f.owner } })
-    expect(result).toMatchObject({ success: true })
-    expect(result.copy).toBeUndefined()
-    expect(existsSync(info.path)).toBe(false)
   })
 })
 

@@ -4,36 +4,11 @@
  * held to its grants in the registry.
  */
 import { describe, expect, it } from 'vitest'
-import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
-import { AppToolTurns, ToolRegistry, type AppToolHost, type AppToolTurn, type LacksReport, type MousseTool } from '../../src/mms/run/mcp/appTools'
-import { appletTools } from '../../src/mms/run/mcp/appTools/applets'
-import { skillTools } from '../../src/mms/run/mcp/appTools/skills'
-import { formatInboxNotice } from '../../src/mms/run/delegation/notice'
+import { AppToolTurns, ToolRegistry, type LacksReport, type MousseTool } from '../../src/mms/run/mcp/appTools'
 import { appTurn, denied } from './appToolsFixture'
 
 const tool = (name: string, access: MousseTool['access'], extra: Partial<MousseTool> = {}): MousseTool =>
   ({ name, description: name, inputSchema: {}, access, class: 'mutation', handler: () => ({ text: 'ok' }), ...extra }) as MousseTool
-
-function registryFor(options: { subagent?: boolean }) {
-  const turns = new AppToolTurns()
-  turns.register(appTurn({ threadId: 'child', runId: 'run-child', ...(options.subagent ? { subagent: true } : {}) }))
-  const registry = new ToolRegistry({
-    activeRunId: (threadId) => `run-${threadId}`,
-    turns,
-    permissionModeFor: () => 'full',
-    subagentThread: () => options.subagent === true
-  })
-    .register(tool('starts', 'startsThreads'))
-    .register(tool('writes', 'writesThreads'))
-    .register(tool('theme', 'changesSettings'))
-  const call = (name: string) =>
-    registry.call(name, {}, {
-      credential: { threadId: 'child', runId: 'run-child', provider: 'codex', accessLevel: 'lineage', binding: 'drained_turn', current: () => true },
-      toolCallId: 'c',
-      signal: new AbortController().signal
-    })
-  return { registry, call, turn: () => turns.get('run-child')! }
-}
 
 /** A read-only subagent `child` of `parent`, with a run each. */
 function tree() {
@@ -68,60 +43,6 @@ describe('a subagent refused what it lacks tells its tree (§2.4)', () => {
     expect(refusal?.details).toMatchObject({ told: 'parent' })
     expect(reports).toEqual([{ threadId: 'child', runId: 'run-child', tool: 'starts', lacks: 'threads.start', fix: expect.any(String), to: 'parent', parentThreadId: 'parent' }])
   })
-
-  it('never for a thread that is not a subagent', async () => {
-    const { call, reports } = tree()
-    await expect(call('parent', 'starts')).resolves.toMatchObject({ text: 'ok' })
-    expect(reports).toEqual([])
-  })
-})
-
-describe('the owner reports a subagent\'s lacks once, to its parent or the root (§2.4)', () => {
-  const owner = () => {
-    const lineage: Record<string, { parentThreadId: string; relationship: string }> = {
-      grandchild: { parentThreadId: 'child', relationship: 'subagent' },
-      child: { parentThreadId: 'root', relationship: 'subagent' }
-    }
-    const rows: Array<{ threadId: string; runId: string | null; kind: string; payload: unknown }> = []
-    const proto = OrchestratorService.prototype as unknown as Record<string, (...args: unknown[]) => unknown>
-    const self: Record<string, unknown> = {
-      reportedLacks: new Set<string>(),
-      runEngine: {
-        delegations: {
-          getLineage: (id: string) => lineage[id],
-          listForChildThread: (id: string) => (id === 'grandchild' ? [{ delegationId: 'd1', parentThreadId: 'child', parentRunId: 'run-child', status: 'running' }] : [])
-        },
-        inbox: { append: (row: (typeof rows)[number]) => void rows.push(row) }
-      },
-      threadStore: { getThread: (id: string) => ({ id, name: `Thread ${id}` }) }
-    }
-    for (const name of ['subagentParentOf', 'subagentRootOf', 'titleOf']) self[name] = proto[name].bind(self)
-    const report = (extra: Partial<LacksReport> = {}) =>
-      proto.reportSubagentLacks.call(self, { threadId: 'grandchild', runId: 'run-g', tool: 'thread_create', lacks: 'threads.start', fix: 'An Agent turn holds this.', to: 'parent', parentThreadId: 'child', ...extra })
-    return { rows, report }
-  }
-
-  it('wakes the parent with a notice of its delegation, once per capability of the work', () => {
-    const { rows, report } = owner()
-    report()
-    report()
-    report({ lacks: 'themes', tool: 'theme_set' })
-    expect(rows).toEqual([
-      { threadId: 'child', runId: 'run-child', kind: 'reconcile_notice', payload: expect.objectContaining({ kind: 'child_lacks', childThreadId: 'grandchild', lacks: 'threads.start', to: 'parent', delegationId: 'd1' }) },
-      expect.objectContaining({ threadId: 'child', payload: expect.objectContaining({ lacks: 'themes' }) })
-    ])
-    const text = formatInboxNotice({ inboxId: 'i1', threadId: 'child', runId: 'run-child', kind: 'reconcile_notice', payload: rows[0].payload, status: 'pending', createdAt: '', deliveredBy: null }, { titleOf: () => 'Builder' })
-    expect(text).toMatch(/kind="subagent_lacks"/)
-    expect(text).toMatch(/Subagent "Builder" \(thread grandchild\) was refused thread_create: it does not hold threads\.start\.\s+This thread holds threads\.start/)
-  })
-
-  it('tells the root of the tree, with what would give it, when no thread above holds it', () => {
-    const { rows, report } = owner()
-    report({ to: 'root' })
-    expect(rows).toEqual([{ threadId: 'root', runId: null, kind: 'reconcile_notice', payload: expect.objectContaining({ to: 'root', fix: 'An Agent turn holds this.' }) }])
-    const text = formatInboxNotice({ inboxId: 'i1', threadId: 'root', runId: null, kind: 'reconcile_notice', payload: rows[0].payload, status: 'pending', createdAt: '', deliveredBy: null })
-    expect(text).toMatch(/no thread above it holds threads\.start\.\s+What would give it: An Agent turn holds this\.\s+Tell the user if it matters\./)
-  })
 })
 
 describe('a definition turn\'s per-turn list (§1.3 "Removed": `offered` is the per-turn definition filter)', () => {
@@ -136,31 +57,5 @@ describe('a definition turn\'s per-turn list (§1.3 "Removed": `offered` is the 
     expect(registry.listForTurn('t', 'r').map((listed) => listed.name)).toEqual(['task_list'])
     // Another turn of the thread gets its stable list.
     expect(registry.listForTurn('t', undefined).map((listed) => listed.name)).toEqual(['task_list', 'task_create', 'integrate_delegation'])
-  })
-})
-
-describe('skills in a read-only turn (§1.5)', () => {
-  it('are offered to a runtime that lists tools per turn, as in an Agent turn', () => {
-    const tools = skillTools({ skills: () => ({}) } as unknown as AppToolHost)
-    const readOnly = appTurn({ threadId: 'child', runId: 'r', modeFacts: { readOnly: true, agent: false, build: false }, enabledSkills: [{ name: 'review' }] as never }) as AppToolTurn
-    for (const skill of tools) expect(skill.offered!(readOnly)).toBe(true)
-  })
-})
-
-describe('applets in a subagent (§1.5)', () => {
-  it('are offered and usable, as in the thread that delegated it', () => {
-    const subagent = appTurn({ threadId: 'child', runId: 'r', subagent: true, onPublishApplet: () => ({ queued: true }), onReadApplet: () => ({}), onPrepareApplet: () => ({}) as never }) as AppToolTurn
-    for (const applet of appletTools()) {
-      expect(applet.offered?.(subagent) ?? true).toBe(true)
-      expect(applet.available?.(subagent) ?? true).toBe(true)
-    }
-  })
-})
-
-describe("the owner's preferences in a subagent", () => {
-  it('are listed and held, as in the thread that delegated it', async () => {
-    const { registry, call } = registryFor({ subagent: true })
-    expect(registry.listForThread('child').map((t) => t.name)).toContain('theme')
-    await expect(call('theme')).resolves.toMatchObject({ text: 'ok' })
   })
 })

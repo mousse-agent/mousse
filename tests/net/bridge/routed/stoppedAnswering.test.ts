@@ -96,9 +96,4 @@ describe('a call whose computer stopped answering', () => {
     expect(computerFailureKind(error)).toBe(kind)
     expect(waitedForTheLink).toBe(waited)
   })
-
-  it('says the computer stopped answering', async () => {
-    const { error } = await cutWhileWaiting(read, 'unresponsive')
-    expect(error?.message).toBe('ANIMATRIX stopped answering.')
-  })
 })

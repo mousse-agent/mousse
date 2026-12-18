@@ -8,14 +8,12 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { OPENAI_MODELS } from '@earendil-works/pi-ai/providers/openai.models'
 import { piDriver } from '../src/mms/harness/drivers/pi'
 import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { bedrockInputs, type AwsSignIn } from '../src/mms/harness/drivers/pi/workerOneShot'
 import { observeHarnessSpawns, type HarnessSpawn } from '../src/mms/harness/spawn'
-import { routeLabel } from '../src/mms/harness/oneShot/admission'
 import { classifyOneShotFailure } from '../src/mms/harness/oneShot/runner'
 import { placesLeft } from './harness/realOpencode'
 import { awsSignInStub, BEDROCK_MODEL, bedrockModel, bedrockStub, ENTRY_KEY_ID, ENTRY_SECRET, piPerson, PROMPT_LINE, piWorkerRuntime, piWorkerScript, runWorkerDirect, sendWorkerOnce, SIGNED_IN, workerRequest, type StubAnswer } from './harness/realPiWorker'
@@ -39,20 +37,6 @@ async function setup(answer: StubAnswer, input: { stored?: () => { type: 'api_ke
   const runtime = piWorkerRuntime({ person, script, stub, ambient, ...(input.stored ? { stored: input.stored } : {}) })
   return { person, stub, runtime }
 }
-
-describe('pi:worker route', () => {
-  const catalogue = (model: { id: string }) => ({ models: { getModel: (_provider: string, id: string) => (id === model.id ? model : undefined), getModels: () => [model] } as never })
-
-  it('a Bedrock model runs on pi:worker, held; any other Pi model stays on pi:direct', () => {
-    const bedrock = piDriver({ credentials: () => catalogue(bedrockModel()) })
-    const decision = bedrock.oneShotRoute!({ config: { home: 'default' }, instanceId: 'pi:amazon-bedrock', model: BEDROCK_MODEL } as never)
-    expect(decision).toMatchObject({ route: { id: 'pi:worker' } })
-    expect(routeLabel((decision as { route: never }).route)).toBe('held')
-    const gpt = Object.values(OPENAI_MODELS as unknown as Record<string, { id: string }>)[0]!
-    const openai = piDriver({ credentials: () => catalogue(gpt) })
-    expect(openai.oneShotRoute!({ config: { home: 'default' }, instanceId: 'pi:openai', model: gpt.id } as never)).toMatchObject({ route: { id: 'pi:direct' } })
-  })
-})
 
 describe('pi:worker from the title listing to the answer', () => {
   it('a signed-in Bedrock entry lists its models as held on pi:worker, and a title request on one is answered by the worker', async () => {

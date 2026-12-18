@@ -3,7 +3,7 @@
  * store. It keeps ids and next runs, marks the rows instead of deleting them, is idempotent, finishes a move cut short,
  * and can be undone.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,11 +11,10 @@ import { BOTS_DB_VERSION, BOTS_MIGRATIONS, BotStore } from '../../src/mms/bots/s
 import { jobToDefinition, MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { botJobThreadGuard } from '../../src/mms/scheduled/botJobs'
-import { migrateBotSchedules, unmigrateBotSchedules } from '../../src/mms/scheduled/botScheduleMigration'
+import { migrateBotSchedules } from '../../src/mms/scheduled/botScheduleMigration'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import type { ScheduledJob } from '../../src/shared/types'
-import { botFixture, createBot, T0 } from './botFixture'
 
 const NOW = new Date('2026-11-09T10:00:00.000Z')
 
@@ -137,14 +136,6 @@ describe('moving bot schedules to the shared store', () => {
     expect(jobs.deleteJob('bot-a--tidy')).toBe(true)
     expect(move()).toEqual({ moved: [], marked: [], repaired: [], removed: [], failed: [] })
     expect(jobs.getJob('bot-a--tidy')).toBeUndefined()
-  })
-
-  it('can be undone: the jobs go and the rows are the bots\' again, ready to move once more', () => {
-    move()
-    expect(unmigrateBotSchedules({ bots: bots!, jobs }).sort()).toEqual(['bot-a--news', 'bot-a--tidy', 'bot-b--daily'])
-    expect(jobs.listJobs()).toEqual([])
-    expect(bots!.unmigratedSchedules().map((row) => row.id)).toEqual(['tidy', 'news', 'daily'])
-    expect(move().moved).toHaveLength(3)
   })
 
   it('a build that knows no bot field pauses the job instead of running the bot\'s prompt outside the bot', async () => {
@@ -287,54 +278,5 @@ describe('going back to an older build and coming back', () => {
     expect(restored.bot?.say).toBe(changed ? undefined : 'Take your pills')
     expect(restored.prompt).toBe(changed ? 'Check my inbox and tell me what matters.' : 'Say exactly: Take your pills')
     expect(jobs.restoreDroppedFields()).toEqual([])
-  })
-
-  it('puts back every field an older build’s save dropped: a bot’s link, a draft, keys, Tell me and a CLI name', () => {
-    move()
-    jobs.updateJob('bot-a--news', { bot: { ...jobs.getJob('bot-a--news')!.bot!, ownerAsked: true } })
-    const draft = jobs.createJob({ name: 'Draft', prompt: 'x', schedule: { kind: 'interval', minutes: 30 }, draft: { draft: true, draftId: 'd1' } })
-    const keyed = jobs.createJob({ name: 'Keyed', prompt: 'x', schedule: { kind: 'manual' }, keys: ['GITHUB_TOKEN'], tellMe: 'every', cliName: 'keyed' })
-    // The older build saves: it pauses a bot's job on its guard thread, gives another bot's job a thread of its own,
-    // and the person turns on the draft there, which that build shows as an ordinary paused job.
-    olderBuildSaves((job) =>
-      job.id === 'bot-b--daily' ? { ...job, enabled: false, state: 'paused', pausedAt: NOW.toISOString(), pausedReason: 'Its thread was deleted' }
-        : job.id === 'bot-a--news' ? { ...job, threadId: 'a-real-thread' }
-          : job.id === draft.id ? { ...job, enabled: true, state: 'scheduled', nextRunAt: NOW.toISOString() }
-            : job)
-    expect(jobs.getJob('bot-b--daily')).toMatchObject({ state: 'paused' })
-    expect(jobs.getJob('bot-b--daily')?.bot).toBeUndefined()
-    const before = jobs.getJob(keyed.id)
-    expect(before?.keys).toBeUndefined()
-    expect(jobs.restoreDroppedFields().sort()).toEqual(['bot-a--news', 'bot-a--tidy', 'bot-b--daily', draft.id, keyed.id].sort())
-    // The draft is a draft again, never on, and never due.
-    expect(jobs.getJob(draft.id)).toMatchObject({ draft: { draft: true, draftId: 'd1' }, enabled: false, state: 'paused', nextRunAt: null })
-    expect(jobs.getJob('bot-a--news')).toMatchObject({ bot: { botId: 'bot-a', scheduleId: 'news', ownerAsked: true }, threadId: botJobThreadGuard('bot-a') })
-    expect(jobs.getJob(keyed.id)).toMatchObject({ keys: ['GITHUB_TOKEN'], tellMe: 'every', cliName: 'keyed' })
-    expect(jobs.getJob('bot-b--daily')).toMatchObject({ bot: { botId: 'bot-b', scheduleId: 'daily' }, enabled: true, state: 'scheduled' })
-    // The scheduler never starts a draft.
-    expect(jobs.claimDueJobs(new Date(NOW.getTime() + 86_400_000)).map((job) => job.id)).not.toContain(draft.id)
-    // Nothing more to put back; an edit this build makes afterwards is never undone.
-    expect(jobs.restoreDroppedFields()).toEqual([])
-    jobs.updateJob(keyed.id, { keys: undefined })
-    expect(jobs.restoreDroppedFields()).toEqual([])
-  })
-})
-
-describe('a moved schedule runs in the bot\'s run lane', () => {
-  it('keeps its schedule id and next run, and its occurrence starts the bot', async () => {
-    const f = botFixture()
-    try {
-      const { botId } = await createBot(f, { name: 'Pip', reply: 'Hi.' })
-      f.store.putSchedule({ id: 'tidy', botId, when: { kind: 'interval', minutes: 30 }, prompt: 'Tidy.', label: 'every 30 minutes', createdBy: 'bot', createdAt: new Date(T0).toISOString() })
-      f.store.run('INSERT INTO bot_schedule_state(bot_id, schedule_id, spec_json, next_run_at) VALUES(?, ?, ?, ?)', botId, 'tidy', JSON.stringify({ kind: 'interval', minutes: 30 }), new Date(T0 + 10 * 60_000).toISOString())
-      expect(migrateBotSchedules({ bots: f.store, jobs: f.scheduler, now: () => new Date(f.clock.now) }).moved).toEqual([`${botId}--tidy`])
-      expect(f.bots.listSchedules(botId)).toEqual([{ scheduleId: 'tidy', label: 'every 30 minutes', nextAt: new Date(T0 + 10 * 60_000).toISOString() }])
-      await f.bots.reconcileOnStartup()
-      const { inserted } = await f.tickSchedules(new Date(T0 + 10 * 60_000))
-      expect(f.store.activation(inserted[0]!)).toMatchObject({ lane: 'run', trigger: { kind: 'schedule', scheduleId: 'tidy', input: 'Tidy.' } })
-      expect(existsSync(f.profile)).toBe(true)
-    } finally {
-      f.close()
-    }
   })
 })

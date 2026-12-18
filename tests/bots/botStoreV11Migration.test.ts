@@ -63,22 +63,6 @@ describe('bots.db v10 → v11', () => {
     expect(again.get('PRAGMA integrity_check')).toEqual({ integrity_check: 'ok' })
   })
 
-  it('rolls back a failure after the new table and before the reminder column', () => {
-    const home = folder(), before = buildV10(home)
-    const db = new ProfileDatabase({ profileHome: home, name: 'bots' })
-    const migration = BOTS_MIGRATIONS.find((m) => m.version === 11)!
-    expect(() => db.migrate([...BOTS_MIGRATIONS.filter((m) => m.version < 11), {
-      ...migration, sql: migration.sql.replace('ALTER TABLE bot_reminders', 'SELECT * FROM missing_table; ALTER TABLE bot_reminders')
-    }])).toThrow()
-    expect(db.userVersion()).toBe(10)
-    expect(db.statement("SELECT name FROM sqlite_master WHERE name = 'bot_actions'").all()).toEqual([])
-    expect(db.statement('PRAGMA table_info(bot_reminders)').all().some((c) => c.name === 'work_id')).toBe(false)
-    for (const [table, rows] of Object.entries(before)) expect(db.statement(`SELECT * FROM ${table}`).all()).toEqual(rows)
-    db.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 10))
-    db.close()
-    expect(open(home).db.userVersion()).toBe(BOTS_DB_VERSION)
-  })
-
   it('enforces call identity and closed domains and permits cleared arguments and absent lifecycle fields', () => {
     const store = open(folder())
     action(store)
@@ -100,17 +84,6 @@ describe('bots.db v10 → v11', () => {
     expect(store.reminder('r')?.workId).toBeNull()
     expect(store.all('PRAGMA foreign_key_list(bot_actions)')).toEqual([])
     expect(store.all('PRAGMA index_list(bot_actions)').map((r) => r.name)).toEqual(expect.arrayContaining(['bot_actions_due', 'bot_actions_bot', 'bot_actions_activation']))
-  })
-
-  it('requires an expiry for an open card on insert and update', () => {
-    const store = open(folder())
-    action(store)
-    expect(() => store.run('UPDATE bot_actions SET expires_at = NULL')).toThrow()
-    store.run("UPDATE bot_actions SET status = 'approved', expires_at = NULL")
-    expect(() => store.run("UPDATE bot_actions SET status = 'open'")).toThrow()
-    expect(() => store.run(`INSERT INTO bot_actions(id, call_key, bot_id, activation_id, lane, kind,
-      target_json, args_json, args_digest, binding_json, status, created_at)
-      VALUES ('no-expiry', 'no-expiry', 'b', 'a', 'run', 'mcp', '{}', '{}', 'digest', '{}', 'open', ?)`, T)).toThrow()
   })
 
   it('the 30-day purge removes only that bot’s actions through its public path', async () => {

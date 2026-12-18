@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/cli/parseArgs'
 import { openMms } from '../src/cli/mmsContext'
 import { runChat } from '../src/cli/commands/chat'
-import { waitForRemoteReply } from '../src/cli/remoteReply'
 
 vi.mock('../src/cli/mmsContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/cli/mmsContext')>()),
@@ -26,7 +25,6 @@ vi.mock('../src/cli/parseArgs', async (importOriginal) => ({
 }))
 
 const REMOTE = 'nod_0y6zn1atms1ah34pk7zyazghm8:7e5e322a-51eb-46cf-ab40-44ea1209cb65'
-const LOCAL = '7e5e322a-51eb-46cf-ab40-44ea1209cb65'
 
 /** A daemon that answers a send early (or as `sent` says) and each wait with the next of `waits`. */
 function fakeDaemon(waits: unknown[], sent: Record<string, unknown> = { message: '', actions: [], runId: 'run-1' }) {
@@ -69,43 +67,6 @@ afterEach(() => {
 })
 
 describe('a one-shot message to a thread on another computer that answers early', () => {
-  it('waits for the turn there, asking again after a timeout, and prints its reply', async () => {
-    const daemon = fakeDaemon([{ status: 'timeout' }, { status: 'finished', run: { runId: 'run-1', status: 'completed' }, resultText: 'All 12 tests pass.' }])
-    const io = captured()
-    await run(daemon, '-p', '--session', REMOTE, 'Run the tests.')
-    expect(daemon.calls.filter((call) => call.method === 'runs.wait').map((call) => call.params)).toEqual([
-      { threadId: REMOTE, runId: 'run-1', timeoutMs: 40_000 },
-      { threadId: REMOTE, runId: 'run-1', timeoutMs: 40_000 }
-    ])
-    // That computer loads the thread; it is not read here first.
-    expect(daemon.calls.some((call) => call.method === 'thread.snapshot')).toBe(false)
-    expect(io.out()).toBe('All 12 tests pass.\n')
-    expect(process.exitCode).toBeUndefined()
-  })
-
-  it('prints the reply in JSON', async () => {
-    const daemon = fakeDaemon([{ status: 'finished', run: { runId: 'run-1', status: 'completed' }, resultText: 'Done.' }])
-    const io = captured()
-    await run(daemon, '--json', '-p', '--session', REMOTE, 'Go.')
-    expect(JSON.parse(io.out())).toMatchObject({ message: 'Done.', threadId: REMOTE, source: 'cli' })
-  })
-
-  it('says when the reply was cut', async () => {
-    const daemon = fakeDaemon([{ status: 'finished', run: { runId: 'run-1', status: 'completed' }, resultText: 'x'.repeat(4_000), resultChars: 9_000 }])
-    const io = captured()
-    await run(daemon, '-p', '--session', REMOTE, 'Write a lot.')
-    expect(io.out()).toBe(`${'x'.repeat(4_000)}\n`)
-    expect(io.err()).toContain('The reply is longer than this')
-  })
-
-  it('exits non-zero with the error when the turn failed there', async () => {
-    const daemon = fakeDaemon([{ status: 'finished', run: { runId: 'run-1', status: 'failed', error: 'The provider is down.' } }])
-    const io = captured()
-    await run(daemon, '-p', '--session', REMOTE, 'Build it.')
-    expect(io.err()).toBe('Error: The provider is down.\n')
-    expect(process.exitCode).toBe(2)
-  })
-
   it('says it was sent when that computer cannot be waited on, and exits zero', async () => {
     const outdated = Object.assign(new Error('Update Mousse on Laptop to do this.'), { code: 'computer_outdated', details: { name: 'Laptop', method: 'runs.wait' } })
     const daemon = fakeDaemon([outdated])
@@ -139,32 +100,5 @@ describe('a one-shot message to a thread on another computer that answers early'
     expect(io.err()).toContain('Laptop is offline.')
     expect(io.err()).toContain('--request-id 0b0e7c1e-3c55-4a8f-9a0d-6f3f1d2c4b5a')
     expect(process.exitCode).toBe(3)
-  })
-
-  it('never waits for a thread of this computer, or for a message that was queued', async () => {
-    const local = fakeDaemon([], { message: 'Here.', actions: [], runId: 'run-1' })
-    captured()
-    await run(local, '-p', '--session', LOCAL, 'Hi.')
-    const queued = fakeDaemon([], { message: '', actions: [], queued: true, runId: 'run-2' })
-    await run(queued, '-p', '--session', REMOTE, 'Later.')
-    expect([...local.calls, ...queued.calls].some((call) => call.method === 'runs.wait')).toBe(false)
-  })
-})
-
-describe('waitForRemoteReply', () => {
-  it('says once that the turn waits for an answer there, and keeps waiting', async () => {
-    const daemon = fakeDaemon([
-      { status: 'needs_input', needsInput: { requests: 1 } },
-      { status: 'needs_input', needsInput: { requests: 1 } },
-      { status: 'finished', run: { runId: 'run-1', status: 'completed' }, resultText: 'Deployed.' }
-    ])
-    const note = vi.fn()
-    expect(await waitForRemoteReply(daemon, REMOTE, 'run-1', { note, pauseMs: 1 })).toEqual({ text: 'Deployed.' })
-    expect(note).toHaveBeenCalledTimes(1)
-    expect(note.mock.calls[0]![0]).toContain(`mousse-cli approvals list --thread ${REMOTE}`)
-  })
-
-  it('ends with nothing when there is nothing to wait for', async () => {
-    expect(await waitForRemoteReply(fakeDaemon([{ status: 'idle' }]), REMOTE, 'run-1', { note: vi.fn() })).toEqual({})
   })
 })

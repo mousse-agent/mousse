@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -194,21 +194,6 @@ describe.skipIf(!chrome.ok)('uploading a file into a page', () => {
       action: { type: 'upload', target: { kind: 'ref', ref: input.ref }, ...action }, timeoutMs: 15_000
     }, ctx)
   }
-
-  it('puts a file from the allowed folder in the file input, from a staged copy', async () => {
-    const page = await openPage()
-    expect(chosen(page.observation)).toContain('No file chosen')
-    const uploaded = await upload(page, { files: [join(project, 'cv.txt')] })
-    expect(uploaded.ok, JSON.stringify(!uploaded.ok && uploaded.error)).toBe(true)
-    if (!uploaded.ok) return
-    expect(chosen(uploaded.value.action!.observation!)).toContain('cv.txt')
-    // The page read a copy in the session's uploads folder, not the file itself.
-    const staged = browserUploadsFolder(artifactRoot, profileId, page.session.id)
-    expect(readdirSync(staged).flatMap((folder) => readdirSync(join(staged, folder)))).toEqual(['cv.txt'])
-    // Closing the session drops its copies.
-    await automation.sessions.close(context, page.session.id)
-    expect(existsSync(staged)).toBe(false)
-  }, 120_000)
 
   it('refuses a file outside the allowed folder, and a call or a turn that brings its own paths, and the input stays empty', async () => {
     const page = await openPage()

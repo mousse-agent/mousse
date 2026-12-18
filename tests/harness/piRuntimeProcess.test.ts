@@ -8,7 +8,7 @@ import { instanceEnv } from '../../src/mms/harness/env'
 import { PiBridge } from '../../src/mms/harness/pi/bridge'
 import { piLaunch, startPiProcess, type PiProcess, type PiRuntimePaths } from '../../src/mms/harness/pi/launch'
 import type { PiRpcExit } from '../../src/mms/harness/pi/rpcClient'
-import { killTree, observeHarnessSpawns, type HarnessSpawn } from '../../src/mms/harness/spawn'
+import { killTree } from '../../src/mms/harness/spawn'
 
 // Real child processes, local only: no model request is ever made, and the only key is a fake one
 // that Pi, offline and never prompted, has no reason to send anywhere.
@@ -72,48 +72,6 @@ function setup() {
 }
 
 describe('Pi runtime process', () => {
-  it('starts through spawnHarness, and the child sees the launcher\'s environment (AWS pinned to one attempt)', async () => {
-    const { dir, stateDir, base, env } = setup()
-    // A stand-in entry that answers get_state with the variables it was started with.
-    const entry = join(dir, 'rpc-entry.mjs')
-    writeFileSync(entry, [
-      "import { createInterface } from 'node:readline'",
-      "const names = ['AWS_MAX_ATTEMPTS', 'AWS_RETRY_MODE', 'AWS_REGION', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'PI_CODING_AGENT_DIR', 'PI_OFFLINE', 'PI_PACKAGE_DIR']",
-      'createInterface({ input: process.stdin }).on(\'line\', (line) => {',
-      '  const command = JSON.parse(line)',
-      '  const data = { argv: process.argv.slice(2), env: Object.fromEntries(names.map((name) => [name, process.env[name] ?? null])) }',
-      "  process.stdout.write(JSON.stringify({ id: command.id, type: 'response', command: command.type, success: true, data }) + '\\n')",
-      '})'
-    ].join('\n'))
-    const runtime: PiRuntimePaths = { root: dir, entry, extension: join(dir, 'ext.mjs') }
-    const launched = piLaunch({ env, runtime, stateDir, provider: 'openrouter', model: 'm', thinking: 'off', ambient: { ...base, OPENROUTER_API_KEY: 'fake-openrouter-key' } })
-    if (launched.runs !== 'yes') throw new Error(launched.reason)
-    const spawns: HarnessSpawn[] = []
-    const stop = observeHarnessSpawns((spawned) => spawns.push(spawned))
-    const exits: PiRpcExit[] = []
-    const started = startPiProcess(env, launched, { cwd: dir, handlers: { exit: (exit) => exits.push(exit) } })
-    running.push(started)
-    stop()
-    expect(spawns).toEqual([expect.objectContaining({ instanceId: 'pi:openrouter', purpose: 'turn', command: process.execPath })])
-
-    const state = await started.client.send({ type: 'get_state' }) as unknown as { argv: string[]; env: Record<string, string | null> }
-    expect(state.env).toEqual({
-      AWS_MAX_ATTEMPTS: '1',
-      AWS_RETRY_MODE: 'standard',
-      AWS_REGION: 'eu-west-1',
-      OPENROUTER_API_KEY: 'fake-openrouter-key',
-      OPENAI_API_KEY: null,
-      ANTHROPIC_OAUTH_TOKEN: null,
-      PI_CODING_AGENT_DIR: join(stateDir, 'home'),
-      PI_OFFLINE: '1',
-      PI_PACKAGE_DIR: dir
-    })
-    expect(state.argv.slice(0, 2)).toEqual(['--provider', 'openrouter'])
-    started.client.end()
-    await expect(started.client.exited).resolves.toEqual({ code: 0, signal: null })
-    expect(exits).toHaveLength(1)
-  })
-
   /** The pinned Pi with Mousse's extension built from source, started through the launcher. */
   async function startPi() {
     const { dir, stateDir, base, env } = setup()

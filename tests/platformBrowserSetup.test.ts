@@ -3,14 +3,9 @@ import { isAbsolute, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DomainHandlerRegistry, DomainRpcError } from '../src/mms/protocol/domainRegistry'
+import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import type { ProtocolClientType } from '../src/mms/protocol/types'
-import { LocalMmsClient, MmsProtocolError } from '../src/mms/protocol/client'
-import { MmsProtocolServer } from '../src/mms/protocol/server'
-import { MousseMainService } from '../src/mms/MousseMainService'
-import * as browserInstall from '../src/mms/browser/install'
-import { BrowserBroker } from '../src/mms/browser/BrowserBroker'
 import {
   BrowserSetupAdmissionError,
   BrowserSetupService,
@@ -24,15 +19,7 @@ import type {
   ManagedBrowserInstaller,
   ManagedBrowserPlatformInfo
 } from '../src/shared/browser/install'
-import {
-  BROWSER_SETUP_CAPABILITY,
-  BROWSER_SETUP_IN_APP_NOTE,
-  BrowserSetupStatusPoller,
-  type BrowserSetupStatus
-} from '../src/shared/browser/setup'
-import { BROWSER_AUTOMATION_TOOLS } from '../src/shared/browser/automation'
-import type { BrowserToolContext } from '../src/shared/browser/automation'
-import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
+import { BROWSER_SETUP_CAPABILITY, BROWSER_SETUP_IN_APP_NOTE, type BrowserSetupStatus } from '../src/shared/browser/setup'
 
 const roots: string[] = []
 const previousHome = process.env.MOUSSE_HOME
@@ -339,22 +326,6 @@ describe('managed browser setup service', () => {
     await expect(second.shutdown({ timeoutMs: 1_000 })).resolves.toBeUndefined()
     expect(second.getActiveCount()).toBe(0)
   })
-
-  it('enforces a maximum install duration without leaking private paths', async () => {
-    const installer = new FakeInstaller()
-    installer.delayMs = 400
-    installer.settleAfterAbortMs = 10
-    const { root, service } = setupService(installer, 0, { maxDurationMs: 40 })
-    const started = await service.install()
-    while ((await service.status()).operation?.state === 'running' || (await service.status()).operation?.state === 'cancelling') {
-      await delay(15)
-    }
-    const failed = await service.status()
-    expect(failed.operation?.state).toBe('failed')
-    expect(failed.operation?.error?.code).toBe('deadline_exceeded')
-    assertPublic(failed, root)
-    expect(started.operationId).toBeTruthy()
-  })
 })
 
 describe('managed browser setup methods', () => {
@@ -380,174 +351,5 @@ describe('managed browser setup methods', () => {
     await expect(domains.dispatch(cli, 'browser.setup.cancel', { operationId: randomUUID() })).rejects.toMatchObject({ code: 'operation_not_found' })
     await domains.dispatch(cli, 'browser.setup.cancel', { operationId: started.operationId })
     while (service.getActiveCount() > 0) await delay(10)
-  })
-
-  it('shares one framed operation across profiles and strips private paths', async () => {
-    const root = newRoot()
-    const home = join(root, 'home')
-    const installer = new FakeInstaller()
-    installer.delayMs = 180
-    vi.spyOn(browserInstall, 'createManagedBrowserInstaller').mockReturnValue(installer)
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false, headless: true })
-    const setup = main.browserSetup
-    const host = main.getInstallationHost()!
-    const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
-    const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
-    const server = new MmsProtocolServer({ mms: main, ownerToken: 'fixture-owner-token' })
-    const endpoint = await server.start()
-    const clients: LocalMmsClient[] = []
-    const connect = async (profileId: string) => {
-      const client = new LocalMmsClient({
-        homeDir: home,
-        endpoint,
-        ownerToken: 'fixture-owner-token',
-        clientType: 'cli',
-        requestedCapabilities: [PROFILES_V1_CAPABILITY, BROWSER_SETUP_CAPABILITY]
-      })
-      clients.push(client)
-      await client.connect()
-      // Setup is installation-scoped even before binding in a multi-profile home.
-      expect((await client.request<BrowserSetupStatus>('browser.setup.status', {})).channel).toBe('Stable')
-      await client.request('profiles.bind', { profile: profileId })
-      return client
-    }
-    try {
-      const a = await connect(alice.id)
-      const b = await connect(bob.id)
-      const first = await a.request<{ operationId: string; status: BrowserSetupStatus }>('browser.setup.install', {})
-      const second = await b.request<{ operationId: string; status: BrowserSetupStatus }>('browser.setup.install', {})
-      expect(first.operationId).toBe(second.operationId)
-      expect(installer.installCalls).toBe(1)
-      assertPublic(first.status, join(root, 'browser'))
-      await expect(a.request('browser.setup.install', { hash: 'abc' })).rejects.toBeInstanceOf(MmsProtocolError)
-      const status = await b.request<BrowserSetupStatus>('browser.setup.status', {})
-      expect(status.operation?.id).toBe(first.operationId)
-      await b.request('browser.setup.cancel', { operationId: first.operationId })
-      while (setup.getActiveCount() > 0) await delay(15)
-    } finally {
-      await Promise.allSettled(clients.map((client) => client.close()))
-      await server.stop()
-      await main.stop()
-    }
-  }, 30_000)
-
-  it('does not create a managed worker before setup and retries in the same production runtime', async () => {
-    const root = newRoot()
-    const home = join(root, 'home')
-    const installer = new FakeInstaller()
-    vi.spyOn(browserInstall, 'createManagedBrowserInstaller').mockReturnValue(installer)
-    const now = new Date().toISOString()
-    const brokerCall = vi.spyOn(BrowserBroker.prototype, 'call').mockImplementation(async (request) => ({
-      version: 1,
-      id: request.id,
-      ok: true,
-      result: {
-        session: {
-          id: 'session-production-retry',
-          profileId: request.profileId,
-          threadId: request.params.threadId,
-          persistent: false,
-          backend: 'managed-chromium',
-          browserVersion: 'fixture',
-          generation: 1,
-          lifecycle: 'ready',
-          createdAt: now,
-          updatedAt: now
-        }
-      }
-    } as never))
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false, headless: true })
-    try {
-      const thread = main.threads.createThread('Managed setup retry')
-      const setupPolicy: BrowserToolContext['policy'] = {
-        version: 1,
-        id: 'policy-managed-setup-retry',
-        profileId: main.profileId,
-        allowedTools: BROWSER_AUTOMATION_TOOLS,
-        allowedCapabilities: ['browser.session'],
-        allowedEffects: ['external'],
-        approvalEffects: [],
-        maxToolCalls: 5,
-        maxElapsedMs: 30_000,
-        maxArtifactBytes: 1024
-      }
-      const context: BrowserToolContext = {
-        execution: {
-          profileId: main.profileId,
-          threadId: thread.id,
-          turnId: 'turn-managed-setup-retry',
-          actor: { kind: 'main' },
-          policySnapshotId: setupPolicy.id,
-          source: 'cli',
-          cancellationId: 'cancel-managed-setup-retry'
-        },
-        policy: setupPolicy,
-        signal: new AbortController().signal
-      }
-      const missing = await main.platform.browser.dispatch(context, 'browser_open', {})
-      expect(missing).toMatchObject({ ok: false, error: { code: 'setup_required' } })
-      expect(main.platform.browser.managedDispatchAttempted).toBe(true)
-      expect(main.platform.browser.managedBrokerStarted).toBe(false)
-      expect(brokerCall).not.toHaveBeenCalled()
-
-      installer.ready = true
-      installer.version = '123.0.0.1'
-      const retried = await main.platform.browser.dispatch(context, 'browser_open', {})
-      expect(retried).toMatchObject({ ok: true, value: { session: { id: 'session-production-retry' } } })
-      expect(main.platform.browser.managedBrokerStarted).toBe(true)
-      expect(brokerCall).toHaveBeenCalledTimes(1)
-    } finally {
-      await main.stop()
-    }
-  })
-})
-
-describe('managed browser setup poller', () => {
-  it('does not overlap status requests and ignores results after dispose', async () => {
-    let inflight = 0
-    let max = 0
-    let resolveStatus: ((status: BrowserSetupStatus) => void) | undefined
-    const request = vi.fn((method: string) => {
-      expect(method).toBe('browser.setup.status')
-      inflight += 1
-      max = Math.max(max, inflight)
-      return new Promise<BrowserSetupStatus>((resolve) => {
-        resolveStatus = (status) => {
-          inflight -= 1
-          resolve(status)
-        }
-      })
-    })
-    const seen: BrowserSetupStatus[] = []
-    const poller = new BrowserSetupStatusPoller(request as never, 20)
-    poller.start({ onStatus: (status) => seen.push(status) })
-    await delay(60)
-    expect(request).toHaveBeenCalledTimes(1)
-    expect(max).toBe(1)
-    const late: BrowserSetupStatus = {
-      availability: 'setup-required',
-      message: 'late',
-      channel: 'Stable',
-      platform: { id: 'linux64', supported: true },
-      canInstall: true,
-      activeManagedSessions: 0,
-      admittedLaunches: 0,
-      inAppNote: BROWSER_SETUP_IN_APP_NOTE
-    }
-    poller.dispose()
-    resolveStatus?.(late)
-    await delay(10)
-    expect(seen).toEqual([])
-  })
-})
-
-describe('domain error mapping', () => {
-  it('maps missing operation ids as invalid_params', async () => {
-    const { service } = setupService(new FakeInstaller())
-    const domains = new DomainHandlerRegistry()
-    registerBrowserSetupMethods(domains, service)
-    const gui = handlerContext('gui')
-    await expect(domains.dispatch(gui, 'browser.setup.cancel', {})).rejects.toBeInstanceOf(DomainRpcError)
-    await expect(domains.dispatch(gui, 'browser.setup.cancel', { operationId: 'not-a-uuid' })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 })

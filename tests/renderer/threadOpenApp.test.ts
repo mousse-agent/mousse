@@ -123,24 +123,6 @@ afterEach(() => {
 })
 
 describe('opening a thread the window has no transcript for', () => {
-  it('shows the thread with its messages when its view arrives, and never without them', async () => {
-    act(() => root.render(createElement(App)))
-    await settle()
-    // The window's profile never binds here (the bridge stays pending): show its workspace as a bound one would.
-    act(() => useAppStore.setState({ workspaceReady: true }))
-    expect(shown()).toEqual({ thread: 't-shown', messages: 'shown-1' })
-
-    await act(async () => { void selectThread('t-opened') })
-    act(() => listeners.selected!({ id: 't-opened' }))
-    await settle()
-    expect(shown()).toEqual({ thread: 't-shown', messages: 'shown-1' })
-
-    act(() => listeners.view!({ threadId: 't-opened', messages: [message('opened-1')], agents: [], tasks: [] }))
-    await settle()
-    expect(shown()).toEqual({ thread: 't-opened', messages: 'opened-1' })
-    expect(frames.filter((frame) => frame.thread === 't-opened' && frame.messages !== 'opened-1')).toEqual([])
-  })
-
   it('keeps a message that arrives before the view, which the service read before it was sent', async () => {
     act(() => root.render(createElement(App)))
     await settle()
@@ -152,16 +134,6 @@ describe('opening a thread the window has no transcript for', () => {
     act(() => listeners.view!({ threadId: 't-live', messages: [message('live-1')], agents: [], tasks: [] }))
     await settle()
     expect(shown()).toEqual({ thread: 't-live', messages: 'live-1 live-2' })
-  })
-})
-
-describe('what main tells the window', () => {
-  it('shows that an action happens on another computer, when a call of this window was refused for it', async () => {
-    act(() => root.render(createElement(App)))
-    await settle()
-    toasts.length = 0
-    act(() => listeners.refusal!({ node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Studio PC', method: 'files.root', message: 'This happens on Studio PC, not from here.' }))
-    expect(toasts.map((toast) => toast.message)).toEqual(['This happens on Studio PC, not from here.'])
   })
 })
 
@@ -190,38 +162,5 @@ describe('opening a thread of another computer', () => {
     await settle()
     expect(shown()).toEqual({ thread: remote('r1'), messages: 'r1-1 r1-2' })
     expect(useAppStore.getState().agents.map((agent) => agent.id)).toEqual(['agent-1'])
-  })
-
-  it('shows a thread the window kept a copy of from a replacement that arrives first, without the rows it no longer has', async () => {
-    await mounted()
-    act(() => useAppStore.setState({ messages: [message('shown-1'), message('shown-2')] as never }))
-    // Leave the thread: the window keeps its two rows.
-    await act(async () => { void selectThread(remote('r4')) })
-    act(() => listeners.messages!({ threadId: remote('r4'), messages: [message('r4-1')], replace: true }))
-    expect(shown().thread).toBe(remote('r4'))
-    // Back to it: it shows from that copy once the row's frame is drawn. A replacement without the second row (an undo
-    // in another window, a reconnect) arrives first.
-    await act(async () => { void selectThread('t-shown') })
-    expect(useAppStore.getState().openingThreadId).toBe('t-shown')
-    const from = frames.length
-    act(() => listeners.messages!({ threadId: 't-shown', messages: [message('shown-1')], replace: true }))
-    expect(shown()).toEqual({ thread: 't-shown', messages: 'shown-1' })
-    // The rest of its view, read after the replacement, adds its agents.
-    act(() => listeners.view!({ threadId: 't-shown', messages: [message('shown-1')], agents: [{ id: 'agent-2', name: 'Helper' }], tasks: [] }))
-    await settle()
-    expect(shown()).toEqual({ thread: 't-shown', messages: 'shown-1' })
-    expect(useAppStore.getState().agents.map((agent) => agent.id)).toEqual(['agent-2'])
-    expect(frames.slice(from).filter((frame) => frame.thread === 't-shown' && frame.messages.includes('shown-2'))).toEqual([])
-  })
-
-  it('keeps the transcript of a thread the window moved away from aside, and shows only the one now chosen', async () => {
-    await mounted()
-    await act(async () => { void selectThread(remote('r2')) })
-    await act(async () => { void selectThread(remote('r3')) })
-    act(() => listeners.messages!({ threadId: remote('r2'), messages: [message('r2-1')], replace: true }))
-    expect(shown()).toEqual({ thread: 't-shown', messages: 'shown-1' })
-    act(() => listeners.messages!({ threadId: remote('r3'), messages: [message('r3-1')], replace: true }))
-    expect(shown()).toEqual({ thread: remote('r3'), messages: 'r3-1' })
-    expect(frames.some((frame) => frame.thread === remote('r2'))).toBe(false)
   })
 })

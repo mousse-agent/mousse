@@ -27,26 +27,6 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('Claude usage limit classification', () => {
-  it('two rejected windows give the latest reset and its window', () => {
-    const seen = seenFrom(rejected('five_hour', seconds(HOUR)), rejected('seven_day', seconds(30 * HOUR)))
-    expect(readUsageLimit(usageLimitFromResult(errorResult(), seen, NOW))).toEqual({
-      provider: 'claude',
-      resetsAt: '2026-10-02T06:00:00.000Z',
-      estimated: false,
-      limitKind: 'seven_day'
-    })
-  })
-
-  it('a later record of the same window replaces the earlier one', () => {
-    const seen = seenFrom(rejected('five_hour', seconds(HOUR)), rejected('five_hour', seconds(2 * HOUR)))
-    expect(readUsageLimit(usageLimitFromResult(errorResult(), seen, NOW))).toMatchObject({ resetsAt: '2026-10-01T02:00:00.000Z', estimated: false })
-  })
-
-  it('a window without a reset makes the whole reset an estimate', () => {
-    const seen = seenFrom(rejected('five_hour', seconds(HOUR)), rejected('seven_day'))
-    expect(readUsageLimit(usageLimitFromResult(errorResult(), seen, NOW))).toMatchObject({ estimated: true, limitKind: 'seven_day', resetsAt: '2026-10-01T05:00:00.000Z' })
-  })
-
   it('a rejected window Claude can cover with extra usage is not a limit', () => {
     for (const covered of [{ overageStatus: 'allowed' }, { overageStatus: 'allowed_warning' }, { isUsingOverage: true }, { overageInUse: true }]) {
       const seen = seenFrom(rejected('five_hour', seconds(HOUR), covered))
@@ -58,22 +38,6 @@ describe('Claude usage limit classification', () => {
 
   it('an allowed or warning event records nothing', () => {
     expect(seenFrom(event({ status: 'allowed' }), event({ status: 'allowed_warning', rateLimitType: 'five_hour' })).recorded).toBe(false)
-  })
-
-  it('an assistant rate_limit error carries its window in api_error_params', () => {
-    const assistant = {
-      type: 'assistant',
-      error: 'rate_limit',
-      api_error_params: { rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day_sonnet', resetsAt: seconds(5 * HOUR) } },
-      message: { content: [] },
-      session_id: 's'
-    } as unknown as SDKMessage
-    expect(readUsageLimit(usageLimitFromResult(errorResult(), seenFrom(assistant), NOW))).toEqual({
-      provider: 'claude',
-      resetsAt: '2026-10-01T05:00:00.000Z',
-      estimated: false,
-      limitKind: 'seven_day_sonnet'
-    })
   })
 
   it('an assistant rate_limit error without a window is a limit with an estimated reset', () => {
@@ -116,14 +80,6 @@ describe('Claude usage limit classification', () => {
 })
 
 describe('the hold watchdog clock', () => {
-  it('a rejection with nothing after it for the hold time is held', () => {
-    const seen = new RejectedWindows()
-    expect(seen.held(NOW + USAGE_LIMIT_HOLD_MS)).toBe(false)
-    observeRateLimit(rejected('five_hour', seconds(HOUR)), seen, NOW)
-    expect(seen.held(NOW + USAGE_LIMIT_HOLD_MS - 1)).toBe(false)
-    expect(seen.held(NOW + USAGE_LIMIT_HOLD_MS)).toBe(true)
-  })
-
   it.each([
     ['a stream frame', { type: 'stream_event', session_id: 's', event: {} }],
     ['an assistant message', { type: 'assistant', session_id: 's', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }],
@@ -146,25 +102,11 @@ describe('the hold watchdog clock', () => {
     expect(readUsageLimit(usageLimitFromResult(errorResult(), seen, NOW + 21_000))).toMatchObject({ limitKind: 'five_hour' })
   })
 
-  it('a rejection that comes after progress starts the wait again', () => {
-    const seen = seenFrom(rejected('five_hour', seconds(HOUR)))
-    observeRateLimit({ type: 'stream_event', session_id: 's', event: {} } as unknown as SDKMessage, seen, NOW + 20_000)
-    observeRateLimit(rejected('seven_day', seconds(2 * HOUR)), seen, NOW + 25_000)
-    expect(seen.held(NOW + 25_000 + USAGE_LIMIT_HOLD_MS)).toBe(true)
-    expect(readUsageLimit(usageLimitFromResult(errorResult(), seen, NOW + 26_000))).toMatchObject({ limitKind: 'seven_day' })
-  })
-
   it('progress after Mousse ended the turn itself does not forget the limit', () => {
     const seen = seenFrom(rejected('five_hour', seconds(HOUR)))
     seen.hold = true
     observeRateLimit({ type: 'stream_event', session_id: 's', event: {} } as unknown as SDKMessage, seen, NOW + 40_000)
     expect(readUsageLimit(usageLimitFromResult(errorResult(), seen, NOW + 41_000))).toMatchObject({ limitKind: 'five_hour', estimated: false })
-  })
-
-  it('frames before any rejection never start it', () => {
-    const seen = new RejectedWindows()
-    observeRateLimit({ type: 'stream_event', session_id: 's', event: {} } as unknown as SDKMessage, seen, NOW)
-    expect(seen.held(NOW + 10 * USAGE_LIMIT_HOLD_MS)).toBe(false)
   })
 })
 

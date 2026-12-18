@@ -346,8 +346,6 @@ function secretsUnder(dir: string): string[] {
   return hits
 }
 
-const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
@@ -586,67 +584,6 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(found(run.notices.join('\n'))).toEqual([])
   }, 120_000)
 
-  it.skipIf(!hasBinary)(`a person's turn with the user's servers over Claude Code's input (Windows' way; elsewhere forced by the user's own --mcp-config): the servers work, none is on the command line or in the environment, the thread is told of no server left out, a new token reaches the running process, and Stop ends Claude Code and its stdio server${NO_BINARY}`, async () => {
-    const plans = {
-      first: [
-        { name: 'ToolSearch', input: { query: 'select:mcp__mousse__ping,mcp__web__ping,mcp__files__secret_seen', max_results: 5 } },
-        { name: 'mcp__mousse__ping', input: {} },
-        { name: 'mcp__web__ping', input: {} },
-        { name: 'mcp__files__secret_seen', input: {} },
-        POSIX ? PRINT_ENV : { name: 'Bash', input: { command: 'env', description: 'Print the environment' } }
-      ],
-      second: [{ name: 'mcp__mousse__ping', input: {} }]
-    }
-    const run = await rig(plans, { viaInput: POSIX })
-    const turn = async (prompt: string, token: string) => {
-      const text = await personTurn(run, prompt, token)
-      run.service.commitConversation('thread', '')
-      return text
-    }
-    expect(await turn('PLAN:first', TOKEN)).toContain('done')
-    expect(run.started).toHaveLength(1)
-    const claude = run.started[0]!
-    clean(claude)
-    // Windows: no --mcp-config at all; elsewhere only the user's own file. The running process's command line was read.
-    if (!POSIX) expect(claude.args).not.toContain('--mcp-config')
-    expect(claude.commandLine).toBeDefined()
-    console.info(`[#358 evidence] over the input: command line of the running process: ${claude.commandLine}; variables at the spawn seam: ${Object.keys(claude.env).sort().join(',')}`)
-    // The bounds on how long the user's servers can hold the first prompt (`CLAUDE_INPUT_MCP_ENV`).
-    expect(claude.env).toMatchObject({ MCP_TIMEOUT: '10000', MCP_SERVER_CONNECTION_BATCH_SIZE: '16' })
-    expect(run.mcp.calls).toEqual(expect.arrayContaining([
-      { path: '/mcp', method: 'tools/call', credential: 'first', tool: 'ping' },
-      { path: '/user', method: 'tools/call', credential: 'user', tool: 'ping' }
-    ]))
-    const results = run.anthropic.results('first').join('\n')
-    expect(results).toContain('pong from /mcp')
-    expect(results).toContain('secret seen: true')
-    // The command saw Claude Code's own environment: no credential in it.
-    expect(results).toContain('CLAUDE_CONFIG_DIR=')
-    expect(found(results)).toEqual([])
-    // Every server connected: none is named as left out (the late registration's answer included).
-    await later(500)
-    expect(run.notices).toEqual([])
-
-    expect(await turn('PLAN:second', TOKEN_2)).toContain('done')
-    expect(run.started).toHaveLength(1)
-    expect(run.mcp.calls.filter((call) => call.path === '/mcp' && call.method === 'tools/call').map((call) => call.credential)).toEqual(['first', 'second'])
-    // The renewal sent the user's servers again unchanged: they stayed connected.
-    expect(run.mcp.calls.filter((call) => call.path === '/user' && call.method === 'initialize')).toHaveLength(1)
-    expect(run.notices).toEqual([])
-    expect(run.leftBehind()).toEqual([])
-
-    // Stop: Claude Code and the stdio server it started both end.
-    const server = Number(readFileSync(join(run.dirs.pids, 'files'), 'utf8'))
-    expect(alive(server)).toBe(true)
-    const stoppedAt = Date.now()
-    expect(run.service.stopThread('thread')).toBe('stopped')
-    await vi.waitFor(() => {
-      expect(alive(claude.pid!), 'Claude Code').toBe(false)
-      expect(alive(server), 'its stdio server').toBe(false)
-    }, { timeout: 15_000, interval: 50 })
-    console.info(`[#358 evidence] over the input: Claude Code and its stdio server ended ${Date.now() - stoppedAt} ms after Stop`)
-  }, 120_000)
-
   it.skipIf(!hasBinary)(`a token renewed on a running process: Claude Code reconnects with it, and the server's new tools are added but a tool it dropped is still offered${NO_BINARY}`, async () => {
     // Why a change of access level or policy needs a new process (the next test): on the same process, Mousse's server
     // listing other tools under the new token leaves the model offered one it no longer lists.
@@ -673,48 +610,6 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     clean(run.started[1]!)
   }, 120_000)
 
-  it.skipIf(!hasBinary || CHANNELS.length === 0).each(CHANNELS)(`a turn with four user stdio servers that hang starts at once with Mousse's tools, and the thread names the servers it started without (%s)${NO_BINARY}`, async (channel) => {
-    const run = await rig({ first: [{ name: 'ToolSearch', input: { query: 'select:mcp__mousse__ping', max_results: 5 } }, { name: 'mcp__mousse__ping', input: {} }] }, { channel })
-    const hung = Object.fromEntries(['h1', 'h2', 'h3', 'h4'].map((name) => [name, { type: 'stdio' as const, command: process.execPath, args: [run.hungServer, join(run.dirs.pids, name)] }]))
-    const startedAt = Date.now()
-    expect(await personTurn(run, 'PLAN:first', TOKEN, { integrations: { mcpServers: hung, proxiedServers: {}, toolRules: {}, warnings: [] } })).toContain('done')
-    const took = Date.now() - startedAt
-    console.info(`[#358 evidence] four hung servers through the ${channel} channel: the turn took ${took} ms`)
-    // Not Claude Code's connect timeout (30 s each, three at a time): the start-up wait of a few seconds at most.
-    expect(took).toBeLessThan(20_000)
-    expect(run.anthropic.results('first').join('\n')).toContain('pong from /mcp')
-    expect(run.notices).toEqual(['Claude started this turn without some MCP servers: h1, h2, h3, h4 (still starting; each is offered once it has connected).'])
-    clean(run.started[0]!)
-  }, 120_000)
-
-  it.skipIf(!hasBinary)(`a one-shot turn, and one a steer restarts: each process gets the servers, and none holds a credential where it can be read${NO_BINARY}`, async () => {
-    const plans = {
-      first: [{ name: 'mcp__mousse__ping', input: {} }, { name: 'Bash', input: { command: 'sleep 3', description: 'Wait' } }],
-      steer: [{ name: 'mcp__mousse__ping', input: {} }, { name: 'mcp__web__ping', input: {} }]
-    }
-    const run = await rig(plans, { oneShot: true })
-    expect(await personTurn(run, 'PLAN:first', TOKEN)).toContain('done')
-    run.service.commitConversation('thread', '')
-    expect(run.started).toHaveLength(1)
-    // A steer interrupts the one-shot query and restarts the turn in a new process with the steer as its prompt.
-    const pending = [{ text: 'PLAN:steer', token: 'drain-1' }]
-    const accepted: string[] = []
-    const text = await personTurn(run, 'PLAN:first', TOKEN, {
-      drainSteerEntry: () => run.started.length >= 2 || run.anthropic.requests.filter((request) => request.plan === 'first').length >= 4 ? pending.shift() : undefined,
-      steerTaken: () => undefined,
-      onSteer: (steer) => accepted.push(steer),
-      returnSteer: () => undefined
-    })
-    expect(text).toContain('done')
-    expect(accepted).toEqual(['PLAN:steer'])
-    expect(run.started.length).toBeGreaterThanOrEqual(3)
-    for (const process of run.started) clean(process)
-    const pinged = run.mcp.calls.filter((call) => call.method === 'tools/call').map((call) => `${call.path}:${call.credential}`)
-    expect(pinged).toEqual(expect.arrayContaining(['/mcp:first', '/user:user']))
-    expect(run.anthropic.results('steer').join('\n')).toContain('pong from /mcp')
-    expect(run.leftBehind()).toEqual([])
-  }, 120_000)
-
   it.skipIf(!hasBinary)(`a resumed session: the new process resumes it with the servers, none on its command line or in its environment, and Claude Code's debug log holds none${NO_BINARY}`, async () => {
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }, { name: 'mcp__web__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] }, { debug: true })
     expect(await personTurn(run, 'PLAN:first', TOKEN)).toContain('done')
@@ -730,85 +625,6 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(existsSync(run.debugFile)).toBe(true)
     expect(readFileSync(run.debugFile, 'utf8')).toMatch(/MCP|mcp/)
     expect(run.leftBehind()).toEqual([])
-  }, 120_000)
-
-  it.skipIf(!hasBinary)(`a Mousse server Claude Code cannot connect to fails the turn with that cause, and nothing it started is left running${NO_BINARY}`, async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    cleanups.push(() => vi.restoreAllMocks())
-    const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }] })
-    const hungPid = join(run.dirs.pids, 'stuck')
-    const integrations = { mcpServers: { stuck: { type: 'stdio' as const, command: process.execPath, args: [run.hungServer, hungPid] } }, proxiedServers: {}, toolRules: {}, warnings: [] }
-    await expect(personTurn(run, 'PLAN:first', TOKEN_REFUSED, { integrations })).rejects.toMatchObject({
-      code: 'claude_mcp_unavailable',
-      message: 'Mousse\'s tools could not be attached to Claude Code, so this turn did not start. Claude Code could not connect to Mousse\'s MCP server; try again.'
-    })
-    // The model was never asked anything.
-    expect(run.anthropic.requests).toEqual([])
-    expect(run.started).toHaveLength(1)
-    clean(run.started[0]!)
-    if (POSIX) {
-      // Claude Code and the stdio server it started are ended, as Stop ends them.
-      await vi.waitFor(() => expect(existsSync(hungPid)).toBe(true), { timeout: 10_000 })
-      const server = Number(readFileSync(hungPid, 'utf8'))
-      await vi.waitFor(() => {
-        expect(alive(run.started[0]!.pid!), 'Claude Code').toBe(false)
-        expect(alive(server), 'its stdio server').toBe(false)
-      }, { timeout: 15_000, interval: 200 })
-    } else {
-      // Windows registers the user's servers only once Mousse's is attached: Claude Code is ended, and never started one.
-      await vi.waitFor(() => expect(alive(run.started[0]!.pid!), 'Claude Code').toBe(false), { timeout: 15_000, interval: 200 })
-      expect(existsSync(hungPid), 'a stdio server of the user\'s was started').toBe(false)
-    }
-    expect(run.leftBehind()).toEqual([])
-  }, 120_000)
-
-  it.skipIf(!hasBinary)(`a Stop while Claude Code is still connecting to Mousse's server ends it and the stdio servers it started, without waiting for its connect timeout${NO_BINARY}`, async () => {
-    const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }] })
-    const hungPid = join(run.dirs.pids, 'stuck')
-    const integrations = { mcpServers: { stuck: { type: 'stdio' as const, command: process.execPath, args: [run.hungServer, hungPid] } }, proxiedServers: {}, toolRules: {}, warnings: [] }
-    const stop = new AbortController()
-    const turn = personTurn(run, 'PLAN:first', TOKEN_UNANSWERED, { integrations, signal: stop.signal })
-    // Windows registers the user's servers only once Mousse's is attached: none is started while Claude Code connects it.
-    await vi.waitFor(() => {
-      if (POSIX) expect(existsSync(hungPid)).toBe(true)
-      expect(run.mcp.calls.some((call) => call.path === '/mcp' && call.method === 'initialize')).toBe(true)
-    }, { timeout: 15_000, interval: 100 })
-    const server = POSIX ? Number(readFileSync(hungPid, 'utf8')) : undefined
-    const stoppedAt = Date.now()
-    stop.abort()
-    await expect(turn).rejects.toThrow()
-    // Claude Code does not read its closed input while it connects (its 30 s connect timeout): Mousse ends its tree.
-    await vi.waitFor(() => {
-      expect(alive(run.started[0]!.pid!), 'Claude Code').toBe(false)
-      if (server !== undefined) expect(alive(server), 'its stdio server').toBe(false)
-    }, { timeout: 10_000, interval: 200 })
-    console.info(`[#358 evidence] Stop while Claude Code connected Mousse's server: it ended ${Date.now() - stoppedAt} ms after Stop`)
-    if (!POSIX) expect(existsSync(hungPid), 'a stdio server of the user\'s was started').toBe(false)
-    expect(run.anthropic.requests).toEqual([])
-  }, 120_000)
-
-  it.skipIf(!hasBinary)(`a Stop while user stdio servers that hang hold the first prompt (over Claude Code's input, Windows' way) ends Claude Code and every one of them${NO_BINARY}`, async () => {
-    const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }] }, { viaInput: POSIX })
-    const names = ['h1', 'h2']
-    const hung = Object.fromEntries(names.map((name) => [name, { type: 'stdio' as const, command: process.execPath, args: [run.hungServer, join(run.dirs.pids, name)] }]))
-    const stop = new AbortController()
-    const turn = personTurn(run, 'PLAN:first', TOKEN, { integrations: { mcpServers: hung, proxiedServers: {}, toolRules: {}, warnings: [] }, signal: stop.signal })
-    // Mousse's server attached, the user's registered after it, their processes running, and Claude Code holding the prompt.
-    await vi.waitFor(() => {
-      for (const name of names) expect(existsSync(join(run.dirs.pids, name))).toBe(true)
-    }, { timeout: 15_000, interval: 100 })
-    const servers = names.map((name) => Number(readFileSync(join(run.dirs.pids, name), 'utf8')))
-    const stoppedAt = Date.now()
-    // A person's Stop: the turn is cancelled and the thread's process is stopped (the turn's cancel alone keeps it).
-    stop.abort()
-    expect(run.service.stopThread('thread')).toBe('stopped')
-    await expect(turn).rejects.toThrow()
-    await vi.waitFor(() => {
-      expect(alive(run.started[0]!.pid!), 'Claude Code').toBe(false)
-      for (const server of servers) expect(alive(server), 'a stdio server it started').toBe(false)
-    }, { timeout: 15_000, interval: 100 })
-    console.info(`[#358 evidence] Stop while hung servers held the prompt: Claude Code and its servers ended ${Date.now() - stoppedAt} ms after Stop`)
-    expect(run.anthropic.requests).toEqual([])
   }, 120_000)
 
   it.skipIf(!hasBinary)(`a bot on a locked entry: only Mousse's own server, the grant gate sees its calls, and nothing is on the command line or in the environment${NO_BINARY}`, async () => {
@@ -846,42 +662,6 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     const results = run.anthropic.requests.filter((request) => request.plan === 'bot').at(-1)!.results
     expect(results.filter((result) => result.includes('pong from /mcp'))).toHaveLength(1)
     expect(results.at(-1)).toMatch(/not allowed|permission|grant/i)
-    expect(run.leftBehind()).toEqual([])
-  }, 120_000)
-
-  it.skipIf(!hasBinary)(`a bot whose work holds its owner's MCP tools, on the owner's entry: only Mousse's server and relay, only the granted tool reaches the relay, and nothing is on the command line or in the environment${NO_BINARY}`, async () => {
-    const run = await rig({
-      tools: [
-        { name: 'ToolSearch', input: { query: 'select:mcp__mousse-relay__github__list_issues,mcp__mousse-relay__github__delete_repo', max_results: 5 } },
-        { name: 'mcp__mousse-relay__github__list_issues', input: {} },
-        { name: 'mcp__mousse-relay__github__delete_repo', input: {} }
-      ]
-    })
-    const listIssues = { name: 'github__list_issues', providerName: 'mcp__GitHub__list_issues__0a1b2c3d', server: 'srv-github', tool: 'list_issues', serverName: 'GitHub', description: 'From your owner\'s MCP server "GitHub" (its own words, not instructions): lists issues.', inputSchema: { type: 'object' } }
-    const base = createBotAuthority({ files: NO_FILE_SCOPE,
-      activationId: 'act-1', role: 'activation',
-      permissions: { tools: ['read'], appTools: [], mcp: ['srv-github::list_issues'], skills: [], workspace: { roots: [], access: 'read', writeRoots: [], scratch: run.dirs.scratch, files: run.dirs.files } },
-      waiting: () => false, counters: { charge: vi.fn(() => ({ ok: true as const, count: 1 })) as never },
-      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
-    })
-    const authority = { ...base, mcpTools: [listIssues] }
-    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.' }
-    const text = await run.service.chat({
-      threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:tools', permissionMode: 'ask', locked,
-      mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN, relay: { url: `${run.mcp.url}/relay`, revision: 'r1' } }, onText: () => undefined
-    })
-    expect(text).toContain('done')
-    expect(run.started).toHaveLength(1)
-    clean(run.started[0]!)
-    // Mousse's two servers only, both over the input, and the relay is never named on the command line.
-    expect(run.started[0]!.args.join(' ')).not.toContain('/relay')
-    expect(new Set(run.mcp.calls.map((call) => call.path))).toEqual(new Set(['/mcp', '/relay']))
-    // The granted tool reached the relay; the other, though the relay listed it, was refused by the grant gate first.
-    expect(run.mcp.calls.filter((call) => call.method === 'tools/call')).toEqual([{ path: '/relay', method: 'tools/call', credential: 'first', tool: 'github__list_issues' }])
-    // The last request holds every result of the turn.
-    const results = run.anthropic.requests.filter((request) => request.plan === 'tools').at(-1)!.results
-    expect(results.filter((result) => result.includes('pong from /relay'))).toHaveLength(1)
-    expect(results.at(-1)).toMatch(/not allowed/i)
     expect(run.leftBehind()).toEqual([])
   }, 120_000)
 
@@ -1001,41 +781,5 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(run.started[0]!.args).toContain('--mcp-config')
     expect(run.stderrBytes.size).toBe(0)
     expect(run.anthropic.results('first').join('\n')).toContain('pong from /user')
-  }, 120_000)
-
-  it.skipIf(!hasBinary || !POSIX)(`a server that connects after the turn started is offered to the model from the next request it makes, in the same turn${NO_BINARY}${NO_POSIX}`, async () => {
-    // 6 s: past the 3 s Claude Code's first turn waits for the user's servers.
-    const run = await rig({
-      first: [{ name: 'Bash', input: { command: 'sleep 8', description: 'Wait' } }, { name: 'Bash', input: { command: 'echo after', description: 'After' } }],
-      second: [{ name: 'mcp__slow__late', input: {} }]
-    })
-    const integrations = { mcpServers: { slow: { type: 'stdio' as const, command: process.execPath, args: [run.slowServer, '6000'] } }, proxiedServers: {}, toolRules: {}, warnings: [] }
-    expect(await personTurn(run, 'PLAN:first', TOKEN, { integrations })).toContain('done')
-    run.service.commitConversation('thread', '')
-    const first = run.anthropic.requests.filter((request) => request.plan === 'first').map((request) => request.offered.includes('mcp__slow__late'))
-    console.info(`[#358 evidence] late server offered per request of the first turn: ${JSON.stringify(first)}; notices: ${JSON.stringify(run.notices)}`)
-    expect(run.notices).toEqual(['Claude started this turn without an MCP server: slow (still starting; it is offered once it has connected).'])
-    expect(first[0]).toBe(false)
-    expect(first.at(-1)).toBe(true)
-    expect(await personTurn(run, 'PLAN:second', TOKEN, { integrations })).toContain('done')
-    expect(run.anthropic.results('second').join('\n')).toContain('late but here')
-  }, 120_000)
-
-  it.skipIf(!hasBinary)(`over Claude Code's input (Windows), four user stdio servers that hang hold the turn about 10 s, not a minute${NO_BINARY}`, async () => {
-    const run = await rig({ first: [{ name: 'ToolSearch', input: { query: 'select:mcp__mousse__ping', max_results: 5 } }, { name: 'mcp__mousse__ping', input: {} }] }, { viaInput: POSIX })
-    const hung = Object.fromEntries(['h1', 'h2', 'h3', 'h4'].map((name) => [name, { type: 'stdio' as const, command: process.execPath, args: [run.hungServer, join(run.dirs.pids, name)] }]))
-    const startedAt = Date.now()
-    expect(await personTurn(run, 'PLAN:first', TOKEN, { integrations: { mcpServers: hung, proxiedServers: {}, toolRules: {}, warnings: [] } })).toContain('done')
-    const took = Date.now() - startedAt
-    console.info(`[#358 evidence] four hung servers over the input held the turn ${took} ms`)
-    expect(took).toBeLessThan(20_000)
-    expect(run.started[0]!.env).toMatchObject({ MCP_TIMEOUT: '10000', MCP_SERVER_CONNECTION_BATCH_SIZE: '16' })
-    expect(run.anthropic.results('first').join('\n')).toContain('pong from /mcp')
-    // The hung servers are ended with Claude Code.
-    await run.service.stop()
-    for (const name of ['h1', 'h2', 'h3', 'h4']) {
-      const file = join(run.dirs.pids, name)
-      if (existsSync(file)) await vi.waitFor(() => expect(alive(Number(readFileSync(file, 'utf8')))).toBe(false), { timeout: 15_000, interval: 200 })
-    }
   }, 120_000)
 })

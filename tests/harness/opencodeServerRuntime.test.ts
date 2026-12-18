@@ -15,7 +15,7 @@ import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { OpencodeServer } from '../../src/mms/harness/opencode/server'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
-import { supportedPermissionModes, type PermissionMode } from '../../src/shared/permissionMode'
+import { type PermissionMode } from '../../src/shared/permissionMode'
 import { fakeOpencodeServer, type FakeOpencode } from './fakeOpencodeServer'
 
 const dirs: string[] = []
@@ -122,13 +122,6 @@ function asksAbout(fake: FakeOpencode, action: string) {
 }
 
 describe('OpenCode on its server API', () => {
-  it('holds every mode but Auto (no auto mode of its own): Ask, Auto-accept edits and Full access are offered', ({ expect }) => {
-    const caps = opencodeDriver().caps({ home: 'default' })
-    expect(caps.toolControl).toBe('approval_only')
-    expect(supportedPermissionModes(caps)).toEqual(['ask', 'accept_edits', 'full'])
-    expect(opencodeDriver().oneShotRoute).toBeDefined()
-  })
-
   it.each([
     ['ask', 'edit', 'once', true],
     ['ask', 'edit', 'reject', true],

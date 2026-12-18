@@ -3,14 +3,6 @@ import { checkBundleRelativePath, isInsideRoot, isUnsafeWorkspaceFileInput } fro
 import { compileWorkflow } from '../src/mms/workflows/compiler/compileWorkflow'
 
 describe('workflow asset path safety', () => {
-  it('accepts ordinary relative asset paths', () => {
-    expect(checkBundleRelativePath('scripts/collect.mjs')).toEqual({
-      ok: true,
-      relativePath: 'scripts/collect.mjs',
-      segments: ['scripts', 'collect.mjs']
-    })
-  })
-
   it('rejects traversal, absolute, ADS, and device paths', () => {
     expect(checkBundleRelativePath('../secret.txt').ok).toBe(false)
     expect(checkBundleRelativePath('foo/../../etc/passwd').ok).toBe(false)

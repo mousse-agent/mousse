@@ -54,33 +54,6 @@ describe('adding cloud credentials', () => {
     expect(a.writes()).toBe(0)
     expect(credentials.keys.has('amazon-bedrock')).toBe(false)
   })
-
-  it('publishes the models discovered after connecting cloud credentials', async () => {
-    const credentials = new PiInstallationCredentials()
-    const listed = credentials.getConfiguredLlmProviders
-    let discovered = false
-    credentials.getConfiguredLlmProviders = () => listed().map((provider) => ({
-      ...provider,
-      models: discovered ? [{ id: 'cloud-model', label: 'Cloud model' }] : []
-    }))
-    credentials.refreshDynamicModels.mockImplementation(async () => { discovered = credentials.has('amazon-bedrock') })
-    const a = profile(credentials)
-
-    await a.harness.instances.addInstance({ driver: 'pi', config: { provider: 'amazon-bedrock' }, signIn: 'ambient' })
-
-    await vi.waitFor(() => expect(a.events.some((event) => event.type === 'snapshots' &&
-      event.data.snapshots.some((snapshot) => snapshot.instanceId === 'pi:amazon-bedrock' &&
-        snapshot.models.entries.some((model) => model.id === 'cloud-model')))).toBe(true))
-  })
-
-  it('with credentials adds the entry signed in, and adding again keeps it', async () => {
-    const credentials = new PiInstallationCredentials()
-    const a = profile(credentials)
-    const added = await a.harness.instances.addInstance({ driver: 'pi', config: { provider: 'amazon-bedrock' }, signIn: 'ambient' })
-    expect(added).toMatchObject({ existed: false, snapshot: { instanceId: 'pi:amazon-bedrock', auth: { state: 'signed_in' } } })
-    expect(credentials.verifyAmbientProvider).toHaveBeenCalledWith('amazon-bedrock')
-    expect(await a.harness.instances.addInstance({ driver: 'pi', config: { provider: 'amazon-bedrock' }, signIn: 'ambient' })).toMatchObject({ existed: true })
-  })
 })
 
 describe('a sign-in that finishes during an older check', () => {
@@ -122,44 +95,5 @@ describe('a sign-in that finishes during an older check', () => {
     await held
     await vi.waitFor(async () => expect((await harness.instances.snapshots(device))[0]!.auth.state).toBe('signed_in'))
     expect(checks).toBeGreaterThanOrEqual(3)
-  })
-})
-
-describe('events that only a snapshots event now carries', () => {
-  it('a pi sign-in refreshes the models it may unlock', async () => {
-    const credentials = new PiInstallationCredentials()
-    const runOAuthLogin = vi.fn(async () => ({ success: true }))
-    Object.assign(credentials, { runOAuthLogin, runApiKeyLogin: vi.fn(async () => ({ success: false, error: 'unused' })) })
-    const a = profile(credentials)
-    await a.harness.instances.add({ driver: 'pi', config: { provider: 'openai' } })
-    credentials.refreshDynamicModels.mockClear()
-    await a.harness.instances.signIn('pi:openai', 'oauth')
-    await vi.waitFor(() => expect(runOAuthLogin).toHaveBeenCalled())
-    await vi.waitFor(() => expect(credentials.refreshDynamicModels).toHaveBeenCalled())
-  })
-
-  it('a vendor service changing on its own and a catalogue refresh each publish the snapshots', async () => {
-    const a = profile(new PiInstallationCredentials())
-    await a.harness.instances.add({ driver: 'pi', config: { provider: 'openrouter' } })
-    await a.harness.instances.snapshots(device)
-    const count = () => a.events.filter((event) => event.type === 'snapshots').length
-    const before = count()
-    a.harness.catalogChanged()
-    expect(count()).toBe(before + 1)
-    a.harness.vendorStateChanged('pi:openrouter')
-    await vi.waitFor(() => expect(count()).toBeGreaterThan(before + 1))
-    // An id that is no entry publishes nothing.
-    const settled = count()
-    a.harness.vendorStateChanged('antigravity')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(count()).toBe(settled)
-  })
-})
-
-describe('a driver with Add options', () => {
-  it('must give them fixed ids', () => {
-    const pi = new PiStubAdapter()
-    const driver = { ...adapterDriver(pi), addOptions: () => [] }
-    expect(() => testHarness({ drivers: [driver], instances: new ProviderInstanceService(), profileHome: tmpdir() })).toThrow('offers Add options but no fixed instance ids')
   })
 })

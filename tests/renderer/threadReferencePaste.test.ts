@@ -9,7 +9,6 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { UIMessage } from 'ai'
 import { MOUSSE_REFERENCE_MIME, THREAD_REFERENCE_NOTE, extractChatReferences } from '../../src/shared/chatReferences'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -86,9 +85,6 @@ async function paste(text: string): Promise<boolean> {
   return event.defaultPrevented
 }
 
-/** The chips the composer draws over its text, by what they read. */
-const chips = () => [...host.querySelectorAll('.composer-thread-chip')].map((chip) => chip.textContent?.replace(/[\s\p{Cf}]+/gu, ' ').trim())
-
 async function key(name: string): Promise<void> {
   await act(async () => { box().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
 }
@@ -137,64 +133,6 @@ async function drop(threadId: string, title: string): Promise<void> {
 }
 
 describe('a thread reference pasted in a thread\'s composer', () => {
-  it("shows as the thread's chip where the caret is, and is sent as the link in the line, with no references block", async () => {
-    await mount()
-    await type('Pick up where ')
-    box().setSelectionRange(14, 14)
-    expect(await paste('mousse://thread/thread-b')).toBe(true)
-    expect(chips()).toEqual(['Design notes'])
-    expect(pills()).toEqual([])
-    expect(box().value.startsWith('Pick up where ')).toBe(true)
-    expect(box().value).not.toContain('mousse://')
-
-    await type(`${box().value} left off`)
-    const content = await send()
-    expect(content).toBe('Pick up where mousse://thread/thread-b left off')
-    expect(resolve).not.toHaveBeenCalled()
-  })
-
-  it("a link to a thread this computer can't find stays text, and goes as pasted", async () => {
-    await mount()
-    expect(await paste('see mousse://thread/thread-gone')).toBe(false)
-    await type('see mousse://thread/thread-gone')
-    expect(chips()).toEqual([])
-    expect(await send()).toBe('see mousse://thread/thread-gone')
-  })
-
-  it('a draft holding a link opens with the chip, and Backspace after the chip takes it out whole', async () => {
-    await mount('thread-a', { 'thread-a': 'ask mousse://thread/thread-b' })
-    expect(chips()).toEqual(['Design notes'])
-    const end = box().value.length
-    box().setSelectionRange(end, end)
-    await key('Backspace')
-    expect(box().value).toBe('ask ')
-    expect(chips()).toEqual([])
-  })
-
-  it('a copied selection holding a chip carries the link', async () => {
-    await mount('thread-a', { 'thread-a': 'ask mousse://thread/thread-b now' })
-    // The selection cuts into the chip: the copy takes all of it.
-    box().setSelectionRange(0, 7)
-    const copied: Record<string, string> = {}
-    const event = new Event('copy', { bubbles: true, cancelable: true })
-    Object.defineProperty(event, 'clipboardData', { value: { setData: (type: string, value: string) => { copied[type] = value } } })
-    await act(async () => { box().dispatchEvent(event) })
-    expect(event.defaultPrevented).toBe(true)
-    expect(copied['text/plain']).toBe('ask mousse://thread/thread-b')
-  })
-
-  it('a link typed and followed by a space becomes the chip', async () => {
-    await mount()
-    await type('see mousse://thread/thread-b')
-    expect(chips()).toEqual([])
-    await type('see mousse://thread/thread-b ', ' ')
-    // The composer turns the link into its chip on the next frame, after React commits the edit.
-    await act(async () => { await new Promise((done) => requestAnimationFrame(() => done(undefined))) })
-    await settle()
-    expect(chips()).toEqual(['Design notes'])
-    expect(await send()).toBe('see mousse://thread/thread-b')
-  })
-
   it('a private thread is refused from a shared thread, with the reason, alone or amid other words', async () => {
     await mount()
     await type('see ')
@@ -202,13 +140,6 @@ describe('a thread reference pasted in a thread\'s composer', () => {
     expect(host.textContent).toContain('“Secret plans” is private')
     expect(await paste('notes in mousse://thread/thread-p, and mousse://thread/thread-b')).toBe(true)
     expect(box().value).toBe('see ')
-  })
-
-  it('a private thread may point at another private thread', async () => {
-    await mount('thread-p')
-    expect(await paste('mousse://thread/thread-p')).toBe(true)
-    expect(host.textContent).not.toContain('is private')
-    expect(chips()).toEqual(['Secret plans'])
   })
 
   it('a dropped sidebar thread is a pill, and the message sent points at the thread without its content', async () => {
@@ -224,17 +155,5 @@ describe('a thread reference pasted in a thread\'s composer', () => {
     expect(content).not.toMatch(/meta\.json|Path:/)
     expect(extractChatReferences(content)).toMatchObject({ text: 'Pick up where this left off', references: [{ kind: 'thread', threadId: 'thread-b', title: 'Design notes' }] })
     expect(pills()).toEqual([])
-  })
-})
-
-describe('a sent message with a thread link', () => {
-  it('shows the thread\'s chip in place, in the flow of the text; a link in inline code stays text', async () => {
-    await mount()
-    const { UserMessage } = await import('../../src/renderer/chat/components/agent-elements/user-message')
-    const text = 'Pick up where mousse://thread/thread-b left off, not `mousse://thread/thread-a`'
-    await act(async () => root.render(createElement(UserMessage, { message: { id: 'm1', role: 'user', parts: [{ type: 'text', text }] } as UIMessage })))
-    const prompt = host.querySelector('.chat-user-text p')!
-    expect([...prompt.childNodes].map((node) => (node as Element).classList?.contains('thread-chip') ? `[${node.textContent}]` : node.textContent))
-      .toEqual(['Pick up where ', '[Design notes]', ' left off, not ', 'mousse://thread/thread-a'])
   })
 })

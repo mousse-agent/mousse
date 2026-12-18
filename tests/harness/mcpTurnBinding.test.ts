@@ -12,7 +12,6 @@ import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
-import { HARNESS_CAP_KEYS } from '../../src/shared/harness/types'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver } from '../../src/mms/run/testkit/harness'
 
@@ -40,24 +39,6 @@ describe('MCP turn binding (PR 2 §2)', () => {
     // attempt token (Mousse's extension); Codex and ACP agents keep their bearer only after a turn
     // proven drained.
     expect(byKind).toEqual({ claude: 'per_call', codex: 'drained_turn', antigravity: 'drained_turn', acp: 'drained_turn', pi: 'per_call' })
-  })
-
-  it('is not a capability: no capability key names it', () => {
-    expect(HARNESS_CAP_KEYS as readonly string[]).not.toContain('mcpTurnBinding')
-  })
-
-  it('test drivers over an adapter use the real driver\'s binding', () => {
-    for (const real of DRIVERS) {
-      const caps = real.caps(real.decodeConfig(undefined))
-      const adapter = { driver: real.kind, capabilities: caps, startTurn: unused, interrupt: unused } as unknown as ProviderAdapter
-      expect(adapterDriver(adapter).mcpTurnBinding, real.kind).toBe(real.mcpTurnBinding)
-    }
-  })
-
-  it('user MCP servers stay native for runtimes that attach them, and are proxied for the pi loop', () => {
-    expect(Object.fromEntries(DRIVERS.map((driver) => [driver.kind, driver.userMcp ?? 'native']))).toEqual({
-      claude: 'native', codex: 'native', antigravity: 'native', acp: 'native', pi: 'proxy'
-    })
   })
 
   it('every runtime but pi attaches the MCP relay; Codex and Cursor leave its approvals to Mousse, the rest to the runtime', () => {

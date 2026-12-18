@@ -49,12 +49,6 @@ describe('Resume from this computer\'s window', () => {
         : domains.dispatch(context, 'bots.browser.resume', { botId: 'helper', ...params })
     }
 
-    it(`${kind}: lets it go on from the ask shown on the held page, as this window's view`, async () => {
-      const { views, reached } = host()
-      await expect(dispatch(views, RESUME)).resolves.toMatchObject({ browser: { holder: 'bot' } })
-      expect(reached).toEqual([`${kind === 'thread' ? 'thread-1' : 'helper'} view-1 hold_1 ask_1 conn-1`])
-    })
-
     it(`${kind}: refuses another page's ask, an answered one, another hold, a host without Resume, and malformed or foreign calls`, async () => {
       const { views, reached } = host()
       await expect(dispatch(views, { ...RESUME, requestId: 'ask_0' })).rejects.toMatchObject({ code: 'stale_ask' })

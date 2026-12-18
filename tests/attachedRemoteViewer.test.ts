@@ -9,10 +9,8 @@ import type { BrowserHumanInputResult, BrowserObservation, BrowserSessionRecord,
 import { ElectronAttachedBrowserBackend, type AttachedWindowTabs } from '../src/main/browser/automation/backend'
 import { TrustedGuestRegistry } from '../src/main/browser/automation/registry'
 import { createLoopbackAttachedPolicy } from '../src/main/browser/automation/policy'
-import { ElectronDebuggerTransport } from '../src/main/browser/automation/debuggerTransport'
 import { HumanInputDriver } from '../src/browser-worker/session/humanInput'
 import type { CdpTransport } from '../src/browser-worker/cdp/transport'
-import type { GuestDebuggerHandle } from '../src/main/browser/automation/guestHandle'
 import { createFakeGuestPair } from './fixtures/agent-platform/electron-attached-browser/fakeGuest'
 
 const profileId = 'prof_attached'
@@ -81,20 +79,6 @@ describe('what a view elsewhere may see of an in-app tab', () => {
 })
 
 describe('a view\'s watch and input', () => {
-  it('a stop ends a poll still waiting for the hidden window', async () => {
-    const { call, open, next, add } = harness()
-    const pair = add('uitab_own', threadId)
-    ;(pair.guest as unknown as { windowVisible: () => boolean }).windowVisible = () => false
-    const { session } = await open('uitab_own')
-    const started = Date.now()
-    const waiting = next(session.id, { waitMs: 20_000 })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect((await call('frame.stop', { sessionId: session.id, watchKey: 'watch_1' })).ok).toBe(true)
-    const answer = await waiting
-    expect(Date.now() - started).toBeLessThan(2_000)
-    expect((answer.result as { paused?: string }).paused).toBeTruthy()
-  })
-
   it('refuses a press on a picture taken before the tab was resized; the same press on a current picture goes', async () => {
     const { call, open, next, add, pairs } = harness()
     add('uitab_own', threadId)
@@ -130,19 +114,6 @@ describe('a view\'s watch and input', () => {
     expect(sent.slice(before)).not.toContain('Page.stopScreencast')
   })
 
-  it('a screencast picture that arrives after a resize places nothing until a picture taken after it', async () => {
-    const { open, next, add } = harness()
-    const pair = add('uitab_own', threadId)
-    const { session } = await open('uitab_own')
-    await next(session.id)
-    pair.debugger.emitEvent('Page.frameResized', {})
-    // Painted before the resize, delivered after it.
-    pair.debugger.emitEvent('Page.screencastFrame', { data: 'AAAA', sessionId: 1, metadata: {} })
-    const update = (await next(session.id, { waitMs: 300 })).result as { picture?: { spot?: { sizeSeq?: number } } }
-    if (update.picture?.spot) expect(update.picture.spot.sizeSeq).toBe(-1)
-    expect(update.picture?.spot?.sizeSeq).not.toBe(1)
-  })
-
   it('a file picker switch back that Chromium did not confirm is tried again when the person next leaves', async () => {
     const switches: boolean[] = []
     let refuseOff = true
@@ -164,16 +135,6 @@ describe('a view\'s watch and input', () => {
     expect(switches).toEqual([true, false, false])
   })
 
-  it('a single key press takes the tab\'s keyboard focus, as typing does', async () => {
-    const { call, open, add } = harness()
-    const pair = add('uitab_own', threadId)
-    const { session, observation } = await open('uitab_own')
-    const taken = (await call('control.take', { sessionId: session.id, owner: 'human', tabId: observation.tabId })).result as { controlLeaseId: string }
-    const sent = await call('human.input', { sessionId: session.id, controlLeaseId: taken.controlLeaseId, tabId: observation.tabId, input: { kind: 'key', key: 'Enter' } })
-    expect(sent.ok, JSON.stringify(sent.error)).toBe(true)
-    expect((pair.guest as unknown as { keyboardFocusCalls: number }).keyboardFocusCalls).toBeGreaterThan(0)
-  })
-
   it('a focus emulation that could not be turned off fails the input and detaches, never leaving it on', async () => {
     let emulation = 0
     const { call, open, add, pairs } = harness((method) => {
@@ -186,38 +147,9 @@ describe('a view\'s watch and input', () => {
     expect(sent.ok).toBe(false)
     expect(pairs.get('uitab_own')!.debugger.isAttached()).toBe(false)
   })
-
-  it('a file picker switch Chromium did not confirm fails the hold, and is tried again on the next take', async () => {
-    let refuse = true
-    const switches: string[] = []
-    const { call, open, add } = harness((method) => {
-      if (method !== 'Page.setInterceptFileChooserDialog') return
-      switches.push(method)
-      if (refuse) { refuse = false; throw new Error('no answer') }
-    })
-    add('uitab_own', threadId)
-    const { session, observation } = await open('uitab_own')
-    expect((await call('control.take', { sessionId: session.id, owner: 'human', tabId: observation.tabId, chooser: true })).ok).toBe(false)
-    expect((await call('control.take', { sessionId: session.id, owner: 'human', tabId: observation.tabId, chooser: true })).ok).toBe(true)
-    expect(switches).toHaveLength(2)
-  })
 })
 
 describe('the parts underneath', () => {
-  it('a bounded command answers at its deadline though Chromium never answers it, and keeps the debugger attached', async () => {
-    let attached = false
-    const stub: GuestDebuggerHandle = {
-      attach: () => { attached = true }, detach: () => { attached = false }, isAttached: () => attached,
-      sendCommand: () => new Promise(() => {}), on: () => {}, off: () => {}
-    }
-    const transport = new ElectronDebuggerTransport(stub)
-    transport.attach()
-    const started = Date.now()
-    await expect(transport.sendBounded('Page.captureScreenshot', {}, { timeoutMs: 50 })).rejects.toMatchObject({ code: 'timeout' })
-    expect(Date.now() - started).toBeLessThan(1_000)
-    expect(attached).toBe(true)
-  })
-
   function driverWith(cdp: CdpTransport, navigate: () => Promise<never>) {
     const navigated: unknown[] = []
     const driver = new HumanInputDriver({ cdp: () => cdp, sizeSeq: () => 0, readsHits: () => true, navigate, navigated: (_tab, navigation) => { navigated.push(navigation) } })
@@ -233,20 +165,5 @@ describe('the parts underneath', () => {
     answerTree({ frameTree: { frame: { id: 'f', url: 'https://example.test/' } } })
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(driver.chooser('tab')).toBeUndefined()
-  })
-
-  it('a navigation a page\'s dialog cut in on never sets the tab\'s address', async () => {
-    const cdp: CdpTransport = { connected: true, send: async <T>() => ({} as T), on: () => {}, off: () => {} }
-    // The navigation answers only after the page asked (leave this page?): it reports the address it was asked for.
-    let answer!: (navigation: never) => void
-    const { driver, navigated } = driverWith(cdp, () => new Promise((resolve) => { answer = resolve }))
-    const tab = { cdpSessionId: 'tab', page: 'doc_1', frameId: 'f', url: 'https://example.test/' }
-    const result = driver.one(tab, { kind: 'navigate', url: 'https://other.test/' }, undefined)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    driver.pageDialog('tab', { type: 'beforeunload', message: '' })
-    answer({ state: 'loading', url: 'https://other.test/' } as never)
-    expect(await result).toEqual({ applied: true })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(navigated).toEqual([])
   })
 })

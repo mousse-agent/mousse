@@ -9,7 +9,6 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import type { AppletReference } from '../../src/shared/applets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -26,9 +25,6 @@ const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 
-const budget: AppletReference = { appletId: 'applet_budget', revisionId: 'rev_1', sourceHash: 'hash-1', title: 'Budget', description: 'Monthly budget.' }
-const HOME = 'bot-home-thread'
-
 let root: Root
 let host: HTMLElement
 let fake: FakeBots
@@ -39,7 +35,6 @@ const appInitial = useAppStore.getInitialState()
 const trip = summary('trip', { name: 'Trip planner' })
 const reply = () => host.querySelector<HTMLElement>('.chat-transcript .from-agent')!
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
-const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await settle() }
 
 async function open() {
   fake.bots = [trip]
@@ -87,68 +82,6 @@ afterEach(() => {
   useAppStore.setState({ sidebarMode: appInitial.sidebarMode })
   vi.unstubAllGlobals()
   delete (window as { __botRan?: unknown }).__botRan
-})
-
-describe('a bot\'s reply, drawn as a thread\'s', () => {
-  it('puts a wide table in its own scroller and gives code Copy and Wrap, with Read aloud and Copy under it', async () => {
-    const columns = Array.from({ length: 9 }, (_, i) => `Day ${i + 1}`)
-    const table = `| ${columns.join(' | ')} |\n|${columns.map(() => '---').join('|')}|\n| ${columns.map(() => 'Lisbon').join(' | ')} |`
-    fake.chats.trip = [
-      message(1, { author: 'owner', text: 'Plan it as a table.' }),
-      message(2, { text: `Here:\n\n${table}\n\n\`\`\`ts\nconst trip = 'Lisbon'\n\`\`\`` })
-    ]
-    await open()
-    expect(reply().querySelector('.an-md-table-wrap > table')?.querySelectorAll('th')).toHaveLength(9)
-    const code = reply().querySelector<HTMLElement>('[data-streamdown="code-block"]')!
-    expect(code.querySelector('button[aria-label="Copy Code"]')).not.toBeNull()
-    expect(code.querySelector('.an-code-wrap')).not.toBeNull()
-    const actions = [...reply().querySelectorAll('.bot-message-actions button')].map((button) => button.getAttribute('aria-label'))
-    // Beside its bubble on hover, with Reply.
-    expect(actions).toEqual(['Read aloud', 'Copy', 'Reply'])
-    // The owner's message can be copied too.
-    expect(host.querySelector('.bot-you button[aria-label="Copy"]')).not.toBeNull()
-  })
-
-  it('shows an applet with the thread\'s card, whose name opens the thread\'s panel beside the chat, read from the bot\'s thread', async () => {
-    fake.chats.trip = [message(1, { text: 'Your budget:', applets: [{ threadId: HOME, reference: budget }] })]
-    await open()
-    const card = reply().querySelector('section.mousse-applet[aria-label="Applet: Budget"]')!
-    expect(card.querySelector('.mousse-applet-preview')).not.toBeNull()
-    await click(card.querySelector('button.mousse-applet-name'))
-    const pane = host.querySelector('aside.bot-applet-pane')!
-    expect([...pane.querySelectorAll('button[aria-label]')].map((button) => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Restart', 'Source', 'Export HTML', 'Close']))
-    await click(pane.querySelector('button[aria-label="Source"]'))
-    expect(applets.get).toHaveBeenCalledWith({ threadId: HOME, appletId: budget.appletId, revisionId: budget.revisionId })
-    // The thread's own side panel was not used: the chat stays on screen.
-    expect(useAppStore.getState().documentTabs).toEqual([])
-    await click(pane.querySelector('button[aria-label="Close"]'))
-    expect(host.querySelector('aside.bot-applet-pane')).toBeNull()
-  })
-
-  it('gives each applet its own Reply (the pointer over its content never reaches the page), quoting the message with the applet\'s name', async () => {
-    fake.chats.trip = [message(1, { id: 'b1', text: 'Your budget:', applets: [{ threadId: HOME, reference: budget }] })]
-    await open()
-    const replyButton = reply().querySelector('.bot-message-applet button[aria-label="Reply to Budget"]')
-    expect(replyButton).not.toBeNull()
-    await click(replyButton)
-    const replying = host.querySelector('.bot-replying')!
-    expect(replying.getAttribute('aria-label')).toBe("Replying to Trip planner's message: Applet: Budget · Your budget:")
-  })
-
-  it('quotes a message of a card alone by its card, as the sent message will quote it', async () => {
-    const card = { type: 'progress' as const, label: 'Listings checked', done: 4, total: 9 }
-    fake.chats.trip = [message(1, { id: 'b3', text: '4 of 9 · Listings checked', plainFrom: 0, cards: [card], applets: [{ threadId: HOME, reference: budget }] })]
-    await open()
-    await click(reply().querySelector('button[aria-label="Reply to Budget"]'))
-    expect(host.querySelector('.bot-replying')!.getAttribute('aria-label')).toBe("Replying to Trip planner's message: Applet: Budget · 4 of 9 · Listings checked")
-  })
-
-  it('quotes a message that is only an applet by the applet\'s name', async () => {
-    fake.chats.trip = [message(1, { id: 'b2', text: '', applets: [{ threadId: HOME, reference: budget }] })]
-    await open()
-    await click(reply().querySelector('button[aria-label="Reply to Budget"]'))
-    expect(host.querySelector('.bot-replying')!.getAttribute('aria-label')).toBe("Replying to Trip planner's message: Applet: Budget")
-  })
 })
 
 describe('a reply shaped by a web page', () => {

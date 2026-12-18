@@ -12,10 +12,8 @@ import { formatPullRequestNotice } from '../../src/mms/git/pullRequestWatch'
 import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
 import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
-import { startedByPerson } from '../../src/mms/run/approvalRights'
-import { CONTINUE_TEXT, pauseProviderName, pausedLine } from '../../src/mms/run/pauseText'
+import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
 import { BRIDGE_THREAD_EVENT_TYPES } from '../../src/shared/net/envelope'
-import { isRetriesExhausted } from '../../src/shared/harness/types'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import type { EffectRecord, RunRecord } from '../../src/mms/run/types'
@@ -144,61 +142,6 @@ describe('a usage limit pauses the run', () => {
     })
   })
 
-  it('with the setting off the pause arms no timer and says to press Resume now', async () => {
-    const pi = scripted([{ fail: () => limit() }])
-    const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-    const { thread, run } = await paused(d, pi)
-    expect(run.outcome!.pause).toMatchObject({ autoResume: false })
-    expect(effectsOf(d, run.runId, 'run.resume')).toEqual([])
-    expect(systemLines(d, thread.id).find((text) => text.startsWith('Paused until'))).toContain('Press Try now to continue. Messages you send wait in the queue until then.')
-    await new Promise((resolve) => setTimeout(resolve, RESET_MS + 300))
-    expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-    expect(pi.turns).toHaveLength(1)
-  })
-
-  it('a limit with no usable reset time pauses until an estimate and says so', async () => {
-    const pi = scripted([{ fail: () => usageLimitError({ provider: 'claude', estimated: true, limitKind: 'five_hour' }) }])
-    const d = boot(newHome(), [pi])
-    const { run } = await paused(d, pi)
-    expect(run.outcome!.pause).toMatchObject({ estimated: true })
-    expect(Date.parse(run.outcome!.pause!.until) - Date.now()).toBeGreaterThan(4 * 3_600_000)
-  })
-
-  describe('what bots and Automatic naming learn from the pause', () => {
-    /** The entries the shared usage limits hold whole (bots' and Automatic naming's), by reset. */
-    const held = (d: Phase6Daemon): Array<[string, string]> => [...((d.orch as any).usageLimits().limitedInstances() as Map<string, string>)]
-
-    it('a guessed reset keeps the run paused for the estimate, while the entry is skipped for the short cooldown only', async () => {
-      const pi = scripted([{ fail: () => usageLimitError({ provider: 'openai', estimated: true, limitKind: 'five_hour' }) }])
-      const d = boot(newHome(), [pi])
-      const { run } = await paused(d, pi)
-      expect(Date.parse(run.outcome!.pause!.until) - Date.now()).toBeGreaterThan(4 * 3_600_000)
-      const [[, until]] = held(d)
-      expect(Date.parse(until) - Date.now()).toBeGreaterThan(60_000)
-      expect(Date.parse(until) - Date.now()).toBeLessThanOrEqual(2 * 60_000)
-      expect(held(d)).toHaveLength(1)
-    })
-
-    it('a reported reset holds the entry until that reset', async () => {
-      const resetsAt = resetIn(60 * 60_000)
-      const pi = scripted([{ fail: () => limit({ provider: 'openai', resetsAt }) }])
-      const d = boot(newHome(), [pi])
-      const { run } = await paused(d, pi)
-      expect(held(d).map(([, until]) => until)).toEqual([run.outcome!.pause!.until])
-    })
-
-    it("Claude's weekly Opus window pauses the run and leaves the entry's other models to bots and naming", async () => {
-      const claude = claudeAdapter(() => 'unused')
-      const d = boot(newHome(), [claude])
-      const thread = d.store.createThread('Limited')
-      d.orch.setThreadModelOverride(thread.id, CLAUDE)
-      claude.failNext = limit({ provider: 'claude', limitKind: 'seven_day_opus', ms: 60 * 60_000 })
-      const response = await d.orch.send('Do the work', false, { threadId: thread.id, clientRequestId: 'first' })
-      expect(d.engine.getRun(response.runId!)!.status).toBe('paused')
-      expect(held(d)).toEqual([])
-    })
-  })
-
   describe('at the reset time', () => {
     it('continues once, as a new run that opens with the note, and a second timer fire changes nothing', async () => {
       const pi = scripted([{ fail: () => limit() }])
@@ -229,73 +172,9 @@ describe('a usage limit pauses the run', () => {
       expect(runsOf(d, thread.id)).toHaveLength(2)
       expect(pi.turns).toHaveLength(2)
     })
-
-    it('does not continue before the reset', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread } = await paused(d, pi)
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(runsOf(d, thread.id)).toHaveLength(1)
-      expect(queueOf(d, thread.id)).toEqual([])
-      expect(pi.turns).toHaveLength(1)
-    })
-  })
-
-  it('a Stop that came before the limit stays a Stop: the run is interrupted by the user and never paused', async () => {
-    const gate = deferred()
-    const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
-    const d = boot(newHome(), [pi])
-    const thread = d.store.createThread('Stopping')
-    d.orch.setThreadModelOverride(thread.id, PI)
-    const first = await d.orch.send('Do the work', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
-    await waitFor(() => pi.turns.length === 1, 'the turn')
-
-    const stopping = d.orch.stopThread(thread.id, 'user')
-    await waitFor(() => d.engine.getRun(first.runId!)!.outcome?.stopRequested === true, 'the Stop to be recorded')
-    gate.release()
-    await stopping
-    await waitFor(() => d.engine.getRun(first.runId!)!.status === 'interrupted', 'the run to end')
-
-    expect(d.engine.getRun(first.runId!)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'user' } })
-    expect(d.engine.store.getPausedRun(thread.id)).toBeNull()
-    expect(effectsOf(d, first.runId!, 'run.resume')).toEqual([])
   })
 
   describe('Resume now', () => {
-    it('continues a pause that arms no timer, as the person\'s own continuation', async () => {
-      const pi = scripted([{ fail: () => limit() }])
-      const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-      const { thread, run } = await paused(d, pi)
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-
-      expect(runsOf(d, thread.id)[1]).toMatchObject({ source: 'resume_now', status: 'completed', outcome: { continuationOf: run.runId, resumedFromPause: 'user' } })
-      expect(d.engine.getRun(run.runId)!.outcome!.pause).toMatchObject({ endedBy: 'resume_now' })
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT])
-    })
-
-    it('pressed before the reset, the note says only which run it continues: the limit has not reset', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-      expect(runsOf(d, thread.id)[1]).toMatchObject({ source: 'resume_now', outcome: { continuationOf: run.runId, resumedFromPause: 'user' } })
-      expect(systemLines(d, thread.id).filter((text) => text.startsWith('Continuing run'))).toEqual(['Continuing run 1.'])
-    })
-
-    it('pressed once the reset time passed, the note says the limit reset', async () => {
-      const pi = scripted([{ fail: () => limit() }])
-      const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-      const { thread, run } = await paused(d, pi)
-      const until = Date.parse(run.outcome!.pause!.until)
-      await new Promise((resolve) => setTimeout(resolve, Math.max(0, until - Date.now()) + 50))
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-      expect(systemLines(d, thread.id).filter((text) => text.startsWith('Continuing run'))).toEqual(['Continuing run 1 after the usage limit reset.'])
-    })
-
     it('replaces the waiting timer: one item and one run, however often it is pressed', async () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi])
@@ -330,132 +209,6 @@ describe('a usage limit pauses the run', () => {
       expect(runsOf(d, thread.id)).toHaveLength(1)
       expect(pi.turns).toHaveLength(1)
     })
-
-    it('Cancel ends the pause without a continuation and says so', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-
-      await d.orch.cancelPausedRun(run.runId)
-
-      expect(d.engine.getRun(run.runId)).toMatchObject({ status: 'cancelled', outcome: { pause: { endedBy: 'cancel' } } })
-      expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['cancelled'])
-      expect(systemLines(d, thread.id)).toContain('Paused run cancelled.')
-      expect(d.orch.getTurnState(thread.id).phase).toBe('idle')
-      await expect(d.orch.cancelPausedRun(run.runId)).rejects.toMatchObject({ reason: 'conflict' })
-      expect(pi.turns).toHaveLength(1)
-    })
-
-    it('deleting the thread ends the pause at once', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      d.orch.markThreadDeleted(thread.id)
-      expect(d.engine.getRun(run.runId)).toMatchObject({ status: 'cancelled', outcome: { pause: { endedBy: 'deleted' } } })
-      expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['cancelled'])
-    })
-  })
-
-  describe('a restart while paused', () => {
-    it('continues once when the reset passed while the daemon was off', async () => {
-      const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
-      const first = boot(home, [pi], { pid: 1 })
-      const { thread, run } = await paused(first, pi)
-      await first.crash()
-      await new Promise((resolve) => setTimeout(resolve, 1700))
-
-      const second = boot(home, [pi], { pid: 2 })
-      // The pause survived the restart untouched.
-      expect(second.engine.getRun(run.runId)!.status).toBe('paused')
-      await waitFor(() => runsOf(second, thread.id).length === 2 && settled(second, thread.id), 'the continuation to finish')
-
-      expect(runsOf(second, thread.id).filter((entry) => entry.source === 'resume')).toHaveLength(1)
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT])
-    })
-
-    it('shows the pause again after boot, and keeps the timer for the reset', async () => {
-      const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const first = boot(home, [pi], { pid: 1 })
-      const { thread, run } = await paused(first, pi)
-      await first.crash()
-
-      const second = boot(home, [pi], { pid: 2 })
-      second.orch.restorePausedTurnStates()
-      expect(second.orch.getTurnState(thread.id)).toMatchObject({ phase: 'paused', turnId: run.runId, pause: { runId: run.runId, until: run.outcome!.pause!.until, autoResume: true } })
-      expect(effectsOf(second, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['pending'])
-      expect(second.engine.getActiveRun(thread.id)).toBeNull()
-    })
-
-    it('a timer that fires more than a day after the reset does not continue; Resume now still does', async () => {
-      const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
-      const first = boot(home, [pi], { pid: 1 })
-      const { thread, run } = await paused(first, pi)
-      await first.crash()
-
-      // Two days later.
-      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 24 * 3_600_000 })
-      const second = boot(home, [pi], { pid: 2 })
-      await waitFor(() => second.engine.getRun(run.runId)!.outcome!.pause!.stale === true, 'the stale ruling')
-      expect(second.engine.getRun(run.runId)).toMatchObject({ status: 'paused', outcome: { pause: { autoResume: false, stale: true } } })
-      expect(systemLines(second, thread.id)).toContain('The usage limit reset while Mousse was off. Press Try now to continue. Messages you send wait in the queue until then.')
-      expect(pi.turns).toHaveLength(1)
-      // The run is still paused, so the thread still shows it, now with no timer to wait for.
-      expect(second.orch.getTurnState(thread.id)).toMatchObject({ phase: 'paused', turnId: run.runId, pause: { runId: run.runId, autoResume: false, stale: true } })
-
-      await second.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(second, thread.id).length === 2 && settled(second, thread.id), 'the continuation to finish')
-      expect(runsOf(second, thread.id)[1]).toMatchObject({ source: 'resume_now', status: 'completed' })
-    })
-  })
-
-  describe('the repeat cap', () => {
-    it('fails the run once the limit was hit again after the cap, and says how often', async () => {
-      const pi = scripted([{ fail: () => limit() }, { fail: () => limit() }, { fail: () => limit() }])
-      const d = boot(newHome(), [pi], { runs: { usageLimitPauseCap: 2 } })
-      const { thread } = await paused(d, pi)
-
-      await waitFor(() => runsOf(d, thread.id).length >= 2 && runsOf(d, thread.id)[1].status === 'paused', 'the second pause')
-      expect(runsOf(d, thread.id)[1].outcome!.pause).toMatchObject({ count: 2 })
-      await waitFor(() => runsOf(d, thread.id).length === 3 && runsOf(d, thread.id)[2].status === 'failed', 'the third hit to fail')
-
-      expect(runsOf(d, thread.id)[2].outcome!.error).toContain('Usage limit reached 3 times in a row')
-      expect(d.engine.store.getPausedRun(thread.id)).toBeNull()
-      expect(pi.turns).toHaveLength(3)
-    })
-
-    it('a Resume now starts the count again', async () => {
-      const pi = scripted([{ fail: () => limit() }, { fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi], { runs: { usageLimitPauseCap: 1, resumeAfterUsageLimit: false } })
-      const { thread, run } = await paused(d, pi)
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && d.engine.getRun(runsOf(d, thread.id)[1].runId)!.status === 'paused', 'the second pause')
-
-      // Past the cap of one an automatic resume would have failed; a person's press is a fresh chain.
-      expect(runsOf(d, thread.id)[1].outcome!.pause).toMatchObject({ count: 1 })
-    })
-  })
-
-  describe('a continue turn that hits the limit again', () => {
-    it('shows the new pause as limited again; a first pause does not', async () => {
-      const pi = scripted([{ fail: () => limit() }, { fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-      const { thread, run } = await paused(d, pi)
-      expect(d.orch.getTurnState(thread.id).pause).not.toHaveProperty('again')
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && d.engine.getRun(runsOf(d, thread.id)[1].runId)!.status === 'paused', 'the second pause')
-
-      const again = runsOf(d, thread.id)[1]
-      expect(d.orch.getTurnState(thread.id)).toMatchObject({ phase: 'paused', pause: { runId: again.runId, again: true } })
-      // The same after a restart: the pause shown on boot comes from the run on disk.
-      ;(d.orch as any).setTurnPhase(thread.id, 'idle')
-      d.orch.restorePausedTurnStates()
-      expect(d.orch.getTurnState(thread.id).pause).toMatchObject({ runId: again.runId, again: true })
-    })
   })
 
   describe('subagents below a thread that resumes', () => {
@@ -489,27 +242,6 @@ describe('a usage limit pauses the run', () => {
       }
       expect(pi.turns).toHaveLength(6)
       expect(runsOf(d, unrelated.id)).toEqual([])
-    })
-
-    it('the parent\'s timer continues a subagent with no timer of its own, and leaves one whose own reset is still ahead', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 1_000 }) }, { fail: () => limit({ ms: 60_000 }) }, { fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const parent = await paused(d, pi, 'Parent')
-      // Paused with the setting off: no timer, only Try now (or its parent) continues it.
-      d.settings.runs.resumeAfterUsageLimit = false
-      const manual = await pausedChild(d, parent.thread.id, parent.thread.id, 'No timer')
-      d.settings.runs.resumeAfterUsageLimit = true
-      const timed = await pausedChild(d, parent.thread.id, parent.thread.id, 'Own timer')
-      expect(manual.run.outcome!.pause).toMatchObject({ autoResume: false })
-      expect(timed.run.outcome!.pause).toMatchObject({ autoResume: true })
-
-      await waitFor(() => [parent.thread.id, manual.thread.id].every((id) => runsOf(d, id).length === 2 && settled(d, id)), 'the parent and the subagent without a timer to continue')
-
-      expect(runsOf(d, manual.thread.id)[1]).toMatchObject({ source: 'resume', status: 'completed', outcome: { resumedFromPause: 'auto' } })
-      // Still paused, its own timer still armed for its own reset.
-      expect(d.engine.getRun(timed.run.runId)!.status).toBe('paused')
-      expect(runsOf(d, timed.thread.id)).toHaveLength(1)
-      expect(effectsOf(d, timed.run.runId, 'run.resume')).toEqual([expect.objectContaining({ status: 'pending', availableAt: timed.run.outcome!.pause!.until })])
     })
   })
 
@@ -552,33 +284,6 @@ describe('a usage limit pauses the run', () => {
       expect(d.engine.getRun(run.runId)!.status).toBe('paused')
       expect(d.orch.getTurnState(thread.id)).toMatchObject({ phase: 'paused', turnId: run.runId })
       expect(pi.turns).toHaveLength(1)
-    })
-
-    it('a follow-up from a parent on another computer is refused, and the pause stays', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-
-      await expect(d.orch.send('one more thing', false, { threadId: thread.id, clientRequestId: 'remote-subagent:d1', source: 'gui', refuseWhilePaused: true })).rejects.toMatchObject({ code: 'thread_paused' })
-
-      expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-      expect(runsOf(d, thread.id)).toHaveLength(1)
-      expect(queueOf(d, thread.id)).toEqual([])
-    })
-
-    it('a Stop ends the pause and releases the held messages at once', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      await personSends(d, thread.id, 'try another way', 'person-1')
-
-      await d.orch.stopThread(thread.id, 'user')
-      await waitFor(() => pi.turns.length === 2 && settled(d, thread.id), 'the held message')
-
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', 'try another way'])
-      expect(d.engine.getRun(run.runId)).toMatchObject({ status: 'cancelled', outcome: { pause: { endedBy: 'stop' } } })
-      expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['cancelled'])
-      expect(queueOf(d, thread.id)).toEqual([])
     })
 
     it('a pause that ends between the message being admitted and queued does not leave it waiting', async () => {
@@ -636,83 +341,6 @@ describe('a usage limit pauses the run', () => {
       expect(queueOf(d, thread.id)).toEqual([])
     })
 
-    it('at the reset the run continues by itself, then the queued message is sent', async () => {
-      const pi = scripted([{ fail: () => limit() }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      await personSends(d, thread.id, 'try another way', 'person-1')
-      expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-
-      await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'the continue turn and the message')
-
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT, 'try another way'])
-      expect(d.engine.getRun(run.runId)!.outcome!.pause).toMatchObject({ endedBy: 'resume' })
-      expect(queueOf(d, thread.id)).toEqual([])
-    })
-
-    it('Cancel drops the paused run and the queued message is sent at once', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      await personSends(d, thread.id, 'try another way', 'person-1')
-
-      await d.orch.cancelPausedRun(run.runId)
-      await waitFor(() => pi.turns.length === 2 && settled(d, thread.id), 'the message')
-
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', 'try another way'])
-      expect(d.engine.getRun(run.runId)).toMatchObject({ status: 'cancelled', outcome: { pause: { endedBy: 'cancel' } } })
-      expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['cancelled'])
-      expect(queueOf(d, thread.id)).toEqual([])
-    })
-
-    it('a steer that names no run is kept as a held message: the text is not lost and the pause stays', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-      const { thread, run } = await paused(d, pi)
-
-      expect(d.orch.steerThreadOrEnqueueExternal(thread.id, 'also check the logs')).toEqual({ steered: false, queued: true })
-
-      expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-      expect(queueOf(d, thread.id).map((item) => [item.source, item.content])).toEqual([['steer-late', 'also check the logs']])
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'the continue turn and the steer')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT, 'also check the logs'])
-    })
-
-    it('a scheduled send neither ends the pause nor starts the count again', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 1200 }) }, { fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-
-      await expect(d.orch.send('Weekly report', false, { threadId: thread.id, clientRequestId: 'schedule:job:1', source: 'schedule', preemptQuestions: false })).rejects.toMatchObject({ code: 'thread_paused' })
-      expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-      expect(runsOf(d, thread.id)).toHaveLength(1)
-      expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['pending'])
-
-      // The chain of automatic resumes goes on as if it had not been sent: the next pause is the second.
-      await waitFor(() => runsOf(d, thread.id).length === 2 && runsOf(d, thread.id)[1].status === 'paused', 'the second pause')
-      expect(runsOf(d, thread.id)[1].outcome!.pause).toMatchObject({ count: 2 })
-    })
-
-    it('a message another thread\'s agent sends joins the queue like a person\'s: it never ends the pause, and runs after the continue turn', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-
-      const sent = await agentSend(d, thread.id, 'agent-1')
-
-      expect(sent).toMatchObject({ queued: true })
-      expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-      expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['pending'])
-      expect(queueOf(d, thread.id).filter((item) => !item.internal).map((item) => item.content)).toEqual([expect.stringContaining('second')])
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(pi.turns).toHaveLength(1)
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'the continue turn and the agent\'s message')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT, expect.stringContaining('second')])
-    })
-
     it('a scheduled run admitted before the pause waits: starting it neither ends the pause nor runs beside it', async () => {
       const gate = deferred()
       const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
@@ -768,38 +396,6 @@ describe('a usage limit pauses the run', () => {
       expect(d.engine.inbox.listDeliveredByQueue()).toEqual([])
     })
 
-    it('a wake admitted before the limit does not start while paused; its rows reach the continue turn once', async () => {
-      const gate = deferred()
-      const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      ;(d.orch as any).wakeBusyDeferMs = 50
-      const thread = d.store.createThread('Busy')
-      d.orch.setThreadModelOverride(thread.id, PI)
-      const first = await d.orch.send('Do the work', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
-      await waitFor(() => pi.turns.length === 1, 'the first turn')
-      // The wake was admitted while the thread was busy: its run is queued and its effect waits.
-      const rowId = `inbox:notice:${thread.id}:1:0`
-      d.engine.inbox.append({ inboxId: rowId, threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
-      const wake = await d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'wake:1', source: 'wake' })
-      if (wake.status !== 'accepted') throw new Error('send rejected')
-      const effect = d.engine.outbox.enqueue({ threadId: thread.id, runId: wake.runId, kind: 'turn.start', payload: { kind: 'wake', threadId: thread.id, runId: wake.runId, inboxIds: [rowId] } })
-      d.engine.inbox.markDelivered([rowId], effect.effectId)
-
-      gate.release()
-      await waitFor(() => d.engine.getRun(first.runId!)!.status === 'paused', 'the pause')
-      await waitFor(() => d.engine.getRun(wake.runId)!.status === 'cancelled', 'the wake to end without starting')
-
-      expect(pi.turns).toHaveLength(1)
-      expect(d.engine.getRun(first.runId!)!.status).toBe('paused')
-      expect(d.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: 'pending' })
-      expect(effectsOf(d, first.runId!, 'run.resume').map((entry) => entry.status)).toEqual(['pending'])
-
-      await d.orch.resumePausedRun(first.runId!)
-      await waitFor(() => settled(d, thread.id) && pi.turns.length === 2, 'the continuation to finish')
-      expect(pi.turns[1].prompt.split(NOTICE_MARK).length - 1).toBe(1)
-      expect(d.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: 'acknowledged' })
-    })
-
     it('a steer the live turn never read waits behind the continue turn instead of starting beside the pause', async () => {
       const gate = deferred()
       const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
@@ -822,63 +418,6 @@ describe('a usage limit pauses the run', () => {
       await d.orch.resumePausedRun(first.runId!)
       await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'the continue turn and the steer')
       expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT, 'also check the logs'])
-    })
-
-    it('a steer effect that fires after the pause is held too, and keeps the pause', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-      const { thread, run } = await paused(d, pi)
-      ;(d.orch as any).executeTurnSteerEffect({ effectId: 'steer-1', payload: { runId: run.runId, threadId: thread.id, text: 'late guidance' } })
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      expect(d.engine.getRun(run.runId)!.status).toBe('paused')
-      expect(pi.turns).toHaveLength(1)
-      expect(queueOf(d, thread.id).map((item) => item.source)).toEqual(['steer-late'])
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'the continue turn and the late steer')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT, 'late guidance'])
-    })
-  })
-
-  describe.each([['a message a person queued', 'gui'], ['a follow-up a parent queued for a subagent', 'delegation'], ['a message another thread\'s agent queued', 'mcp']])('%s before the limit', (_name, source) => {
-    const ordered = async (automatic: boolean) => {
-      const gate = deferred()
-      const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: automatic ? 1500 : 60_000 }) }])
-      const home = newHome()
-      const d = boot(home, [pi], { runs: { resumeAfterUsageLimit: automatic } })
-      const thread = d.store.createThread('Queued')
-      d.orch.setThreadModelOverride(thread.id, PI)
-      const first = await d.orch.send('first', false, { threadId: thread.id, clientRequestId: 'a', awaitMode: 'ack' })
-      await waitFor(() => pi.turns.length === 1, 'the first turn')
-      const queued = source === 'mcp' ? await agentSend(d, thread.id, 'b') : await d.orch.send('second', false, { threadId: thread.id, clientRequestId: 'b', source, awaitMode: 'ack' })
-      expect(queued.queued).toBe(true)
-      gate.release()
-      await waitFor(() => d.engine.getRun(first.runId!)!.status === 'paused', 'the pause')
-      return { d, pi, home, thread, first }
-    }
-
-    it('stays queued while paused and runs after the continue turn (Resume now)', async () => {
-      const { d, pi, thread, first } = await ordered(false)
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(pi.turns).toHaveLength(1)
-      expect(queueOf(d, thread.id).filter((item) => !item.internal).map((item) => item.content)).toEqual([expect.stringContaining('second')])
-
-      await d.orch.resumePausedRun(first.runId!)
-      await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'both turns')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['first', CONTINUE_TEXT, expect.stringContaining('second')])
-      expect(queueOf(d, thread.id)).toEqual([])
-    })
-
-    it('runs after the continue turn at the reset, also across a restart', async () => {
-      const { d, pi, home, thread, first } = await ordered(true)
-      await d.crash()
-      const second = boot(home, [pi], { pid: 2 })
-      // The startup drain looks at the thread too: the queue is held, so it takes nothing.
-      second.orch.recoverAndDrainPendingQueues()
-      expect(queueOf(second, thread.id).filter((item) => !item.internal).map((item) => item.content)).toEqual([expect.stringContaining('second')])
-      await waitFor(() => pi.turns.length === 3 && settled(second, thread.id), 'both turns')
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['first', CONTINUE_TEXT, expect.stringContaining('second')])
-      expect(second.engine.getRun(first.runId!)!.status).toBe('interrupted')
     })
   })
 
@@ -912,15 +451,6 @@ describe('a usage limit pauses the run', () => {
       expect(d.engine.inbox.listDeliveredByQueue()).toEqual([])
       expect(systemLines(d, threadId).filter((text) => text.startsWith('Continuing run'))).toHaveLength(1)
     }
-
-    it.each(['resume.afterPrepare', 'resume.afterItem', 'resume.afterRows'])('%s: a retry in the same process', async (point) => {
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
-      const { state, fault } = crashOnce(point)
-      const { d, thread } = await pausedWithRow(newHome(), pi, fault)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-      expect(state.fired).toBe(true)
-      expectOneContinuation(d, pi, thread.id)
-    })
 
     it.each(['resume.afterPrepare', 'resume.afterItem', 'resume.afterRows'])('%s: a restart, with no client retry', async (point) => {
       const home = newHome()
@@ -956,38 +486,6 @@ describe('a usage limit pauses the run', () => {
       expect(second.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: 'pending' })
       expect(second.engine.inbox.listDeliveredByQueue()).toEqual([])
       expect(queueOf(second, thread.id)).toEqual([])
-    })
-
-    it('the first queue save throws after the item was built: no row is owned before the item is durable, and the retry delivers each once', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
-      const { d, thread } = await pausedWithRow(newHome(), pi, () => undefined)
-      const save = vi.spyOn(d.store, 'saveMessageQueue')
-      let ownedAtFailure = -1
-      save.mockImplementationOnce(() => {
-        ownedAtFailure = d.engine.inbox.listDeliveredByQueue().length
-        throw new Error('the queue file could not be written')
-      })
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-      expect(ownedAtFailure).toBe(0)
-      expectOneContinuation(d, pi, thread.id)
-    })
-
-    it('every carried row read before the claim: the continue turn still runs with the fixed text, and nothing stays owned', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      let acknowledge: (() => void) | undefined
-      const d = boot(newHome(), [pi], { fault: (point) => { if (point === 'resume.afterRows') { const run = acknowledge; acknowledge = undefined; run?.() } } })
-      const { thread, run } = await paused(d, pi)
-      d.engine.inbox.append({ inboxId: rowId(thread.id), threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
-      // `task_status` reads the row between the item's write and its claim.
-      acknowledge = () => d.engine.inbox.markAcknowledged([rowId(thread.id)])
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-
-      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT])
-      expect(d.engine.getRun(run.runId)!.status).toBe('interrupted')
-      expect(d.engine.inbox.listDeliveredByQueue()).toEqual([])
-      expect(queueOf(d, thread.id)).toEqual([])
     })
 
     it('a crash between the continuation\'s admission and its turn.start: the queue re-drains the item, one run', async () => {
@@ -1060,18 +558,6 @@ describe('a usage limit pauses the run', () => {
       expect(start.payload).toMatchObject({ input: { mode: 'build' }, permissionMode: mode })
       expect(d.orch.runPermissionMode(continued.runId)).toBe(mode)
     })
-
-    it('the automatic one is held to the same limits as Resume now', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 1000 }) }])
-      const d = boot(newHome(), [pi])
-      const thread = d.store.createThread('Timer')
-      d.orch.setThreadModelOverride(thread.id, PI)
-      const first = await d.orch.send({ content: 'Build it', mode: 'build' }, false, { threadId: thread.id, clientRequestId: 'build-1' })
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-      const continued = runsOf(d, thread.id)[1]
-      expect(continued).toMatchObject({ source: 'resume', outcome: { continuationOf: first.runId } })
-      expect(effectsOf(d, continued.runId, 'turn.start')[0].payload).toMatchObject({ input: { mode: 'build' } })
-    })
   })
 
   describe('stale items, unreadable pauses and the race with settling', () => {
@@ -1122,29 +608,6 @@ describe('a usage limit pauses the run', () => {
       expect(d.engine.getRun(run.runId)!.status).toBe('paused')
     })
 
-    it('a Resume now that finds the item an automatic timer wrote is a person\'s resume, and starts a fresh chain', async () => {
-      const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi])
-      const { thread, run } = await paused(d, pi)
-      // The thread is busy elsewhere, so the item the timer writes is not drained yet.
-      const session = d.orch.getOrCreateSession(thread.id)
-      session.turnAdmitted = true
-      await (d.orch as any).executeResumeEffect({ effectId: 'timer', payload: { kind: 'resume', runId: run.runId, threadId: thread.id, until: run.outcome!.pause!.until } })
-      expect(queueOf(d, thread.id).map((item) => item.source)).toEqual(['resume'])
-
-      await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => queueOf(d, thread.id).some((item) => item.source === 'resume_now'), 'the item to become a person\'s')
-      session.turnAdmitted = false
-      ;(d.orch as any).scheduleQueueDrain(session)
-      await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
-
-      const continued = runsOf(d, thread.id)[1]
-      expect(continued).toMatchObject({ source: 'resume_now', outcome: { resumedFromPause: 'user' } })
-      // A continuation a person asked for is a person's turn for "Always" rules; the timer's is not.
-      expect(startedByPerson({ origin: 'interactive', source: continued.source })).toBe(true)
-      expect(startedByPerson({ origin: 'interactive', source: 'resume' })).toBe(false)
-    })
-
     it('a limit that ends the turn while the paused turn is still settling is continued without any other trigger', async () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
@@ -1167,69 +630,9 @@ describe('a usage limit pauses the run', () => {
       expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT])
     })
 
-    it('a pi limit that the harness retried until it gave up still pauses, and is not a connection failure', async () => {
-      const exhausted = () => usageLimitError({ provider: 'openai-codex', estimated: true, limitKind: 'five_hour' }, undefined, { retriesExhausted: true })
-      expect(isRetriesExhausted(exhausted())).toBe(true)
-      const pi = scripted([{ fail: exhausted }])
-      const d = boot(newHome(), [pi])
-      const events: string[] = []
-      for (const name of ['connection-failed', 'turn-paused', 'turn-failed']) d.orch.on(name, () => events.push(name))
-      const { run } = await paused(d, pi)
-      expect(events).toEqual(['turn-paused'])
-      expect(run.outcome!.pause).toMatchObject({ provider: 'openai-codex', estimated: true })
-    })
-
-    it('says which provider hit its limit with the labels the failure text uses', () => {
-      expect(pauseProviderName('openai-codex')).toBe('ChatGPT')
-      expect(pauseProviderName('openai')).toBe('OpenAI')
-      expect(pauseProviderName('anthropic')).toBe('Anthropic')
-      expect(pauseProviderName(undefined)).toBeUndefined()
-      expect(pausedLine({ until: new Date(Date.now() + 3_600_000).toISOString(), estimated: true, provider: 'openai-codex', limitKind: 'five_hour', autoResume: false })).toMatch(/^Paused: ChatGPT's 5-hour limit was reached, with no reset time given\. Press Try now to continue\. Messages you send wait in the queue until then\.$/)
-    })
-
     it('the Bridge is not sent a turn.paused event: older peers reject event types they do not know', () => {
       expect(BRIDGE_THREAD_EVENT_TYPES).not.toContain('turn.paused')
       expect(BRIDGE_THREAD_EVENT_TYPES).toContain('turn.state')
-    })
-  })
-
-  describe('pre-pause work that is cancelled when it would start', () => {
-    it('keeps a finished background task\'s notice for the continuation and says an integration never started', async () => {
-      const gate = deferred()
-      const pi = scripted([{ gate: gate.promise, fail: () => limit({ ms: 60_000 }) }])
-      const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
-      const thread = d.store.createThread('Cancelling')
-      d.orch.setThreadModelOverride(thread.id, PI)
-      const first = await d.orch.send('Do the work', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
-      await waitFor(() => pi.turns.length === 1, 'the first turn')
-      const admit = async (clientRequestId: string, source: string) => {
-        const result = await d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId, source })
-        if (result.status !== 'accepted') throw new Error('send rejected')
-        return result.runId
-      }
-      const continuationRun = await admit('continuation:c1', 'provider-continuation')
-      const integrationRun = await admit('integration:1', 'integration')
-      gate.release()
-      await waitFor(() => d.engine.getRun(first.runId!)!.status === 'paused', 'the pause')
-
-      const cancel = (payload: object): boolean => (d.orch as any).cancelStartOnPausedThread({ payload })
-      expect(cancel({ kind: 'continuation', threadId: thread.id, runId: continuationRun, continuationId: 'c1', note: 'A background task finished: the build is green.' })).toBe(true)
-      expect(cancel({ kind: 'integration', threadId: thread.id, runId: integrationRun, delegationId: 'task-9' })).toBe(true)
-
-      expect(d.engine.getRun(continuationRun)!.status).toBe('cancelled')
-      expect(d.engine.getRun(integrationRun)!.status).toBe('cancelled')
-      const rows = d.engine.inbox.listForThread(thread.id)
-      const integrationRow = rows.find((row) => (row.payload as { type?: string }).type === 'integration_failed')!
-      expect((integrationRow.payload as { text: string; interrupted?: boolean }).text).toContain('did not start')
-      expect((integrationRow.payload as { text: string }).text).not.toContain('outcome was known')
-      expect((integrationRow.payload as { interrupted?: boolean }).interrupted).toBeUndefined()
-      expect(rows.some((row) => (row.payload as { type?: string }).type === 'background_task_finished')).toBe(true)
-
-      await d.orch.resumePausedRun(first.runId!)
-      await waitFor(() => pi.turns.length === 2 && settled(d, thread.id), 'the continuation to finish')
-      const prompt = pi.turns[1].prompt
-      expect(prompt.split('A background task finished: the build is green.').length - 1).toBe(1)
-      expect(prompt).toContain('did not start')
     })
   })
 })

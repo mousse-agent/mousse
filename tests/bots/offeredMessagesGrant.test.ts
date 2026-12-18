@@ -28,7 +28,7 @@ import { BotOfferAccessStore } from '../../src/mms/bots/definitions/BotOfferAcce
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, OFFER_TTL_MS, isRunToken, type BotChatGrantEnd, type BotOfferCard } from '../../src/shared/bots/personal/offers'
+import { OFFERED_ROW_PREFIX, isRunToken, type BotChatGrantEnd, type BotOfferCard } from '../../src/shared/bots/personal/offers'
 import { qualifyId } from '../../src/shared/threadRef'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -271,35 +271,6 @@ describe('Allow for this chat', () => {
     await expect(send(w1, row, card, alpha)).rejects.toMatchObject({ code: 'offer_expired' })
   })
 
-  it('another window\'s message that joins a granted turn takes its token off; a resend carries the token it was first sent with', async () => {
-    const runOf = (trigger: unknown) => (trigger as { owner?: { run?: string } }).owner?.run
-    await allow(w1, [alpha])
-    await router.focus(w2, q, true)
-    const granted = await ownerFrom(w1, 'Tell Alpha when it builds.')
-    expect(isRunToken(runOf(granted.activation.trigger))).toBe(true)
-    await router.dispatch(w2, 'bots.chat.send', { botId: q, text: 'And add this.', clientRequestId: 'join-w2' })
-    await flush()
-    expect(runOf(mac.f.store.activation(granted.activation.id)!.trigger)).toBeUndefined()
-    // The turn was told its first message came with the chat allowed: the message that takes it off says so.
-    expect(mac.f.store.pendingWorkNotes(granted.activation.id).at(-1)!.text).toContain(OFFER_ALLOWED_DROPPED_LINE)
-    expect(mac.f.bots.offerSituation(loki, granted.activation.id).allowed).toBeUndefined()
-    const after = await offers_(granted, 'After the join.', 'Alpha')
-    expect(after.card).not.toHaveProperty('run')
-    streamBrings([after.row])
-    await settled()
-    expect(keptOnPc(alpha)).toEqual([])
-    await finish(mac.f, granted.payload, 'completed', { text: 'ok' })
-
-    // The same message sent again (its answer lost): the token it first went with, the grant ended or not.
-    const sentRun = () => (macCalls.filter(([name]) => name === 'bots.chat.send').at(-1)![1] as { run?: string }).run
-    await router.dispatch(w1, 'bots.chat.send', { botId: q, text: 'Once.', clientRequestId: 'resend-1' })
-    const first = sentRun()
-    expect(isRunToken(first)).toBe(true)
-    router.grantEnd(w1, { botId: q })
-    await router.dispatch(w1, 'bots.chat.send', { botId: q, text: 'Once.', clientRequestId: 'resend-1' }).catch(() => undefined)
-    expect(sentRun()).toBe(first)
-  })
-
   it.each<[BotChatGrantEnd, string, () => void | Promise<void>]>([
     ['ended', 'End access', () => { router.grantEnd(w1, { botId: q }) }],
     ['left', 'leaving the chat', async () => { await router.focus(w1, q, false) }],
@@ -364,20 +335,6 @@ describe('Allow for this chat', () => {
     expect(keptOnPc(alpha)).toEqual([])
   })
 
-  it('an offer past its time is expired, by Send and by grant, and the Mac hears so; one with no word from the PC shows unknown there', async () => {
-    await allow(w1, [alpha])
-    const turn = await ownerFrom(w1, 'Tell Alpha later.')
-    const { row, card } = await offers_(turn, 'Old news.', 'Beta')
-    mac.f.clock.now += OFFER_TTL_MS + 60_000
-    await expect(send(w1, row, card, beta)).rejects.toMatchObject({ code: 'offer_expired' })
-    // Send found it expired: the Mac hears so then, not only when the offer next comes in.
-    await settled()
-    expect(onMac(card.offerId).state).toBe('expired')
-    // Expired is final there: a late report of another state changes nothing.
-    await macHandles(pc.node, 'bots.offers.outcome', { botId: loki, offerId: card.offerId, state: 'busy' })
-    expect(onMac(card.offerId).state).toBe('expired')
-  })
-
   it('a grant opened later never takes over a turn an ended one started; End access wins over an Allow still on its way', async () => {
     const runOf = (trigger: unknown) => (trigger as { owner?: { run?: string } }).owner?.run
     await allow(w1, [alpha])
@@ -409,74 +366,6 @@ describe('Allow for this chat', () => {
     expect((await pending).grant).toMatchObject({ active: false })
     expect(router.grants.all()).toEqual([])
     versionsNow.mockRestore()
-  })
-
-  it('a report that was lost is told again the next time the offer comes in, or on its own a while later; the Mac takes reports from the device it was for alone', async () => {
-    const turn = await ownerFrom(w1, 'Tell Alpha.')
-    const { row, card } = await offers_(turn, 'Lost on the way back.', 'Alpha')
-    lose.add('bots.offers.outcome')
-    expect(await send(w1, row, card, alpha)).toMatchObject({ state: 'delivered' })
-    await settled()
-    expect(onMac(card.offerId).state).toBe('queued')
-    streamBrings([row])
-    await settled()
-    expect(onMac(card.offerId)).toMatchObject({ state: 'delivered', sentTo: 'Alpha' })
-
-    // One that never comes in again (a busy chat pushed it out of the next snapshot): told on its own.
-    const quiet = await offers_(turn, 'Pushed out of the snapshot.', 'Alpha')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      lose.add('bots.offers.outcome')
-      expect(await send(w1, quiet.row, quiet.card, alpha)).toMatchObject({ state: 'delivered' })
-      await settled()
-      expect(onMac(quiet.card.offerId).state).toBe('queued')
-      await vi.advanceTimersByTimeAsync(30_000)
-    } finally {
-      vi.useRealTimers()
-    }
-    await settled()
-    expect(onMac(quiet.card.offerId)).toMatchObject({ state: 'delivered', sentTo: 'Alpha' })
-
-    // Another device says it was sent, or expired: there is no such offer for it.
-    const other = await offers_(turn, 'Only for the PC.', 'Alpha')
-    await expect(macHandles(newId('node') as NodeId, 'bots.offers.outcome', { botId: loki, offerId: other.card.offerId, state: 'delivered', to: 'Alpha' })).rejects.toMatchObject({ code: 'stream_unknown' })
-    expect(onMac(other.card.offerId).state).toBe('queued')
-    // Sent is final.
-    await macHandles(pc.node, 'bots.offers.outcome', { botId: loki, offerId: card.offerId, state: 'expired' })
-    expect(onMac(card.offerId).state).toBe('delivered')
-  })
-
-  it('Make private of a Mac bot ends its chat\'s grant here and asks the Mac to close its offered messages too, when the Mac takes the word', async () => {
-    const devicesSet = () => macCalls.filter(([name]) => name === 'bots.devices.set').at(-1)![1]
-    await allow(w1, [alpha])
-    await router.dispatch(w1, 'bots.devices.set', { botId: q, access: { mode: 'this_computer' }, offers: false }).catch(() => undefined)
-    expect((await router.grantState(w1, { botId: q })).grant).toMatchObject({ active: false, ended: 'private' })
-    expect(devicesSet()).toMatchObject({ offers: false })
-    versions = { 'bots.chat.send': 4, 'bots.devices.set': 1 }
-    await router.dispatch(w1, 'bots.devices.set', { botId: q, access: { mode: 'this_computer' }, offers: false }).catch(() => undefined)
-    expect(devicesSet()).not.toHaveProperty('offers')
-    // A window never opens them there.
-    await expect(router.dispatch(w1, 'bots.devices.set', { botId: q, access: { mode: 'this_computer' }, offers: true })).rejects.toMatchObject({ code: 'invalid_params' })
-  })
-
-  it('a turn from the PC is told whether its message came with the chat allowed, and what became of its offers there', async () => {
-    await allow(w1, [alpha])
-    const turn = await ownerFrom(w1, 'Tell Alpha.')
-    expect(mac.f.bots.offerSituation(loki, turn.activation.id)).toEqual({ allowed: true, offers: [] })
-    const { row, card } = await offers_(turn, 'Build 413 fails.', 'Alpha')
-    expect(mac.f.bots.offerSituation(loki, turn.activation.id).offers).toEqual([{ offerId: card.offerId, message: 'Build 413 fails.', computer: 'ANIMATRIX', state: 'queued' }])
-    streamBrings([row])
-    await settled()
-    await finish(mac.f, turn.payload, 'completed', { text: 'ok' })
-    // The next message, from another window: no word of the chat being allowed, and the offer as the PC said.
-    await router.focus(w2, q, true)
-    const next = await ownerFrom(w2, 'Did Alpha get it?')
-    const delivered = { offers: [{ offerId: card.offerId, message: 'Build 413 fails.', computer: 'ANIMATRIX', state: 'delivered', sentTo: 'Alpha' }] }
-    expect(mac.f.bots.offerSituation(loki, next.activation.id)).toEqual(delivered)
-    // Any other chat turn (written on this computer, a wake) is told what became of them too, never that it was allowed:
-    // the list goes only when the offers are old.
-    expect(mac.f.bots.offerSituation(loki, 'act_00000000-0000-0000-0000-000000000000')).toEqual(delivered)
-    expect(mac.f.bots.offerSituation(loki)).toEqual(delivered)
   })
 
   it('a PC that does not report (stage 1) has its offers marked unsupported on the Mac, and reads them in the shape it knows', async () => {

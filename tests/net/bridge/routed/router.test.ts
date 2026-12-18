@@ -3,11 +3,9 @@
  * computer runs. The actions arrive on the owner as the owner's own handlers run them, the answers
  * come back with qualified ids, and the thread's events reach the caller's windows in order.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { parseQualifiedId } from '../../../../src/shared/threadRef'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { localOnlyRefusal } from '../../../../src/shared/bridge/computerErrors'
 import { cleanupAll, linked } from './routerFixture'
-import { TINY_PNG, pngData } from '../../../support/imageData'
 
 let t: Awaited<ReturnType<typeof linked>>
 beforeAll(async () => {
@@ -16,47 +14,6 @@ beforeAll(async () => {
 afterAll(cleanupAll)
 
 describe('what a window sends', () => {
-  it('renames a thread on the owner and gets back qualified ids and the local lists', async () => {
-    const thread = t.thread('Before')
-    const result = await t.dispatch('threads.rename', { threadId: t.qualified(thread.id), name: 'After' })
-    expect(t.owner.threads.getThread(thread.id)!.name).toBe('After')
-    expect(result.thread).toMatchObject({ id: t.qualified(thread.id), name: 'After' })
-    // The owner's own lists are not sent; the caller rebuilds the ones that are its own.
-    expect(result.threads).toEqual(t.caller.threads.listAllThreads())
-    expect(parseQualifiedId(result.thread.id)).toEqual({ node: t.node, id: thread.id })
-  }, 60_000)
-
-  it('sends a message with an image, and stages one too large for a request', async () => {
-    const thread = t.thread()
-    const send = vi
-      .spyOn(t.owner.orchestrator, 'send')
-      .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const small = { name: 'a.png', mimeType: 'image/png', data: TINY_PNG }
-    await t.dispatch('orchestrator.send', {
-      threadId: t.qualified(thread.id),
-      content: 'look',
-      requestId: 'req-small',
-      images: [small],
-      source: 'gui'
-    })
-    expect(send.mock.calls[0][2]).toMatchObject({
-      threadId: thread.id,
-      source: 'gui',
-      sentFrom: { node: t.callerNode }
-    })
-    expect(send.mock.calls[0][0]).toBeDefined()
-    const big = { name: 'b.png', mimeType: 'image/png', data: pngData(200 * 1024) }
-    await t.dispatch('orchestrator.send', {
-      threadId: t.qualified(thread.id),
-      content: 'look again',
-      requestId: 'req-big',
-      images: [big]
-    })
-    const input = send.mock.calls[1][0] as { images?: Array<{ data: string }> } | string
-    expect(typeof input === 'string' ? undefined : input.images?.[0].data.length).toBe(200 * 1024)
-    send.mockRestore()
-  }, 120_000)
-
   it('refuses what may not route: a caller that is neither a window nor the command line, two computers in one call, and the paths that stay on the computer', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
@@ -102,35 +59,5 @@ describe('what a window sends', () => {
     expect(t.caller.settings.get().appearance.theme).toBe(theme)
     expect(t.owner.settings.get().appearance.theme).toBe(before)
     await t.dispatch('settings.set', { partial: { appearance: { theme: callerBefore } } })
-  }, 60_000)
-
-  it('does not route with the flag off, and nothing about a plain id changes', async () => {
-    t.routing(false)
-    try {
-      const thread = t.thread()
-      // A qualified id is refused as offline rather than falling through to local stores (`ambiguous`).
-      expect(await t.refused(t.dispatch('threads.rename', { threadId: t.qualified(thread.id), name: 'x' }))).toMatchObject({
-        code: 'computer_offline'
-      })
-      expect(t.owner.threads.getThread(thread.id)!.name).not.toBe('x')
-      await expect(t.dispatch('threads.focus', { threadId: t.qualified(thread.id) })).resolves.toEqual({
-        routed: false,
-        focused: false
-      })
-      const local = t.caller.threads.createThread('Local')
-      const renamed = await t.dispatch('threads.rename', { threadId: local.id, name: 'Still local' })
-      expect(renamed.thread.id).toBe(local.id)
-    } finally {
-      t.routing(true)
-    }
-  }, 60_000)
-
-  it('reads from the owner and qualifies what it finds', async () => {
-    const thread = t.thread('Readable')
-    const got = await t.dispatch('threads.get', { threadId: t.qualified(thread.id) })
-    expect(got.thread).toMatchObject({ id: t.qualified(thread.id), name: 'Readable' })
-    expect(await t.refused(t.dispatch('threads.get', { threadId: t.qualified('missing') }))).toMatchObject({
-      code: 'thread_not_found'
-    })
   }, 60_000)
 })

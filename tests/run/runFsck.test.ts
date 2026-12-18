@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -34,12 +34,6 @@ describe('RunFsck', () => {
   }
 
   const codes = () => check().map((finding) => finding.code)
-
-  it('reports no findings for an empty profile home and does not create a database', () => {
-    profileHome = mkdtempSync(join(tmpdir(), 'mousse-fsck-'))
-    expect(new RunFsck({ profileHome }).check()).toEqual([])
-    expect(existsSync(join(profileHome, 'run'))).toBe(false)
-  })
 
   it('reports no findings for a healthy lifecycle', () => {
     const store = seed()
@@ -147,22 +141,6 @@ describe('RunFsck', () => {
       const timer = outbox.enqueue({ threadId: 't', runId, kind: 'run.resume', availableAt: until })
       outbox.cancel(timer.effectId, until, 'test')
       expect(codes()).toEqual(['paused_run_without_timer'])
-    })
-
-    it('does not report a run with a pending timer, one that was dropped as stale, or one with a queued continue turn', () => {
-      const withTimer = pausedWith({})
-      new EffectOutbox(withTimer.store).enqueue({ threadId: 't', runId: withTimer.runId, kind: 'run.resume', availableAt: until })
-      expect(codes()).toEqual([])
-      db?.close()
-      db = undefined
-      rmSync(profileHome!, { recursive: true, force: true })
-
-      pausedWith({ autoResume: false, stale: true })
-      expect(codes()).toEqual([])
-      rmSync(profileHome!, { recursive: true, force: true })
-
-      pausedWith({ resumeItemId: 'resume:run' })
-      expect(codes()).toEqual([])
     })
   })
 

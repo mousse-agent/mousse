@@ -243,7 +243,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 /* "Worked for 32s ›": quiet, as under a thread's prompt, a step dimmer than the time; the chevron turns while the steps
    show. Never a fill: not the app's focus fill (a square grey box), not on hover or after a click. Hover only lightens
    the words; keyboard focus alone brightens them and underlines them, which takes no room. Never a ring: keyboard focus
-   in the app is never an outline (tests/renderer/keyboardFocusFill.test.ts). */
+   in the app is never an outline. */
 .bot-worked { display: inline-flex; align-items: center; gap: 2px; padding: 0; border-radius: 3px; font-size: 11.5px; line-height: 16px; color: color-mix(in srgb, var(--text-secondary) 64%, transparent); font-variant-numeric: tabular-nums; transition: color 150ms ease-out; }
 .bot-bubble .bot-worked:is(:hover, :focus, :focus-visible) { outline: none; background: none; }
 .bot-bubble .bot-worked:hover { color: color-mix(in srgb, var(--text-secondary) 80%, transparent); }

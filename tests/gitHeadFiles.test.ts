@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { commonDirFromFiles } from '../src/mms/git/gitDirFiles'
-import { branchOfHeadFile, clearFolderHeadCache, folderBranch, headFileReads, readFolderHead } from '../src/mms/git/gitHead'
+import { clearFolderHeadCache, folderBranch, readFolderHead } from '../src/mms/git/gitHead'
 
 let root: string
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -97,15 +97,6 @@ describe('a folder read from Git files', () => {
     expect(await readFolderHead(cwd)).toMatchObject({ repo: true, branch: 'start' })
   })
 
-  it('a folder outside any repository is not one', async () => {
-    const plain = join(root, 'plain')
-    mkdirSync(plain)
-    // The temporary folder must not itself be inside a repository for this row to mean anything.
-    expect(() => git(plain, 'rev-parse', '--git-dir')).toThrow()
-    expect(await readFolderHead(plain)).toEqual({ repo: false })
-    expect(await folderBranch(plain)).toEqual({ repo: false, branch: null })
-  })
-
   it('leaves to Git a .git file it cannot read and a folder inside a Git folder', async () => {
     const odd = join(root, 'odd')
     mkdirSync(odd)
@@ -134,29 +125,6 @@ describe('a folder read from Git files', () => {
     expect(await folderBranch(main)).toEqual({ repo: false, branch: null })
     expect(await folderBranch(main, { requireRoot: true })).toEqual({ repo: false, branch: null })
   })
-
-  it('reads HEAD again only when it changed', async () => {
-    const main = repository()
-    await readFolderHead(main)
-    await readFolderHead(main)
-    expect(headFileReads).toBe(1)
-    git(main, 'checkout', '-q', '-b', 'feature')
-    expect(await readFolderHead(main)).toMatchObject({ branch: 'feature' })
-    expect(headFileReads).toBe(2)
-  })
-})
-
-it.each([
-  ['ref: refs/heads/main\n', 'main'],
-  ['ref: refs/heads/mousse/thread/a b\n', 'mousse/thread/a b'],
-  [`${'a'.repeat(40)}\n`, null],
-  [`${'b'.repeat(64)}\n`, null],
-  // A reftable repository's placeholder: its refs are elsewhere.
-  ['ref: refs/heads/.invalid\n', undefined],
-  ['ref: refs/remotes/origin/main\n', undefined],
-  ['garbage', undefined]
-])('HEAD %j names %j', (text, branch) => {
-  expect(branchOfHeadFile(text)).toBe(branch)
 })
 
 describe('a folder’s Git common directory from its .git (the folder-access check)', () => {

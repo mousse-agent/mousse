@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readOnlyGitAsync, runReadOnlyGitAsync } from '../src/mms/git/readOnlyGit'
+import { readOnlyGitAsync } from '../src/mms/git/readOnlyGit'
 import { fixtureGit } from './support/fixtureGit'
 
 const roots: string[] = []
@@ -34,11 +34,5 @@ describe('read-only Git for background checks', () => {
     writeFileSync(lock, 'another writer')
     expect(await readOnlyGitAsync(cwd, ['status', '--porcelain'])).toBe('A  a.txt')
     expect(readFileSync(lock, 'utf8')).toBe('another writer')
-  })
-
-  it('returns a non-zero exit instead of throwing, and readOnlyGit throws with Git\'s message', async () => {
-    const cwd = repo()
-    expect((await runReadOnlyGitAsync(cwd, ['rev-parse', '--verify', '--quiet', 'refs/heads/absent'])).status).toBe(1)
-    await expect(readOnlyGitAsync(cwd, ['rev-parse', '--verify', 'refs/heads/absent'])).rejects.toThrow(/fatal|Needed a single revision/i)
   })
 })

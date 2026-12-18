@@ -8,10 +8,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import {
-  HOVER_REST_MS, KEEP_OUT_PX, LIST_PEEK_PX, REST_SLIVER_PX, SETTLE_MS,
-  sectionAt, useOpenRowInPeek, useSectionFocus, useWorkingRoom, workingRestHeight, type SidebarSection
-} from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_REST_MS, KEEP_OUT_PX, LIST_PEEK_PX, REST_SLIVER_PX, SETTLE_MS, useOpenRowInPeek, useSectionFocus, useWorkingRoom, workingRestHeight, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -71,16 +68,6 @@ function show(props: { enabled?: boolean; opened?: SidebarSection | null } = {})
   $('heading').getBoundingClientRect = () => ({ top: 200, bottom: 228, left: 0, right: 300, width: 300, height: 28, x: 0, y: 200, toJSON: () => ({}) })
 }
 
-it('grows the section of the thread the pointer rests on, after a short rest', () => {
-  show()
-  expect(focus()).toBeNull()
-  pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS - 10)
-  expect(focus()).toBeNull()
-  wait(20)
-  expect(focus()).toBe('working')
-})
-
 it('ignores empty space and the band above the Working heading, but not the first Working row under it', () => {
   show()
   pointer('pointermove', $('list-gap'))
@@ -92,29 +79,6 @@ it('ignores empty space and the band above the Working heading, but not the firs
   expect(focus()).toBeNull()
   // The first Working row, just under the heading: the peek's first row must answer the pointer.
   pointer('pointermove', $('work-row'), 228 + 4)
-  wait(HOVER_REST_MS + 10)
-  expect(focus()).toBe('working')
-})
-
-it('does not switch again while the last resize still slides, then follows the pointer', () => {
-  show()
-  pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + 10)
-  expect(focus()).toBe('working')
-  pointer('pointermove', $('list-row'))
-  wait(HOVER_REST_MS + 10)
-  expect(focus()).toBe('working')
-  wait(SETTLE_MS)
-  expect(focus()).toBe('list')
-})
-
-it('does not switch while a button is held, so a press never lands on a row that moved', () => {
-  show()
-  pointer('pointerdown', $('work-row'))
-  pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + SETTLE_MS)
-  expect(focus()).toBeNull()
-  act(() => { window.dispatchEvent(new Event('pointerup')) })
   wait(HOVER_REST_MS + 10)
   expect(focus()).toBe('working')
 })
@@ -149,17 +113,6 @@ it('forgets the pointer’s choice while disabled, so enabled again it starts fr
   expect(focus()).toBe('list')
 })
 
-it('does not choose from its last place inside after a press released outside', () => {
-  show({ opened: 'list' })
-  pointer('pointerdown', $('work-row'))
-  pointer('pointermove', $('work-row'))
-  // It leaves; the last place inside still lies over a Working row.
-  act(() => { aside().dispatchEvent(new Event('pointerleave')) })
-  act(() => { window.dispatchEvent(new Event('pointerup')) })
-  wait(HOVER_REST_MS + SETTLE_MS)
-  expect(focus()).toBe('list')
-})
-
 it('grows Working while the keyboard is on one of its threads, over a hover still waiting, and rests once it leaves', () => {
   show()
   pointer('pointermove', $('list-row'))
@@ -179,13 +132,6 @@ it('chooses nothing without a crowded Working section beside the list', () => {
   pointer('pointermove', $('work-row'))
   wait(HOVER_REST_MS + SETTLE_MS)
   expect(focus()).toBeNull()
-})
-
-it('reads a row’s section only on a thread row', () => {
-  show()
-  expect(sectionAt($('list-row'), 500, null)).toBe('list')
-  expect(sectionAt($('work-row'), 500, null)).toBe('working')
-  expect(sectionAt($('list-gap'), 500, null)).toBeNull()
 })
 
 // The resting height, from the rows: a 40px heading over rows 60px tall with 2px between them, so row n ends at

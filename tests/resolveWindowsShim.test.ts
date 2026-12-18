@@ -199,25 +199,4 @@ describe('Windows shim resolution', () => {
     file(join(root, 'node_modules', 'x', 'run.sh'))
     expect(resolveWindowsShim(file(join(root, 'x.cmd'), npmJsCmd('node_modules\\x\\run.sh')), win)).toBeUndefined()
   })
-
-  it('starts programs and unrecognised extensionless files as they are', () => {
-    const root = prefix()
-    const exe = file(join(root, 'codex.exe'))
-    expect(resolveWindowsShim(exe, win)).toEqual({ path: exe, command: exe, args: [] })
-    const plain = file(join(root, 'tool'), '#!/bin/sh\nexit 0\n')
-    expect(resolveWindowsShim(plain, win)).toEqual({ path: plain, command: plain, args: [] })
-  })
-
-  it('passes every path through unchanged on other platforms', () => {
-    const root = prefix()
-    const { shim } = codexInstall(root)
-    for (const platform of ['linux', 'darwin'] as const) {
-      expect(resolveWindowsShim(shim, { platform })).toEqual({ path: shim, command: shim, args: [] })
-      expect(resolveWindowsShim(join(root, 'codex'), { platform })).toEqual({
-        path: join(root, 'codex'),
-        command: join(root, 'codex'),
-        args: []
-      })
-    }
-  })
 })

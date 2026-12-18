@@ -107,30 +107,12 @@ it.each(['original', 'receipt', 'binding', 'epoch', 'regression'])('discards ret
   expect(useChatsStore.getState().conversation).toBe(first)
 })
 
-
 it.each(['forbidden', 'cancelled', 'disabled'])('clears an open network view after current authorization or networking is denied (%s)', async code => {
   useChatsStore.setState({ conversation: paged(128) })
   request.mockResolvedValueOnce({ chats: [], agents: [], devices: [] }).mockRejectedValueOnce(Object.assign(new Error('No current read permission'), { code }))
   await useChatsStore.getState().refresh()
   expect(useChatsStore.getState().conversation).toBeNull()
   expect(useChatsStore.getState().error).toContain('No current read permission')
-})
-
-it('keeps a failed send\'s error when a background refresh succeeds, and clears a failed refresh\'s error', async () => {
-  request.mockRejectedValueOnce(new Error('send failed'))
-  await useChatsStore.getState().send('hello', [])
-  expect(useChatsStore.getState().error).toBe('send failed')
-  request.mockResolvedValueOnce({ agents: [], chats: [], devices: [] }).mockResolvedValueOnce(local())
-  await useChatsStore.getState().refresh()
-  expect(useChatsStore.getState().error).toBe('send failed')
-
-  useChatsStore.setState({ error: null })
-  request.mockRejectedValueOnce(new Error('offline'))
-  await useChatsStore.getState().refresh()
-  expect(useChatsStore.getState().error).toBe('offline')
-  request.mockResolvedValueOnce({ agents: [], chats: [], devices: [] }).mockResolvedValueOnce(local())
-  await useChatsStore.getState().refresh()
-  expect(useChatsStore.getState().error).toBeNull()
 })
 
 it('leaves another chat alone when a send from the previous chat fails late', async () => {

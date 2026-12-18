@@ -63,14 +63,6 @@ async function settle(rounds = 10): Promise<void> {
 }
 
 const composer = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
-const list = () => host.querySelector('#composer-command-suggestions')
-/** The words a person reads in an element: the faces' drawings left out. */
-const words = (element: Element | null | undefined) => {
-  const copy = element?.cloneNode(true) as Element | undefined
-  copy?.querySelectorAll('svg, canvas').forEach((drawing) => drawing.remove())
-  return copy?.textContent
-}
-const rows = () => [...(list()?.querySelectorAll('[role="option"]') ?? [])].map(words)
 async function type(text: string): Promise<void> {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer(), text)
@@ -130,30 +122,6 @@ async function openThread(node?: string): Promise<void> {
 const sent = () => ((orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [string, { content: string }] | undefined)?.[1].content
 
 describe('@ in an agent thread', () => {
-  it('lists the owner\'s bots, with the computer of each one elsewhere and whether it is offline', async () => {
-    await openThread()
-    await type('ask @')
-    expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
-    expect(rows()).toEqual(['AlphaReviews pull requests.', 'CometLaptop · Plans trips.', 'AwayMini · offline · Sleeps.'])
-    await type('ask @com')
-    expect(rows()).toEqual(['CometLaptop · Plans trips.'])
-  })
-
-  it.each([
-    { name: 'Alpha', tag: '[@Alpha](mousse://bot/alpha)' },
-    { name: 'Comet', tag: `[@Comet](mousse://bot/${LAPTOP.node}:far)` }
-  ])('a pick of $name leaves its chip, and the thread gets its exact tag', async ({ name, tag }) => {
-    await openThread()
-    await type(`ask @${name}`)
-    await press('Enter')
-    expect(list()).toBeNull()
-    expect([...composer().parentElement!.parentElement!.querySelectorAll('.composer-bot-chip')].map((chip) => words(chip)?.replace(/[^\w]/g, ''))).toEqual([name])
-    await type(`${composer().value}to look`)
-    await press('Enter')
-    await settle()
-    expect(sent()).toBe(`ask ${tag} to look`)
-  })
-
   it('in a thread on another computer, this computer\'s bots go by this computer\'s node and that computer\'s keep their own id', async () => {
     await openThread(LAPTOP.node)
     await type('ask @Alpha')

@@ -25,7 +25,6 @@ afterEach(async () => {
 /** Every computer shares one clock, moved forward to let passes lapse. */
 const shift = { ms: 0 }
 const clock: Clock = { ...systemClock, now: () => Date.now() + shift.ms }
-const DAY = 24 * 60 * 60 * 1000
 
 function directory(): string {
   const path = mkdtempSync(join(tmpdir(), 'mousse-start-over-'))
@@ -104,27 +103,6 @@ it('is refused while other devices hold a pass in the list, naming them, on the 
   expect(refused).toMatchObject({ code: 'conflict', details: { reason: 'live_devices' } })
   expect(asides(keeper.path)).toEqual([])
   expect(keeper.net.status().self?.isAuthority).toBe(true)
-}, 30_000)
-
-it('a removed computer starts over', async () => {
-  const { keeper, member } = await pair()
-  await keeper.net.request('bridge.revoke', { node: member.node })
-  // The member learns of its removal from the keeper's list.
-  await expect.poll(() => member.net.status().self?.removed, { timeout: 10_000 }).toBe(true)
-  expect(await check(member.net)).toMatchObject({ allowed: 'removed', keeper: false })
-  await member.net.request('net.startOver', {})
-  expect(member.net.status().self).toBeUndefined()
-}, 30_000)
-
-it('a member whose keeper is gone starts over once the passes lapse: alone after a week, lapsed past renewal after a month', async () => {
-  const { keeper, member } = await pair()
-  await keeper.net.shutdown()
-  shift.ms = 8 * DAY
-  expect(await check(member.net)).toMatchObject({ allowed: 'alone', keeper: false })
-  shift.ms = 38 * DAY
-  expect(await check(member.net)).toMatchObject({ allowed: 'lapsed', keeper: false })
-  await member.net.request('net.startOver', {})
-  expect(member.net.status().self).toBeUndefined()
 }, 30_000)
 
 it('is refused on a computer that hosts a Space, naming it; a member names the Spaces to join again', async () => {

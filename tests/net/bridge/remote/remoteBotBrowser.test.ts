@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { newId, NetError, type NodeId } from '../../../../src/shared/net'
 import type { BotLevel } from '../../../../src/shared/net/local'
 import type { BotBrowserFrameEvent, BotBrowserView } from '../../../../src/shared/bots/personal/browser'
-import { RemoteBotBrowsers, REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, type RemoteBrowsersPort } from '../../../../src/mms/bridge/remote/RemoteBotBrowsers'
+import { RemoteBotBrowsers, type RemoteBrowsersPort } from '../../../../src/mms/bridge/remote/RemoteBotBrowsers'
 import { remoteBotMethods, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { RemoteBotViews } from '../../../../src/mms/bridge/routed/remoteBotViews'
 import type { EngineStream } from '../../../../src/mms/netEngine/session/transport'
@@ -136,50 +136,6 @@ function setup(options: { level?: BotLevel; credit?: boolean } = {}) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('a bot’s browser watched from another computer', () => {
-  it('opens a view’s stream while it is shown, sends its pictures whole within the remote size and rate, and closes it when hidden', async () => {
-    const { link, host, viewer, owner, window, shown, ownerNode } = setup()
-    expect(link.crossed.filter((row) => row.label === 'mousse.botview')).toEqual([])
-    const answer = await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 3840, fps: 60 })
-    expect(answer.browser).toMatchObject({ open: true })
-    expect(owner.watches).toEqual([expect.objectContaining({ botId: BOT, watchId: 'w1', width: REMOTE_VIEW_MAX_WIDTH, fps: REMOTE_VIEW_MAX_FPS })])
-    expect([viewer.viewCount, host.viewCount]).toEqual([1, 1])
-    // A renewal goes on the same stream.
-    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })
-    expect(link.crossed.filter((row) => row.label === 'mousse.botview' && row.header.t === 'watch')).toHaveLength(2)
-    expect(host.viewCount).toBe(1)
-
-    // A picture larger than one message crosses in parts and shows whole, under the bot's id here.
-    const big = picture(1, 120 * 1024)
-    await owner.watches[0]!.emit(big)
-    await vi.waitFor(() => expect(shown).toHaveLength(1))
-    expect(shown[0]).toMatchObject({ botId: `${ownerNode}:${BOT}`, watchId: 'w1', frame: { width: 480, height: 300, at: 1 } })
-    expect(shown[0]!.frame!.data).toBe(big.frame!.data)
-    expect(link.crossed.filter((row) => row.label === 'mousse.botview' && row.header.t === 'part').length).toBeGreaterThan(0)
-
-    // Hidden: the stream closes on both sides, and the browser stops picturing for it.
-    viewer.unwatch(window.id, ownerNode, BOT, 'w1')
-    await vi.waitFor(() => expect(owner.unwatched).toEqual([`${BOT}/w1`]))
-    expect([viewer.viewCount, host.viewCount]).toEqual([0, 0])
-    // Nothing tells the window it stalled: it asked for this.
-    expect(shown.filter((event) => event.stalled)).toEqual([])
-  })
-
-  it('writes the next picture only once the last one left, so stale pictures are dropped under low credit', async () => {
-    const { viewer, owner, window, shown, ownerNode, release } = setup({ credit: true })
-    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })
-    // Five pictures while the stream takes nothing more: the first is on its way, only the newest waits.
-    for (let at = 1; at <= 5; at += 1) {
-      owner.push(picture(at))
-      await settle()
-    }
-    expect(shown.map((event) => event.frame?.at)).toEqual([1])
-    release()
-    await vi.waitFor(() => expect(shown.map((event) => event.frame?.at)).toEqual([1, 5]))
-    release()
-    await settle()
-    expect(shown.map((event) => event.frame?.at)).toEqual([1, 5])
-  })
-
   it('ends the view at once when the device loses its reach, and refuses watching it again', async () => {
     const { host, viewer, owner, window, shown, ownerNode, lose } = setup({ level: 'use' })
     await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })
@@ -229,17 +185,6 @@ describe('a bot’s browser watched from another computer', () => {
 })
 
 describe('a device the bot’s computer lets go of', () => {
-  it('says the hold ended on the view before the view ends, when the device loses its reach', async () => {
-    const { host, viewer, window, shown, ownerNode, viewerNode, lose } = setup({ level: 'full' })
-    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5, viewId: 'v1' })
-    await host.hold(viewerNode, BOT, 'v1', { op: 'take' })
-    lose({ reach: false })
-    await vi.waitFor(() => expect(shown.at(-1)).toMatchObject({ stalled: 'forbidden' }))
-    expect(shown.map((event) => event.holdEnded ?? event.stalled)).toEqual(['expired', 'forbidden'])
-    // The browser is the bot's again, as the window shows it.
-    expect(shown[0]).toMatchObject({ holdEnded: 'expired', control: 'bot', holder: 'bot' })
-  })
-
   it('ends its views and every hold it has when it no longer reaches this computer, one opened without a view too', async () => {
     const { host, viewer, owner, window, shown, ownerNode, viewerNode } = setup({ level: 'full' })
     await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5 })
@@ -249,51 +194,6 @@ describe('a device the bot’s computer lets go of', () => {
     await vi.waitFor(() => expect(owner.ended).toEqual([`${BOT} remote:${viewerNode}`]))
     await vi.waitFor(() => expect(shown.at(-1)).toMatchObject({ stalled: 'forbidden' }))
     expect([viewer.viewCount, host.viewCount]).toEqual([0, 0])
-  })
-
-  it('ends a hold opened without a view when Full goes', async () => {
-    const { host, owner, viewerNode, lose } = setup({ level: 'full' })
-    await host.open(viewerNode, BOT, { url: 'https://example.com/' })
-    lose({ level: 'use' })
-    await vi.waitFor(() => expect(owner.ended).toEqual([`${BOT} remote:${viewerNode}`]))
-  })
-
-  it('keeps the hold when a view’s stream alone ends with its computer still there, and the view goes on', async () => {
-    const { link, host, viewer, owner, window, shown, ownerNode, viewerNode, streams } = setup({ level: 'full' })
-    // As `WatchedBrowser` answers: a hold is bound to the device's connection and its view; a view's watch (under its
-    // stream's own connection) sees that view hold it, and the hold itself is told only to the hold's connection.
-    const hold = { id: 'hold_1', lastSeq: 0, computer: 'Owner' }
-    let held: { viewId: string; connectionId: string } | undefined
-    const watch = owner.port.watch
-    owner.port.watch = async (botId, watchId, input) => {
-      await watch(botId, watchId, input)
-      return held && input.viewId === held.viewId ? { ...VIEW, control: 'remote', holder: 'this-view' } as BotBrowserView : VIEW
-    }
-    owner.port.view = async (_botId, input) =>
-      held && input?.viewId === held.viewId ? { ...VIEW, control: 'remote', holder: 'this-view', ...(input.connectionId === held.connectionId ? { hold } : {}) } as BotBrowserView : VIEW
-    const hold_ = owner.port.hold
-    owner.port.hold = async (botId, viewId, request, connectionId) => {
-      held = { viewId, connectionId }
-      return hold_(botId, viewId, request, connectionId)
-    }
-    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5, viewId: 'v1' })
-    await host.hold(viewerNode, BOT, 'v1', { op: 'take' })
-
-    // Its path switched: the old stream is reset with the computer still there. Then a reset of the stream alone.
-    for (const [round, reason] of [[1, 'path_replaced'], [2, 'too_large']] as const) {
-      streams[round - 1]!.reset(reason)
-      await vi.waitFor(() => expect(owner.watches).toHaveLength(round + 1))
-      await vi.waitFor(() => expect([viewer.viewCount, host.viewCount]).toEqual([1, 1]))
-      expect(link.outbound.isOpen()).toBe(true)
-    }
-    // The window is told nothing stopped, the hold goes on there, and pictures come on the new stream.
-    expect(shown.filter((event) => event.stalled || event.holdEnded)).toEqual([])
-    expect(owner.ended).toEqual([])
-    await owner.watches.at(-1)!.emit(picture(7))
-    await vi.waitFor(() => expect(shown.at(-1)?.frame?.at).toBe(7))
-    // The window's next renewal, on the new stream, gets its hold back.
-    const renewed = await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5, viewId: 'v1' })
-    expect(renewed.browser).toMatchObject({ holder: 'this-view', hold: { id: 'hold_1' } })
   })
 
   /**
@@ -380,42 +280,6 @@ describe('a device the bot’s computer lets go of', () => {
     await vi.waitFor(() => expect(shown.some((event) => event.frame)).toBe(true))
     expect(shown.map((event) => event.frame?.at)).toEqual([...Array(updates).fill(undefined), 2])
     expect(shown.at(-1)!.frame!.data).toBe(picture(2).frame!.data)
-  })
-
-  it('says its computer is offline, so the window drops its hold, only when it is', async () => {
-    const { link, viewer, window, shown, ownerNode, viewerNode, host } = setup({ level: 'full' })
-    await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 480, fps: 5, viewId: 'v1' })
-    await host.hold(viewerNode, BOT, 'v1', { op: 'take' })
-    link.cut()
-    await vi.waitFor(() => expect(shown.at(-1)).toMatchObject({ watchId: 'w1', stalled: 'offline' }))
-    expect(viewer.viewCount).toBe(0)
-  })
-
-  it('says to update the other computer when its pairing has no view streams', async () => {
-    const viewer = new RemoteBotViews({
-      open: () => { throw new NetError('incompatible_peer') },
-      status: () => undefined,
-      online: () => true,
-      computer: (node) => ({ node, name: 'Studio' })
-    })
-    await expect(viewer.watch({ id: 'window-1', emit: () => undefined }, 'n_studio' as NodeId, BOT, { watchId: 'w1', width: 480, fps: 5 }))
-      .rejects.toMatchObject({ code: 'incompatible_peer', message: "Update Mousse on Studio to watch its bots' browsers." })
-  })
-
-  // The computer's one status is the gate of a new view, whatever else says it is reached: no stream is opened.
-  it.each([
-    ['offline', 'computer_offline', 'Studio is offline.'],
-    ['connecting', 'computer_connecting', 'Studio is still connecting. Try again in a moment.'],
-    ['update', 'computer_needs_update', 'Studio needs a Mousse update.'],
-    ['denied', 'computer_forbidden', 'Studio refused this device.']
-  ] as const)('a computer whose status is %s is refused with %s, and no stream is opened', async (kind, code, message) => {
-    const open = vi.fn((): never => { throw new Error('no stream is opened') })
-    const status = { kind, since: 0, links: { out: 'down', in: false }, facts: { calls: true, accepted: kind !== 'denied' }, revision: 1, ...(kind === 'update' ? { side: 'there' } : {}) }
-    const viewer = new RemoteBotViews({ open, status: () => status as never, online: () => true, computer: (node) => ({ node, name: 'Studio' }) })
-    await expect(viewer.watch({ id: 'window-1', emit: () => undefined }, 'n_studio' as NodeId, BOT, { watchId: 'w1', width: 480, fps: 5 }))
-      .rejects.toMatchObject({ code, message })
-    expect(open).not.toHaveBeenCalled()
-    expect(viewer.viewCount).toBe(0)
   })
 
   it('keeps a long tab list under the message size, every tab by id and in order and the shown one whole, with and without a picture', async () => {

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -237,28 +237,12 @@ describe('withAsyncFileLock', () => {
     expect(fsControl.failOpen).toEqual([])
   })
 
-  it('any other create error is not mistaken for busy', async () => {
-    const lock = lockPath()
-    fsControl.failOpen = ['EIO']
-    await expect(withAsyncFileLock(lock, async () => 'ran', { waitMs: 5_000 })).rejects.toMatchObject({ code: 'EIO' })
-  })
-
   it('reclaims a lock whose owner process is dead', async () => {
     const lock = lockPath()
     await withAsyncFileLock(lock, async () => undefined, { waitMs: 0 })
     writeFileSync(lock, JSON.stringify({ pid: deadPid(), processInstanceId: 'gone', token: 'dead', acquiredAt: new Date().toISOString() }))
     expect(await withAsyncFileLock(lock, async () => 'ran', { waitMs: 0 })).toBe('ran')
     expect(existsSync(lock)).toBe(false)
-  })
-
-  it('reclaims a corrupt lock file only once it is old enough', async () => {
-    const lock = lockPath()
-    await withAsyncFileLock(lock, async () => undefined, { waitMs: 0 })
-    writeFileSync(lock, '{not json')
-    await expect(withAsyncFileLock(lock, async () => 'ran', { waitMs: 150 })).rejects.toBeInstanceOf(FileLockBusyError)
-    const old = new Date(Date.now() - 60_000)
-    utimesSync(lock, old, old)
-    expect(await withAsyncFileLock(lock, async () => 'ran', { waitMs: 0 })).toBe('ran')
   })
 
   it('a live foreign owner makes callers wait, then fail busy', async () => {

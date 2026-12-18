@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Opening a thread that is starting or working no longer says "Run interrupted" unless its run was really cut off.
+- A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
@@ -133,6 +133,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
+- Opening a thread that is starting or working no longer says "Run interrupted" unless its run was really cut off.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

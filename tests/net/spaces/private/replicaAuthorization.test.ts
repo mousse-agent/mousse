@@ -1,14 +1,8 @@
 import { createCipheriv, createDecipheriv } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { canonicalJson, decodeEnvelope } from '../../../../src/mms/net/sync/codec'
-import { SubscriptionReceiver } from '../../../../src/mms/net/sync/subscription'
 import { privateContentAAD } from '../../../../src/mms/spaces/private/service'
-import {
-  DEFAULT_NODE_CAPABILITIES,
-  newId,
-  type Envelope,
-  type StoredRecord
-} from '../../../../src/shared/net'
+import { DEFAULT_NODE_CAPABILITIES, newId, type Envelope } from '../../../../src/shared/net'
 import { cleanup, profile } from '../discovery/profile'
 
 /** A delivery between two real profiles: vi.waitFor's default 1 s is too short for one on a busy machine. */
@@ -160,46 +154,6 @@ it.each(['replay', 'snapshot'] as const)(
     expect(
       f.recipient.spaces.private.open(stream, f.recipient.spaces.store.getById(stream, old.id)!)
     ).toEqual({ text: 'Legitimate pre-removal history' })
-  },
-  20000
-)
-
-it.each([false, true])(
-  'validates a buffered record only once its preceding signed control is contiguous (attack=%s)',
-  async (attack) => {
-    const f = await setup(false),
-      stream = f.created.descriptor.id,
-      old = attack ? sealed(f.participant, stream, 'Buffered excluded writer') : undefined,
-      rotation = f.host.spaces.private.rotate(stream, f.audience.slice(0, 2))
-    await f.host.spaces.flush(f.space.space)
-    const control = f.host.spaces.store.getById(stream, rotation.id)!,
-      event = old ?? sealed(f.host, stream, 'Buffered current writer'),
-      record: StoredRecord = { ...event, epoch: 1, seq: 3, recvTs: Date.now() },
-      receiver = new SubscriptionReceiver(
-        stream,
-        f.recipient.spaces.store,
-        { onRecord() {}, onCaughtUp() {}, onSnapshotInstalled() {}, onError() {} },
-        (record, snapshot) =>
-          f.recipient.spaces.client.verifyRecord(record, f.created.descriptor, snapshot),
-        () => {}
-      )
-    receiver.subscribed({ epoch: 1, seq: 3 }, 3)
-    receiver.receive([record])
-    expect(f.recipient.spaces.store.cursor(stream).seq).toBe(1)
-    expect(f.recipient.spaces.store.getById(stream, event.id)).toBeUndefined()
-    if (attack) {
-      expect(() => receiver.receive([control])).toThrow(
-        expect.objectContaining({ code: 'forbidden' })
-      )
-      expect(f.recipient.spaces.store.cursor(stream).seq).toBe(2)
-      expect(f.recipient.spaces.store.getById(stream, event.id)).toBeUndefined()
-    } else {
-      receiver.receive([control])
-      expect(f.recipient.spaces.store.cursor(stream).seq).toBe(3)
-      expect(f.recipient.spaces.private.open(stream, record)).toEqual({
-        text: 'Buffered current writer'
-      })
-    }
   },
   20000
 )

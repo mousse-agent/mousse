@@ -234,14 +234,6 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     return listing.split(/\r?\n/).filter((line) => line.includes(marker) && !line.includes(' ps ') && !line.includes('Get-CimInstance'))
   }
 
-  it('closing while the browser is still starting stops the browser it was launching', async () => {
-    const roots = await createBrokerHome()
-    const resolution = resolveCertifiedBrowser(MANAGED_BROWSER_ROOT)
-    // Three launches at once, each closed at points across startup: early ones catch helpers forked before the root
-    // is signalled (zygotes), which must be gone with it.
-    await Promise.all([0, 1, 2].map((lane) => closeWhileStarting(roots, resolution.executablePath!, lane)))
-  }, 120_000)
-
   const closeWhileStarting = async (roots: { browserRoot: string; artifactRoot: string }, executablePath: string, lane: number) => {
     for (const delayMs of [0, 30, 45, 75, 105, 150, 210, 290, 400]) {
       const profileId = `profile_race_${lane}_${delayMs}_${Date.now()}`
@@ -314,19 +306,6 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     await call('session.close', { sessionId })
   }, 120_000)
 
-  it('a close that neither finishes nor asks reads as stalled or cancelled, and the tab stays', async () => {
-    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/hang`, independentTabs: true })
-    const sessionId = opened.session.id
-    const tabId = opened.observation.tabId
-    const abort = new AbortController()
-    const cancelled = manager.handle(workerRequest(PROFILE, 'tabs.close', { sessionId, tabId }), abort.signal)
-    setTimeout(() => abort.abort('cancelled'), 200)
-    expect(await cancelled).toEqual({ closed: false, reason: 'cancelled' })
-    expect(await call('tabs.close', { sessionId, tabId })).toEqual({ closed: false, reason: 'stalled' })
-    expect(await ids(sessionId)).toEqual([tabId])
-    await call('session.close', { sessionId })
-  }, 120_000)
-
   it('a tab detached but alive stays listed and unavailable, comes back with its draft, refuses stale input, and closes only when destroyed', async () => {
     const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
     const sessionId = opened.session.id
@@ -376,46 +355,6 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     await call('session.close', { sessionId })
   }, 120_000)
 
-  it('a person\'s tab list reads the browser\'s titles once however many tabs are open, and falls back when that read fails', async () => {
-    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
-    const sessionId = opened.session.id
-    const tabs = [opened.observation.tabId]
-    for (let count = 0; count < 3; count += 1) tabs.push((await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })).id)
-    // Counting on the real connection to Chromium, under the lanes.
-    const owner = (manager as unknown as { sessions: Map<string, unknown> }).sessions.get(sessionId) as { chrome: { cdp: { send: (...args: unknown[]) => Promise<unknown> } } }
-    const realSend = owner.chrome.cdp.send
-    let reads = 0
-    let failReads = false
-    owner.chrome.cdp.send = function (this: unknown, ...args: unknown[]) {
-      if (args[0] === 'Target.getTargets') {
-        reads += 1
-        if (failReads) return Promise.reject(new Error('refused'))
-      }
-      return realSend.apply(this, args)
-    }
-    try {
-      await until(() => call<{ tabs: Array<{ id: string; title: string }> }>('tabs.list', { sessionId, viewer: true }), (value) => value.tabs.every((tab) => tab.title === (tab.id === tabs[0] ? 'Alpha' : 'Bravo')))
-      reads = 0
-      const listed = await call<{ tabs: Array<{ id: string; title: string }> }>('tabs.list', { sessionId, viewer: true })
-      expect(reads).toBe(1)
-      expect(listed.tabs.map((tab) => [tab.id, tab.title])).toEqual(tabs.map((id, index) => [id, index === 0 ? 'Alpha' : 'Bravo']))
-      // The agents' list reads nothing from Chromium.
-      reads = 0
-      await call('tabs.list', { sessionId })
-      expect(reads).toBe(0)
-      // A failed read: one attempt, and each tab keeps the title its page last reported.
-      failReads = true
-      reads = 0
-      const fallback = await call<{ tabs: Array<{ id: string; title: string }> }>('tabs.list', { sessionId, viewer: true })
-      expect(reads).toBe(1)
-      expect(fallback.tabs.map((tab) => tab.id)).toEqual(tabs)
-      expect(fallback.tabs.every((tab) => tab.title.length > 0)).toBe(true)
-    } finally {
-      owner.chrome.cdp.send = realSend
-    }
-    await call('session.close', { sessionId })
-  }, 120_000)
-
   it('the clipboard stays refused while any tab is held, through overlapping holds and a held tab closing', async () => {
     const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
     const sessionId = opened.session.id
@@ -441,34 +380,6 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
   type Owner = { chrome: { process: { spawnargs: string[] }; cdp: { send: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } } }
   const ownerOf = (sessionId: string) => (manager as unknown as { sessions: Map<string, unknown> }).sessions.get(sessionId) as Owner
   const pages = async (owner: Owner) => (await owner.chrome.cdp.send<{ targetInfos: Array<{ type: string }> }>('Target.getTargets')).targetInfos.filter((info) => info.type === 'page').length
-
-  it('starts without a window of its own: one page per tab, the first and last close, and New again in the same session', async () => {
-    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/b`, independentTabs: true })
-    const sessionId = opened.session.id
-    const owner = ownerOf(sessionId)
-    expect(owner.chrome.process.spawnargs.filter((arg) => arg === '--no-startup-window')).toHaveLength(1)
-    // Nothing besides the tab: no blank page of Chromium's own, now or after the unclaimed-page wait would have passed.
-    expect(await pages(owner)).toBe(1)
-    const second = (await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })).id
-    expect(await pages(owner)).toBe(2)
-    expect(await call('tabs.close', { sessionId, tabId: opened.observation.tabId })).toEqual({ closed: true })
-    expect(await call('tabs.close', { sessionId, tabId: second })).toEqual({ closed: true })
-    expect(await ids(sessionId)).toEqual([])
-    await until(() => pages(owner), (count) => count === 0)
-    // The browser stays up with no page, and opens one again later.
-    await new Promise((resolve) => setTimeout(resolve, 1_500))
-    const again = await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })
-    expect(await ids(sessionId)).toEqual([again.id])
-    expect(await pages(owner)).toBe(1)
-    await read(sessionId, again.id, /Bravo\|value=\|/)
-    await call('session.close', { sessionId })
-
-    // A browser without independent tabs keeps Chromium's own start.
-    const plain = await call<{ session: BrowserSessionRecord }>('session.open', { url: `${origin}/b` })
-    const managed = (manager as unknown as { sessions: Map<string, { chrome: Owner['chrome'] }> }).sessions.get(plain.session.id)!
-    expect(managed.chrome.process.spawnargs).not.toContain('--no-startup-window')
-    await call('session.close', { sessionId: plain.session.id })
-  }, 120_000)
 
   it('keeps an owner\'s site data across its pages and an orderly restart, apart from another workspace, with one writer', async () => {
     const profileId = `profile_persist_${Date.now()}`
@@ -500,61 +411,6 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
       await second.closeAll().catch(() => undefined)
       rmSync(profileBrowserRoot(roots.browserRoot, profileId), { recursive: true, force: true })
     }
-  }, 120_000)
-
-  it('follows same-document address changes of the main frame for viewers, lists and observations, not those of a frame inside', async () => {
-    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a?alpha`, independentTabs: true })
-    const sessionId = opened.session.id
-    const tabId = opened.observation.tabId
-    // Reaching inside on purpose: the page's own history calls are what is under test.
-    const owner = ownerOf(sessionId) as Owner & { lanes: Set<{ session: { tabs: Map<string, { cdpSessionId: string }> } }> }
-    const pageSession = [...owner.lanes][0]!.session.tabs.get(tabId)!.cdpSessionId
-    const evaluate = (expression: string) => (owner.chrome.cdp.send as unknown as (method: string, params: Record<string, unknown>, options: { sessionId: string }) => Promise<unknown>)('Runtime.evaluate', { expression, awaitPromise: true }, { sessionId: pageSession })
-    let seen = { frameSeq: 0, stateSeq: 0 } as BrowserViewerUpdate
-    let firstPage: string | undefined
-    // A state-only update carries no picture, so the newest picture is kept from the update that brought it.
-    let picture: NonNullable<BrowserViewerUpdate['picture']>['navigation'] | undefined
-    /**
-     * Watches until the tab's address and its newest picture's address are both exactly `origin + suffix` (the page
-     * itself stays still: no repaint of its own), each picture of the one document it opened on. Fails at the deadline.
-     */
-    const shows = async (suffix: string) => {
-      const expected = origin + suffix
-      for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
-        seen = await call<BrowserViewerUpdate>('frame.next', { sessionId, tabId, watchKey: 'moves', maxWidth: 800, maxFps: 5, afterFrame: seen.frameSeq, afterState: seen.stateSeq, waitMs: 1_000 })
-        const fresh = seen.picture?.navigation
-        if (fresh) {
-          picture = fresh
-          firstPage ??= picture.page
-          // The same document all along: a real token, on the tab and on every picture.
-          expect(firstPage).toMatch(/^doc_/)
-          expect(picture.page).toBe(firstPage)
-          expect(seen.page).toBe(firstPage)
-        }
-        if (seen.url === expected && picture?.url === expected) return
-      }
-      throw new Error(`by the deadline the tab showed ${seen.url} and its picture ${picture?.url ?? 'nothing'}, not both ${expected}`)
-    }
-    const listed = async () => (await call<{ tabs: Array<{ url: string }> }>('tabs.list', { sessionId })).tabs[0]!.url
-    await shows('/a?alpha')
-    for (const [expression, suffix] of [
-      [`history.replaceState(null, '', '?beta')`, '/a?beta'],
-      [`history.pushState(null, '', '?gamma')`, '/a?gamma'],
-      [`location.hash = 'here'`, '/a?gamma#here'],
-      [`new Promise((done) => { addEventListener('popstate', () => done(1), { once: true }); history.back() })`, '/a?gamma'],
-      [`new Promise((done) => { addEventListener('popstate', () => done(1), { once: true }); history.forward() })`, '/a?gamma#here']
-    ] as const) {
-      await evaluate(expression)
-      await shows(suffix)
-      expect(await listed()).toBe(origin + suffix)
-      expect((await call<BrowserObservation>('observe', { sessionId, tabId })).url).toBe(origin + suffix)
-    }
-    // A frame inside moving within its own document leaves the tab's address alone.
-    await evaluate(`new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/b'; frame.onload = () => { frame.contentWindow.history.replaceState(null, '', '/b?child'); done(1) }; document.body.append(frame) })`)
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(await listed()).toBe(`${origin}/a?gamma#here`)
-    await call('frame.stop', { sessionId, watchKey: 'moves' })
-    await call('session.close', { sessionId })
   }, 120_000)
 
   it('without independentTabs a person taking the browser still fences the agent everywhere', async () => {

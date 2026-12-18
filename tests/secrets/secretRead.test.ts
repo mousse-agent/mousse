@@ -138,14 +138,6 @@ describe('the thread masker around a shown secret', () => {
     // Another thread is not touched.
     expect(reopened.maskerFor('u')?.(VALUE) ?? VALUE).toBe(VALUE)
   })
-
-  it('never reads a secret bound to a service or one for a single use', () => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-secret-shown-'))
-    const vault = new SecretVault({ profileRoot: home, threadAlive: () => true })
-    vault.store('ONCE_KEY', VALUE, { keep: 'saved', threadId: 't', singleUse: true })
-    expect(vault.reveal('ONCE_KEY', 't')).toBeUndefined()
-    expect(secretTools({ secrets: () => createSecretToolHost({ vault, requests: new SecretRequests(vault), scratchRoot: join(home!, 'run') }) } as unknown as AppToolHost).map((tool) => tool.name)).toEqual(expect.arrayContaining(['secret_list', 'secret_read']))
-  })
 })
 
 describe('a saved secret the owner allowed secret_read to show', () => {

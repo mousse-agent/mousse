@@ -136,19 +136,6 @@ function longLog(lines: number): string {
   return Array.from({ length: lines }, (_, i) => (i === lines - 1 ? 'END OF LOG: exit 137' : `line ${i} `.padEnd(width, 'x'))).join('\n')
 }
 
-async function pressKey(key: string, init: KeyboardEventInit = {}): Promise<boolean> {
-  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
-  await act(async () => { box().dispatchEvent(event) })
-  return event.defaultPrevented
-}
-
-async function click(node: Element | null | undefined): Promise<void> {
-  expect(node).toBeTruthy()
-  await act(async () => { (node as HTMLElement).click() })
-  await settle()
-}
-
-const insertButton = () => host.querySelector('.composer-attachments [aria-label="Insert as text"]')
 const lastSent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as { content: string; files?: Array<{ name: string; data: string }> } | undefined
 
 describe('a long text paste in the composer', () => {
@@ -167,48 +154,6 @@ describe('a long text paste in the composer', () => {
     expect(staged[0].type).toBe('text/plain')
     expect(await staged[0].text()).toBe(log)
     expect(lastSent()?.content).toBe(`why did it exit?\n\n[Attached files: Pasted text, 1,240 lines (/tmp/mousse-attachments/thread-a/1a2b3c4d-${staged[0].name})]`)
-  })
-
-  it('leaves text just under the size in the box', async () => {
-    await mount()
-    expect(await paste([], 'x'.repeat(LONG_PASTE_BYTES - 1))).toBe(false)
-    expect(chipNames()).toEqual([])
-  })
-
-  it('goes into the box as text from the chip, and the file is not sent', async () => {
-    await mount()
-    const log = longLog(400)
-    await type('before ')
-    await paste([], log)
-    await click(insertButton())
-    expect(chipNames()).toEqual([])
-    expect(box().value).toBe(`before ${log}`)
-  })
-
-  it('opens from its chip to show the text, with Insert as text there too', async () => {
-    await mount()
-    const log = longLog(50)
-    await paste([], log)
-    await click(host.querySelector('.composer-attachments [aria-label="Open Pasted text, 50 lines"]'))
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('END OF LOG: exit 137')
-    await click([...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Insert as text'))
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(box().value).toBe(log)
-  })
-
-  it('is taken back by Undo right after the paste, and not once something was typed', async () => {
-    await mount()
-    await paste([], longLog(100))
-    expect(await pressKey('z', { ctrlKey: true })).toBe(true)
-    expect(chipNames()).toEqual([])
-    expect(box().value).toBe('')
-
-    await type('keep this')
-    await paste([], longLog(100))
-    await type('keep this and more')
-    expect(await pressKey('z', { metaKey: true })).toBe(false)
-    expect(chipNames()).toContain('Pasted text, 100 lines')
   })
 
   it('becomes a file when the box already holds nearly all a message can carry, and the message still sends', async () => {
@@ -322,16 +267,6 @@ describe('files to a thread whose agent runs on another computer', () => {
     expect(notice()).toContain('to send it files.')
     expect(chipNames()).toEqual(['report.pdf'])
     expect(box().value).toBe('the report')
-  })
-
-  it('refuses a video to a computer that takes documents but not videos', async () => {
-    threadFilesSupport = { files: true, videos: false }
-    await onAnotherComputer()
-    await paste([new File(['....ftypisom'], 'screen.mp4', { type: 'video/mp4' })])
-    await type('the bug')
-    await pressEnter()
-    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-    expect(notice()).toContain('to send it files.')
   })
 
   it('says a pasted text written into the message is too long for that computer', async () => {

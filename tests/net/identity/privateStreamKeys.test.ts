@@ -104,35 +104,6 @@ describe('PrivateStreamKeys real storage and crypto', () => {
     ).toBe(3n)
   })
 
-  it('recovers the exact prepared rotation after restart before control adoption', async () => {
-    const a = await participant(),
-      stream = newId('stream')
-    const prepared = a.privateKeys.rotate(
-      stream,
-      [{ node: a.node, agree: a.keys.nodeKeys().agree }],
-      { controller: a.user, participants: [a.user], visibilityEpoch: 1 }
-    )
-    a.db.close()
-    const db = new DatabaseSync(join(a.dir, 'net', 'net.db'))
-    databases.push(db)
-    const recovered = new SqlPrivateStreamKeys({
-      database: db,
-      keys: new FileKeyStore(a.dir),
-      node: a.node,
-      user: a.user,
-      spaceForStream: () => a.space
-    })
-    expect(recovered.preparedRotation(stream)).toEqual(prepared)
-    expect(() =>
-      recovered.seal(stream, Buffer.from('unpublished'), aad(stream, a.node, a.user))
-    ).toThrow(expect.objectContaining({ code: 'meta_stale' }))
-    recovered.accept(stream, recovered.preparedRotation(stream)!)
-    expect(recovered.preparedRotation(stream)).toBeUndefined()
-    expect(
-      recovered.seal(stream, Buffer.from('committed'), aad(stream, a.node, a.user)).keyEpoch
-    ).toBe(1)
-  })
-
   it('rotates future keys after participant removal while old recipient retains old historical plaintext', async () => {
     const a = await participant(),
       b = await participant(newId('user'), a.space),

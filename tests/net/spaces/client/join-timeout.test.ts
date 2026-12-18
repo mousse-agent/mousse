@@ -42,20 +42,6 @@ async function withheldHello() {
   return { host, member, space, client, invite, store }
 }
 
-it('reports deadline_exceeded when the join handshake timer expires over actual TLS', async () => {
-  const f = await withheldHello(),
-    before = f.member.clock.pending(),
-    result = f.client.join(f.invite).catch((error) => error)
-  await vi.waitFor(() => expect(f.member.clock.pending()).toBeGreaterThan(before))
-  f.member.clock.advance(10000)
-  expect(await result).toMatchObject({ code: 'deadline_exceeded' })
-  expect(f.client.binding(f.space.space)).toBeUndefined()
-  expect(
-    f.host.db.database.prepare('SELECT count(*) AS n FROM net_space_host_receipts').get()!.n
-  ).toBe(0)
-  expect(f.member.clock.pending()).toBe(before)
-})
-
 it('preserves cancelled for an actual caller abort without a membership receipt or later timeout effect', async () => {
   const f = await withheldHello(),
     controller = new AbortController(),

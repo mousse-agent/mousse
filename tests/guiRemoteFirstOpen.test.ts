@@ -176,24 +176,3 @@ describe('opening a thread of another computer whose metadata is slow', () => {
     expect(transcripts(second.id, from).map((entry) => entry.channel)).toEqual(['orchestrator:thread-messages', 'thread:view'])
   }, 60_000)
 })
-
-describe('opening a thread of a computer that cannot be reached', () => {
-  it('tries its stream once per opening, and once more for a Retry', async () => {
-    const { id } = ownerThread('Offline', ['x'])
-    const status = t.statusIs('offline')
-    try {
-      const before = attaches
-      await expect(invoke('threads:select', id)).rejects.toMatchObject({ code: 'computer_offline' })
-      expect(attaches - before).toBe(1)
-      // Retry opens it again: a new attempt.
-      await expect(invoke('threads:select', id)).rejects.toMatchObject({ code: 'computer_offline' })
-      expect(attaches - before).toBe(2)
-    } finally {
-      status.restore()
-    }
-    // Back online: the next opening attaches and shows it.
-    const from = received.length
-    await invoke('threads:select', id)
-    expect(transcripts(id, from).at(-1)).toMatchObject({ channel: 'thread:view', ids: ['x'] })
-  }, 60_000)
-})

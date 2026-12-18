@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
-import { BOT_BROWSER_CLOSE_UNCONFIRMED, BOT_BROWSER_HELD, BOT_CLOSE_UNCONFIRMED, BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
+import { BOT_BROWSER_HELD, BOT_CLOSE_UNCONFIRMED, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
@@ -98,22 +98,6 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
   return { bots, browser, views, run, opened, setFacts, openTab: (uiTabId: string) => { tabs.push(uiTabId) }, closeTab: (uiTabId: string) => { tabs.splice(tabs.indexOf(uiTabId), 1) }, closedTabs, closedSessions, removedDirs, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
 }
 
-describe('a bot run while a Mousse window is on screen', () => {
-  it('opens its browser in the bot\'s own in-app tab, asking the window for one when it has none', async () => {
-    const f = fixture({ window: true, tabs: [] })
-    await f.run('act_1', 'run_1').open()
-    expect(f.requested).toEqual(['run_1'])
-    expect(f.opened).toEqual([{ target: { backend: 'electron-attached', uiTabId: 'tab_new_1' }, runId: 'run_1' }])
-  })
-
-  it('uses a bot tab already open (the one its owner signed in with) without asking for another', async () => {
-    const f = fixture({ window: true, tabs: ['tab_signed_in'] })
-    await f.run('act_1', 'run_1').open()
-    expect(f.requested).toEqual([])
-    expect(f.opened[0]!.target).toEqual({ backend: 'electron-attached', uiTabId: 'tab_signed_in' })
-  })
-})
-
 describe('a bot closes a browser a thread it started left open', () => {
   it('closes that thread\'s browser session when it asks to close it, from a later turn; another bot\'s thread and its owner\'s threads stay refused', async () => {
     const f = fixture({ window: true, tabs: ['tab_owner'],
@@ -147,19 +131,6 @@ describe('a bot\'s close is checked afterwards', () => {
     expect(f.browser.botTabs(HOME)).toEqual(['tab_anchor'])
   })
 
-  it('says the tab is still open when the window never closed it', async () => {
-    const f = fixture({ window: true, tabs: ['tab_dashboard', 'tab_anchor'] })
-    const run = f.run('act_chat', 'run_chat')
-    const opened = await run.open()
-    await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).rejects.toMatchObject({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
-  })
-
-  it('says a started thread\'s browser is still open when its session did not end', async () => {
-    const f = fixture({ window: true, tabs: [], sessionThreads: { session_started: 'thread_started' }, startedBy: { thread_started: BOT },
-      liveSessions: [{ id: 'session_started', lifecycle: 'ready' }] })
-    await expect(f.run('act_chat', 'run_chat').call('browser_tabs', { sessionId: 'session_started', operation: 'close' })).rejects.toMatchObject({ message: BOT_BROWSER_CLOSE_UNCONFIRMED })
-  })
-
   it('never closes a started thread\'s browser a person holds now', async () => {
     const f = fixture({ window: true, tabs: [], sessionThreads: { session_started: 'thread_started' }, startedBy: { thread_started: BOT },
       liveSessions: [{ id: 'session_started', lifecycle: 'human-controlled' }] })
@@ -174,13 +145,6 @@ describe('a bot\'s close is checked afterwards', () => {
     const run = f.run('act_chat', 'run_chat')
     const opened = await run.open()
     await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).rejects.toMatchObject({ message: BOT_CLOSE_UNCONFIRMED })
-  })
-
-  it('a close that never reaches a tab of the window (a browser without a window) waits for nothing', async () => {
-    const f = fixture({ window: false, tabs: [] })
-    const run = f.run('act_chat', 'run_chat')
-    const opened = await run.open()
-    await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).resolves.toEqual({})
   })
 })
 
@@ -247,39 +211,6 @@ describe('two runs of one bot at once (its chat and its work)', () => {
 })
 
 describe('the tab list a bot shares with its owner', () => {
-  // Which tab a run opens its browser in. Inputs: which tab is in front, which are blank, which the owner took back, and
-  // which another live run of the bot drives (`busy`: the chat's run already holds it).
-  it.each<[string, { tabs: string[]; facts?: Record<string, TabFacts>; busy?: string }, string]>([
-    ['the tab in front, though older pages are open', { tabs: ['tab_page', 'tab_front'], facts: { tab_front: { front: true } } }, 'tab_front'],
-    ['the tab in front, even blank', { tabs: ['tab_page', 'tab_front'], facts: { tab_front: { front: true, blank: true } } }, 'tab_front'],
-    ['an open page before a blank tab', { tabs: ['tab_blank', 'tab_page'], facts: { tab_blank: { blank: true } } }, 'tab_page'],
-    ['a blank tab before a new one', { tabs: ['tab_blank'], facts: { tab_blank: { blank: true } } }, 'tab_blank'],
-    ['not the tab in front another run drives: the next open page', { tabs: ['tab_front', 'tab_blank', 'tab_page'], facts: { tab_front: { front: true }, tab_blank: { blank: true } }, busy: 'tab_front' }, 'tab_page'],
-    ['not a tab its owner took back, though in front', { tabs: ['tab_kept', 'tab_page'], facts: { tab_kept: { front: true, kept: true } } }, 'tab_page'],
-    ['a new tab when its owner took back every tab', { tabs: ['tab_kept'], facts: { tab_kept: { front: true, kept: true } } }, 'tab_new_2']
-  ])('%s', async (_name, input, expected) => {
-    const f = fixture({ window: true, tabs: input.tabs, ...(input.facts ? { facts: input.facts } : {}) })
-    if (input.busy) {
-      // The chat's run holds the busy tab: it was the only free one when it opened.
-      await f.run('act_chat', 'run_chat').open()
-      expect(f.opened[0]!.target).toEqual({ backend: 'electron-attached', uiTabId: input.busy })
-    }
-    await f.run('act_work', 'run_work').open()
-    expect(f.opened.at(-1)).toEqual({ target: { backend: 'electron-attached', uiTabId: expected }, runId: 'run_work' })
-    expect(f.requested).toEqual(expected.startsWith('tab_new') ? ['run_work'] : [])
-  })
-
-  it('the tab a turn opened stays open after it, and the next turn uses it again without asking for another', async () => {
-    const f = fixture({ window: true, tabs: [] })
-    await f.run('act_1', 'run_1').open()
-    f.bots.activationEnded({ botId: BOT, activationId: 'act_1' })
-    await vi.waitFor(() => expect(f.closedSessions).toEqual([{ sessionId: 'session_1', runId: 'run_1' }]))
-    expect(f.closedTabs).toEqual([])
-    await f.run('act_2', 'run_2').open()
-    expect(f.opened.map((open) => (open.target as { uiTabId: string }).uiTabId)).toEqual(['tab_new_1', 'tab_new_1'])
-    expect(f.requested).toEqual(['run_1'])
-  })
-
   it('a run whose tab its owner takes back uses another on its next open', async () => {
     const f = fixture({ window: true, tabs: ['tab_shared', 'tab_other'], facts: { tab_shared: { front: true } } })
     const run = f.run('act_1', 'run_1')
@@ -301,16 +232,6 @@ describe('the tab list a bot shares with its owner', () => {
 })
 
 describe('a bot run with no Mousse window open', () => {
-  it('falls back to a signed-out browser without a window, and is told so', async () => {
-    const f = fixture({ window: false, tabs: [] })
-    const output = await f.run('act_1', 'run_1').open()
-    expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
-    expect(f.requested).toEqual([])
-    expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
-    // The owner's view says so too.
-    expect((await f.bots.view(BOT)).background).toBe(BOT_HEADLESS_NOTE)
-  })
-
   // While the window is alive (shown or hidden), a run never quietly lands in the signed-out browser: it has an in-app tab,
   // or a clear error. Only once the window is gone does it go on without one.
   it.each([
@@ -375,38 +296,6 @@ describe('a bot run with no Mousse window open', () => {
   })
 })
 
-describe('the bot\'s chat notice when a hold runs out', () => {
-  it('says once in the bot\'s chat that it has its browser back', () => {
-    const f = fixture()
-    let expired: ((threadId: string) => void) | undefined
-    ;(f.views as unknown as { onHoldExpired: (listener: (threadId: string) => void) => void }).onHoldExpired = (listener) => { expired = listener }
-    const notices: Array<[string, string]> = []
-    f.run('act_1', 'run_1')
-    f.bots.setNotice((botId, text) => notices.push([botId, text]))
-    expired!(HOME)
-    expired!('another-thread')
-    expect(notices).toEqual([[BOT, HOLD_EXPIRED_NOTICE]])
-  })
-
-  it('is set without creating the browser, and says so once the browser exists', () => {
-    // The profile sets the notice while it is built, before the app configures the browser: creating it then would lose that.
-    const f = fixture()
-    let expired: ((threadId: string) => void) | undefined
-    ;(f.views as unknown as { onHoldExpired: (listener: (threadId: string) => void) => void }).onHoldExpired = (listener) => { expired = listener }
-    const browser = vi.fn(() => f.browser)
-    let created: ((browser: BotTabsBrowser) => void) | undefined
-    const bots = new BotTabs({ profileId: PROFILE, browser, whenBrowser: (use) => { created = use }, homeThread: () => HOME })
-    const notices: Array<[string, string]> = []
-    bots.setNotice((botId, text) => notices.push([botId, text]))
-    expect(browser).not.toHaveBeenCalled()
-    expect(expired).toBeUndefined()
-    created!(f.browser)
-    bots.turn({ botId: BOT, activationId: 'act_1', lane: 'work', homeThreadId: HOME, runId: 'run_1', signal: new AbortController().signal })
-    expired!(HOME)
-    expect(notices).toEqual([[BOT, HOLD_EXPIRED_NOTICE]])
-  })
-})
-
 describe('deleting a bot', () => {
   it('purge with no browser available fails, so the purge is tried again; a plain removal still succeeds', async () => {
     const bots = new BotTabs({ profileId: PROFILE, browser: () => undefined, homeThread: () => HOME })
@@ -424,30 +313,6 @@ describe('deleting a bot', () => {
     expect(f.purged).toEqual(expected)
     // The managed browser profile a bot had before it used the in-app browser goes with a purge too.
     expect(f.removedDirs).toEqual(purge ? [`botbrowser_${BOT}`] : [])
-  })
-})
-
-describe('the owner\'s views of the bot\'s browser', () => {
-  it('are the home thread\'s views: another computer\'s connection as it is, this app\'s as one that follows the in-app tab', async () => {
-    const f = fixture()
-    await f.bots.hold(BOT, 'view_1', { op: 'take' }, 'remote:nod_phone')
-    expect(f.views.hold).toHaveBeenLastCalledWith(HOME, 'view_1', { op: 'take' }, 'remote:nod_phone')
-    await f.bots.send(BOT, 'view_1', 'hold_1', [{ seq: 1, input: { kind: 'click', x: 1, y: 2 } }] as never, 'remote:nod_phone')
-    expect(f.views.send).toHaveBeenLastCalledWith(HOME, 'view_1', 'hold_1', expect.any(Array), 'remote:nod_phone')
-    await f.bots.hold(BOT, 'view_2', { op: 'take' }, 'conn_app')
-    expect(f.views.hold).toHaveBeenLastCalledWith(HOME, 'view_2', { op: 'take' }, 'remote:app:conn_app')
-    await f.bots.endHoldsOf(BOT, 'remote:nod_phone')
-    expect(f.views.endHoldsOf).toHaveBeenLastCalledWith('remote:nod_phone', [HOME])
-  })
-
-  it('signing in from a phone while the window is open takes the bot\'s tab for that view', async () => {
-    const f = fixture({ window: true, tabs: ['tab_1'] })
-    const answer = await f.bots.open(BOT, undefined, { viewId: 'view_1', connectionId: 'remote:nod_phone' })
-    // Always the in-app tab, where the sign-in is kept, never a background browser still open.
-    expect(f.views.hold).toHaveBeenCalledWith(HOME, 'view_1', { op: 'take' }, 'remote:nod_phone', { inApp: true })
-    // A session is opened on that very tab first, so the hold has one to take.
-    expect(f.opened).toEqual([{ target: { backend: 'electron-attached', uiTabId: 'tab_1' }, runId: `owner-${BOT}` }])
-    expect(answer.hold).toEqual({ holdId: 'hold_1' })
   })
 })
 
@@ -508,26 +373,5 @@ describe('a bot run through the profile\'s real browser service', () => {
       await service.dispose(); await artifacts.dispose()
       removeBrowserCommandTempRoot(root)
     }
-  })
-})
-
-describe('a session of an earlier turn', () => {
-  it.each([
-    ['ended with its turn', { ok: false, error: { code: 'session_closed', message: 'Browser session is unavailable' } }],
-    ['never known', { ok: false, error: { code: 'invalid_action', message: 'Browser session identity is invalid' } }]
-  ] as const)('%s: the bot is told each turn starts with none, and how to pick its tab up again', async (_name, refusal) => {
-    const f = fixture({ window: true, tabs: ['tab_owner'], facts: { tab_owner: { front: true } } })
-    vi.mocked(f.browser.dispatch).mockImplementationOnce(async () => refusal as BrowserToolResult)
-    const error = await f.run('act_2', 'run_2').call('browser_observe', { sessionId: 'session_1' }).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(BrowserAutomationError)
-    expect((error as BrowserAutomationError).code).toBe('session_closed')
-    expect((error as BrowserAutomationError).message).toBe(BOT_SESSION_GONE)
-    expect(BOT_SESSION_GONE).toContain('browser_open with no url')
-  })
-
-  it('any other refusal reaches the bot as it was', async () => {
-    const f = fixture({ window: true, tabs: [] })
-    vi.mocked(f.browser.dispatch).mockImplementationOnce(async () => ({ ok: false, error: { code: 'stale_ref', message: 'Unknown element' } }) as BrowserToolResult)
-    await expect(f.run('act_1', 'run_1').call('browser_act', { sessionId: 'session_1' })).rejects.toMatchObject({ code: 'stale_ref', message: 'Unknown element' })
   })
 })

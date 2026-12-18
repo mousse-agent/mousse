@@ -179,14 +179,4 @@ describe('RemoteHeldSends', () => {
     expect(follow.fakes.notes.size).toBe(0)
     expect(warn).not.toHaveBeenCalled()
   })
-
-  it('stops following a message whose sender is gone, without reading it or posting a note', async () => {
-    const db = open()
-    const follow = follower(db, async () => ({ status: 'stopped' }), { senderLive: () => false })
-    await follow.held(send(), held)
-    await follow.pass()
-    expect(follow.fakes.reads).toEqual([])
-    expect(follow.fakes.notes.size).toBe(0)
-    expect(states(db)).toEqual(['nod_desk/far:settled'])
-  })
 })

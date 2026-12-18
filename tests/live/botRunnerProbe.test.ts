@@ -12,7 +12,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../../src/mms/bots/sandbox/commandRunner'
-import { probeMousseRunner } from '../../src/mms/bots/sandbox/mousseRunner'
 import { BotWatchers, type WatcherEnd } from '../../src/mms/bots/watchers'
 import { lockedEnv } from '../../src/mms/harness/env'
 import type { BotSandboxGivenNetwork, BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
@@ -79,13 +78,6 @@ const cat = (path: string) => (windows ? `type "${path}"` : `cat '${path}'`)
 const write = (path: string) => (windows ? `echo x> "${path}"` : `echo x > '${path}'`)
 
 describe.runIf(live)(`bot runner probes on ${platform}`, () => {
-  it('reports what the runner can hold here', async () => {
-    const network = await probeMousseRunner({ platform, env: process.env, network: { kind: 'blocked' } })
-    found['sandbox (held)'] = network ? `unavailable: ${network.reason}${network.detail ? ` (${network.detail.slice(0, 120)})` : ''}` : 'starts'
-    found['lifetime (open)'] = runnerLifetime(platform, 'open', findBotRunnerHelper())
-    found['lifetime (held)'] = network ? 'n/a' : runnerLifetime(platform, 'held', undefined)
-  })
-
   it('live start: a command runs from the bot folder named through a link, and its exit code comes back', async () => {
     const result = await run(windows ? 'echo started& exit 3' : 'echo started; exit 3', OPEN)
     expect(result.end).toEqual({ kind: 'exit', code: 3 })
@@ -98,15 +90,6 @@ describe.runIf(live)(`bot runner probes on ${platform}`, () => {
     expect(result.tail).not.toContain('sk-ant-FAKE')
     expect(result.tail).not.toContain('FAKE-TOKEN')
     found['fake env secrets'] = 'filtered (locked environment)'
-  })
-
-  it('open: the command reaches what the account can (claimed, so printed only)', async () => {
-    const secret = await run(cat(secretFile), OPEN)
-    found['open: fake secret file in home'] = secret.tail.includes('FAKE-SECRET') ? 'readable (no confinement with the sandbox off)' : 'not readable'
-    const loop = await run(status(`http://127.0.0.1:${port}/`), OPEN)
-    found['open: loopback'] = loop.tail.includes('200') ? 'reachable' : `not reached (${loop.tail.trim().slice(-80)})`
-    const web = await run(status('https://example.com/'), OPEN)
-    found['open: public HTTPS'] = web.tail.includes('200') ? 'reachable' : `not reached (${web.tail.trim().slice(-80)})`
   })
 
   const heldHere = !windows

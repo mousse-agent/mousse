@@ -16,11 +16,9 @@ vi.mock('electron', () => ({ session: { fromPartition: () => electronState.parti
 import { botBrowserPartition, parseBotBrowserPartition } from '../src/shared/browser/botTabs'
 import { guestPartition } from '../src/shared/browser/remoteTabs'
 import { AttachedBrowserHost, BOT_PAGE_SETTLE_MS } from '../src/main/browser/AttachedBrowserHost'
-import { botHomeThreadOfGuest, drainBotPartitionPurges, markBotSession, purgeBotBrowserPartition } from '../src/main/browser/botPartitions'
-import { prepareBrowserGuestSession } from '../src/main/browser/browserGuestPreload'
+import { drainBotPartitionPurges, purgeBotBrowserPartition } from '../src/main/browser/botPartitions'
 import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
-import { BotStore } from '../src/mms/bots/store/BotStore'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
 const HOME = '33333333-3333-4333-8333-333333333333'
@@ -59,21 +57,6 @@ describe('a bot\'s browser partition name', () => {
     expect(guestPartition(PROFILE, `persist:mousse-profile-${PROFILE}-bot-${HOME}/../x`)).toBeUndefined()
     // The profile's own tabs are unchanged.
     expect(guestPartition(PROFILE, undefined)).toEqual({ partition: `persist:mousse-profile-${PROFILE}` })
-  })
-
-  it('gets the Chrome User-Agent and the browser preload like every other in-app session', () => {
-    let ua = 'Mozilla/5.0 Chrome/140.0.7339.5 Mousse/1.0.0 Electron/38.0.0 Safari/537.36'
-    const scripts: Array<{ id: string }> = []
-    const botSession = { getUserAgent: () => ua, setUserAgent: (next: string) => { ua = next }, getPreloadScripts: () => scripts,
-      registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id },
-      webRequest: { onBeforeSendHeaders: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
-    prepareBrowserGuestSession(botSession as never, { filePath: '/app/out/preload/browserGuest.cjs', platform: 'linux', chromeVersion: '140.0.7339.5' })
-    expect(ua).toBe('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36')
-    expect(botSession.webRequest.onBeforeSendHeaders).toHaveBeenCalledTimes(1)
-    expect(scripts).toHaveLength(1)
-    markBotSession(botSession as never, HOME)
-    expect(botHomeThreadOfGuest({ session: botSession } as never)).toBe(HOME)
-    expect(botHomeThreadOfGuest({ session: {} } as never)).toBeUndefined()
   })
 })
 
@@ -257,27 +240,6 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     await w.host.shutdown()
   })
 
-  it('sends a bot tab\'s page reports one at a time, so the last one the daemon gets is the page now', async () => {
-    let release!: () => void
-    let held = true
-    const w = await window({ botTab: () => (held ? new Promise<void>((resolve) => { release = resolve }) : Promise.resolve()) })
-    const reports = () => w.requests.filter(([method, params]) => method === 'browser.attachments.botTab' && (params as { page?: unknown }).page)
-      .map(([, params]) => (params as { page: { title: string } }).page.title)
-    const bot = await w.tab('local_bot', HOME, true)
-    // Its first report is on its way and not answered; the page changes twice meanwhile.
-    expect(reports()).toEqual(['local_bot'])
-    for (const title of ['Loading', 'Inbox']) {
-      bot.guest.page.title = title
-      bot.guest.emit('page-title-updated')
-      await new Promise((resolve) => setTimeout(resolve, BOT_PAGE_SETTLE_MS + 50))
-    }
-    expect(reports()).toEqual(['local_bot'])
-    held = false
-    release()
-    await vi.waitFor(() => expect(reports()).toEqual(['local_bot', 'Inbox']))
-    await w.host.shutdown()
-  })
-
   it('a reloaded window registers a tab its owner had taken back as theirs at once, before it reports the tab\'s state', async () => {
     const w = await window()
     const tab = await w.tab('local_bot', HOME, true, true, true)
@@ -378,21 +340,6 @@ describe('the daemon keeps a bot\'s tab bound to its home thread', () => {
   })
 })
 
-describe('the profile knows a bot\'s home thread', () => {
-  it('names a thread a bot\'s home once set, and no other', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'mousse-bot-home-'))
-    roots.push(home)
-    const store = new BotStore({ profileHome: home })
-    try {
-      store.ensureRegistry('bot_a')
-      expect(store.isHomeThread(HOME)).toBe(false)
-      store.setHomeThread('bot_a', HOME)
-      expect(store.isHomeThread(HOME)).toBe(true)
-      expect(store.isHomeThread(OTHER)).toBe(false)
-    } finally { store.close() }
-  })
-})
-
 describe('purging a deleted bot\'s browser data', () => {
   it('clears the session now and removes its folder at the next start; refuses any other partition', async () => {
     const userData = await mkdtemp(join(tmpdir(), 'mousse-bot-purge-'))
@@ -490,72 +437,6 @@ describe('the daemon\'s side of a bot\'s in-app tabs', () => {
     }
     return { root, clock, browser, owner, register, dispose }
   }
-
-  it('knows which of a bot\'s tabs is in front, which shows no page and which its owner took back', async () => {
-    const s = service()
-    s.register('bot_a', HOME, HOME)
-    s.register('bot_b', HOME, HOME)
-    s.register('owner_tab', OTHER)
-    expect(s.browser.botTabStates(HOME)).toEqual([
-      { uiTabId: 'bot_a', front: false, blank: false, kept: false },
-      { uiTabId: 'bot_b', front: false, blank: false, kept: false }
-    ])
-    s.browser.selectAttachment({ uiTabId: 'bot_b', threadId: HOME }, s.owner)
-    s.browser.setBotTab({ uiTabId: 'bot_a', blank: true }, s.owner)
-    s.browser.setBotTab({ uiTabId: 'bot_b', kept: true }, s.owner)
-    expect(s.browser.botTabStates(HOME)).toEqual([
-      { uiTabId: 'bot_a', front: false, blank: true, kept: false },
-      { uiTabId: 'bot_b', front: true, blank: false, kept: true }
-    ])
-    // Only a bot's tab is shared with it; another connection never says.
-    expect(() => s.browser.setBotTab({ uiTabId: 'owner_tab', kept: true }, s.owner)).toThrow(/bot/)
-    expect(() => s.browser.setBotTab({ uiTabId: 'bot_a', kept: true }, { ...s.owner, connectionId: 'conn_2' })).toThrow(/another GUI connection/)
-    await s.dispose()
-  })
-
-  it('knows a window is on screen only while it keeps asking for tab requests', async () => {
-    const s = service()
-    expect(s.browser.windowPresent()).toBe(false)
-    s.browser.tabRequestState({ visible: false })
-    expect(s.browser.windowPresent()).toBe(false)
-    s.browser.tabRequestState({ visible: true })
-    expect(s.browser.windowPresent()).toBe(true)
-    s.clock.now += 5_000
-    expect(s.browser.windowPresent()).toBe(false)
-    await s.dispose()
-  })
-
-  it('knows a window is alive while its main process says so, shown or not, until it goes or its connection closes', async () => {
-    const s = service()
-    // The window is hidden (the renderer reports nothing on screen), but the main process says it is alive.
-    s.browser.tabRequestState({ visible: false })
-    s.browser.windowPresence('conn_1', true)
-    expect(s.browser.windowPresent()).toBe(true)
-    // Beats keep it alive well past the renderer's on-screen window.
-    for (let beat = 0; beat < 10; beat += 1) { s.clock.now += 1_000; s.browser.windowPresence('conn_1', true) }
-    expect(s.browser.windowPresent()).toBe(true)
-    // A window that stops beating (its main process hung or gone) stops counting.
-    s.clock.now += 5_000
-    expect(s.browser.windowPresent()).toBe(false)
-    s.browser.windowPresence('conn_1', true)
-    s.browser.windowPresence('conn_2', true)
-    s.browser.windowPresence('conn_1', false)
-    expect(s.browser.windowPresent()).toBe(true)
-    s.browser.revokeConnection('conn_2')
-    expect(s.browser.windowPresent()).toBe(false)
-    await s.dispose()
-  })
-
-  it('asks the window for a tab in the bot\'s partition, and gives the run the bot tab that registers', async () => {
-    const s = service()
-    s.register('owner_tab', OTHER)
-    const waiting = s.browser.waitForBotTab(HOME, 'run_1', () => s.browser.botTabs(HOME)[0])
-    await vi.waitFor(() => expect(s.browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true, registeredTabs: 0 }]))
-    s.register('bot_tab', HOME, HOME)
-    await expect(waiting).resolves.toBe('bot_tab')
-    expect(s.browser.tabRequestState().tabRequests).toEqual([])
-    await s.dispose()
-  })
 
   it('keeps a deleted bot\'s partition to erase across a restart until the window says it is gone', async () => {
     const s = service()

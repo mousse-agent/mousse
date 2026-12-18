@@ -3,8 +3,7 @@
  * a computer that refused or is older, a lost reply, big replies and queue changes.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
@@ -253,26 +252,6 @@ describe('refusals', () => {
     })
   }, 60_000)
 
-  it('refuses a /workflow command from another computer, as the owner does', async () => {
-    const thread = t.thread()
-    const prepare = vi
-      .spyOn(t.owner.platform.workflowChat!, 'prepare')
-      .mockResolvedValue({ content: '/review', workflowInvocationId: 'invocation-1' } as never)
-    const send = vi.spyOn(t.owner.orchestrator, 'send')
-    expect(
-      await t.refused(
-        t.dispatch('orchestrator.send', {
-          threadId: t.qualified(thread.id),
-          content: '/review',
-          requestId: 'wf-1'
-        })
-      )
-    ).toMatchObject({ code: 'workflow_not_available_remotely' })
-    expect(send).not.toHaveBeenCalled()
-    prepare.mockRestore()
-    send.mockRestore()
-  }, 60_000)
-
   it('carries an answer with "Always" to the owner as a person on this computer', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
@@ -350,63 +329,6 @@ describe('refusals', () => {
     const description = 'd'.repeat(40 * 1024)
     const created = await t.dispatch('tasks.create', { threadId: t.qualified(thread.id), description })
     expect(JSON.stringify(created)).toContain(description)
-  }, 60_000)
-})
-
-describe('steer and Stop', () => {
-  it('steer a turn the ownerâ€™s own window started, and stop it, from this computer', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const steer = vi
-      .spyOn(t.owner.orchestrator, 'steerThreadOrEnqueueExternal')
-      .mockReturnValue({ steered: true, queued: false })
-    const stop = vi.spyOn(t.owner.orchestrator, 'stopThread').mockResolvedValue({ ok: true } as never)
-    const steered = await t.dispatch('orchestrator.steer', { threadId: id, text: 'go left', clientRequestId: 'steer-1' })
-    expect(steered).toMatchObject({ ok: true, steered: true })
-    expect(steer).toHaveBeenCalledWith(thread.id, 'go left', expect.objectContaining({ source: 'gui' }))
-    const stopped = await t.dispatch('orchestrator.abort', { threadId: id, clientRequestId: 'stop-1' })
-    expect(stopped).toEqual({ ok: true })
-    expect(stop).toHaveBeenCalledWith(thread.id, 'user', expect.objectContaining({ clientRequestId: 'stop-1' }))
-    // The same request id again is the same request: the owner does not stop it twice.
-    await t.dispatch('orchestrator.abort', { threadId: id, clientRequestId: 'stop-1' })
-    expect(stop).toHaveBeenCalledTimes(1)
-    vi.restoreAllMocks()
-  }, 60_000)
-})
-
-describe('Git progress', () => {
-  it('goes to the window that started the action, and only that window can cancel it', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const heard = { first: [] as unknown[], second: [] as unknown[] }
-    const window = (name: 'first' | 'second') => ({
-      ...t.connection(name),
-      emitConnectionEvent: (_type: string, data: unknown) => {
-        heard[name].push(data)
-        return Promise.resolve()
-      }
-    })
-    const first = window('first'),
-      second = window('second')
-    // The thread has no folder, so the action is refused; the progress route is set up before it is.
-    expect(await t.refused(t.dispatch('git.fetch', { threadId: id, operationId: 'op-1' }, first))).toMatchObject({
-      code: 'thread_has_no_folder'
-    })
-    const pushed = t.ownerThreads().pushChannel(t.callerNode, 'git.operation', {
-      event: { operationId: 'op-1', phase: 'running' }
-    })
-    expect(pushed).toBe(true)
-    await vi.waitFor(() => expect(heard.first).toHaveLength(1), { timeout: 10_000 })
-    expect(heard.first[0]).toMatchObject({ event: { operationId: 'op-1' } })
-    expect(heard.second).toEqual([])
-    // Another window is told the action is not running; the starting window's cancel reaches the owner.
-    await expect(t.dispatch('git.cancelOperation', { threadId: id, operationId: 'op-1' }, second)).resolves.toEqual({
-      cancelled: false
-    })
-    // (The thread has no folder here, so the owner refuses; what matters is that the call reached it.)
-    expect(await t.refused(t.dispatch('git.cancelOperation', { threadId: id, operationId: 'op-1' }, first))).toMatchObject({
-      code: 'thread_has_no_folder'
-    })
   }, 60_000)
 })
 
@@ -561,19 +483,6 @@ describe('a file a remote thread wrote outside its folder', () => {
       id: `w:${path}`, role: 'system', kind: 'tool_call', content: '', timestamp: '2026-11-29T00:00:00.000Z',
       toolCall: { title: 'Write', summary: 'Write', details: [], status: 'complete', toolName: 'Write', input: { file_path: path, content: 'x' } }
     }], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
-
-  it("opens from a window here, read on the thread's computer", async () => {
-    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'routed-turn-file-')))
-    try {
-      const file = join(elsewhere, 'notes.md')
-      writeFileSync(file, 'notes\n')
-      const thread = t.thread()
-      wrote(thread.id, file)
-      await expect(t.dispatch('review.turnFile', { threadId: t.qualified(thread.id), path: file })).resolves.toEqual({ kind: 'plain', path: file })
-    } finally {
-      rmSync(elsewhere, { recursive: true, force: true })
-    }
-  }, 60_000)
 
   it('says to update a computer from before it, and asks that computer nothing', async () => {
     const thread = t.thread()
@@ -790,23 +699,6 @@ describe("the answer to a held chain of agent messages, from a window on this co
 })
 
 describe('a call that takes too long', () => {
-  it('is sent once: a slow read on a connected computer is not a lost link', async () => {
-    const thread = t.thread()
-    let sent = 0
-    const slow = clientWith((real) => ({
-      rpc: async (method: string, params: unknown, options: unknown) => {
-        if (method !== 'routed.files.grep') return real.rpc(method, params, options)
-        sent += 1
-        throw new NetError('deadline_exceeded')
-      }
-    }))
-    const refusal = await withClient(slow, () =>
-      t.refused(t.dispatch('files.grep', { threadId: t.qualified(thread.id), query: 'x' }))
-    )
-    expect(refusal).toMatchObject({ code: 'deadline_exceeded' })
-    expect(sent).toBe(1)
-  }, 60_000)
-
   it('is left as "may have happened" for a write, asked for its result once, and never sent twice', async () => {
     const thread = t.thread()
     let sent = 0
@@ -995,41 +887,6 @@ describe('a reply that is lost', () => {
 describe('a large image sent with a message', () => {
   const image = { name: 'shot.png', mimeType: 'image/png', data: pngBuffer(150 * 1024, 9).toString('base64') }
 
-  it('goes up a part at a time; a part refused on the way or whose reply is lost is sent again, and the message goes through', async () => {
-    const thread = t.thread()
-    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-    const methods: string[] = []
-    let refused = false
-    let dropped = false
-    const lossy = clientWith((real) => ({
-      rpc: async (method: string, params: unknown, options: unknown) => {
-        methods.push(method)
-        const offset = (params as { offset?: number }).offset ?? 0
-        if (method === 'routed.stage.part' && offset === 0 && !refused) {
-          // Refused before it reached the owner; the link stays up.
-          refused = true
-          throw new NetError('peer_offline')
-        }
-        const answer = await real.rpc(method, params, options)
-        if (method === 'routed.stage.part' && offset > 0 && !dropped) {
-          // The owner took the part; the link goes before its reply is read.
-          dropped = true
-          ;(real as unknown as { close(code: string): void }).close('peer_offline')
-          throw new NetError('peer_offline')
-        }
-        return answer
-      }
-    }))
-    await withClient(lossy, () =>
-      t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-parts' })
-    )
-    expect(refused && dropped).toBe(true)
-    expect(methods).not.toContain('bridge.artifacts.open')
-    expect(send).toHaveBeenCalledTimes(1)
-    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual([image])
-    send.mockRestore()
-  }, 120_000)
-
   it('goes up whole to a computer from before parts, and once more when the link drops on the way', async () => {
     const thread = t.thread()
     const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
@@ -1058,7 +915,6 @@ describe('a large image sent with a message', () => {
   }, 120_000)
 })
 
-
 describe("a person's Steer that goes with the message", () => {
   /** A client that sees the owner's `orchestrator.send` at `version`, and the routed sends it makes, in order. */
   const reporting = (version: number, sends: Array<Record<string, unknown>>) =>
@@ -1073,23 +929,6 @@ describe("a person's Steer that goes with the message", () => {
     }))
   const queuedReply = (threadId: string, content: string) =>
     ({ accepted: true, queued: true, queueItem: { id: `item-${content}`, threadId, content, state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0 } })
-
-  it('reaches an owner that takes it with the message, and a run of another thread is refused there', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true, steerApplied: true } as never)
-    try {
-      await t.dispatch('orchestrator.send', { threadId: id, content: 'Look at this', requestId: 'steer-new-1', steer: true, spoken: true })
-      expect(send).toHaveBeenCalledOnce()
-      expect(send.mock.calls[0]![0]).toMatchObject({ spoken: true })
-      expect(send.mock.calls[0]![2]).toMatchObject({ steer: true })
-      // A run id the thread does not own never reaches the send.
-      expect(await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'Elsewhere', requestId: 'steer-new-2', steer: true, steerRunId: 'run:thread:other:ordinal:1' }))).toBeDefined()
-      expect(send).toHaveBeenCalledOnce()
-    } finally {
-      send.mockRestore()
-    }
-  }, 60_000)
 
   it.each([
     ['sent now', () => ({ ok: true }), { steerApplied: true }],

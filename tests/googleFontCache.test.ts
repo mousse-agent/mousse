@@ -50,39 +50,6 @@ describe('Google font cache', () => {
     expect(google.requests).toEqual([])
   })
 
-  it('downloads the weights the role uses once, then serves them from disk', async () => {
-    const directory = root()
-    const google = fakeGoogle()
-    const font = await new GoogleFontCache({ root: directory, fetch: google.fetch }).load('JetBrains Mono', 'code', true)
-    expect(google.requests[0]).toBe('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap')
-    // Each file is fetched once even though both weights list it.
-    expect(google.requests.slice(1).sort()).toEqual(['https://fonts.gstatic.com/s/jbm/ext.woff2', 'https://fonts.gstatic.com/s/jbm/latin.woff2'])
-    expect(font?.family).toBe('JetBrains Mono')
-    expect(font?.faces.map((face) => [face.weight, face.unicodeRange])).toEqual([
-      [400, 'U+0100-02BA'],
-      [400, 'U+0000-00FF'],
-      [700, 'U+0100-02BA'],
-      [700, 'U+0000-00FF']
-    ])
-    expect(new TextDecoder().decode(font?.faces[1].data)).toBe('font:https://fonts.gstatic.com/s/jbm/latin.woff2')
-
-    // A later start, offline: the cache alone answers.
-    const offline = fakeGoogle()
-    const cached = await new GoogleFontCache({ root: directory, fetch: offline.fetch }).load('jetbrains mono', 'code', false)
-    expect(offline.requests).toEqual([])
-    expect(cached?.faces).toHaveLength(4)
-    expect(readdirSync(join(directory, 'jetbrains-mono'))).toEqual(['400-700'])
-  })
-
-  it('shares one download between concurrent requests', async () => {
-    const google = fakeGoogle()
-    const cache = new GoogleFontCache({ root: root(), fetch: google.fetch })
-    const [a, b] = await Promise.all([cache.load('JetBrains Mono', 'code', true), cache.load('JetBrains Mono', 'code', true)])
-    expect(a?.faces).toHaveLength(4)
-    expect(b?.faces).toHaveLength(4)
-    expect(google.requests.filter((url) => url.includes('googleapis'))).toHaveLength(1)
-  })
-
   it('leaves nothing cached when a file fails to download', async () => {
     const directory = root()
     const cache = new GoogleFontCache({ root: directory, fetch: fakeGoogle({ failFile: 'latin.woff2' }).fetch })

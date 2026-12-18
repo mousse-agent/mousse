@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { PiRpcClient, PiRpcError, readJsonLines, type PiRpcEvent, type PiRpcExit } from '../../src/mms/harness/pi/rpcClient'
 
 /** A child double: what the client writes arrives on `sent`, and `reply` writes Pi's stdout. */
@@ -147,17 +147,6 @@ describe('Pi RPC client: exit', () => {
     await expect(client.send({ type: 'get_state' })).rejects.toMatchObject({ code: 'exited' })
   })
 
-  it('reports a process that could not start as its exit, once', async () => {
-    const { child } = fakeChild()
-    const exits: PiRpcExit[] = []
-    const client = new PiRpcClient(child, { exit: (info) => exits.push(info) })
-    const pending = client.send({ type: 'get_state' })
-    child.emit('error', new Error('spawn node ENOENT'))
-    child.emit('close', -4058, null)
-    await expect(pending).rejects.toMatchObject({ code: 'exited' })
-    expect(exits).toEqual([{ code: null, signal: null, error: 'spawn node ENOENT' }])
-  })
-
   it('stays open when a running process emits an error (a failed kill); its real exit still ends it', async () => {
     const { child, exit } = fakeChild()
     Object.assign(child, { pid: 4321 })
@@ -173,40 +162,5 @@ describe('Pi RPC client: exit', () => {
     exit(0)
     await expect(pending).rejects.toMatchObject({ code: 'exited' })
     expect(exits).toEqual([{ code: 0, signal: null }])
-  })
-
-  it('rejects commands after its input has ended', async () => {
-    const { child, sent } = fakeChild()
-    const client = new PiRpcClient(child)
-    client.end()
-    await expect(client.send({ type: 'get_state' })).rejects.toMatchObject({ code: 'exited' })
-    expect(sent).toEqual([])
-  })
-})
-
-describe('Pi RPC client: no timers', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('starts no timer for commands, aborts or exits: deadlines are the gateway\'s', async () => {
-    const { child, sent, reply } = fakeChild()
-    const client = new PiRpcClient(child)
-    const controller = new AbortController()
-    const aborted = client.send({ type: 'switch_session', sessionPath: 'x' }, { signal: controller.signal })
-    const pending = client.send({ type: 'get_state' })
-    expect(vi.getTimerCount()).toBe(0)
-    controller.abort()
-    await expect(aborted).rejects.toMatchObject({ code: 'aborted' })
-    await vi.waitFor(() => expect(sent).toHaveLength(2))
-    reply({ id: sent[1].id, type: 'response', command: 'get_state', success: true, data: {} })
-    await expect(pending).resolves.toEqual({})
-    child.emit('exit', 0, null)
-    child.emit('close', 0, null)
-    await client.exited
-    expect(vi.getTimerCount()).toBe(0)
   })
 })

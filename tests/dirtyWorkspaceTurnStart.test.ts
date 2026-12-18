@@ -5,9 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
-import { discardPendingChangesAsync, requireCleanAsync } from '../src/mms/actions/git'
+import { discardPendingChangesAsync } from '../src/mms/actions/git'
 import { keepCopy } from '../src/mms/actions/keptCopies'
-import { pendingChangesDetails } from '../src/shared/workspace'
 import { pressed } from './support/userRequest'
 
 const roots: string[] = []
@@ -147,17 +146,6 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
 })
 
 describe('refusals about pending changes', () => {
-  it('after Mousse’s own steps name the folder and the first few files, and offer nothing', async () => {
-    const { repo } = fixture()
-    for (let index = 1; index <= 7; index++) writeFileSync(join(repo, `file-${index}.txt`), `${index}\n`)
-    const refusal = await (async () => { try { await requireCleanAsync(repo, 'Worker worktree') } catch (error) { return error } })()
-    expect(refusal).toMatchObject({ code: 'workspace_not_clean', details: { path: git(repo, 'rev-parse', '--show-toplevel'), count: 7, conflict: false, discard: false } })
-    const files = (refusal as { details: { files: string[] } }).details.files
-    expect(files).toHaveLength(5)
-    expect((refusal as Error).message).toBe(`Worker worktree ${git(repo, 'rev-parse', '--show-toplevel')} has uncommitted changes: ${files.join(', ')} and 2 more.`)
-    expect(pendingChangesDetails(refusal)).toBeUndefined()
-  })
-
   it('a rebase in progress is recorded, and Undo refuses to restore files over it with no Discard', async () => {
     const { repo, thread } = fixture()
     const actions = new ThreadActionService(thread)

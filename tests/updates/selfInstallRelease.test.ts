@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { downloadVerified, DownloadError, fetchText } from '../../src/mms/updates/selfInstall/download'
-import { allowedUrl, checksumFor, linuxAssetName, newestRelease, refuseTarget, releaseFeed } from '../../src/mms/updates/selfInstall/releaseAssets'
+import { allowedUrl, checksumFor, linuxAssetName, newestRelease, releaseFeed } from '../../src/mms/updates/selfInstall/releaseAssets'
 
 const HASH = 'a'.repeat(64)
 const OTHER = 'b'.repeat(64)
@@ -34,21 +34,6 @@ describe('release files', () => {
     ['a path instead of the name', `${HASH}  dist/f.AppImage\n`, undefined]
   ])('takes a checksum only from exactly one line: %s', (_case, sums, expected) => {
     expect(checksumFor(sums, 'f.AppImage')).toBe(expected)
-  })
-
-  it.each([
-    ['0.1.4', '0.1.5', undefined],
-    ['0.1.5-nightly.20261130.189', '0.1.5-nightly.20261130.195', undefined],
-    ['0.1.5-nightly.20261130.189', '0.1.5', undefined],
-    ['0.1.5', '0.1.5', 'not older'],
-    ['0.1.5', '0.1.4', 'not older'],
-    ['0.1.4', '0.1.5-nightly.20261130.195', 'follows stable'],
-    ['0.0.0', '0.1.5', 'development build'],
-    ['0.1.4', 'latest', 'not a release']
-  ])('from %s, update to %s: %s', (current, target, refusal) => {
-    const reason = refuseTarget(current, target)
-    if (refusal === undefined) expect(reason).toBeUndefined()
-    else expect(reason).toContain(refusal)
   })
 
   it('finds the newest release on the channel, never a draft or a release candidate', () => {

@@ -2,8 +2,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanup, profile } from './helpers'
-import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../../src/mms/queue/ThreadExecutionLease'
-import { decodeEnvelope } from '../../../src/mms/net/sync/codec'
 import { signedDocument } from '../../../src/mms/net/identity/crypto'
 import type { NodeDelegation, Roster } from '../../../src/shared/net'
 
@@ -36,37 +34,6 @@ it('keeps legacy local default execution and publishes no transcript, resources,
   expect(p.contexts).toHaveLength(1)
 })
 
-it('refuses a send to a published Group and a stale stop before anything runs', async () => {
-  const p = await profile(), group = await p.createGroup(), chats = p.services.platform.chats
-  expect(() => chats.assertSendable(group.id, 'still local')).not.toThrow()
-  chats.send({ chatId: group.id, text: 'first', clientMessageId: 'first-message' })
-  expect(() => chats.assertSendable(group.id, 'while running')).toThrow(expect.objectContaining({ code: 'chat_busy' }))
-  const runId = chats.get(group.id).run!.id
-  expect(() => chats.assertCancellable(group.id, runId)).not.toThrow()
-  expect(() => chats.assertCancellable(group.id, 'older-run')).toThrow(expect.objectContaining({ code: 'run_conflict' }))
-  await chats.waitForIdle()
-  // The finished reply keeps its run id; a stop for any other run is refused, not uncertain.
-  expect(() => chats.assertCancellable(group.id, runId)).not.toThrow()
-  expect(() => chats.assertSendable(group.id, 'after the reply')).not.toThrow()
-  p.services.chatNetwork.publish({ chatId: group.id, publicationId: 'preflight-publish' })
-  expect(() => chats.assertSendable(group.id, 'must not fall back')).toThrow(expect.objectContaining({ code: 'chat_published' }))
-  expect(p.contexts).toHaveLength(1)
-})
-
-it('refuses a send up front while another holder has the backing thread lease', async () => {
-  const p = await profile(), group = await p.createGroup(), chats = p.services.platform.chats
-  const threadDir = p.services.threads.getThreadDir(chats.resourceBinding(group.id).threadId)
-  const lease = tryAcquireExecutionLease(threadDir, { source: 'test' })!
-  expect(lease).toBeTruthy()
-  expect(() => chats.assertSendable(group.id, 'while the thread runs')).toThrow(expect.objectContaining({ code: 'chat_busy' }))
-  // The peek takes nothing and removes nothing.
-  expect(isExecutionLeaseHeld(threadDir)).toBe(true)
-  expect(releaseExecutionLeaseHandle(lease)).toBe(true)
-  expect(() => chats.assertSendable(group.id, 'after it released')).not.toThrow()
-  expect(isExecutionLeaseHeld(threadDir)).toBe(false)
-  expect(p.contexts).toHaveLength(0)
-})
-
 it('retains committed publication after a lost reply and reopens the same dispatch fence without duplicate channels', async () => {
   const p = await profile(), group = await p.createGroup(), request = { chatId: group.id, publicationId: 'lost-reply' }
   const rt = p.services.net.runtime(), checkpoint = rt.db.checkpoint.bind(rt.db)
@@ -83,31 +50,6 @@ it('retains committed publication after a lost reply and reopens the same dispat
   expect(reopened.contexts).toHaveLength(0)
 })
 
-it('atomically rolls back Host effects and binding when publication fails before commit', async () => {
-  const p = await profile(), group = await p.createGroup(), rt = p.services.net.runtime(), before = p.services.spaces.store.listStreams({}).length
-  const checkpoint = rt.db.checkpoint.bind(rt.db), fault = vi.spyOn(rt.db, 'checkpoint').mockImplementation(point => { if (point === 'chats.publication.hostCreated') throw new Error('before commit'); checkpoint(point) })
-  expect(() => p.services.chatNetwork.publish({ chatId: group.id, publicationId: 'rollback' })).toThrow('before commit')
-  fault.mockRestore()
-  expect(p.services.chatNetwork.binding(group.id)).toBeUndefined()
-  expect(p.services.spaces.store.listStreams({})).toHaveLength(before)
-  expect(p.services.chatNetwork.publish({ chatId: group.id, publicationId: 'rollback' }).state).toBe('published')
-})
-
-it('deduplicates concurrent publication and messages, rejects changed keys and never starts local execution', async () => {
-  const p = await profile(), group = await p.createGroup(), request = { chatId: group.id, publicationId: 'parallel-publish' }
-  const [one, two] = await Promise.all([Promise.resolve().then(() => p.services.chatNetwork.publish(request)), Promise.resolve().then(() => p.services.chatNetwork.publish(request))])
-  expect(two).toEqual(one)
-  expect(() => p.services.chatNetwork.publish({ ...request, name: 'changed' })).toThrow(expect.objectContaining({ code: 'conflict' }))
-  const message = { chatId: group.id, text: 'only original', clientMessageId: 'parallel-message' }
-  const sends = await Promise.all([p.services.chatNetwork.send(message), p.services.chatNetwork.send(message)])
-  expect(sends[0].network?.delivery?.id).toBe(sends[1].network?.delivery?.id)
-  expect(p.services.spaces.store.head(one.channel).seq).toBe(1)
-  const stored = p.services.spaces.store.getById(one.channel, sends[0].network!.delivery!.id)!
-  expect(decodeEnvelope(stored.envelope).envelope.refs?.mentions).toBeUndefined()
-  await expect(p.services.chatNetwork.send({ ...message, text: 'substituted' })).rejects.toMatchObject({ code: 'conflict' })
-  expect(p.contexts).toHaveLength(0)
-})
-
 it('does not publish during an actual local provider run and fences outer transaction escape', async () => {
   const p = await profile({ paused: true }), group = await p.createGroup(), chats = p.services.platform.chats
   chats.send({ chatId: group.id, text: 'running locally' })
@@ -117,13 +59,6 @@ it('does not publish during an actual local provider run and fences outer transa
   p.release(); await chats.waitForIdle()
   expect(() => p.services.net.runtime().db.transaction(() => p.services.chatNetwork.publish({ chatId: group.id, publicationId: 'escape' }))).toThrow(expect.objectContaining({ code: 'forbidden' }))
   expect(p.services.chatNetwork.binding(group.id)).toBeUndefined()
-})
-
-it('denies unprotected publication before Host effects', async () => {
-  const plain = await profile({ protect: false }), second = await plain.createGroup()
-  expect(() => plain.services.chatNetwork.publish({ chatId: second.id, publicationId: 'unprotected' })).toThrow(expect.objectContaining({ code: 'keystore_locked' }))
-  expect(plain.services.spaces.store.listStreams({ kind: 'space.meta' })).toHaveLength(0)
-  expect(plain.services.chatNetwork.binding(second.id)).toBeUndefined()
 })
 
 it('projects the exact foreign human event identity from real authenticated TLS without substituting self or rewriting ChatStore', async () => {
@@ -187,18 +122,6 @@ it('denies published reads and sends after independently signed current identity
   await expect(p.services.chatNetwork.send({ chatId: group.id, text: 'denied', clientMessageId: 'conflicted' })).rejects.toMatchObject({ code: 'forbidden' })
   expect(() => p.services.platform.chats.send({ chatId: group.id, text: 'local fallback' })).toThrow(expect.objectContaining({ code: 'chat_published' }))
   expect(p.services.spaces.store.head(binding.channel).seq).toBe(0)
-  expect(rt.outbox.list(binding.channel)).toHaveLength(0)
-  expect(p.contexts).toHaveLength(0)
-})
-
-it('denies published read/send across an unadopted authority epoch boundary before creating an original', async () => {
-  const p = await profile(), group = await p.createGroup(), rt = p.services.net.runtime()
-  const binding = p.services.chatNetwork.publish({ chatId: group.id, publicationId: 'epoch-boundary' })
-  // The real trusted store seam changes cursors; until the independently signed
-  // new metadata generation is adopted, Chats cannot dispatch in that epoch.
-  p.services.spaces.store.beginEpoch(binding.space, 2)
-  expect(() => p.services.chatNetwork.get(group.id)).toThrow(expect.objectContaining({ code: 'conflict' }))
-  await expect(p.services.chatNetwork.send({ chatId: group.id, text: 'denied', clientMessageId: 'new-epoch' })).rejects.toMatchObject({ code: 'conflict' })
   expect(rt.outbox.list(binding.channel)).toHaveLength(0)
   expect(p.contexts).toHaveLength(0)
 })

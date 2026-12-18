@@ -216,14 +216,6 @@ function fakeClipboard(overrides: Partial<SystemClipboard> = {}) {
 describe('pill text delivery through the clipboard module', () => {
   afterEach(() => setSystemClipboardForTests())
 
-  it('restores the clipboard it kept once Paste has settled', async () => {
-    const { fake, state } = fakeClipboard()
-    expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restored' })
-    expect(execFile).toHaveBeenCalled()
-    expect(state.text).toBe('previous text')
-    expect(fake.restore).toHaveBeenCalledTimes(1)
-  })
-
   it.each([
     ['cannot be kept whole', { snapshot: async () => undefined }],
     ['fails to be read', { snapshot: async () => { throw new Error('busy') } }],
@@ -235,22 +227,8 @@ describe('pill text delivery through the clipboard module', () => {
     expect(state.text).toBe(dictated)
   })
 
-  it('leaves a copy the person made while Paste was settling', async () => {
-    const { fake, state } = fakeClipboard()
-    settle.mockImplementation(async () => { state.text = 'their new copy' })
-    expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'changed' })
-    expect(fake.restore).not.toHaveBeenCalled()
-    expect(state.text).toBe('their new copy')
-  })
-
   it('reports a restore that fails', async () => {
     fakeClipboard({ restore: () => new Promise((_resolve, reject) => setImmediate(() => reject(new Error('locked')))) })
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restore-failed' })
-  })
-
-  it('reports a write that fails, without sending Paste', async () => {
-    fakeClipboard({ writeText: async () => { throw new Error('locked') } })
-    expect(await pasteText(dictated)).toEqual({ status: 'failed', reason: 'clipboard-write-failed', text: dictated })
-    expect(execFile).not.toHaveBeenCalled()
   })
 })

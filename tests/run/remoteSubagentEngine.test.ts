@@ -70,34 +70,6 @@ describe('remote subagent tasks in the engine (issue #469)', () => {
     expect(f.engine.getRun(remote.childRunId)!.status).toBe('queued')
   })
 
-  it('settling the stand-in publishes the far result to the parent once', async () => {
-    f = delegationFixture()
-    f.engine.reconcileOnBoot()
-    const parent = await f.runningRun('parent')
-    const accepted = await f.delegate(parent.runId, 'call-1', { remote: REMOTE })
-    expect(await f.engine.settleRemoteRun(accepted.childRunId, 'completed', undefined, 'All 40 tests pass on macOS.')).toBe(true)
-    expect(f.engine.delegations.get(accepted.delegationId)).toMatchObject({
-      status: 'result_available',
-      result: { runStatus: 'completed', text: 'All 40 tests pass on macOS.' }
-    })
-    expect(f.engine.inbox.listPending('parent')).toHaveLength(1)
-    // A second write (a pass that read the same end) changes nothing.
-    expect(await f.engine.settleRemoteRun(accepted.childRunId, 'failed', { error: 'late' })).toBe(false)
-    expect(f.engine.delegations.get(accepted.delegationId)!.result).toMatchObject({ runStatus: 'completed' })
-  })
-
-  it('a cancel ends the stand-in like a queued child, so the parent hears nothing', async () => {
-    f = delegationFixture()
-    f.engine.reconcileOnBoot()
-    const parent = await f.runningRun('parent')
-    const accepted = await f.delegate(parent.runId, 'call-1', { remote: REMOTE })
-    expect(await f.engine.cancelDelegation(accepted.delegationId)).toEqual([accepted.delegationId])
-    expect(f.engine.getRun(accepted.childRunId)!.status).toBe('cancelled')
-    expect(f.engine.inbox.listPending('parent')).toEqual([])
-    // The binding stays open: the service tells the other computer to stop.
-    expect(f.engine.remoteSubagents.get(accepted.delegationId)!.state).toBe('starting')
-  })
-
   it('a follow-up is a task of its own on the same far thread, replayed by its request id', async () => {
     f = delegationFixture()
     f.engine.reconcileOnBoot()

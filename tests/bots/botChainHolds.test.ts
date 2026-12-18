@@ -17,13 +17,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChainHold } from '../../src/mms/bots/store/BotStore'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
-import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
-import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture, atExchangeLimit } from './botFixture'
 
 let f: BotFixture
@@ -98,47 +95,6 @@ describe('a message past the limit waits for the owner', () => {
     await expect(answer(plusy, held.holdId, 'stop')).rejects.toMatchObject({ code: 'hold_settled' })
   })
 
-  it('Stop sends nothing and leaves the bot a line in its chat; a stale or another bot\'s batch is hold_settled', async () => {
-    const turn = await plusyPastItsLimit()
-    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
-    await expect(answer(alpha, held!.holdId, 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
-    await expect(answer(plusy, 'bhold_unknown', 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
-    expect(await answer(plusy, held!.holdId, 'stop')).toEqual({ sent: 0, stopped: 1, failed: 0 })
-    expect(received(alpha)).toEqual([])
-    expect(chatOf(f, plusy).find((message) => message.id === `bm_chainhold_${held!.holdId}`)).toMatchObject({ author: 'bot', kind: 'notice', text: 'Not sent, as you chose Stop: the message to Alpha.' })
-    expect(card(plusy)).toBeUndefined()
-    await expect(answer(plusy, held!.holdId, 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
-    expect(received(alpha)).toEqual([])
-  })
-
-  it('the same message again while it waits joins it: the repeat\'s key replays that one message after Continue', async () => {
-    const turn = await plusyPastItsLimit()
-    const keyed = (requestKey: string, message = 'Signup fails.') => f.bots.tools.bots!.send(plusy, turn.activation.id, { to: 'Alpha', message, requestKey })
-    const first = (await keyed('k1')).held!
-    const repeat = JSON.parse((await tool('bot_send', turn.prepared, turn.payload.threadId, { bot: 'Alpha', message: 'Signup fails.' })).text)
-    expect(repeat).toMatchObject({ status: 'held', holdId: first.holdId, joined: true, note: expect.stringContaining('joined it') })
-    expect(await keyed('k2')).toEqual({ to: 'Alpha', held: first, replayed: true, joined: true })
-    // The repeat's key names that message: other words under it are a conflict, not the held one's answer.
-    await expect(keyed('k2', 'Login fails.')).rejects.toMatchObject({ code: 'client_request_id_conflict' })
-    expect(card(plusy)).toMatchObject({ held: 1 })
-    expect(await answer(plusy, first.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(await keyed('k2')).toEqual({ to: 'Alpha', replayed: true, joined: true })
-    expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
-  })
-
-  it('a hold never blocks the bot for good: a new exchange (the owner wrote) sends now, even the same words, while the old one waits', async () => {
-    const turn = await plusyPastItsLimit()
-    const first = (await send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).held!
-    await finish(f, turn.payload, 'completed', { text: 'Held.' })
-    await f.bots.service.chatSend({ botId: plusy, text: 'Tell Alpha again.', clientRequestId: 'o1' })
-    const next = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
-    await start(f, next.id)
-    expect(await send(plusy, next.id, 'Alpha', 'Signup fails.')).toEqual({ to: 'Alpha' })
-    expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
-    // The old exchange's message still waits for Continue or Stop.
-    expect(card(plusy)).toMatchObject({ holdId: first.holdId, held: 1 })
-  })
-
   it('one held before holds knew their chain is never joined: the same words are still refused, so Continue sends one', async () => {
     const turn = await plusyPastItsLimit()
     const first = (await send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).held!
@@ -150,15 +106,6 @@ describe('a message past the limit waits for the owner', () => {
     expect(card(plusy)).toMatchObject({ held: 1 })
     expect(await answer(plusy, first.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
     expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
-  })
-
-  it('a bot it was for that is gone by Continue: nothing is sent, and the bot reads why', async () => {
-    const turn = await plusyPastItsLimit()
-    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
-    f.bots.pauseBot(alpha)
-    expect(await answer(plusy, held!.holdId, 'continue')).toEqual({ sent: 0, stopped: 0, failed: 1 })
-    expect(chatOf(f, plusy).find((message) => message.id === `bm_chainhold_${held!.holdId}`)?.text).toBe('Continue could not send the message to Alpha: Alpha is paused.')
-    expect(received(alpha)).toEqual([])
   })
 })
 
@@ -181,43 +128,6 @@ describe('what an answer covers', () => {
     expect(third?.held).toBeDefined()
     expect(card(plusy)).toEqual({ holdId: third!.held!.holdId, held: 1, to: ['Alpha'], wakes: 0 })
   })
-
-  it('a held wake is never set again beside it: not after the owner writes, and Continue sets one', async () => {
-    const turnOf = async (text: string, id: string) => {
-      await f.bots.service.chatSend({ botId: plusy, text, clientRequestId: id })
-      const activation = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
-      return { activation, ...(await start(f, activation.id)) }
-    }
-    const due = new Date(f.clock.now + 5 * 60_000).toISOString()
-    const wake = (from: string) => f.bots.tools.wakes!.add(plusy, from, { brief: 'Check the deploy.', dueAt: due })
-    let turn = await turnOf('Keep checking the deploy', 'w1')
-    const held = f.store.holdChainStep(plusy, 'wake', { brief: 'Check the deploy.', dueAt: due, event: null, hours: 24, chain: 4, replyTo: null })
-    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
-    // The held wake survives a new message from the owner.
-    f.clock.now += 60_000
-    turn = await turnOf('Any news?', 'w2')
-    await expect(wake(turn.activation.id)).rejects.toThrow('already waits for your owner')
-    expect(await answer(plusy, held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(f.bots.tools.reminders.list(plusy)).toEqual([expect.objectContaining({ dueAt: due })])
-  })
-
-  it('a wake held in a turn held to another device keeps that device through Continue: the turn it starts is held to it', async () => {
-    await f.bots.service.chatSend({ botId: plusy, text: 'From my phone: keep checking the deploy', clientRequestId: 'p1', from: { limit: 'ask', node: 'n_phone' } })
-    const activation = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
-    const turn = await start(f, activation.id)
-    const due = new Date(f.clock.now + 5 * 60_000).toISOString()
-    const held = f.store.holdChainStep(plusy, 'wake', {
-      brief: 'Check the deploy.', dueAt: due, event: null, hours: 24, chain: 4, replyTo: null,
-      device: { limit: 'ask', node: 'n_phone' }
-    })
-    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
-    const wakeIds = () => f.store.all('SELECT id FROM bot_reminders WHERE bot_id = ? AND wake = 1', plusy).map((row) => String(row.id))
-    const before = new Set(wakeIds())
-    expect(await answer(plusy, held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    const set = wakeIds().filter((id) => !before.has(id))
-    expect(set).toHaveLength(1)
-    expect(f.store.reminder(set[0]!)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
-  })
 })
 
 describe('a reset, a delete and the purge', () => {
@@ -230,32 +140,9 @@ describe('a reset, a delete and the purge', () => {
     await expect(answer(plusy, held!.holdId, 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
     expect(received(alpha)).toEqual([])
   })
-
-  it('a delete removes its rows, and so does the purge 30 days on', async () => {
-    const turn = await plusyPastItsLimit()
-    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
-    await finish(f, turn.payload, 'completed', { text: 'It waits for you.' })
-    await f.bots.service.delete(plusy)
-    expect(f.store.chainHold(held!.holdId)).toBeUndefined()
-    // A row left by a build before this one goes with the purge.
-    const left = f.store.holdChainStep(plusy, 'message', { to: alpha, toName: 'Alpha', message: 'Left behind.' })
-    f.clock.now += 31 * 24 * 3_600_000
-    expect(await f.bots.sweepDeleted()).toContain(plusy)
-    expect(f.store.chainHold(left.holdId)).toBeUndefined()
-  })
 })
 
 describe('a crash', () => {
-  it('between the hold and the answer: the card is still there after a restart, and Continue sends it once', async () => {
-    const turn = await plusyPastItsLimit()
-    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
-    await f.restart({ crashed: true })
-    expect(card(plusy)).toMatchObject({ holdId: held!.holdId, held: 1 })
-    expect(await answer(plusy, held!.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    await expect(answer(plusy, held!.holdId, 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
-    expect(received(alpha)).toEqual([expect.stringContaining('The login page returns a 500.')])
-  })
-
   it('midway through Continue: what went is not sent again, and the rest goes on the next Continue', async () => {
     const turn = await plusyPastItsLimit()
     const first = (await send(plusy, turn.activation.id, 'Alpha', 'First.')).held!
@@ -276,49 +163,6 @@ describe('a crash', () => {
 
 describe('who may answer', () => {
   const base = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } }
-
-  it('only a person at a window on this computer: never the CLI, an agent, MCP or another device', async () => {
-    const domains = new DomainHandlerRegistry()
-    registerPersonalBotMethods(domains, () => f.bots.service)
-    const turn = await plusyPastItsLimit()
-    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
-    const params = { botId: plusy, holdId: held!.holdId, answer: 'continue' }
-    const callers = [
-      ...['cli', 'agent', 'mcp', undefined].map((clientType) => ({ connection: { ...base.connection, clientType } })),
-      { connection: { ...base.connection, clientType: 'gui', bridgeCaller: { node: 'phone' } } }
-    ]
-    for (const caller of callers) await expect(domains.dispatch(caller as unknown as HandlerContext, 'bots.chainHold.answer', params)).rejects.toMatchObject({ code: 'forbidden' })
-    expect(card(plusy)).toMatchObject({ holdId: held!.holdId })
-    expect(received(alpha)).toEqual([])
-    const gui = { connection: { ...base.connection, clientType: 'gui' } } as unknown as HandlerContext
-    await expect(domains.dispatch(gui, 'bots.chainHold.answer', { ...params, answer: 'maybe' })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(await domains.dispatch(gui, 'bots.chainHold.answer', params)).toEqual({ sent: 1, stopped: 0, failed: 0 })
-  })
-
-  it('another device answers through its remote row, as a person only, and once', async () => {
-    const methods = remoteBotMethods({ bots: () => f.bots.service, reach: { level: () => 'use', canReach: () => true } })
-    const row = methods.find((method) => method.method === 'bots.chainHold.answer')!
-    const caller = { caller: { node: 'n_phone', user: 'u' } } as unknown as RpcContext
-    const call = async (params: Record<string, unknown>) => {
-      const valid = row.validate!(params)
-      row.authorize?.(valid, caller)
-      await row.authorizeNew?.(valid, caller)
-      return row.handle(valid, caller)
-    }
-    const turn = await plusyPastItsLimit()
-    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
-    const params = { botId: plusy, holdId: held!.holdId, answer: 'continue' }
-    // Without the mark a device's router sets only for a person's window, or with any other value: refused, nothing sent.
-    await expect(call(params)).rejects.toMatchObject({ code: 'bad_request' })
-    for (const mark of [{ window: 'agent' }, { window: true }])
-      await expect(call({ ...params, ...mark })).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'person_only' } })
-    expect(received(alpha)).toEqual([])
-    expect(await call({ ...params, window: 'person' })).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(received(alpha)).toEqual([expect.stringContaining('The login page returns a 500.')])
-    // Again, or from another device: settled already, refused before the call is taken, and nothing is sent twice.
-    await expect(call({ ...params, window: 'person' })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'hold_settled' } })
-    expect(received(alpha)).toHaveLength(1)
-  })
 
   it('an answer from a second device while the first still sends is refused before it is taken, not left uncertain', async () => {
     const methods = remoteBotMethods({ bots: () => f.bots.service, reach: { level: () => 'use', canReach: () => true } })

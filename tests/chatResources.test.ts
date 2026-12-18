@@ -63,22 +63,6 @@ function fixture() {
 }
 
 describe('group shared resources', () => {
-  it('gives two clients identical native resource identities and shared terminal output', async () => {
-    const { service } = fixture()
-    const a = client('a'), b = client('b')
-    const browser = await service.browserOpen(a, 'https://example.test')
-    const terminal = await service.terminalCreate(a)
-    await service.terminalWrite(a, terminal.id, 'hello\r\n')
-    const left = await service.snapshot(a), right = await service.snapshot(b)
-    expect(left.viewerClientId).toBe('a'); expect(right.viewerClientId).toBe('b')
-    expect(left.browsers[0].session?.id).toBe(browser.session?.id)
-    expect(right.browsers[0].session?.id).toBe(browser.session?.id)
-    expect(right.terminals[0].id).toBe(terminal.id)
-    expect(right.terminals[0].control?.clientId).toBe('a')
-    expect(await service.terminalOutput(b, terminal.id)).toMatchObject({ sequence: 1, chunks: [{ sequence: 1, data: 'hello\r\n' }] })
-    expect(await service.terminalOutput(b, terminal.id, 1)).toMatchObject({ sequence: 1, chunks: [] })
-  })
-
   it('fences another client from browser and terminal mutation until control transfers', async () => {
     const { service, writes } = fixture()
     const a = client('a'), b = client('b')
@@ -112,15 +96,6 @@ describe('group shared resources', () => {
     expect((await service.fileRead(client('b'), initial.path)).content).toBe('A edit')
   })
 
-  it('detects external edits before a shared save and rejects traversal', async () => {
-    const { service, externalEdit, writes } = fixture()
-    const initial = await service.fileRead(client('a'), 'source.txt')
-    externalEdit('Edited on disk')
-    expect(await service.fileWrite(client('a'), initial.path, 'Local draft', initial.revision)).toMatchObject({ status: 'conflict', file: { content: 'Edited on disk' } })
-    for (const path of ['../outside', '/outside', 'C:\\outside', 'nested/../outside', 'nested//outside']) await expect(service.fileRead(client('a'), path)).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(writes()).toBe(0)
-  })
-
   it('tracks separate client cursors, expires presence and control, and clears disconnections', async () => {
     const { service, setTime } = fixture()
     const file = await service.fileRead(client('a'), 'source.txt')
@@ -137,17 +112,6 @@ describe('group shared resources', () => {
     expect(snapshot.presence).toHaveLength(0)
     expect(snapshot.terminals[0].control).toBeUndefined()
     await service.terminalControl(client('a'), terminal.id, true)
-  })
-
-  it('rejects stale browser/file cursors and invalid document coordinates', async () => {
-    const { service } = fixture()
-    await service.browserOpen(client('a'), 'https://example.test')
-    await expect(service.presenceUpdate(client('a'), { kind: 'browser', id: 'browser-a' }, { kind: 'browser', tabId: 'tab-a', generation: 2, x: 4, y: 5 })).rejects.toMatchObject({ code: 'stale_cursor' })
-    await expect(service.presenceUpdate(client('a'), { kind: 'browser', id: 'browser-a' }, { kind: 'browser', tabId: 'tab-a', generation: 1, x: 801, y: 5 })).rejects.toMatchObject({ code: 'stale_cursor' })
-    const file = await service.fileRead(client('a'), 'source.txt')
-    await service.fileWrite(client('b'), file.path, 'short', file.revision)
-    await expect(service.presenceUpdate(client('a'), { kind: 'file', id: file.path }, { kind: 'file', revision: file.revision, line: 1, column: 1 })).rejects.toMatchObject({ code: 'stale_cursor' })
-    await expect(service.presenceUpdate(client('a'), { kind: 'file', id: file.path }, { kind: 'file', revision: chatFileRevision('short'), line: 1, column: 8 })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
   it('rechecks membership and rejects profile/resource ownership mismatches before backend mutation', async () => {

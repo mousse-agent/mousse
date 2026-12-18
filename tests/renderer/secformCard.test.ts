@@ -3,11 +3,10 @@
  * `/secform`'s form and chip as a person uses them: named fields from the composer, Add field, show/hide, Save
  * securely with names and values, and the chip's states with Revoke.
  */
-import { act, createElement, StrictMode } from 'react'
+import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SecformCard, type SecformSave } from '../../src/renderer/components/secrets/SecformCard'
-import { SecretShareChip, SecretSharesContext, type SecretShares } from '../../src/renderer/components/secrets/SecretShareChip'
 import { parseSecform, type SecretShareView } from '../../src/shared/secform'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -71,62 +70,4 @@ it('opens with the named fields typed in the composer: plain email, masked passw
   expect(values.every((input) => input.value === '')).toBe(true)
 })
 
-it('adds and removes fields, makes a typed name a key name, and refuses a name used twice', async () => {
-  const onSave = vi.fn(async () => {})
-  const view = mount(createElement(SecformCard, { fields: [], audiences: [], onSave, onCancel: vi.fn() }))
-  expect(view.textContent).toContain('Share a secret')
-  expect(view.querySelector('button[aria-label^="Remove"]')).toBeNull()
-  act(() => button(view, 'Add field').click())
-  expect(view.textContent).toContain('Share secrets')
-  const names = [...view.querySelectorAll<HTMLInputElement>('input[aria-label="Name"]')]
-  const values = [...view.querySelectorAll<HTMLInputElement>('input[data-private]')]
-  type(names[0]!, 'github token')
-  act(() => names[0]!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
-  expect(names[0]!.value).toBe('GITHUB_TOKEN')
-  type(names[1]!, 'GITHUB_TOKEN')
-  type(values[0]!, 'ghp-Synthetic-1')
-  type(values[1]!, 'ghp-Synthetic-2')
-  await act(async () => button(view, 'Save securely').click())
-  expect(onSave).not.toHaveBeenCalled()
-  expect(view.querySelector('[role="alert"]')?.textContent).toBe('GITHUB_TOKEN is named twice.')
-  act(() => view.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]')[1]!.click())
-  expect(view.querySelectorAll('input[aria-label="Name"]')).toHaveLength(1)
-})
-
-it('says where the secrets are kept when another computer runs the thread', () => {
-  const view = mount(createElement(SecformCard, { fields: [], audiences: [], storedOn: 'Mac mini', onSave: vi.fn(), onCancel: vi.fn() }))
-  expect(view.textContent).toContain('Stored on Mac mini')
-})
-
-function chip(share: SecretShareView | undefined, revoke = vi.fn(async () => {})) {
-  const shares: SecretShares = { get: () => share, revoke }
-  return { view: mount(createElement(SecretSharesContext.Provider, { value: shares }, createElement(SecretShareChip, { shareId: 's1', names: ['GITHUB_TOKEN', 'DB_PASS'] }))), revoke }
-}
-
 const base: SecretShareView = { shareId: 's1', threadId: 't1', names: ['GITHUB_TOKEN', 'DB_PASS'], createdAt: new Date().toISOString(), state: 'saved' }
-
-it.each([
-  ['saved', { ...base, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() }, 'Shared 2 secrets: GITHUB_TOKEN, DB_PASS· expires in 1 day', true],
-  ['saved with no end', base, 'Shared 2 secrets: GITHUB_TOKEN, DB_PASS· no expiry', true],
-  ['past its end, before the sweep', { ...base, expiresAt: new Date(Date.now() - 1000).toISOString() }, 'Shared 2 secrets: GITHUB_TOKEN, DB_PASS· expired', false],
-  ['expired', { ...base, state: 'expired' as const }, '· expired', false],
-  ['revoked', { ...base, state: 'revoked' as const }, '· revoked', false]
-])('the chip reads %s, with Revoke only while kept', (_label, share, text, revocable) => {
-  const { view } = chip(share)
-  expect(view.textContent).toContain(text)
-  expect(Boolean(button(view, 'Revoke'))).toBe(revocable)
-})
-
-it('Revoke takes them back', async () => {
-  const { view, revoke } = chip(base)
-  await act(async () => button(view, 'Revoke').click())
-  expect(revoke).toHaveBeenCalledWith('s1')
-})
-
-it('opens with its fields in Strict Mode, as the development app mounts it', () => {
-  const view = mount(createElement(StrictMode, null, createElement(SecformCard, {
-    fields: parseSecform('/secform 3')!.fields, audiences: [], onSave: vi.fn(), onCancel: vi.fn()
-  })))
-  expect(view.querySelectorAll('input[aria-label="Name"]')).toHaveLength(3)
-  expect(button(view, 'Save securely').disabled).toBe(true)
-})

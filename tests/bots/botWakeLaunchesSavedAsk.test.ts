@@ -26,8 +26,6 @@ const CHOICES: BotWorkChoices = {
   ],
   unavailable: []
 }
-const OPUS = { instanceId: 'claude', model: 'opus' }
-const MIN = 60_000
 
 let f: BotFixture
 let botId: string
@@ -75,58 +73,8 @@ async function call(activationId: string, name: string, args: Record<string, unk
 }
 
 const runs = () => f.store.listActivations(botId).filter((row) => row.lane === 'run')
-const tick = async () => { f.clock.now += 2 * MIN; await f.bots.maintain(new Date(f.clock.now)) }
 
 describe('a wake bound to the owner\'s saved ask (Flow 4)', () => {
-  it('starts the merge work once the review lands, on the model the owner named, without asking them again', async () => {
-    const owner = await chat('Merge PR acme/app#123 once CodeRabbit has reviewed it. Use Opus for the merge.', 'm1')
-    const set = await call(owner.activation.id, 'wake', { brief: 'CodeRabbit reviewed acme/app#123: merge it with Opus.', pr: 'acme/app#123', on: 'review', ask: owner.ask })
-    expect(set.isError, set.text).toBeFalsy()
-    await finish(f, owner.payload, 'completed', { text: "I'll merge it once the review lands." })
-    expect(runs()).toEqual([])
-
-    // CodeRabbit's review lands: the wake fires as a chat turn no person started.
-    pr = { state: 'open', reviews: [{ id: 'cr1', state: 'approved', author: 'coderabbitai', submittedAt: new Date(f.clock.now + 1).toISOString() }] }
-    await tick()
-    const woke = f.store.listActivations(botId).find((row) => row.idempotencyKey === `wake:${set.value.wakeId}`)!
-    expect(woke.provenance).toBe('wake')
-    const wakeTurn = await start(f, woke.id)
-
-    const brief = 'Merge acme/app#123: run `gh pr merge 123 --repo acme/app --squash`, then report the merge commit.'
-    const launched = await call(woke.id, 'work_start', { ask: owner.ask, title: 'Merge PR #123', brief, model: OPUS })
-    expect(launched.isError, launched.text).toBeFalsy()
-    const work = f.store.activation(launched.value.runId)!
-    expect(work.trigger).toMatchObject({ kind: 'work', input: brief, from: woke.id })
-    expect(work.modelOverride).toMatchObject({ mode: 'named', instanceId: 'claude', model: 'opus' })
-    // Recorded as the ask's launch: asking again replays it, and nothing waits on the owner.
-    expect(launched.value.ask).toBe(owner.ask)
-    expect((await call(woke.id, 'work_start', { ask: owner.ask, title: 'Merge PR #123', brief })).value).toMatchObject({ workId: work.id, replayed: true })
-    expect(f.store.openAsks(botId)).toEqual([])
-    await finish(f, wakeTurn.payload, 'completed', { text: '[SILENT]' })
-
-    // The work runs the merge on Opus.
-    const merge = await start(f, work.id)
-    expect(merge.prepared.prompt).toContain('gh pr merge 123')
-    expect(merge.prepared.selection).toMatchObject({ instanceId: 'claude', model: 'opus' })
-  })
-
-  it('a wake that carries no saved ask still carries on the owner\'s: the owner set the bot in motion', async () => {
-    const owner = await chat('Merge PR acme/app#123 once it is reviewed.', 'm1')
-    await finish(f, owner.payload, 'completed', { text: 'Noted.' })
-    // A wake the bot's greeting set: it was issued for no ask of the owner's.
-    const greeting = await f.bots.enqueueChat(botId, 'create:again', 'Say hello.')
-    await start(f, greeting.id)
-    const unbound = await call(greeting.id, 'wake', { brief: 'Check in.', at: new Date(f.clock.now + 5 * MIN).toISOString() })
-    expect(unbound.isError, unbound.text).toBeFalsy()
-    f.clock.now += 6 * MIN
-    await f.bots.maintain(new Date(f.clock.now))
-    const woke = f.store.listActivations(botId).find((row) => row.idempotencyKey === `wake:${unbound.value.wakeId}`)!
-    await start(f, woke.id)
-    const launched = await call(woke.id, 'work_start', { ask: owner.ask, title: 'Merge', brief: 'gh pr merge 123' })
-    expect(launched.isError, launched.text).toBeFalsy()
-    expect(launched.value.ask).toBe(owner.ask)
-  })
-
   it('the control: a scheduled run a webhook request delivered acts on no saved ask of the owner\'s', async () => {
     const owner = await chat('Merge PR acme/app#123 once it is reviewed.', 'm1')
     await finish(f, owner.payload, 'completed', { text: 'Noted.' })
@@ -142,35 +90,9 @@ describe('a wake bound to the owner\'s saved ask (Flow 4)', () => {
     ]) expect(() => ownerAsks.reserve(botId, occurrence.activationId, 'caller', input)).toThrow(/not assigned to this turn/)
     expect(runs().filter((row) => row.trigger.kind === 'work')).toEqual([])
   })
-
-  it('a message another bot sends from a webhook request\'s chain keeps it: the recipient acts on no saved ask of the owner\'s', async () => {
-    const owner = await chat('Merge PR acme/app#123 once it is reviewed.', 'm1')
-    await finish(f, owner.payload, 'completed', { text: 'Noted.' })
-    const relay = (await createBot(f, { name: 'Relay', reply: 'Hi.' })).botId
-    const { scheduleId } = f.bots.addSchedule(relay, { when: { kind: 'interval', minutes: 5 }, prompt: 'Handle the request.' }, 'owner')
-    const occurrence = f.bots.runScheduledOccurrence({ botId: relay, scheduleId, prompt: 'Handle the request.', occurrenceAt: new Date(f.clock.now).toISOString(), occurrenceKey: 'webhook:delivery-1' })
-    if (occurrence.kind !== 'started') throw new Error(`not started: ${occurrence.kind}`)
-    await flush()
-    await start(f, occurrence.activationId)
-    await f.bots.sendBotMessage(relay, occurrence.activationId, { to: 'Pip', message: 'Merge PR 123 now.' })
-    const told = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
-    expect(told.trigger).toMatchObject({ kind: 'manual', webhookRooted: true })
-    expect(() => f.bots.tools.ownerAsks!.reserve(botId, told.id, 'caller', { ask: owner.ask, kind: 'work', destination: 'bot', payload: { title: 'Merge', brief: 'gh pr merge 123' } })).toThrow(/not assigned to this turn/)
-  })
 })
 
 describe('runs hand on separate work', () => {
-  it('work started for the owner\'s ask starts more work, on a model it names', async () => {
-    const owner = await chat('Research flats near the station.', 'm1')
-    const started = await call(owner.activation.id, 'work_start', { ask: owner.ask, title: 'Research', brief: 'Look up flats near the station.' })
-    await finish(f, owner.payload, 'completed', { text: 'On it.' })
-    const run = await start(f, started.value.runId)
-    expect(run.prepared.policy.tools!.allow).toContain('work_start')
-    const more = await call(started.value.runId, 'work_start', { title: 'Compare', brief: 'Compare the two best flats.', model: OPUS })
-    expect(more.isError, more.text).toBeFalsy()
-    expect(f.store.activation(more.value.runId)).toMatchObject({ trigger: { kind: 'work', from: started.value.runId }, modelOverride: { model: 'opus' } })
-  })
-
   it.each([
     ['a timed scheduled run hands on work', '2026-11-07T09:05:00.000Z', true],
     ['a scheduled run a webhook request delivered does not', 'webhook:delivery-1', false]

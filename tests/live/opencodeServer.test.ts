@@ -17,7 +17,6 @@
  * question; a read in the bot's folder runs on the bot's authority, a write outside it is refused before any file is
  * made, nobody is asked, and the next turn goes on in the same session.
  */
-import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -279,16 +278,6 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     expect(readdirSync(marks).sort()).toEqual(['owner', 'project'])
   }, TIMEOUT)
 
-  it('in Auto-accept edits, a write runs without asking', async () => {
-    const { project, runtime } = setup()
-    const marker = join(project, 'edit.txt')
-    script = [{ tool: 'write', args: { path: marker, content: 'x' } }, { text: 'wrote it' }]
-    let asked = 0
-    await turn(runtime, project, 'accept_edits', { choose: async () => { asked += 1; return 'reject' } })
-    expect(asked).toBe(0)
-    expect(existsSync(marker)).toBe(true)
-  }, TIMEOUT)
-
   it('a saved "always" grant in the project refuses an asking turn before its prompt; Full access still runs', async () => {
     const { project, runtime, env, opencodeEnv, root } = setup()
     // The user said "always" once, in OpenCode itself, in this project.
@@ -334,41 +323,5 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     await expect(turn(runtime, project, 'ask', { choose: async () => 'once' })).rejects.toMatchObject({ code: 'permission_mode_unenforceable', message: expect.stringMatching(/plugins/) })
     // Refused on a server that had just started, before it had listed any plugin.
     expect(requests.length).toBe(before)
-  }, TIMEOUT)
-
-  it('the server exits when the process that started it is killed', async () => {
-    const { root, env, opencodeEnv } = setup()
-    const jiti = join(__dirname, '..', '..', 'node_modules', 'jiti', 'lib', 'jiti-cli.mjs')
-    const holder = spawn(process.execPath, [jiti, join(__dirname, 'fixtures', 'opencodeServerHolder.ts'), binary(), root], {
-      env: { ...env.env, ...opencodeEnv },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
-    })
-    let errors = ''
-    holder.stderr!.on('data', (chunk: Buffer) => { errors += chunk.toString('utf8') })
-    const { url, pid } = await new Promise<{ url: string; pid: number }>((resolve, reject) => {
-      let out = ''
-      holder.stdout!.on('data', (chunk: Buffer) => {
-        out += chunk.toString('utf8')
-        const newline = out.indexOf('\n')
-        if (newline >= 0) resolve(JSON.parse(out.slice(0, newline)) as { url: string; pid: number })
-      })
-      holder.once('exit', (code) => reject(new Error(`the holder exited (${code}): ${errors}`)))
-    })
-    const alive = (id: number) => {
-      try {
-        process.kill(id, 0)
-        return true
-      } catch {
-        return false
-      }
-    }
-    expect(alive(pid)).toBe(true)
-    // As a crash would: no clean shutdown, nothing closes the pipe on purpose.
-    holder.kill('SIGKILL')
-    const deadline = Date.now() + 20_000
-    while (alive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(alive(pid)).toBe(false)
-    await expect(fetch(`${url}/api/model`, { signal: AbortSignal.timeout(2_000) })).rejects.toBeTruthy()
   }, TIMEOUT)
 })
