@@ -416,17 +416,25 @@ describe('a steer made while a prompt is on its way', () => {
   })
 })
 
-const clickNewThread = () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="New thread"]')!.click() })
+async function clickNewThread(project?: string): Promise<void> {
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="New thread"]')!.click() })
+  if (project) {
+    const picker = host.querySelector('[role="dialog"][aria-label="New thread"]')!
+    const choice = picker.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')!
+    expect(choice.textContent).toContain(project)
+    await act(async () => { choice.click() })
+  }
+}
 const newDraft = { id: 'draft', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, worktreeEnabled: false, settingsRevision: 1 }
 
 // The chat holding unsent text is a draft of its own: New thread opens a fresh chat beside it, and the text is there
 // again when the person goes back to that chat.
-async function expectDraftKeptBesideFreshChat(text: string) {
+async function expectDraftKeptBesideFreshChat(text: string, project?: string) {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   const { selectThread } = await import('../../src/renderer/lib/threadActions')
   const fresh = { ...newDraft, id: 'fresh' }
   window.mousse.threads.create = vi.fn(async () => fresh)
-  await clickNewThread()
+  await clickNewThread(project)
   await act(async () => { await vi.waitFor(() => expect(useAppStore.getState().activeThreadId).toBe(fresh.id)) })
   expect(window.mousse.threads.create).toHaveBeenCalledOnce()
   expect(composerInput().value).toBe('')
@@ -486,7 +494,7 @@ it('shows a first Send immediately and uses the draft already being created', as
   window.mousse.threads.create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
   window.mousse.threads.select = vi.fn(async () => undefined)
 
-  await clickNewThread()
+  await clickNewThread('Project')
   await send('First prompt while the service is busy')
   expect(transcript.messages.map((message) => message.parts?.[0]?.text)).toContain('First prompt while the service is busy')
   expect(orchestrator.sendToThread).not.toHaveBeenCalled()
@@ -494,7 +502,7 @@ it('shows a first Send immediately and uses the draft already being created', as
   await act(async () => { finish(localDraft) })
   await act(async () => { await vi.waitFor(() => expect(orchestrator.sendToThread).toHaveBeenCalledOnce()) })
   expect(orchestrator.sendToThread).toHaveBeenCalledWith(newDraft.id, expect.objectContaining({ content: 'First prompt while the service is busy' }))
-  expect(window.mousse.threads.create).toHaveBeenCalledOnce()
+  expect(window.mousse.threads.create).toHaveBeenCalledExactlyOnceWith(undefined, 'project', { rememberedChoices: true })
 })
 
 it('saves the draft when a first Send is waiting for creation and the person leaves the composer', async () => {
@@ -513,7 +521,7 @@ it('saves the draft when a first Send is waiting for creation and the person lea
   window.mousse.threads.create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
   window.mousse.threads.select = vi.fn(async () => undefined)
 
-  await clickNewThread()
+  await clickNewThread('Project')
   await send('Keep this after leaving during Send')
   expect(transcript.messages.map((message) => message.parts?.[0]?.text)).toContain('Keep this after leaving during Send')
   await act(async () => { await selectThread(later.id) })
@@ -523,7 +531,7 @@ it('saves the draft when a first Send is waiting for creation and the person lea
   })
   expect(useAppStore.getState().activeThreadId).toBe(later.id)
   expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-  await expectDraftKeptBesideFreshChat('Keep this after leaving during Send')
+  await expectDraftKeptBesideFreshChat('Keep this after leaving during Send', 'Project')
 })
 
 it('keeps the text available when creating the draft fails and Retry succeeds', async () => {
