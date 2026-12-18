@@ -1582,6 +1582,22 @@ describe('the Terminal view of the side panel', () => {
     await settle()
   }
 
+  it('cancelling a retry after a failed move does not reopen the earlier computer', async () => {
+    useComputersStore.setState(({ devices }) => ({
+      devices: [...devices, { ...devices[0], node: 'node_laptop', name: 'Laptop' }]
+    }))
+    await terminalTab()
+    answer = async () => { throw new Error('Could not start shell') }
+    await choose('Mac mini')
+    await choose('Laptop')
+    answer = () => new Promise(() => {})
+    await click(button('Retry', panel()))
+    answer = async () => ({ ptyId: 'local', folder: FOLDER })
+    await click(button('Cancel', panel()))
+    await settle()
+    expect(tabs()).toEqual(['Terminal', 'Terminal'])
+  })
+
   it('Cancel while it connects goes back to the computer the tab was on (this computer when it had none), and a late shell is stopped', async () => {
     await terminalTab()
     let late!: (value: { ptyId: string; folder: string }) => void
