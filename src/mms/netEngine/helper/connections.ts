@@ -364,7 +364,7 @@ export class HelperConnection implements EngineConnection {
     readonly direction: 'inbound' | 'outbound',
     readonly grant?: string,
     readonly endpoint?: string,
-    /** The role this computer holds at the peer, on an outbound connection (`conn.up` says, when it knows). */
+    /** The authenticated grant role in this direction, as the helper reports it. */
     readonly role?: string,
     /** The route it runs over (`conn.up.route`, protocol 1.1). */
     readonly route?: EngineRoute,
@@ -484,7 +484,7 @@ export class HelperConnection implements EngineConnection {
 export interface HelperPeers {
   /** `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true. */
   byIdentity(
-    identity: string
+    identity: string, grant?: string
   ): { node: NodeId; grant: string; endpoint: string; uses?: boolean } | undefined
 }
 
@@ -507,6 +507,7 @@ export class EngineHelper {
   /** The call back being tried on each inbound connection (`served`), by its number: whether it went through. */
   private readonly trying = new Map<number, Promise<boolean>>()
   /** Connections up for an identity with no pairing here yet, by the helper's number. */
+  private readonly pendingStreams = new Map<number, Record<string, unknown>[]>()
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
   /** Live outbound connections whose app-level attach failed while the helper still holds them up. */
   private readonly attachRetries = new Map<number, { timer: ReturnType<typeof setTimeout>; failures: number }>()
@@ -523,8 +524,6 @@ export class EngineHelper {
       name(): string
       /** The profile the endpoint belongs to: a helper started on another profile's endpoint refuses `hello`. */
       profile?(): string
-      /** A connection came up for an identity with no pairing here (the host may owe it a row, §5.1). */
-      unclaimed?(identity: string, inbound: boolean): void
     }
   ) {
     channel.onEvent((event) => this.event(event))
@@ -534,6 +533,7 @@ export class EngineHelper {
       this.connections.clear()
       this.reverse.clear()
       this.unclaimed.clear()
+      this.pendingStreams.clear()
       this.ups.clear()
       this.trying.clear()
       for (const entry of this.attachRetries.values()) clearTimeout(entry.timer)
@@ -646,9 +646,10 @@ export class EngineHelper {
     direction: 'inbound' | 'outbound',
     grant?: string,
     settled?: (through: boolean) => void,
-    retryFailures = 0
+    retryFailures = 0,
+    role?: string
   ): HelperConnection | undefined {
-    const peer = this.options.peers.byIdentity(String(event.identity))
+    const peer = this.options.peers.byIdentity(String(event.identity), grant)
     if (!peer) return undefined
     if (direction === 'outbound') this.clearAttachRetry(conn)
     this.reverse.get(conn)?.resetStreams('cancelled')
@@ -659,7 +660,7 @@ export class EngineHelper {
       direction,
       grant,
       peer.endpoint,
-      undefined,
+      role,
       readRoute(event.route),
       true,
       this.connections.get(conn)?.slots
@@ -770,6 +771,10 @@ export class EngineHelper {
       if (event.identity === identity) {
         this.unclaimed.delete(conn)
         this.up(event)
+        if (this.unclaimed.has(conn)) continue
+        const waiting = this.pendingStreams.get(conn)
+        this.pendingStreams.delete(conn)
+        for (const stream of waiting ?? []) this.event(stream)
       }
   }
 
@@ -832,16 +837,6 @@ export class EngineHelper {
     const conn = event.conn as number,
       identity = event.identity as string
     this.clearAttachRetry(conn)
-    const peer = this.options.peers.byIdentity(identity)
-    if (!peer) {
-      this.unclaimed.set(conn, event)
-      try {
-        this.options.unclaimed?.(identity, event.dir === 'in')
-      } catch {
-        // The row is owed again at the next connection or start.
-      }
-      return
-    }
     const direction = event.dir === 'in' ? 'inbound' : 'outbound'
     // Serving authority exists only on inbound connections, from the grant `conn.up` reports (§3.6).
     const grant =
@@ -850,7 +845,12 @@ export class EngineHelper {
         ? String(event.grant)
         : undefined
     if (direction === 'inbound' && grant === undefined) return
-    const role = direction === 'outbound' && typeof event.role === 'string' ? event.role : undefined
+    const peer = this.options.peers.byIdentity(identity, grant)
+    if (!peer) {
+      this.unclaimed.set(conn, event)
+      return
+    }
+    const role = typeof event.role === 'string' && GRANT_ROLE.test(event.role) ? event.role : undefined
     const connection = new HelperConnection(
       this.channel,
       conn,
@@ -888,6 +888,7 @@ export class EngineHelper {
       if (typeof event.conn !== 'number') return
       this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
+      this.pendingStreams.delete(event.conn)
       this.ups.delete(event.conn)
       this.trying.delete(event.conn)
       const reason = typeof event.reason === 'string' ? event.reason : 'closed'
@@ -908,6 +909,14 @@ export class EngineHelper {
       this.setPaused(undefined)
       return
     }
+    if (event.ev === 'stream.reset') {
+      for (const [conn, waiting] of this.pendingStreams) {
+        const remaining = waiting.filter((stream) => stream.handle !== event.handle)
+        if (remaining.length === 0) this.pendingStreams.delete(conn)
+        else if (remaining.length !== waiting.length) this.pendingStreams.set(conn, remaining)
+      }
+      return
+    }
     if (event.ev === 'stream.incoming') {
       const connection =
         typeof event.conn === 'number' ? this.connections.get(event.conn) : undefined
@@ -916,6 +925,14 @@ export class EngineHelper {
       if (typeof handle !== 'number') return
       const cls = event.class === 'bulk' ? 'bulk' : 'interactive'
       const role = typeof event.role === 'string' && GRANT_ROLE.test(event.role) ? event.role : undefined
+      if (typeof event.conn === 'number' && !connection && this.unclaimed.get(event.conn)?.dir === 'in') {
+        const waiting = this.pendingStreams.get(event.conn) ?? []
+        if (waiting.length < 32) {
+          waiting.push(event)
+          this.pendingStreams.set(event.conn, waiting)
+        } else this.channel.reset(handle, 'refused')
+        return
+      }
       // Only the engine's labels (the helper resets the rest too).
       if (!connection || typeof label !== 'string' || !(ENGINE_LABELS as readonly string[]).includes(label)) {
         this.channel.reset(handle, 'refused')
@@ -933,7 +950,7 @@ export class EngineHelper {
         }
         let served = this.reverse.get(event.conn as number)
         if (!served?.isOpen() || served.grant !== grant)
-          served = this.attachReverse(event.conn as number, up, 'inbound', grant)
+          served = this.attachReverse(event.conn as number, up, 'inbound', grant, undefined, 0, role)
         if (!served) {
           this.channel.reset(handle, 'refused')
           return

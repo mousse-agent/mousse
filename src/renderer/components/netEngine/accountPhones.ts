@@ -29,13 +29,6 @@ export function accountQuestion(approval: Pick<NetEngineAccountApproval, 'name' 
   return `Let ${shown} use this computer?`
 }
 
-/** A level's name, as the picker shows it. */
-export const LEVEL_NAMES: Record<NonNullable<NetEngineAccountPhone['level']>, string> = {
-  view: 'View and chat',
-  work: 'Work on threads',
-  full: 'Full control'
-}
-
 /** Whether a phone joined lately enough to be marked New. */
 export const isNewPhone = (phone: NetEngineAccountPhone, now: number): boolean =>
   phone.joinedAt !== undefined && now - phone.joinedAt < NEW_PHONE_MS

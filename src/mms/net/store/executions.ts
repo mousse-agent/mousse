@@ -80,6 +80,7 @@ export class SqliteExecutionLedger implements ExecutionLedger {
       const previous = this.required(id)
       if (!(to in transitions)) fail('bad_request', 'Unknown execution state.')
       const next = { ...previous, ...patch, state: to, updatedAt: now }
+      if (previous.state === 'uncertain' && patch?.error === undefined) delete next.error
       if (previous.state === to) {
         if (
           (patch?.result !== undefined && !same(previous.result ?? null, patch.result)) ||
@@ -88,7 +89,10 @@ export class SqliteExecutionLedger implements ExecutionLedger {
           fail('conflict', 'Replayed execution outcome differs.')
         return previous
       }
-      if (terminal.has(previous.state) || !transitions[previous.state].includes(to))
+      // Only a node-owned RPC can recover an unknown outcome. Its method must opt in at the dispatcher.
+      const rpcRecovery = previous.state === 'uncertain' && isId('node', previous.scope) &&
+        (to === 'running' || to === 'completed' || to === 'failed')
+      if (!rpcRecovery && (terminal.has(previous.state) || !transitions[previous.state].includes(to)))
         fail('conflict', 'Execution transition is not permitted.')
       if (now < previous.updatedAt) fail('bad_request', 'Execution update time decreased.')
       this.db.charge(1, Buffer.byteLength(json(next)))

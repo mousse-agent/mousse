@@ -1391,10 +1391,13 @@ export const ROUTED_SNAPSHOT_MESSAGE_BYTES = 16 * 1024 * 1024
 export const ROUTED_SNAPSHOT_MESSAGES_MAX = 200
 export const ROUTED_MESSAGES_PAGE_BYTES = 8 * 1024 * 1024
 /**
- * Newest part of a transcript a phone's snapshot carries. A phone holds 8-10 times a snapshot's size while it
- * assembles it, and keeps a saved copy of up to 8 MiB; `earlier` counts the older messages left on the computer.
+ * Newest part of a transcript a phone's snapshot carries: small, so a thread opens fast even over a hosted relay.
+ * `earlier` counts the older messages left on the computer; the phone loads them with `thread.messages` as it
+ * scrolls back.
  */
-export const PHONE_SNAPSHOT_MESSAGE_BYTES = 8 * 1024 * 1024
+export const PHONE_SNAPSHOT_MESSAGE_BYTES = 256 * 1024
+/** Most messages a phone's snapshot of a thread carries (within `PHONE_SNAPSHOT_MESSAGE_BYTES`). */
+export const PHONE_SNAPSHOT_MESSAGES_MAX = 40
 /**
  * Most a phone's page of older messages (`thread.messages`) carries, images included; the newest message before the
  * cursor always comes, whatever its size. A page larger than one RPC reply comes as a paged reply (`reply.page`).

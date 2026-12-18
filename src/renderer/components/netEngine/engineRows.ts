@@ -604,7 +604,11 @@ export interface DeviceRoute {
   /** On the route in use: how it carries its bytes and its round trip ("QUIC · 4 ms"). */
   link?: string
   /** How to remove it, where the owner added it. */
-  remove?: { method: 'netEngine.address.remove' | 'netEngine.relay.disallow'; params: Record<string, string> }
+  remove?: {
+    method: 'netEngine.address.remove' | 'netEngine.relay.disallow' | 'netEngine.routes.removeTunnel' |
+      'netEngine.cloudflare.stop' | 'netEngine.relay.remove'
+    params: Record<string, string>
+  }
 }
 
 /** Addresses longer than this are shortened, with the whole one in the tooltip. */

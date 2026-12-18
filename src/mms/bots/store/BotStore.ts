@@ -670,6 +670,20 @@ ALTER TABLE bot_sandbox ADD COLUMN allowances_json TEXT;
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN exchange INTEGER NOT NULL DEFAULT 0;
 `
+  },
+  {
+    version: 24,
+    sql: `
+CREATE TABLE bot_send_tombstones(
+  request TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER bot_message_send_tombstone AFTER DELETE ON bot_messages
+WHEN OLD.client_request_id IS NOT NULL
+BEGIN
+  INSERT OR IGNORE INTO bot_send_tombstones VALUES(OLD.client_request_id, OLD.bot_id);
+END;
+`
   }
 ]
 
@@ -2935,6 +2949,10 @@ export class BotStore {
   messageByRequest(clientRequestId: string): BotMessageRow | undefined {
     const row = this.get('SELECT * FROM bot_messages WHERE client_request_id = ?', clientRequestId)
     return row ? messageOf(row) : undefined
+  }
+
+  deletedSend(request: string): string | undefined {
+    return this.get('SELECT bot_id FROM bot_send_tombstones WHERE request = ?', request)?.bot_id as string | undefined
   }
 
   /** The newest message carrying an ask's card. */

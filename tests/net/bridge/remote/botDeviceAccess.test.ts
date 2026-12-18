@@ -457,6 +457,25 @@ describe('what is stored', () => {
     expect(JSON.parse(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8'))).toMatchObject({ version: 2 })
   })
 
+  it('carries an older pairing choice across a new pairing and forgets it on removal', () => {
+    earlier({ version: 2, bots: { [A]: { mode: 'chosen', nodes: [PHONE] } } })
+    const device = `cmp_${'9'.repeat(26)}`
+    let active: string | undefined = PHONE
+    const devices = {
+      key: (node: string) => node === PHONE || node === LAPTOP ? device : node,
+      active: (key: string) => key === device ? active : undefined
+    }
+    new BotDeviceAccessStore(dir, undefined, devices).migrateDeviceKeys()
+    const restarted = new BotDeviceAccessStore(dir, undefined, devices)
+    active = undefined
+    restarted.dropDevices(() => false)
+    expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [] })
+    active = LAPTOP
+    expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [LAPTOP] })
+    restarted.forgetDevice(LAPTOP)
+    expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [] })
+  })
+
   it('the snapshot runs once: a restart, or a device linked since, changes nothing; a bot without a choice after it reaches this computer alone', () => {
     const fresh = earlier({ version: 1, bots: { [A]: { mode: 'all' } } })
     expect(fresh.snapshot([A, B], [PHONE])).toBe(true)
