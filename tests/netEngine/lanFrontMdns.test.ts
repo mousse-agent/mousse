@@ -95,6 +95,68 @@ describe('sends the network refuses', () => {
     mdns.close()
   })
 
+  it('a browse that is refused is logged even when announces go out', async () => {
+    const lines: string[] = []
+    class QueryRefusing extends FakeMdns {
+      override query(query: unknown, cb?: (error?: Error) => void): void {
+        super.query(query)
+        cb?.(Object.assign(new Error('send EHOSTUNREACH'), { code: 'EHOSTUNREACH' }))
+      }
+    }
+    const fake = new QueryRefusing()
+    const mdns = makeFrontMdns((line) => lines.push(line), () => fake, () => [HOME])
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
+    expect(lines).toEqual([])
+    await mdns.browse(1)
+    expect(lines).toEqual([
+      'LAN front: mDNS on eth0 could not send (EHOSTUNREACH); other devices may not find this computer there'
+    ])
+    mdns.close()
+  })
+
+  it('a late callback of a socket whose network went and came back neither logs nor hides the new socket’s failure', () => {
+    /** Holds each send's callback until the test calls it. */
+    class Deferred extends FakeMdns {
+      readonly pending: Array<(error?: Error) => void> = []
+      override respond(response: { answers: any[]; additionals?: any[] }, cb?: (error?: Error) => void): void {
+        super.respond(response)
+        if (cb) this.pending.push(cb)
+      }
+    }
+    const refused = () => Object.assign(new Error('send ENETUNREACH'), { code: 'ENETUNREACH' })
+    const lines: string[] = []
+    const made: Deferred[] = []
+    let links = [HOME]
+    vi.useFakeTimers()
+    const mdns = makeFrontMdns(
+      (line) => lines.push(line),
+      () => {
+        const fake = new Deferred()
+        made.push(fake)
+        return fake
+      },
+      () => links
+    )
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
+    const [old] = made
+    const oldAnnounce = old!.pending[0]!
+    links = []
+    vi.advanceTimersByTime(60_000)
+    links = [HOME]
+    vi.advanceTimersByTime(60_000)
+    expect(made).toHaveLength(2)
+    // The removed socket's send fails only now: dropped.
+    oldAnnounce(refused())
+    expect(lines).toEqual([])
+    // The new socket's first failure is logged, once.
+    for (const cb of made[1]!.pending) cb(refused())
+    made[1]!.pending[0]!(refused())
+    expect(lines).toEqual([
+      'LAN front: mDNS on eth0 could not send (ENETUNREACH); other devices may not find this computer there'
+    ])
+    mdns.close()
+  })
+
   it('are logged again once the network came back after it went', () => {
     const lines: string[] = []
     let links = [HOME]
