@@ -64,5 +64,7 @@ describe('who may use a thread\'s browser view', () => {
     const { PLATFORM_REQUEST_METHODS } = await import('../src/main/ipc/registerGuiIpc')
     for (const method of [...BROWSER_VIEW_METHODS, BROWSER_VIEW_CLOSE_METHOD]) expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
     expect(PLATFORM_REQUEST_METHODS.has(BROWSER_VIEW_FILES_METHOD as never)).toBe(false)
+    const { GROUP_TRANSFER_METHODS } = await import('../src/shared/groups')
+    for (const method of GROUP_TRANSFER_METHODS) expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
   })
 })

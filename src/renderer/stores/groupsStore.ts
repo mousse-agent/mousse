@@ -387,6 +387,8 @@ interface GroupsState {
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
   transferAccept(view: GroupView, transferId: string): Promise<TransferAcceptResult>
   forgetTransfer(groupId: string): void
+  /** The unsettled offer frozen for a Group, so a lost reply is read back by status, never resent (Rule 4). */
+  frozenTransfer(groupId: string): { opId: string; successorMemberId: string } | undefined
   /** Sets the devices call and the receipt lookup its writes are read back with. */
   connectDevices(devices: ChatPort['groups.devices'] | null, status?: GroupsAdapter['groups.commands.status']): void
   /**
@@ -469,6 +471,33 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // Ownership transfer requests frozen with their opId until settled (Rule 4).
   const transferOffers = new Map<string, Readonly<TransferOfferInput>>()
   const transferAccepts = new Map<string, Readonly<TransferAcceptInput>>()
+  // Unsettled offers are polled here, not in Group info, so a successor's 60-second acceptance is submitted
+  // even while the panel is closed.
+  const offerWatches = new Map<string, ReturnType<typeof setInterval>>()
+  function unwatchOffer(groupId: string) {
+    const timer = offerWatches.get(groupId)
+    if (timer !== undefined) clearInterval(timer)
+    offerWatches.delete(groupId)
+  }
+  function watchOffer(view: GroupView, opId: string) {
+    const groupId = view.group.groupId
+    unwatchOffer(groupId)
+    const timer = setInterval(() => {
+      void get()
+        .transferStatus(view, opId)
+        .then(
+          (result) => {
+            if (result.state === 'offered') return
+            get().bumpTransferSignal()
+            if (result.state === 'committed') void get().refresh()
+          },
+          (error) => {
+            if (settled(codeOf(error))) unwatchOffer(groupId)
+          }
+        )
+    }, 3000)
+    offerWatches.set(groupId, timer)
+  }
   let deviceStatus: GroupsAdapter['groups.commands.status'] | undefined
   let stop: (() => void) | undefined
   // An interrupted read leaves no active workspace. Only this session may
@@ -513,6 +542,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     api = null
     transferOffers.clear()
     transferAccepts.clear()
+    for (const timer of offerWatches.values()) clearInterval(timer)
+    offerWatches.clear()
   }
   // Automatic navigation retires the old channel's writes just like a click.
   // A refresh of the same target keeps its token: a change notification may
@@ -1071,6 +1102,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
       const groupId = view.group.groupId
       const key = groupId + '/' + successorMemberId
+      const started = session
       const request =
         transferOffers.get(key) ??
         Object.freeze({
@@ -1083,20 +1115,42 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       try {
         const result = await transfer.offer({ ...request })
         if (result.state === 'committed' || result.state === 'expired') transferOffers.delete(key)
+        else if (started === session) watchOffer(view, request.opId)
         return result
       } catch (error) {
         if (settled(codeOf(error)) && transferOffers.get(key) === request) transferOffers.delete(key)
+        else if (started === session) watchOffer(view, request.opId)
         throw error
       }
     },
     async transferStatus(view, opId) {
       const transfer = get().transfer
       if (!transfer) throw Object.assign(new Error('Transfer unavailable'), { code: 'unsupported' })
-      const result = await transfer.status({ groupId: view.group.groupId, opId })
-      if (result.state === 'committed' || result.state === 'expired') {
-        for (const [k, req] of transferOffers) {
-          if (req.groupId === view.group.groupId && req.opId === opId) transferOffers.delete(k)
+      const started = session
+      let result: TransferOfferResult
+      try {
+        result = await transfer.status({ groupId: view.group.groupId, opId })
+      } catch (error) {
+        // The child never journaled this offer (it failed before the write): nothing to read back, so the
+        // owner may start a new offer with a fresh opId. The old opId is never resent.
+        if (codeOf(error) === 'unknown_operation' && started === session) {
+          // Only the lookup's own offer: never a newer offer or another profile's.
+          const groupId = view.group.groupId
+          for (const [k, req] of transferOffers)
+            if (req.groupId === groupId && req.opId === opId) {
+              transferOffers.delete(k)
+              unwatchOffer(groupId)
+            }
         }
+        throw error
+      }
+      if ((result.state === 'committed' || result.state === 'expired') && started === session) {
+        // Settle only this lookup's offer: a newer offer for the Group keeps its entry and its watch.
+        for (const [k, req] of transferOffers)
+          if (req.groupId === view.group.groupId && req.opId === opId) {
+            transferOffers.delete(k)
+            unwatchOffer(view.group.groupId)
+          }
       }
       return result
     },
@@ -1129,7 +1183,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         throw error
       }
     },
+    frozenTransfer(groupId) {
+      for (const req of transferOffers.values())
+        if (req.groupId === groupId) return { opId: req.opId, successorMemberId: req.successorMemberId }
+      return undefined
+    },
     forgetTransfer(groupId) {
+      unwatchOffer(groupId)
       for (const [k, req] of transferOffers) if (req.groupId === groupId) transferOffers.delete(k)
       for (const [k, req] of transferAccepts) if (req.groupId === groupId) transferAccepts.delete(k)
     },

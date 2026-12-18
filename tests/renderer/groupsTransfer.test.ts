@@ -89,7 +89,37 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
               messageId: 'm2',
               memberId: 'jo',
               sequence: '2',
-              text: '[mousse:transfer:offer:v1] {"transferId":"aa"}'
+              text:
+                '[mousse:transfer:offer:v1] {"transferId":"' +
+                'a'.repeat(32) +
+                '","successorId":"' +
+                'b'.repeat(32) +
+                '","revision":"1","expires":1}'
+            },
+            { messageId: 'm3', memberId: 'sam', sequence: '3', text: '[mousse:transfer:offer:v1] just kidding' },
+            {
+              messageId: 'm4',
+              memberId: 'sam',
+              sequence: '4',
+              text: '[mousse:transfer:offer:v1] {"transferId":"example"}'
+            },
+            {
+              messageId: 'm5',
+              memberId: 'sam',
+              sequence: '5',
+              text:
+                '[mousse:transfer:accept:v1] {"transferId":"' +
+                'c'.repeat(32) +
+                '","revision":"x","expires":-1,"acceptance":"sig"}'
+            },
+            {
+              messageId: 'm6',
+              memberId: 'sam',
+              sequence: '6',
+              text:
+                '[mousse:transfer:accept:v1] {"transferId":"' +
+                'c'.repeat(32) +
+                '","revision":"1","expires":1,"acceptance":"sig"}'
             }
           ]
         }
@@ -160,21 +190,12 @@ it('hides transfer controls when capabilities are not advertised (Rule 7)', asyn
   expect(find('Transfer ownership…')).toBeUndefined()
 })
 
-it('lets the owner offer a transfer, freezes opId on retry, and shows expired when window passes', async () => {
+it('lets the owner offer a transfer, reads a dropped reply back by status, and shows expired when window passes', async () => {
   const bridge = makeBridge({
     role: 'owner',
     capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
   })
   bridge.offer.mockRejectedValueOnce(Object.assign(new Error('net'), { code: 'unavailable' }))
-  bridge.offer.mockResolvedValueOnce({
-    opId: 'fixed',
-    groupId: 'atlas',
-    transferId: '1'.repeat(32),
-    successorMemberId: 'sam',
-    expectedRevision: '1',
-    expires: Date.now() + 60_000,
-    state: 'offered'
-  })
   bridge.status.mockResolvedValueOnce({
     opId: 'fixed',
     groupId: 'atlas',
@@ -186,20 +207,20 @@ it('lets the owner offer a transfer, freezes opId on retry, and shows expired wh
   })
   await mountGroup()
   // Internal transfer protocol messages are hidden from the chat transcript.
-  expect(document.body.textContent).not.toContain('[mousse:transfer:offer:v1]')
+  expect(document.body.textContent).not.toContain('a'.repeat(32))
 
   await click('Transfer ownership…')
   await click('Transfer to Sam')
   expect(bridge.offer).toHaveBeenCalledTimes(1)
   const firstOpId = bridge.offer.mock.calls[0][0].opId
 
-  // Retry reuses the exact same frozen opId (Rule 4).
-  await click('Transfer to Sam')
-  expect(bridge.offer).toHaveBeenCalledTimes(2)
-  expect(bridge.offer.mock.calls[1][0].opId).toBe(firstOpId)
+  // A dropped reply is read back by status with the same frozen opId, never resent (Rule 4).
+  expect(find('Transfer to Sam')).toBeUndefined()
 
   // Checking status when expired shows "expired, try again".
   await click('Check status')
+  expect(bridge.status.mock.calls[0][0]).toEqual({ groupId: 'atlas', opId: firstOpId })
+  expect(bridge.offer).toHaveBeenCalledTimes(1)
   expect(document.body.textContent?.toLowerCase()).toContain('expired, try again')
 })
 
@@ -213,8 +234,8 @@ it('shows Accept ownership? prompt to the successor and accepts with a frozen op
     offers: [
       {
         transferId: '2'.repeat(32),
-        fromMemberId: 'jo',
-        expectedRevision: '1',
+        fromMemberId: 'mina',
+        expectedRevision: '9007199254740993',
         expires: Date.now() + 60_000,
         state: 'pending'
       }
@@ -224,7 +245,7 @@ it('shows Accept ownership? prompt to the successor and accepts with a frozen op
     opId: 'acc',
     groupId: 'atlas',
     transferId: '2'.repeat(32),
-    expectedRevision: '1',
+    expectedRevision: '9007199254740993',
     expires: Date.now() + 60_000,
     state: 'accepted'
   })
@@ -235,6 +256,104 @@ it('shows Accept ownership? prompt to the successor and accepts with a frozen op
   expect(bridge.accept.mock.calls[0][0]).toMatchObject({
     groupId: 'atlas',
     transferId: '2'.repeat(32),
-    expectedRevision: '1'
+    expectedRevision: '9007199254740993'
   })
+})
+
+it('reads a lost offer reply back by status, never resends, and polls without a request loop', async () => {
+  const bridge = makeBridge({
+    role: 'owner',
+    capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
+  })
+  bridge.offer.mockRejectedValueOnce(Object.assign(new Error('lost'), { code: 'uncertain' }))
+  bridge.status.mockImplementation(async (input: { opId: string }) => ({
+    opId: input.opId,
+    groupId: 'atlas',
+    transferId: '1'.repeat(32),
+    successorMemberId: 'sam',
+    expectedRevision: '1',
+    expires: Date.now() + 60_000,
+    state: 'offered'
+  }))
+  await mountGroup()
+  // Ordinary text that only starts with the prefix is still shown, even when it looks like JSON.
+  expect(document.body.textContent).toContain('just kidding')
+  expect(document.body.textContent).toContain('{"transferId":"example"}')
+
+  await click('Transfer ownership…')
+  await click('Transfer to Sam')
+  const opId = bridge.offer.mock.calls[0][0].opId
+  expect(find('Check status')).toBeDefined()
+  await click('Check status')
+  expect(bridge.status).toHaveBeenCalledWith({ groupId: 'atlas', opId })
+  await act(async () => useGroupsStore.getState().bumpTransferSignal())
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20))
+  })
+  expect(bridge.status.mock.calls.length).toBeLessThanOrEqual(2)
+  expect(bridge.offer).toHaveBeenCalledTimes(1)
+})
+
+it('keeps polling an open offer after Group info closes, so an acceptance is submitted in time', async () => {
+  const bridge = makeBridge({
+    role: 'owner',
+    capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
+  })
+  const offered = {
+    opId: 'live',
+    groupId: 'atlas',
+    transferId: '1'.repeat(32),
+    successorMemberId: 'sam',
+    expectedRevision: '1',
+    expires: Date.now() + 60_000,
+    state: 'offered'
+  }
+  bridge.offer.mockResolvedValueOnce(offered)
+  bridge.status.mockResolvedValue({ ...offered, state: 'committed' })
+  await mountGroup()
+  await click('Transfer ownership…')
+  await click('Transfer to Sam')
+  const opId = bridge.offer.mock.calls[0][0].opId
+  await act(async () => useGroupsStore.getState().show('chat'))
+  expect(find('Check status')).toBeUndefined()
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 3200))
+  })
+  expect(bridge.status).toHaveBeenCalledWith({ groupId: 'atlas', opId })
+  const calls = bridge.status.mock.calls.length
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 3200))
+  })
+  // Committed: the watch stops.
+  expect(bridge.status.mock.calls.length).toBe(calls)
+}, 15000)
+
+it('lets the owner start a fresh offer when the child never journaled the first one', async () => {
+  const bridge = makeBridge({
+    role: 'owner',
+    capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
+  })
+  bridge.offer.mockRejectedValueOnce(Object.assign(new Error('pipe'), { code: 'unavailable' }))
+  bridge.status.mockRejectedValueOnce(Object.assign(new Error('unknown'), { code: 'unknown_operation' }))
+  bridge.offer.mockResolvedValueOnce({
+    opId: 'next',
+    groupId: 'atlas',
+    transferId: '1'.repeat(32),
+    successorMemberId: 'sam',
+    expectedRevision: '1',
+    expires: Date.now() + 60_000,
+    state: 'offered'
+  })
+  await mountGroup()
+  // An acceptance-shaped message with an invalid revision and expiry stays visible.
+  expect(document.body.textContent).toContain('"revision":"x"')
+  expect(document.body.textContent).toContain('"revision":"1","expires":1,"acceptance":"sig"')
+  await click('Transfer ownership…')
+  await click('Transfer to Sam')
+  const first = bridge.offer.mock.calls[0][0].opId
+  await click('Check status')
+  expect(document.body.textContent).toContain('The transfer didn’t start. Try again.')
+  await click('Transfer to Sam')
+  expect(bridge.offer).toHaveBeenCalledTimes(2)
+  expect(bridge.offer.mock.calls[1][0].opId).not.toBe(first)
 })

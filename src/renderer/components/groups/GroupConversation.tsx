@@ -6,6 +6,43 @@ import type { ProfileChat } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 
+const TRANSFER_CONTROL_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
+/** Only a well-formed control envelope (prefix + JSON object with a transferId) is hidden; other text shows. */
+const HEX16 = /^[0-9a-f]{32}$/
+const keysAre = (body: Record<string, unknown>, keys: string[]) =>
+  Object.keys(body).length === keys.length && keys.every((k) => k in body)
+
+/**
+ * Hide only what the client itself writes and reads back: the exact offer or acceptance envelope, with the
+ * client's field set, 16-byte hex ids and in-range numbers (not the sender's role, which a transfer changes).
+ * Other text shows as written.
+ */
+function isTransferControlMessage(text: string): boolean {
+  const offer = text.startsWith(TRANSFER_CONTROL_PREFIXES[0])
+  if (!offer && !text.startsWith(TRANSFER_CONTROL_PREFIXES[1])) return false
+  let body: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(text.slice(TRANSFER_CONTROL_PREFIXES[offer ? 0 : 1].length))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
+    body = parsed as Record<string, unknown>
+  } catch {
+    return false
+  }
+  const ids =
+    typeof body.transferId === 'string' &&
+    HEX16.test(body.transferId) &&
+    typeof body.revision === 'string' &&
+    /^[0-9]{1,20}$/.test(body.revision)
+  if (!ids || !Number.isSafeInteger(body.expires) || (body.expires as number) < 0) return false
+  return offer
+    ? keysAre(body, ['transferId', 'successorId', 'revision', 'expires']) &&
+        typeof body.successorId === 'string' &&
+        HEX16.test(body.successorId)
+    : keysAre(body, ['transferId', 'revision', 'expires', 'acceptance']) &&
+        typeof body.acceptance === 'string' &&
+        /^(?:[0-9a-f]{2})+$/.test(body.acceptance)
+}
+
 export function GroupConversation({ chat, view }: { chat: ProfileChat; view: GroupView }) {
   const { channel, group } = view
   const canPost = !channel.adminsOnly || group.role !== 'member'
@@ -67,6 +104,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
   useLayoutEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [messages])
+  const visibleMessages = messages.filter((m) => !isTransferControlMessage(m.text))
   const valid = isGroupMessageText(draft)
   const tooLong = !pending && !valid && groupMessageTooLong(draft)
   const enabled = status === 'ready' && canPost && !pending?.busy && !!(pending || valid)
@@ -79,10 +117,10 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
         aria-label={'#' + channel.name + ' messages'}
       >
         {removed && <p className="chat-start-hint">Older messages were removed.</p>}
-        {!messages.length && status === 'ready' && !removed && (
+        {!visibleMessages.length && status === 'ready' && !removed && (
           <p className="chat-start-hint">No messages yet.</p>
         )}
-        {messages.map((message) => {
+        {visibleMessages.map((message) => {
           const sender =
             group.members.find((m) => m.memberId === message.memberId)?.name ?? 'Former member'
           // Only the message the mentions were verified against: a sequence alone may name another message.
