@@ -90,9 +90,12 @@ describe('the turn.start executor', () => {
     expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bots_unavailable' } })
   })
 
-  it('a payload of an unknown kind is refused, not cast to a send', async () => {
-    const sent = await engine.sendWithStart({ kind: 'send', threadId: 't', clientRequestId: 'future-1', source: 'gui' },
-      (runId) => ({ kind: 'bot2', runId, threadId: 't', input: { content: 'run me', mode: 'agent' } }))
+  it.each([
+    ['an unknown kind', 't', { kind: 'bot2', input: { content: 'run me', mode: 'agent' } }],
+    ['a retired integration effect on a bot thread', 'bot-thread', { kind: 'integration', delegationId: 'd-1' }]
+  ] as const)('refuses %s before calling a provider', async (_name, threadId, payload) => {
+    const sent = await engine.sendWithStart({ kind: 'send', threadId, clientRequestId: 'unknown-1', source: 'gui' },
+      (runId) => ({ ...payload, runId, threadId }))
     if (sent.status !== 'accepted') throw new Error('rejected')
     await execute(outbox.listForRun(sent.runId).find((effect) => effect.kind === 'turn.start')!)
     expect(runTurn).not.toHaveBeenCalled()
