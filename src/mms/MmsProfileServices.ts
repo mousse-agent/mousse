@@ -182,6 +182,7 @@ import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
+import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { engineGroupTurns } from './groups/bots/engineTurns'
 import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
@@ -1483,6 +1484,7 @@ export class MmsProfileServices {
         memory: {
           activationOf: (threadId) => personalBots.tools.activationOf(threadId),
           memory,
+          scopedTurn: (activationId) => isGroupTurnKey(this.personalBotStore?.activation(activationId)?.idempotencyKey ?? ''),
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)

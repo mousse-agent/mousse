@@ -67,6 +67,8 @@ export interface GroupBotTurns {
     messageId: string
     memberId: string
     text: string
+    /** The channel's messages before the mention, oldest first (read-only, at most a page). */
+    recent?: { memberId: string; text: string }[]
   }): Promise<{ reply?: string }>
 }
 
@@ -269,6 +271,15 @@ export class GroupBotBridge {
         }
         save()
         if (seen || !binding.allowed.includes(mention.memberId)) continue
+        // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
+        const recent = await this.groups
+          .call('groups.history', {
+            groupId: binding.groupId,
+            channelId: mention.channelId,
+            before: (BigInt(mention.sequence)).toString()
+          })
+          .then((page) => page.messages.map((m) => ({ memberId: m.memberId, text: m.text })))
+          .catch(() => [])
         const { reply } = await this.turns.mention({
           mousseBotId: binding.mousseBotId,
           groupBotId: binding.botId,
@@ -276,7 +287,8 @@ export class GroupBotBridge {
           channelId: mention.channelId,
           messageId: mention.messageId,
           memberId: mention.memberId,
-          text: mention.text
+          text: mention.text,
+          ...(recent.length ? { recent } : {})
         })
         const text = fitted(reply ?? '')
         if (!text) continue

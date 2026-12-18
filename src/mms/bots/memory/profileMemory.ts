@@ -1,3 +1,4 @@
+import { isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { chatRowAnsweredElsewhere } from '../activation/unattended'
 import { BotMemoryStore, type BotMemoryStoreOptions } from './BotMemoryStore'
 import { createBotJournal, type BotJournalCaptureOptions } from './capture'
@@ -19,6 +20,10 @@ export function createProfileBotMemory(options: {
   const journal = createBotJournal({ ...options.journal, store: memory })
   const activations = options.activations
   const answeredElsewhere = activations ? { answeredElsewhere: (_botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, readerId, row) } : {}
-  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, store: memory, journal })
+  // A Group mention's turn runs in an isolated context (issue #3287, D5).
+  const scoped = activations
+    ? { scopedTurn: (_botId: string, activationId: string) => isGroupTurnKey(activations.activation(activationId)?.idempotencyKey ?? '') }
+    : {}
+  const pack = createBotContextProvider({ ...options.context, ...answeredElsewhere, ...scoped, store: memory, journal })
   return { memory, journal, pack }
 }

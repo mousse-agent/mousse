@@ -86,7 +86,11 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           .receiveBotMessage({
             botId: input.mousseBotId,
             from: { node, botId: input.memberId, name: 'A Group member', chain: 0 },
-            message: input.text,
+            message: input.recent?.length
+              ? `Recent messages in this channel (oldest first):\n${input.recent
+                  .map((m) => `[member ${m.memberId.slice(0, 8)}] ${m.text}`)
+                  .join('\n')}\n\nThe message that mentions you, from member ${input.memberId.slice(0, 8)}:\n${input.text}`
+              : input.text,
             messageId,
             device: { limit: 'ask' },
             origin: 'webhook'
