@@ -260,12 +260,12 @@ export function validateRemoteParams(
       if (Object.keys(m).some((key) => !['instanceId', 'llmProvider', 'model', 'effort'].includes(key)))
         throw new NetError('bad_request')
       for (const [key, max, required] of [
-        ['instanceId', 256, false],
+        ['instanceId', 256, true],
         ['llmProvider', 256, false],
         ['model', 512, true],
         ['effort', 64, false]
       ] as const) {
-        if (!required && m[key] === undefined) continue
+        if (!required && (m[key] === undefined || (key === 'llmProvider' && m[key] === ''))) continue
         if (
           typeof m[key] !== 'string' ||
           !(m[key] as string).trim() ||
@@ -273,8 +273,6 @@ export function validateRemoteParams(
         )
           throw new NetError('bad_request')
       }
-      if (m.instanceId === undefined && m.llmProvider === undefined)
-        throw new NetError('bad_request')
       break
     }
     case 'attachments.stage':

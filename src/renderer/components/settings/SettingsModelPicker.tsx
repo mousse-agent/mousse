@@ -69,7 +69,7 @@ export function SettingsModelPicker({
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const selected = Boolean(providerId && modelId)
+  const selected = Boolean(instanceId && modelId)
   const clearActive = clear?.active ?? !selected
   // The menus offer each level of a model as an id of its own.
   const pickerId = selectEffort ? pickerModelId({ model: modelId, effort }) : modelId
@@ -149,7 +149,7 @@ export function SettingsModelPicker({
         disabled={disabled || (providers.length === 0 && !unavailableProviders?.length && (!clear || clearActive))}
         onClick={() => setOpen((current) => !current)}
       >
-        {selected && <ProviderIcon providerId={providerId} size={14} badge={badge} />}
+        {selected && <ProviderIcon providerId={providerId || listing?.id || instanceId || ''} size={14} badge={badge} />}
         {/* With an entry, model and entry each shrink and cut with an ellipsis, so a narrow control still shows both. */}
         <span className={`settings-model-btn-label${where ? ' with-entry' : ''}`}>
           {where ? <><span className="settings-model-btn-model">{label}</span><span className="settings-model-btn-entry">· {where}</span></> : label}

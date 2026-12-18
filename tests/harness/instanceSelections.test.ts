@@ -22,6 +22,11 @@ describe('stored selections', () => {
       expect(() => reloaded.set({ integrations: { skills: { model: { review: LEGACY } } } })).toThrow(/provider instance/)
       expect(reloaded.get().title).toEqual(WORK)
       expect(reloaded.get().integrations.skills.model.review).toEqual(WORK)
+
+      const automatic = { instanceId: '', llmProvider: '', model: '' }
+      reloaded.set({ title: automatic, integrations: { skills: { model: { review: automatic } } } })
+      expect(reloaded.get().title).toEqual(automatic)
+      expect(reloaded.get().integrations.skills.model.review).toEqual(automatic)
     } finally { rmSync(home, { recursive: true, force: true }) }
   })
 })

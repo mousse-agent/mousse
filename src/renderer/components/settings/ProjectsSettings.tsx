@@ -139,7 +139,7 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
   const modelValues = targets.map((target) => target.threadDefaults?.model ??
     (target.threadDefaults?.model === undefined && target.newThread?.model ? 'last-used' : null))
   const modelMixed = new Set(modelValues.map((model) =>
-    typeof model === 'object' && model ? JSON.stringify([model.llmProvider, model.model, model.effort]) : model)).size > 1
+    typeof model === 'object' && model ? JSON.stringify([model.instanceId, model.model, model.effort]) : model)).size > 1
   const defaultModel = !modelMixed && typeof modelValues[0] === 'object' ? modelValues[0] : undefined
   const workspace = commonValue(targets.map(workspaceSetting)) ?? 'mixed'
   const permission = commonValue(targets.map(permissionSetting)) ?? 'mixed'

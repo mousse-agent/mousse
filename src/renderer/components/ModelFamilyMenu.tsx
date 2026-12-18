@@ -1095,7 +1095,7 @@ export function getGroupedModelButtonParts(
   /** The selection's instance: picks the right listing when one provider has several. */
   instanceId?: string
 ): string[] {
-  if (!providerId || !modelId) return ['Select model']
+  if (!modelId || (!providerId && !instanceId)) return ['Select model']
   const choice = resolveModelChoice({ instanceId, provider: providerId, model: modelId }, providers)
   const listing = providers.find((entry) => listingServes(entry, { instanceId, llmProvider: providerId }))
   const listed = listing ? findListedModel(listing.models, modelId) : undefined
