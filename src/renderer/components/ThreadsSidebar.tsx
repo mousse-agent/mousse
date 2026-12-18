@@ -1057,12 +1057,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const filterShow = useThreadFilterStore((s) => s.show)
   const savedFilterProjectId = useThreadFilterStore((s) => s.projectId)
   const filterProjectId = savedFilterProjectId === null ? null : groupOf.get(savedFilterProjectId) ?? savedFilterProjectId
-  const filterBotId = useThreadFilterStore((s) => s.botId)
+  const filterBotIds = useThreadFilterStore((s) => s.botIds)
   const filterComputerIds = useThreadFilterStore((s) => s.computerIds)
   const hiddenProjectIds = useThreadFilterStore((s) => s.hiddenProjects)
   const filter = useMemo<ThreadFilter>(
-    () => ({ query: filterQuery, show: filterShow, projectId: filterProjectId, botId: filterBotId, computerIds: filterComputerIds, archived: filterArchived }),
-    [filterQuery, filterShow, filterProjectId, filterBotId, filterComputerIds, filterArchived]
+    () => ({ query: filterQuery, show: filterShow, projectId: filterProjectId, botIds: filterBotIds, computerIds: filterComputerIds, archived: filterArchived }),
+    [filterQuery, filterShow, filterProjectId, filterBotIds, filterComputerIds, filterArchived]
   )
   const filtering = filterNarrows(filter)
   const bots = useBotsStore((s) => s.bots)
@@ -1149,10 +1149,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. A thread of
   // another computer is hidden by that computer (`threads.setHidden` routes there).
   const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.hidden), [availableThreads])
-  const archivedThreads = useMemo(
-    () => sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
-    [archivedListThreads, agentThreadIds]
-  )
+  // The Projects tree's unticked projects are left out of Archived too, so the footer lists what the tree above it does.
+  const archivedThreads = useMemo(() => {
+    const hidden = contentView === 'projects' ? new Set(hiddenProjectIds) : undefined
+    return sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) && !agentThreadIds.has(thread.id) &&
+      !(hidden?.size && thread.projectId && hidden.has(groupOf.get(thread.projectId) ?? thread.projectId))))
+  }, [archivedListThreads, agentThreadIds, contentView, hiddenProjectIds, groupOf])
   // The Threads tab: in the order its rows were dragged into, with threads started since on top, newest
   // first. Later messages do not move a row. With the filter's Archived on, both tabs list the archived threads instead.
   const feedThreads = useMemo(
@@ -1430,7 +1432,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const projectThreadsOf = (groupId: string) => treeThreadsByGroup.get(groupId) ?? NO_GROUP_THREADS
   // The filter leaves out the projects unticked in its menu and, while it narrows to some threads, the projects with none
   // of them; those it keeps show open.
-  const treeNarrowed = filter.show === 'bots' || filter.botId !== null || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
+  const treeNarrowed = filter.show === 'bots' || filter.botIds.length > 0 || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
   const hiddenProjectSet = new Set(hiddenProjectIds)
   const shownGroups = projectGroups.filter((group) => !hiddenProjectSet.has(group.id) &&
     (filter.projectId === null || group.id === filter.projectId) &&

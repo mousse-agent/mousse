@@ -64,7 +64,8 @@ const EMPTY_COMPUTERS: readonly ComputerOption[] = []
  *   above it; picking one (click, or Enter on the highlighted one) makes it a filter.
  * - The button opens a short menu: Show, "Project ›", "Bot ›" and (when other computers exist) "Computer ›" (each a
  *   small searchable list beside it), "Group by status" (list view only: `byStatus`, `onByStatusChange`) and Archived. In the Projects tab the menu ticks the projects instead (up to
- *   five in place, more in a "Projects ›" list of checkboxes); unticking one leaves it out of the tree.
+ *   five in place, more in a "Projects ›" list of checkboxes); unticking one leaves it out of the tree, and "All projects" there unticks them all once all are ticked. Bot and
+ *   Computer each take several.
  *
  * The swap button after it switches the Threads tab between the Projects tree and the list of cards (`onSwapView`).
  */
@@ -87,7 +88,7 @@ export function ThreadFilterBar({ view, projectId, projects, bots, computers = E
   const fieldRef = useRef<HTMLInputElement>(null)
 
   // The bots are read once something here needs them.
-  const needBots = menuOpen || filter.query.trim() !== '' || filter.botId !== null
+  const needBots = menuOpen || filter.query.trim() !== '' || filter.botIds.length > 0
   useEffect(() => {
     if (needBots && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
   }, [needBots])
@@ -95,11 +96,10 @@ export function ThreadFilterBar({ view, projectId, projects, bots, computers = E
   const suggestions = useMemo(() => filterSuggestions(filter.query, { ...filter, projectId }, projects, bots, computers), [filter, projectId, projects, bots, computers])
   useEffect(() => setActive(0), [filter.query])
   const projectOption = projects.find((option) => option.id === projectId)
-  const botOption = bots.find((option) => option.id === filter.botId)
 
   const pick = (suggestion: FilterSuggestion) => {
     if (suggestion.kind === 'project') filter.setProject(suggestion.id)
-    else if (suggestion.kind === 'bot') filter.setBot(suggestion.id)
+    else if (suggestion.kind === 'bot') filter.addBot(suggestion.id)
     else filter.addComputer(suggestion.id)
     filter.setQuery('')
     fieldRef.current?.focus()
@@ -122,10 +122,16 @@ export function ThreadFilterBar({ view, projectId, projects, bots, computers = E
 
   const hiddenCount = view === 'projects' ? filter.hiddenProjects.filter((id) => projects.some((option) => option.id === id)).length : 0
   const chips: { key: string; icon: ReactNode; label: string; title: string; clear(): void }[] = [
-    ...(filter.botId !== null ? [{
-      key: 'bot', icon: botOption ? <BotMark option={botOption} /> : <Bot size={13} aria-hidden="true" />,
-      label: botOption?.name ?? 'Bot', title: 'Bot', clear: () => filter.setBot(null)
-    }] : []),
+    ...filter.botIds.map((id) => {
+      const option = bots.find((entry) => entry.id === id)
+      return {
+        key: `bot:${id}`,
+        icon: option ? <BotMark option={option} /> : <Bot size={13} aria-hidden="true" />,
+        label: option?.name ?? 'Bot',
+        title: 'Bot',
+        clear: () => filter.removeBot(id)
+      }
+    }),
     ...(filter.projectId !== null ? [{
       key: 'project', icon: projectOption ? <ProjectMark option={projectOption} size={13} /> : <Folder size={13} aria-hidden="true" />,
       label: projectOption?.name ?? 'Project', title: 'Project', clear: () => filter.setProject(null)
@@ -140,7 +146,7 @@ export function ThreadFilterBar({ view, projectId, projects, bots, computers = E
         clear: () => filter.removeComputer(id)
       }
     }),
-    ...(filter.show !== 'mine' && filter.botId === null ? [{
+    ...(filter.show !== 'mine' && filter.botIds.length === 0 ? [{
       key: 'show', icon: <Bot size={13} aria-hidden="true" />, label: filter.show === 'all' ? 'All threads' : SHOW_LABELS[filter.show], title: 'Show', clear: () => filter.setShow('mine')
     }] : []),
     ...(filter.archived ? [{ key: 'archived', icon: <Archive size={13} aria-hidden="true" />, label: 'Archived', title: 'Archived', clear: () => filter.setArchived(false) }] : []),
@@ -148,7 +154,7 @@ export function ThreadFilterBar({ view, projectId, projects, bots, computers = E
       key: 'hidden', icon: <EyeOff size={13} aria-hidden="true" />, label: `${hiddenCount} hidden`, title: 'Hidden projects', clear: filter.clearHiddenProjects
     }] : [])
   ]
-  const menuSet = filter.show !== 'mine' || filter.archived || filter.projectId !== null || filter.botId !== null || filter.computerIds.length > 0 || hiddenCount > 0
+  const menuSet = filter.show !== 'mine' || filter.archived || filter.projectId !== null || filter.botIds.length > 0 || filter.computerIds.length > 0 || hiddenCount > 0
 
   return (
     <div className="thread-filter">
@@ -245,7 +251,6 @@ export function ThreadFilterBar({ view, projectId, projects, bots, computers = E
           bots={bots}
           computers={computers}
           projectOption={projectOption}
-          botOption={botOption}
           byStatus={listOptions ? byStatus : undefined}
           onByStatusChange={onByStatusChange}
           onClose={(refocus) => {
@@ -263,7 +268,7 @@ type SubKind = 'project' | 'shown' | 'bot' | 'computer'
 /** The Projects tab's menu ticks this many projects in place; with more, they move into "Projects ›". */
 const INLINE_PROJECTS = 5
 
-function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption, botOption, byStatus, onByStatusChange, onClose }: {
+function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption, byStatus, onByStatusChange, onClose }: {
   byStatus?: boolean
   onByStatusChange?: (on: boolean) => void
   view: 'projects' | 'threads'
@@ -272,7 +277,6 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
   bots: readonly BotOption[]
   computers: readonly ComputerOption[]
   projectOption?: ProjectOption
-  botOption?: BotOption
   onClose(refocus: boolean): void
 }) {
   const filter = useThreadFilterStore()
@@ -328,8 +332,10 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
       multiple: true,
       anyChecked: hiddenCount === 0,
       mark: (option) => <ProjectMark option={option as ProjectOption} />,
+      // "All projects" shows them all, or, when all show already, hides them all so one can be ticked alone.
       pick: (id) => {
-        if (id === null) filter.clearHiddenProjects()
+        if (id === null && hiddenCount === 0) filter.hideProjects(projects.map((option) => option.id))
+        else if (id === null) filter.clearHiddenProjects()
         else filter.setProjectHidden(id, !hidden.has(id))
       }
     },
@@ -337,9 +343,13 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
       anyLabel: 'Any bot',
       searchLabel: 'Search bots',
       options: bots,
-      selected: filter.botId !== null ? [filter.botId] : [],
+      selected: filter.botIds,
+      multiple: true,
       mark: (option) => <BotMark option={option as BotOption} />,
-      pick: (id) => filter.setBot(id)
+      pick: (id) => {
+        if (id === null) filter.clearBots()
+        else filter.toggleBot(id)
+      }
     },
     computer: {
       anyLabel: 'All computers',
@@ -359,6 +369,11 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
     : filter.computerIds.length === 1
       ? (computers.find((option) => option.id === filter.computerIds[0])?.name ?? 'Computer')
       : `${filter.computerIds.length} selected`
+  const botValue = filter.botIds.length === 0
+    ? 'Any'
+    : filter.botIds.length === 1
+      ? (bots.find((option) => option.id === filter.botIds[0])?.name ?? 'Bot')
+      : `${filter.botIds.length} selected`
   const subTrigger = (kind: SubKind, label: string, value: string) => {
     const config = subConfig[kind]
     return (
@@ -430,8 +445,8 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
             role="menuitemradio"
             aria-checked={filter.show === show}
             className="threads-context-menu-item thread-filter-menu-item"
-            disabled={filter.botId !== null}
-            title={filter.botId !== null ? 'A bot is chosen: its threads show' : undefined}
+            disabled={filter.botIds.length > 0}
+            title={filter.botIds.length > 0 ? 'A bot is chosen: its threads show' : undefined}
             onClick={() => filter.setShow(show)}
           >
             <span className="thread-filter-check" aria-hidden="true">{filter.show === show && <Check size={14} strokeWidth={2.2} />}</span>
@@ -462,7 +477,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
             <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
           </>
         ) : subTrigger('project', 'Project', projectOption?.name ?? 'All')}
-        {subTrigger('bot', 'Bot', botOption?.name ?? 'Any')}
+        {subTrigger('bot', 'Bot', botValue)}
         {computers.length > 0 && subTrigger('computer', 'Computer', computerValue)}
         <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
         {byStatus !== undefined && onByStatusChange && (
