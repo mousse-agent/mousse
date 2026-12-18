@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Ember</title>
+  <defs>
+    <radialGradient id="ember-pool" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(128 128) rotate(0) scale(176 162)">
+      <stop offset="0" stop-color="#300836" stop-opacity="1"/>
+      <stop offset="0.48" stop-color="#860228" stop-opacity="1"/>
+      <stop offset="0.76" stop-color="#e91424" stop-opacity="1"/>
+      <stop offset="1" stop-color="#ff4bc7" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="ember-bloom" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(158 38) rotate(26) scale(190 65)">
+      <stop offset="0" stop-color="#ffe8a7" stop-opacity="1"/>
+      <stop offset="0.32" stop-color="#ff4bc7" stop-opacity="1"/>
+      <stop offset="0.72" stop-color="#e91424" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#e91424" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ember-fold" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(96 170) rotate(-11) scale(154 81)">
+      <stop offset="0" stop-color="#ffe8a7" stop-opacity="1"/>
+      <stop offset="0.32" stop-color="#ff6537" stop-opacity="1"/>
+      <stop offset="0.66" stop-color="#e91424" stop-opacity="1"/>
+      <stop offset="1" stop-color="#300836" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ember-tip" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(175 130) rotate(-65) scale(119 51)">
+      <stop offset="0" stop-color="#ff6537" stop-opacity="0.88"/>
+      <stop offset="0.55" stop-color="#e91424" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#e91424" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="ember-soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="ember-grain" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".78" numOctaves="3" seed="12"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <clipPath id="ember-disc"><circle cx="128" cy="128" r="128"/></clipPath>
+  </defs>
+  <g clip-path="url(#ember-disc)">
+    <circle cx="128" cy="128" r="140" fill="url(#ember-pool)"/>
+    <g transform="rotate(215 128 128) scale(-1 1) translate(-256 0)">
+      <circle cx="128" cy="128" r="140" fill="url(#ember-bloom)"/>
+      <g fill="none" filter="url(#ember-soft)">
+        <path d="M-40 286 C38 106 202 228 180 101 C166 21 80 56 80 108" stroke="url(#ember-fold)" stroke-width="72"/>
+        <path d="M-40 286 C38 106 202 228 180 101 C166 21 80 56 80 108" stroke="url(#ember-fold)" stroke-width="31" transform="translate(0 -15)"/>
+        <path d="M-40 286 C38 106 202 228 180 101 C166 21 80 56 80 108" stroke="url(#ember-bloom)" stroke-width="20" transform="translate(0 -23)" opacity=".94"/>
+      </g>
+      <path d="M-40 286 C38 106 202 228 180 101 C166 21 80 56 80 -55" fill="none" stroke="url(#ember-fold)" stroke-width="54" stroke-linecap="round" opacity=".54" transform="translate(0 -12)"/>
+      <circle cx="128" cy="128" r="140" fill="url(#ember-tip)"/>
+    </g>
+    <rect width="256" height="256" filter="url(#ember-grain)" opacity=".19"/>
+  </g>
+</svg>

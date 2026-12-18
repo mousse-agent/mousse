@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Hibiscus</title>
+  <defs>
+    <radialGradient id="hibiscus-pool" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(128 128) rotate(0) scale(176 162)">
+      <stop offset="0" stop-color="#350939" stop-opacity="1"/>
+      <stop offset="0.48" stop-color="#81067c" stop-opacity="1"/>
+      <stop offset="0.76" stop-color="#f125b3" stop-opacity="1"/>
+      <stop offset="1" stop-color="#bf74ff" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="hibiscus-bloom" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(158 38) rotate(26) scale(190 65)">
+      <stop offset="0" stop-color="#fff1dc" stop-opacity="1"/>
+      <stop offset="0.32" stop-color="#bf74ff" stop-opacity="1"/>
+      <stop offset="0.72" stop-color="#f125b3" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#f125b3" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hibiscus-fold" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(96 170) rotate(-11) scale(154 81)">
+      <stop offset="0" stop-color="#fff1dc" stop-opacity="1"/>
+      <stop offset="0.32" stop-color="#ff8eac" stop-opacity="1"/>
+      <stop offset="0.66" stop-color="#f125b3" stop-opacity="1"/>
+      <stop offset="1" stop-color="#350939" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hibiscus-tip" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(175 130) rotate(-65) scale(119 51)">
+      <stop offset="0" stop-color="#ff8eac" stop-opacity="0.88"/>
+      <stop offset="0.55" stop-color="#f125b3" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#f125b3" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="hibiscus-soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="hibiscus-grain" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".78" numOctaves="3" seed="8"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <clipPath id="hibiscus-disc"><circle cx="128" cy="128" r="128"/></clipPath>
+  </defs>
+  <g clip-path="url(#hibiscus-disc)">
+    <circle cx="128" cy="128" r="140" fill="url(#hibiscus-pool)"/>
+    <g transform="rotate(-128 128 128) scale(-1 1) translate(-256 0)">
+      <circle cx="128" cy="128" r="140" fill="url(#hibiscus-bloom)"/>
+      <g fill="none" filter="url(#hibiscus-soft)">
+        <path d="M-32 135 C56 70 89 251 184 149 C261 66 142 1 93 50" stroke="url(#hibiscus-fold)" stroke-width="72"/>
+        <path d="M-32 135 C56 70 89 251 184 149 C261 66 142 1 93 50" stroke="url(#hibiscus-fold)" stroke-width="31" transform="translate(0 -15)"/>
+        <path d="M-32 135 C56 70 89 251 184 149 C261 66 142 1 93 50" stroke="url(#hibiscus-bloom)" stroke-width="20" transform="translate(0 -23)" opacity=".94"/>
+      </g>
+      <path d="M-32 135 C56 70 89 251 184 149 C261 66 142 1 93 -55" fill="none" stroke="url(#hibiscus-fold)" stroke-width="54" stroke-linecap="round" opacity=".54" transform="translate(0 -12)"/>
+      <circle cx="128" cy="128" r="140" fill="url(#hibiscus-tip)"/>
+    </g>
+    <rect width="256" height="256" filter="url(#hibiscus-grain)" opacity=".19"/>
+  </g>
+</svg>

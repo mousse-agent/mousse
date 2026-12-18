@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Pistachio</title>
+  <defs>
+    <radialGradient id="pistachio-pool" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(128 128) rotate(0) scale(176 162)">
+      <stop offset="0" stop-color="#041f2e" stop-opacity="1"/>
+      <stop offset="0.48" stop-color="#005349" stop-opacity="1"/>
+      <stop offset="0.76" stop-color="#00a471" stop-opacity="1"/>
+      <stop offset="1" stop-color="#39ffce" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="pistachio-bloom" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(158 38) rotate(26) scale(190 65)">
+      <stop offset="0" stop-color="#ffffd0" stop-opacity="1"/>
+      <stop offset="0.32" stop-color="#39ffce" stop-opacity="1"/>
+      <stop offset="0.72" stop-color="#00a471" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#00a471" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pistachio-fold" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(96 170) rotate(-11) scale(154 81)">
+      <stop offset="0" stop-color="#ffffd0" stop-opacity="1"/>
+      <stop offset="0.32" stop-color="#a8e638" stop-opacity="1"/>
+      <stop offset="0.66" stop-color="#00a471" stop-opacity="1"/>
+      <stop offset="1" stop-color="#041f2e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pistachio-tip" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(175 130) rotate(-65) scale(119 51)">
+      <stop offset="0" stop-color="#a8e638" stop-opacity="0.88"/>
+      <stop offset="0.55" stop-color="#00a471" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#00a471" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="pistachio-soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="pistachio-grain" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".78" numOctaves="3" seed="4"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <clipPath id="pistachio-disc"><circle cx="128" cy="128" r="128"/></clipPath>
+  </defs>
+  <g clip-path="url(#pistachio-disc)">
+    <circle cx="128" cy="128" r="140" fill="url(#pistachio-pool)"/>
+    <g transform="rotate(35 128 128) scale(-1 1) translate(-256 0)">
+      <circle cx="128" cy="128" r="140" fill="url(#pistachio-bloom)"/>
+      <g fill="none" filter="url(#pistachio-soft)">
+        <path d="M-35 187 C42 84 118 232 184 128 C229 57 122 22 107 90" stroke="url(#pistachio-fold)" stroke-width="72"/>
+        <path d="M-35 187 C42 84 118 232 184 128 C229 57 122 22 107 90" stroke="url(#pistachio-fold)" stroke-width="31" transform="translate(0 -15)"/>
+        <path d="M-35 187 C42 84 118 232 184 128 C229 57 122 22 107 90" stroke="url(#pistachio-bloom)" stroke-width="20" transform="translate(0 -23)" opacity=".94"/>
+      </g>
+      <path d="M-35 187 C42 84 118 232 184 128 C229 57 122 22 107 -55" fill="none" stroke="url(#pistachio-fold)" stroke-width="54" stroke-linecap="round" opacity=".54" transform="translate(0 -12)"/>
+      <circle cx="128" cy="128" r="140" fill="url(#pistachio-tip)"/>
+    </g>
+    <rect width="256" height="256" filter="url(#pistachio-grain)" opacity=".19"/>
+  </g>
+</svg>

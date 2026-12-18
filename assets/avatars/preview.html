@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mousse ID · Avatar collection</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; display: grid; grid-template-columns: repeat(2, 1fr); font: 14px system-ui, sans-serif }
+  section { padding: 32px; background: #faf9fc; color: #231e2a }
+  section + section { background: #141218; color: #faf9fc }
+  header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 28px }
+  h1 { margin: 0; font-size: 20px; letter-spacing: -.6px }
+  small { opacity: .72; font-size: 12px }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 30px 16px }
+  a { color: inherit; text-decoration: none; display: grid; justify-items: center; gap: 10px; font-weight: 550 }
+  a:hover { text-decoration: underline }
+  span { display: flex; gap: 14px; align-items: center }
+  @media (max-width: 990px) { body { grid-template-columns: 1fr } }
+  @media (max-width: 440px) { section { padding: 18px } header { flex-direction: column; gap: 4px } }
+</style>
+<section></section>
+<section></section>
+<script>
+  const names = [
+    'Lilac', 'Sorbet', 'Lagoon', 'Pistachio',
+    'Cosmos', 'Honey', 'Glacier', 'Hibiscus',
+    'Tide', 'Truffle', 'Iris', 'Ember'
+  ]
+  for (const [index, section] of document.querySelectorAll('section').entries()) {
+    section.innerHTML = `
+      <header>
+        <h1>Mousse ID</h1>
+        <small>${index ? 'Dark' : 'Light'} · 128 / 48 / 24 px</small>
+      </header>
+      <div class="grid"></div>`
+    for (const name of names) {
+      const src = name.toLowerCase() + '.svg'
+      const image = size => `<img src="${src}" width="${size}" height="${size}" alt="">`
+      section.querySelector('.grid').insertAdjacentHTML('beforeend', `
+        <a href="${src}">
+          ${image(128)}
+          ${name}
+          <span>${image(48)}${image(24)}</span>
+        </a>`)
+    }
+  }
+</script>
+</html>
