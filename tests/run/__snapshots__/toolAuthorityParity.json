@@ -162,11 +162,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -497,11 +494,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -840,11 +834,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -1172,11 +1163,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -1501,11 +1489,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -1740,11 +1725,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
    "thread_create subagent": "held",
    "thread_create thread": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "thread_create thread-b": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "thread_create thread-private": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -2121,11 +2103,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -2364,11 +2343,8 @@
    "asks_save"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -2731,11 +2707,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks not_granted: This bot is not allowed to use thread_create with kind \"subagent\".",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "lacks unavailable: You can't ask your owner from here: carry on, and ask in your report.",
@@ -2988,11 +2961,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks unavailable: Only your work starts subagents: not the chat, a consult or a subagent.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "lacks unavailable: Only a bot can use this.",
    "question_ask": "lacks unavailable: You can't ask your owner from here: carry on, and ask in your report.",
@@ -3280,11 +3250,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "thread_create subagent": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "thread_create thread": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "thread_create thread-b": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "thread_create thread-private": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "computer_list": "lacks not_granted: Tool \"computer_list\" is not granted to this agent definition.",
    "model_list": "lacks not_granted: Tool \"model_list\" is not granted to this agent definition.",
    "question_ask": "held",
@@ -3613,11 +3580,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "lacks needs_person: Nobody can answer questions here. Continue without asking.",
@@ -3948,11 +3912,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -4283,11 +4244,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",

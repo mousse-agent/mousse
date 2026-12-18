@@ -69,7 +69,7 @@ describe('approval_respond (SPEC §15.1)', () => {
     const as = (extra: Partial<Parameters<typeof request>[0]> = {}): McpCallRequest =>
       request({ threadId: 'caller', runId: callerRun.runId, ...extra })
     const call = (args: Record<string, unknown> = ANSWER, extra: Partial<Parameters<typeof request>[0]> = {}) =>
-      registry.call('approval_respond', args, as(extra))
+      registry.call('request_answer', { ...args, kind: 'approval' }, as(extra))
     const denied = refusalIn
     const result = async (promise: Promise<{ text: string }>) => JSON.parse((await promise).text)
     return { state, threads, requests, ledger, call, denied, result, callerRun, ...fake }

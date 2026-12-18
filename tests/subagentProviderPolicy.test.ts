@@ -32,17 +32,16 @@ const MOUSSE = { url: 'http://127.0.0.1:9/mcp', token: 'tok' }
 describe('policy table: permission decisions', () => {
   const READ_ONLY_BUILTINS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'AskUserQuestion', 'ToolSearch']
   // A read-only subagent may start (read-only) subagents; `delegate_task` itself limits them to read-only ones.
-  const MOUSSE_READS = ['mcp__mousse__thread_read', 'mcp__mousse__queue_list', 'mcp__mousse__ask_user', 'mcp__mousse__delegate_task', 'mcp__mousse__continue_subagent', 'mcp__mousse__answer_subagent', 'mcp__mousse__task_status', 'mcp__mousse__task_cancel', 'mcp__mousse__list_subagents']
-  const MOUSSE_WRITES = ['mcp__mousse__queue_enqueue', 'mcp__mousse__thread_fork', 'mcp__mousse__thread_merge_back', 'mcp__mousse__create_task']
+  const MOUSSE_READS = ['mcp__mousse__thread_read', 'mcp__mousse__queue_list', 'mcp__mousse__question_ask', 'mcp__mousse__thread_create', 'mcp__mousse__thread_send', 'mcp__mousse__request_answer', 'mcp__mousse__thread_wait', 'mcp__mousse__thread_stop', 'mcp__mousse__thread_list']
+  const MOUSSE_WRITES = ['mcp__mousse__queue_update', 'mcp__mousse__thread_fork', 'mcp__mousse__thread_return', 'mcp__mousse__task_create']
   const WRITERS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'BashOutput']
   const EXTERNAL = ['mcp__userserver__lookup', 'mcp__oauthserver__post']
   const NATIVE_SUBAGENT = ['Agent', 'Task']
-  // The hook judges a call by its arguments (an old name is the variant they name), so each tool is called as a model
-  // calls it: the subagent tools name a subagent.
+  // The hook uses the arguments to distinguish subagent work from calls that change other threads.
   const ARGS: Record<string, Record<string, unknown>> = {
-    mcp__mousse__continue_subagent: { subagent: 'API reviewer', prompt: 'Round two' },
-    mcp__mousse__task_status: { subagent: 'API reviewer' },
-    mcp__mousse__task_cancel: { subagent: 'API reviewer' }
+    mcp__mousse__thread_send: { subagent: 'API reviewer', content: 'Round two' },
+    mcp__mousse__thread_wait: { subagent: 'API reviewer' },
+    mcp__mousse__thread_stop: { subagent: 'API reviewer' }
   }
 
   it.each([
@@ -149,7 +148,7 @@ describe('Claude Subscription children', () => {
   })
 
   const result = { type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'vendor-session' }
-  const PROBES = ['Bash', 'Write', 'Agent', 'Task', 'mcp__userserver__lookup', 'Read', 'mcp__mousse__thread_read', 'mcp__mousse__thread_fork', 'mcp__mousse__delegate_task']
+  const PROBES = ['Bash', 'Write', 'Agent', 'Task', 'mcp__userserver__lookup', 'Read', 'mcp__mousse__thread_read', 'mcp__mousse__thread_fork', 'mcp__mousse__thread_create']
   /** What the PreToolUse hook and `canUseTool` said to each probe, asked while the turn runs (its controller aborts after). */
   const seen: Array<{ hook: Record<string, string>; canUse: Record<string, string> }> = []
   const fakeQuery = (options: Options) => {
@@ -239,9 +238,9 @@ describe('Claude Subscription children', () => {
       expect(turn).not.toHaveProperty('allowDangerouslySkipPermissions')
       untouched(turn)
     }
-    // Agent and Task (a subagent starting its own subagents) and delegate_task go to the callback like any allowed call.
-    const hook = { Bash: 'deny', Write: 'deny', Agent: 'ask', Task: 'ask', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', Read: 'ask', mcp__mousse__thread_read: 'ask', mcp__mousse__delegate_task: 'ask' }
-    const canUse = { Bash: 'deny', Write: 'deny', Agent: 'allow', Task: 'allow', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', Read: 'allow', mcp__mousse__thread_read: 'allow', mcp__mousse__delegate_task: 'allow' }
+    // Agent and Task (a subagent starting its own subagents) and thread_create go to the callback like any allowed call.
+    const hook = { Bash: 'deny', Write: 'deny', Agent: 'ask', Task: 'ask', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', Read: 'ask', mcp__mousse__thread_read: 'ask', mcp__mousse__thread_create: 'ask' }
+    const canUse = { Bash: 'deny', Write: 'deny', Agent: 'allow', Task: 'allow', mcp__userserver__lookup: 'deny', mcp__mousse__thread_fork: 'deny', Read: 'allow', mcp__mousse__thread_read: 'allow', mcp__mousse__thread_create: 'allow' }
     expect(seen).toEqual([{ hook, canUse }, { hook, canUse }])
   })
 
@@ -254,7 +253,7 @@ describe('Claude Subscription children', () => {
       expect(turn).toMatchObject({ permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true })
       untouched(turn)
     }
-    const hook = { Agent: 'none', Task: 'none', Bash: 'none', Write: 'none', mcp__userserver__lookup: 'none', Read: 'none', mcp__mousse__thread_read: 'none', mcp__mousse__thread_fork: 'none', mcp__mousse__delegate_task: 'none' }
+    const hook = { Agent: 'none', Task: 'none', Bash: 'none', Write: 'none', mcp__userserver__lookup: 'none', Read: 'none', mcp__mousse__thread_read: 'none', mcp__mousse__thread_fork: 'none', mcp__mousse__thread_create: 'none' }
     expect(seen).toEqual([{ hook, canUse: {} }, { hook, canUse: {} }])
   })
 

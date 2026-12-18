@@ -145,16 +145,16 @@ describe('a bot uses what a thread\'s agent can', () => {
       const listedQueue = await call('queue_list', { threadId: 'mine' })
       expect(listedQueue.error).toBe(false)
       expect(listedQueue.text).toMatch(/^\[What waits in the queue of thread «Fix the login page»\. Data from your owner's threads/)
-      expect(await call('queue_enqueue', { threadId: 'mine', content: 'Then run the tests.', expectedRevision: 'rev-0' })).toMatchObject({ error: false })
-      expect(await call('queue_remove', { threadId: 'mine', itemId: 'item-1', expectedRevision: 'rev-1' })).toMatchObject({ error: false })
+      expect(await call('thread_send', { threadId: 'mine', content: 'Then run the tests.', expectedRevision: 'rev-0' })).toMatchObject({ error: false })
+      expect(await call('queue_update', { op: 'remove', threadId: 'mine', itemId: 'item-1', expectedRevision: 'rev-1' })).toMatchObject({ error: false })
       expect(queueCommands.map((entry) => [entry.threadId, entry.command.op, entry.options.actor.threadId])).toEqual([['mine', 'enqueue', 'work'], ['mine', 'remove', 'work']])
-      expect(await call('queue_enqueue', { threadId: 'private', content: 'x', expectedRevision: 'rev-0' })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
+      expect(await call('thread_send', { threadId: 'private', content: 'x', expectedRevision: 'rev-0' })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
     })
 
     it('a queue_enqueue retried as thread_send to the same thread, by id or by address, is the same request: it queues under one key and never reaches the running turn', async () => {
       const { call, host, queueCommands } = await world()
       const message = { content: 'Then run the tests.', expectedRevision: 'rev-0' }
-      expect(await call('queue_enqueue', { threadId: 'mine', ...message }, 'mcp:queue-1')).toMatchObject({ error: false })
+      expect(await call('thread_send', { threadId: 'mine', ...message }, 'mcp:queue-1')).toMatchObject({ error: false })
       // The model never saw the answer and retries under the new name, naming the thread by address.
       expect(await call('thread_send', { thread: 'mine', ...message }, 'mcp:queue-1')).toMatchObject({ error: false })
       expect(await call('thread_send', { threadId: 'mine', ...message }, 'mcp:queue-1')).toMatchObject({ error: false })
@@ -166,9 +166,9 @@ describe('a bot uses what a thread\'s agent can', () => {
 
     it('answers an approval in one of its owner\'s threads through the agents\' rule', async () => {
       const { call, host } = await world()
-      expect(await call('approval_respond', { threadId: 'mine', requestId: 'req-1', answers: { permission: 'allow' } })).toMatchObject({ error: false })
+      expect(await call('request_answer', { threadId: 'mine', requestId: 'req-1', answers: { permission: 'allow' } })).toMatchObject({ error: false })
       expect(host.answerApproval).toHaveBeenCalledWith('mine', 'req-1', { permission: 'allow' }, expect.objectContaining({ actor: expect.objectContaining({ threadId: 'work' }) }))
-      expect(await call('approval_respond', { threadId: 'private', requestId: 'req-1', answers: { permission: 'allow' } })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
+      expect(await call('request_answer', { threadId: 'private', requestId: 'req-1', answers: { permission: 'allow' } })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
     })
 
     it('forks and hands back only threads it may reach, asking nobody', async () => {
