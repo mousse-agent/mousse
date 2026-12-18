@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -22,6 +23,8 @@ export function updatesDisabledReason(
   env: NodeJS.ProcessEnv = process.env,
   teamSigned: () => boolean = teamSignedMacApp
 ): string | undefined {
+  const flavourReason = currentAppFlavour(env).updatesOffReason
+  if (flavourReason) return flavourReason
   if (env.MOUSSE_DISABLE_UPDATES === '1') return 'Updates are turned off by MOUSSE_DISABLE_UPDATES.'
   // MOUSSE_UPDATE_FEED_URL points a development build at a local feed (docs/releases.md).
   if (!app.isPackaged && !env.MOUSSE_UPDATE_FEED_URL) return 'Updates run in installed builds only.'

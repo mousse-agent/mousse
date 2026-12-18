@@ -1,4 +1,5 @@
 import { Menu, Tray } from 'electron'
+import { currentAppFlavour } from '../shared/appFlavour'
 
 export interface ServiceTrayActions {
   open: () => void
@@ -21,7 +22,7 @@ export function usesServiceTray(platform: NodeJS.Platform = process.platform): b
  */
 export function createServiceTray(iconPath: string, actions: ServiceTrayActions, pill?: PillTrayAction): Tray {
   const tray = new Tray(iconPath)
-  tray.setToolTip('Mousse is running in the background')
+  tray.setToolTip(`${currentAppFlavour().displayName} is running in the background`)
   updateServiceTrayMenu(tray, actions, pill)
   tray.on('click', actions.open)
   return tray
@@ -29,9 +30,9 @@ export function createServiceTray(iconPath: string, actions: ServiceTrayActions,
 
 export function updateServiceTrayMenu(tray: Tray, actions: ServiceTrayActions, pill?: PillTrayAction): void {
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Mousse', click: actions.open },
+    { label: `Open ${currentAppFlavour().displayName}`, click: actions.open },
     ...(pill ? [{ label: pill.visible ? 'Hide the pill' : 'Show the pill', click: pill.toggle }] : []),
     { type: 'separator' },
-    { label: 'Quit Mousse and stop background work', click: actions.quitAndStop }
+    { label: `Quit ${currentAppFlavour().displayName} and stop background work`, click: actions.quitAndStop }
   ]))
 }

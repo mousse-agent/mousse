@@ -1,4 +1,5 @@
 import type { AgentTypeId } from '../../shared/settings'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import type { JobSchedule, ScheduledJob } from '../../shared/types'
 import type { MousseSettings } from '../../shared/settings'
 import type { MousseFeatureFlags } from '../../shared/featureFlags'
@@ -52,7 +53,8 @@ export type MousseSettingsSection = Pick<
 >
 
 /** Default port of the loopback listener that receives job webhooks. */
-export const DEFAULT_SCHEDULED_WEBHOOK_PORT = 18790
+/** 18790; Mousse localstaging defaults to 18890 so both apps can listen at once. */
+export const DEFAULT_SCHEDULED_WEBHOOK_PORT = currentAppFlavour().defaultWebhookPort
 
 export interface ScheduledConfigSection {
   enabled: boolean

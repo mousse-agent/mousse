@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { defaultMousseHome } from '../../shared/appFlavour'
 import { dirname, join, resolve } from 'node:path'
 import {
   localModelBytes,
@@ -38,7 +38,7 @@ class DownloadVerificationError extends Error {}
 
 /** `<MOUSSE_HOME or ~/.mousse>/models/<kind>`: text-to-speech and speech-to-text weights live apart. */
 export function defaultLocalModelsRoot(kind: 'tts' | 'stt'): string {
-  return join(process.env.MOUSSE_HOME ?? join(homedir(), '.mousse'), 'models', kind)
+  return join(process.env.MOUSSE_HOME ?? defaultMousseHome(), 'models', kind)
 }
 
 export class LocalModelManager<M extends LocalModelManifest> {

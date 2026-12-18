@@ -1,5 +1,5 @@
 import { app, BrowserWindow, type WebContents } from 'electron'
-import { homedir } from 'os'
+import { defaultMousseHome } from '../../shared/appFlavour'
 import { join } from 'path'
 import { mkdirSync, writeFileSync } from 'fs'
 
@@ -84,7 +84,7 @@ export interface DevGuiActionResult {
 }
 
 function resolveScreenshotDir(): string {
-  const home = process.env.MOUSSE_HOME ?? join(homedir(), '.mousse')
+  const home = process.env.MOUSSE_HOME ?? defaultMousseHome()
   return join(home, 'devgui-screenshots')
 }
 

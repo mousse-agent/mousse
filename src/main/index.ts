@@ -1,4 +1,7 @@
+// Must stay the first import: it decides the app flavour before any other module is evaluated.
+import './appFlavourBootstrap'
 import { attachLinuxWindowShape } from './linuxWindowShape'
+import { currentAppFlavour } from '../shared/appFlavour'
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, screen, session, shell, webContents, type WebContents } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
@@ -435,7 +438,7 @@ function startGuiApp(): void {
       height: 900,
       minWidth: 900,
       minHeight: 600,
-      title: 'Mousse',
+      title: currentAppFlavour().displayName,
       icon: getAppIconPath(),
       fullscreenable: false,
       ...linuxTransparencyOptions(process.platform),
@@ -476,6 +479,8 @@ function startGuiApp(): void {
         additionalArguments: [startupAppearanceArgument(appearance), homeFolderArgument(homedir())]
       }
     })
+    // The page's own <title> says "Mousse"; a second app beside it keeps its own name in the title bar and taskbar.
+    if (currentAppFlavour().id !== 'mousse') mainWindow.on('page-title-updated', (event) => event.preventDefault())
 
     windows.register(mainWindow, 'main')
     const browserOwner = mainWindow

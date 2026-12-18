@@ -1,4 +1,5 @@
 import { appendFileSync, readFileSync } from 'node:fs'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import { createInterface } from 'node:readline/promises'
 import type { ParsedArgs } from '../parseArgs'
 import { writeOutput } from '../output'
@@ -104,7 +105,7 @@ async function status(home: string, mode: Mode): Promise<void> {
   }
   writeOutput(mode, out, () =>
     [
-      `Mousse ${version} (${out.channel})`,
+      `${currentAppFlavour().displayName} ${version} (${out.channel})`,
       installer ? `Installs its own updates: ${describe(installer)}` : `Does not install its own updates: ${out.reason}`,
       `Roll back to: ${out.previous ?? 'nothing kept'}`,
       ...(out.pending
@@ -304,12 +305,12 @@ async function installThroughService(home: string, target: string, yes: boolean,
       return !!last && last.to === target && last.at >= started - 1000 && last.result !== 'updated' && !!readyService(home)
     }
   })
-  if (pid !== undefined) return writeOutput(mode, { version: target, updated: true, pid }, () => `Mousse ${target} is running (pid ${pid}).`)
+  if (pid !== undefined) return writeOutput(mode, { version: target, updated: true, pid }, () => `${currentAppFlavour().displayName} ${target} is running (pid ${pid}).`)
   const last = settled()
   throw new Error(
     last && last.to === target && last.result !== 'updated'
       ? `Failed: ${(last.reason ?? 'The new version did not start.').replace(/\.?$/, '.')} ${last.from} runs again.`
-      : `Mousse ${target} did not report ready; run mousse-cli update status.`
+      : `${currentAppFlavour().displayName} ${target} did not report ready; run mousse-cli update status.`
   )
 }
 

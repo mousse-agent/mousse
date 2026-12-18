@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
-import { homedir } from 'node:os'
+import { defaultMousseHome } from '../../shared/appFlavour'
 import { join, resolve } from 'node:path'
 import { MMS_PROTOCOL_VERSION } from '../../mms/protocol/types'
 import { FrameDecoder, encodeFrame } from '../../mms/protocol/framing'
@@ -270,7 +270,7 @@ export async function runSshProxy(
     stderr: process.stderr,
     env: process.env,
     platform: process.platform,
-    home: () => process.env.MOUSSE_HOME ?? join(homedir(), '.mousse')
+    home: () => process.env.MOUSSE_HOME ?? defaultMousseHome()
   }
 ): Promise<number> {
   const say = (reason: ProxyRefusal | ProxyLocalProblem, computer?: string): Promise<void> =>

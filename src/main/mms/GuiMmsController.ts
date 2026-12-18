@@ -20,7 +20,7 @@ import { BROWSER_ATTACHED_V1_CAPABILITY } from '../../shared/browser/connectionC
 import { BROWSER_VIEWER_CAPABILITY } from '../../shared/browser/host'
 import { BROWSER_SETUP_CAPABILITY } from '../../shared/browser/setup'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'fs'
-import { homedir } from 'os'
+import { defaultMousseHome } from '../../shared/appFlavour'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
@@ -383,7 +383,7 @@ export class GuiMmsController extends EventEmitter {
   constructor(opts: GuiMmsControllerOptions = {}) {
     super()
     this.homeDir = canonicalizeHome(
-      opts.homeDir ?? process.env.MOUSSE_HOME ?? join(homedir(), '.mousse')
+      opts.homeDir ?? process.env.MOUSSE_HOME ?? defaultMousseHome()
     )
     const managedEnv =
       process.env.MOUSSE_DEV_MANAGED_DAEMON === '1' ||

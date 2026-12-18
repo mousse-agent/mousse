@@ -1,4 +1,5 @@
 import { readdirSync } from 'fs'
+import { defaultMousseHome, currentAppFlavour } from '../../shared/appFlavour'
 import { homedir } from 'os'
 import { join } from 'path'
 import type { UsageAgentId } from '../../shared/usageHistory'
@@ -281,7 +282,7 @@ function profileAntigravityBrains(profileHome: string): string[] {
 
 function mousseAntigravityBrains(): string[] {
   const brains: string[] = []
-  for (const mousseDir of [...env('MOUSSE_HOME'), join(home(), '.mousse')]) {
+  for (const mousseDir of [...env('MOUSSE_HOME'), defaultMousseHome(currentAppFlavour(), home())]) {
     brains.push(...profileAntigravityBrains(mousseDir))
     try {
       const profilesDir = join(mousseDir, 'profiles')

@@ -1,10 +1,12 @@
 import path from 'node:path'
+import { currentAppFlavour } from '../../shared/appFlavour'
 import { StartupCommandError, formatManualCommand, runCommand } from './run'
 
-export const WINDOWS_TASK_NAME = 'MousseMMS'
+/** `MousseMMS`; Mousse localstaging's own task and Run value are `MousseLocalstagingMMS`. */
+export const WINDOWS_TASK_NAME = currentAppFlavour().windowsTask
 export const WINDOWS_REGISTRY_KEY =
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
-export const WINDOWS_REGISTRY_VALUE = 'MousseMMS'
+export const WINDOWS_REGISTRY_VALUE = currentAppFlavour().windowsTask
 
 export function buildWindowsTaskRunValue(cliPath: string): string {
   return `"${cliPath}" service run`
