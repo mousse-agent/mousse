@@ -111,6 +111,17 @@
       "expiresAt": "2026-12-17T15:52:16.654Z"
     },
     {
+      "task": "hosted-group-bots",
+      "session": "Aeonix-b4f75f",
+      "machine": "Aeonix",
+      "branch": "hosted-group-bots",
+      "paths": [
+        "src/mms/groups"
+      ],
+      "claimedAt": "2026-12-18T04:06:18.848Z",
+      "expiresAt": "2026-12-18T06:06:18.848Z"
+    },
+    {
       "task": "issue-1597-anonymous-reports-relay",
       "session": "animatrix-k-1dfbfe",
       "machine": "animatrix-k",
