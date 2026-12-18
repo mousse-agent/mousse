@@ -42,7 +42,7 @@ describe('protocol nested validators', () => {
     expect(asScheduledJobPatch({ mode: null, name: 'x' })).toEqual({ name: 'x' })
     expect(() => asCreateScheduledJobInput({ ...base, workspace: { kind: 'elsewhere' } })).toThrow(/project\|newWorktree\|worktree/)
     expect(() => asCreateScheduledJobInput({ ...base, workspace: { kind: 'worktree' } })).toThrow(/path/)
-    expect(() => asCreateScheduledJobInput({ ...base, selection: { model: 'm' } })).toThrow(/instanceId or selection.llmProvider/)
+    expect(() => asCreateScheduledJobInput({ ...base, selection: { model: 'm' } })).toThrow(/selection\.instanceId/)
   })
 
   it('accepts what `schedule add` sends, and a stored empty provider', () => {

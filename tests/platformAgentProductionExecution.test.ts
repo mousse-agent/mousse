@@ -8,6 +8,7 @@ import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { LocalMmsClient, MmsProtocolServer } from '../src/mms/protocol'
 import { AGENT_DEFINITION_CAPABILITY } from '../src/shared/agentPlatform'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
+import type { AgentModelRef } from '../src/shared/agents/types'
 import { createAgentDefinitionsClient } from '../src/renderer/services/agentDefinitionsClient'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from './fixtures/agent-platform/exactDefinitionRuntime'
@@ -46,7 +47,7 @@ async function fixture(outputs: AssistantMessage[]) {
   // Definition turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; the
   // model's replies are `outputs` (or `setNext`).
   let custom: ((context: Context, signal: AbortSignal) => Promise<AssistantMessage>) | undefined
-  installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: provider.id, profileHome: services.getProfileHomeDir(), captured,
+  const { instanceId } = installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: provider.id, profileHome: services.getProfileHomeDir(), captured,
     next: async (context, signal) => {
       if (custom) return custom(context, signal)
       const next = outputs.shift()
@@ -63,14 +64,14 @@ async function fixture(outputs: AssistantMessage[]) {
     clients.push(rpc); await rpc.connect(); await rpc.request('profiles.bind', { profile })
     return { rpc, agents: createAgentDefinitionsClient(rpc) }
   }
-  return { root, homeDir, main, alice, bob, services, captured, modelRef: { providerId: provider.id, modelId: model.id }, connect,
+  return { root, homeDir, main, alice, bob, services, captured, modelRef: { instanceId, providerId: provider.id, modelId: model.id }, connect,
     setNext: (next: typeof custom) => { custom = next }, close: async () => {
     await Promise.allSettled(clients.map((client) => client.close()))
     await server.stop(); await main.stop()
   } }
 }
 
-function settings(name: string, modelRef: { providerId: string; modelId: string }, approval: 'inherit' | 'always' = 'inherit') {
+function settings(name: string, modelRef: AgentModelRef, approval: 'inherit' | 'always' = 'inherit') {
   const value = defaultAgentSettings({ name, slug: name.toLowerCase().replaceAll(' ', '-') })
   value.primaryModel.ref = modelRef
   value.context.includeProjectInstructions = false
