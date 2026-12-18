@@ -1,7 +1,6 @@
 export { compileParsedManifest, compileWorkflow } from './compiler/compileWorkflow'
 export { parseWorkflowGraph, parseWorkflowManifest } from './compiler/parseManifest'
 export {
-  boundedJsonSchemaSubsetValidator,
   workflowJsonSchemaValidator,
   WorkflowJsonSchemaValidator
 } from './schema/boundedJsonSchema'

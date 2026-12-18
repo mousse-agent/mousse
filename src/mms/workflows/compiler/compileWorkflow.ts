@@ -39,7 +39,7 @@ import {
   type WorkflowSubgraph
 } from '../../../shared/workflows'
 import { checkBundleRelativePath } from '../pathSafety'
-import { boundedJsonSchemaSubsetValidator } from '../schema/boundedJsonSchema'
+import { workflowJsonSchemaValidator } from '../schema/boundedJsonSchema'
 import { parseWorkflowGraph, parseWorkflowManifest } from './parseManifest'
 
 export function compileWorkflow(
@@ -505,7 +505,7 @@ function validateTypedConfig(
       if (cfg.fileInputs !== undefined) validateFileInputs(cfg.fileInputs, node.id, diagnostics)
       if (cfg.outputSchema !== undefined) {
         diagnostics.push(
-          ...boundedJsonSchemaSubsetValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
+          ...workflowJsonSchemaValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
         )
       }
       break
@@ -519,7 +519,7 @@ function validateTypedConfig(
       if (typeof cfg.instructions !== 'string' || !cfg.instructions) fail('agent.instructions is required')
       if (cfg.outputSchema !== undefined) {
         diagnostics.push(
-          ...boundedJsonSchemaSubsetValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
+          ...workflowJsonSchemaValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
         )
       }
       break
