@@ -95,6 +95,22 @@ describe('EnginePlus', () => {
     expect(plus.view().plus?.linkState).toBe('SignedOut')
   })
 
+  it('takes a cold-start link_state of revoked straight to Revoked', async () => {
+    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test', link_state: 'revoked' } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linkState: 'Revoked', linked: false })
+  })
+
+  it('reads an older helper without link_state as signed out on a cold start', async () => {
+    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test' } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linkState: 'SignedOut', linked: false })
+  })
+
   it('starts from nothing when a new helper says hello', async () => {
     const first = helper({
       'plus.status': LINKED,
