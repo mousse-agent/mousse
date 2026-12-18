@@ -13,8 +13,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMap
 } from '../../shared/providerInstances'
-import { mirrorHash, tupleConfig, MIRROR_MARKER_KEY, type VendorMirror } from './vendorMirror'
-import { piRetiredOf } from './drivers/pi/retired'
+import { EXCLUDED_PI_PROVIDER_IDS } from './drivers/pi/supportedProviders'
 import { upgradeSelection } from '../../shared/modelSelection'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 
@@ -106,11 +105,6 @@ export class ProviderInstanceService {
   constructor(private readonly options: {
     store?: ProviderInstanceStore
     providerAuth?: PiCatalog
-    /**
-     * The vendor mirror of a built-in instance (its service's `settings.json`): a seeded entry starts
-     * with the launch settings and sign-out found there, and the marker that records them.
-     */
-    mirrorFor?: (instanceId: string) => VendorMirror | undefined
   } = {}) {}
 
   /**
@@ -128,6 +122,7 @@ export class ProviderInstanceService {
     const removed = removedIds(stored.removed)
     const listed = readProviderInstances(seeded.instances)
     for (const instanceId of removed) delete listed[instanceId]
+    for (const providerId of EXCLUDED_PI_PROVIDER_IDS) delete listed[piInstanceId(providerId)]
     return listed
   }
 
@@ -268,30 +263,22 @@ export class ProviderInstanceService {
   }
 
   /**
-   * The stored map with its seeds; a vendor seed copies its vendor file's tuple and records the
-   * marker. A removed instance is never seeded; a stored entry for it stays as it is on disk.
+   * The stored map with its seeds. Removed instances stay out of the active map.
    */
   private seed(stored: StoredProviderInstances): ReturnType<typeof seedProviderInstances> {
     const removed = new Set(removedIds(stored.removed))
     const credentialed = this.credentialedPiProviders().filter((providerId) => !removed.has(piInstanceId(providerId)))
-    const seeded = seedProviderInstances(stored.instances, credentialed, stored.seedVersion, undefined, undefined, (instanceId) => {
-      const mirror = this.options.mirrorFor?.(instanceId)
-      const vendor = mirror?.read()
-      // Unreadable: no marker, so the first start that reads it copies it (without overwriting).
-      if (!mirror || !vendor || vendor === 'unreadable') return undefined
-      return { ...tupleConfig(vendor, mirror.fields), [MIRROR_MARKER_KEY]: mirrorHash(vendor) }
-    })
+    const seeded = seedProviderInstances(stored.instances, credentialed, stored.seedVersion)
     const added = seeded.added.filter((instanceId) => !removed.has(instanceId))
     for (const instanceId of seeded.added) if (removed.has(instanceId)) delete seeded.instances[instanceId]
     return { ...seeded, added }
   }
 
-  /** Whether `providerId` names a pi-ai provider: in the catalogue, credentialed, or retired by an update. */
+  /** Whether `providerId` names a pi-ai provider: in the catalogue, credentialed, or registered locally. */
   isKnownPiProvider(providerId: string): boolean {
     const auth = this.options.providerAuth
-    // A retired provider stays known after its sign-in and registration are gone, so an old
-    // selection naming it follows its Move, or reads retired, never unknown.
-    if (builtinPiProviders().has(providerId) || piRetiredOf(providerId)) return true
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return false
+    if (builtinPiProviders().has(providerId)) return true
     if (auth?.credentials?.listProviderIds().includes(providerId)) return true
     // The pi loop serves any provider the credential service reports as configured.
     try {
@@ -310,7 +297,7 @@ export class ProviderInstanceService {
     const auth = this.options.providerAuth
     try {
       return (auth?.credentials?.listProviderIds() ?? [])
-        .filter((id) => !id.startsWith('web-tool:'))
+        .filter((id) => !id.startsWith('web-tool:') && !EXCLUDED_PI_PROVIDER_IDS.has(id))
         .filter((id) => auth?.has?.(id) ?? true)
     } catch {
       return []

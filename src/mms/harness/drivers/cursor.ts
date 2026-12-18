@@ -407,7 +407,6 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
       }
       save()
     },
-    adoptApiKey: (apiKey) => saveApiKey(apiKey),
     // A host of its own per request, in its place, never the one that runs turns (`cursor/oneShot.ts`).
     oneShotTransport: (spec) => cursorOneShotTransport({
       label,

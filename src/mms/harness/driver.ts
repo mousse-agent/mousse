@@ -18,7 +18,6 @@ import type { InstanceEnv } from './env'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import type { LatestVersionSource } from './latest'
 import type { SpendModelFacts } from './policy'
-import type { VendorMirror } from './vendorMirror'
 import type { OneShotRouteDecision, OneShotTransport } from './oneShot/route'
 import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
 
@@ -63,10 +62,7 @@ export interface InstanceConfig {
   /** `private`: a Mousse-owned home under `<profileHome>/harness/<instanceId>/home`. */
   home: 'default' | 'private'
   loginMethod?: string
-  /**
-   * Launch settings, kept by every instance (a cleared one is stored as `null` and decodes as
-   * absent). Built-in vendor instances also mirror them to their `settings.json` (`vendorMirror`).
-   */
+  /** Launch settings stored with the instance. */
   binaryPath?: string
   args?: string[]
   env?: Record<string, string>
@@ -361,11 +357,6 @@ export interface DriverRuntime {
    * Undefined when no model is listed. Without it, the binding keeps `model` as selected.
    */
   concreteModel?(model: string): string | undefined
-  /**
-   * The copy of the instance's launch settings and sign-out flag in the vendor's own `settings.json`
-   * (`harness/vendorMirror`), kept so an older Mousse reads what the user set. Only the gateway uses it.
-   */
-  vendorMirror?: VendorMirror
   /** Checks a launch-settings patch before anything is saved (an executable that cannot run, unsupported args). */
   validateLaunch?(patch: CliProviderConfigPatch): void
   /** The instance's launch settings changed: processes started with the old ones are replaced. */
@@ -549,13 +540,6 @@ export interface DriverRuntime {
   stop(): void | Promise<void>
 }
 
-/** The Move prompt of a retired instance (its card and chats), and the target its errors name. */
-export interface RetiredPrompt {
-  title: string
-  detail: string
-  target: string
-}
-
 export interface HarnessDriver {
   readonly kind: HarnessDriverKind
   readonly label: string
@@ -648,11 +632,6 @@ export interface HarnessDriver {
    */
   readonly mcpImageResults?: boolean
   /**
-   * Its runtimes may keep a copy of their settings in a vendor file (`DriverRuntime.vendorMirror`),
-   * reconciled when the gateway starts.
-   */
-  readonly mirrorsVendorFile?: boolean
-  /**
    * The runtime compacts its own session near the model's window and takes only Mousse's compaction
    * on/off, not the Compact context size. Absent: a thread on it compacts at the Compact context size.
    */
@@ -705,11 +684,6 @@ export interface HarnessDriver {
    * Lenient decoder of an instance's stored `config`: unknown or malformed fields fall back.
    */
   decodeConfig(raw: Record<string, unknown> | undefined, instanceId?: string): InstanceConfig
-  /**
-   * The Move prompt of an instance a Mousse update retired (`pi`: `drivers/pi/retired.ts`), else
-   * undefined. A retired instance keeps its record and sign-in, runs nothing, and moves on.
-   */
-  retired?(instanceId: string): RetiredPrompt | undefined
   /**
    * Capabilities for an instance at an installed version. `facts` (when the runtime reported them)
    * refine what a preset cannot know statically: fork, models.

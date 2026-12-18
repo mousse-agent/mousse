@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
@@ -21,7 +21,6 @@ import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, A
 import { keepOption } from '../../permissions'
 import { AcpSessions, type AcpChatInput, type AcpProcess, type SavedAcpSession } from '../../session'
 import type { LoginSession } from '../../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../../vendorMirror'
 import { requireExecutable, sharedCliVersions, storedCliArgs, storedCliEnv, withUserEnv, type CliVersionCache, type StoredCliConfig } from '../../../cliConfig'
 import { directLaunch } from '../../../resolveWindowsShim'
 import { antigravityInstallState, cancelAntigravityInstall, manualAntigravityBinary, onAntigravityInstallEvent, runSharedAntigravityInstall, type AntigravityInstallProgress } from './installation'
@@ -46,13 +45,6 @@ const underTest = (): boolean => process.env.NODE_ENV === 'test' || Boolean(proc
 
 export const ANTIGRAVITY_PROVIDER_ID = 'antigravity'
 type ProfileSettings = {
-  /**
-   * The launch settings as an older Mousse reads them: a mirror of the instance config, written
-   * only through `vendorMirror()` and never read for a launch.
-   */
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
   models?: LlmModelOption[]
   /** ISO time `models` was last listed by the agent. */
   modelsRefreshedAt?: string
@@ -309,18 +301,6 @@ export class AntigravityProviderService {
     return this.options.launch?.() ?? {}
   }
 
-  /**
-   * The copy of the launch settings in this service's `settings.json` for an older Mousse, read from
-   * and written to the settings loaded now (a sign-in replaces them) and saved through `save()`.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError,
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath)
-    })
-  }
 
   /** Uses the configured executable, the user's agy, or the managed install, in that order. */
   private runtime(): AntigravityRuntimeChoice | undefined {

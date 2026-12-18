@@ -57,7 +57,6 @@ import { harnessAuthRunner, recordHarnessSpawn } from './harness/spawn'
 import { spawnCodexAppServer } from './harness/vendors/codex/CodexAppServerClient'
 import { createCodexProviderService, findCodexBinary, type CodexProviderService } from './harness/vendors/codex/CodexProviderService'
 import { ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, piProviderIdOf } from '../shared/providerInstances'
-import { ALL_MIRROR_FIELDS, LAUNCH_MIRROR_FIELDS } from './harness/vendorMirror'
 import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
@@ -672,7 +671,6 @@ export class MmsProfileServices {
       /** The installation's profiles: an agent install another profile uses counts only while it is listed. */
       listProfiles?: () => Array<{ id: string; displayName?: string }>
       /** Whether another profile still has an unmoved provider entry `instanceId` (the profile host's answer for a profile it builds). */
-      otherProfilesUse?: (instanceId: string) => boolean
     }
   ) {
     this.config = config
@@ -757,12 +755,6 @@ export class MmsProfileServices {
     // Seeded on load; a stored instance is never rewritten.
     this.providerInstances = new ProviderInstanceService({
       providerAuth: this.providerAuth,
-      // A seeded built-in starts with what its vendor file holds (`harness/vendorMirror`).
-      mirrorFor: (instanceId) =>
-        instanceId === CLAUDE_INSTANCE_ID ? this.claudeSubscription.vendorMirror(ALL_MIRROR_FIELDS)
-          : instanceId === CODEX_INSTANCE_ID ? this.codex.vendorMirror(ALL_MIRROR_FIELDS)
-            : instanceId === ANTIGRAVITY_INSTANCE_ID ? this.antigravity.vendorMirror(LAUNCH_MIRROR_FIELDS)
-              : undefined,
       store: configInstanceStore(config)
     })
     this.providerInstances.list()
@@ -897,8 +889,6 @@ export class MmsProfileServices {
       registry: agentRegistry,
       // A sign-in the profiles share (the pi-ai credentials) stays while another profile still uses it.
       // With no host to ask, it is treated as in use: the credential is kept.
-      otherProfilesUse: (instanceId) =>
-        shared.otherProfilesUse?.(instanceId) ?? this.getInstallationHost()?.otherProfilesUse(this.profileId, instanceId) ?? true,
       questions: this.questions,
       prefs: {
         read: () => config.getProvidersSection().modelPrefs,

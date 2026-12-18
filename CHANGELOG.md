@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
 - Requests to another computer now ask for an update when that computer cannot do what you asked.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.

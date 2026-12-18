@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
 import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
 import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { EffortLevel, ModelInfo, Options, PermissionMode, Query, SDKMessage, SDKResultMessage, SDKUserMessage, SettingSource, Settings as SdkSettings } from '@anthropic-ai/claude-agent-sdk'
@@ -43,7 +43,6 @@ import { CLAUDE_MOUSSE_TOOL_PREFIX, claudeMcpServers, isMousseServerTool, MOUSSE
 import type { McpAttachment, McpRelayAttachment } from '../../../run/mcp/MousseMcpServer'
 import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import { lockedEnv, withEnforced } from '../../env'
 import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
 import {
@@ -223,14 +222,6 @@ type Settings = {
   loginPolicy?: 'cli' | 'isolated'
   /** Older versions: a profile-private sign-in completed. Dropped by the migration. */
   signedIn?: boolean
-  /**
-   * The launch settings and the sign-out flag as an older Mousse reads them: a mirror of the
-   * instance config, written only through `vendorMirror()` and never read for a launch.
-   */
-  cliDisconnected?: boolean
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
   models?: LlmModelOption[]
   /** The model each listed alias resolved to, without a `[…]` suffix (`opus` → `claude-opus-5-5`), by `models` id. */
   modelRoutes?: Record<string, string>
@@ -1268,19 +1259,6 @@ export class ClaudeSubscriptionProviderService {
   /** Signed out in Mousse: the instance's flag; the terminal sign-in stays intact. */
   private signedOut(): boolean {
     return this.dependencies.signedOut?.() === true
-  }
-  /**
-   * The copy of `fields` in this service's `settings.json` for an older Mousse. It reads and writes
-   * the settings object loaded now (Recheck replaces it) and saves through `save()`, the file's one writer.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError ?? (this.settingsFrozen ? 'Another Claude service writes these settings now.' : undefined),
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath),
-      signedOutKey: 'cliDisconnected'
-    })
   }
   /**
    * `claude` as Mousse starts it, with the environment of its own commands (status, turns): what the
@@ -4772,7 +4750,7 @@ export class ClaudeSubscriptionProviderService {
    * Disconnects this profile. Only Mousse-side state is cleared: the terminal sign-in is shared
    * with the user's own `claude`, so `claude auth logout` never runs here. (An instance with its own
    * home signs out in that home first: `claudeCodeDriver`.) The gateway keeps the signed-out flag in
-   * the instance config (and mirrors it to `settings.json`).
+   * the instance config.
    */
   async logout(): Promise<void> {
     this.settings.sessions = {}

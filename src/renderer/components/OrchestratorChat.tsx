@@ -90,7 +90,6 @@ import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
-import { ThreadMoveBanner } from './providers/MoveProviderDialog'
 import { mousseToUIMessages, chatStatusFromTurn, reuseUIMessages } from '../chat/adapters/mousseToUI'
 import { useTurnSenders } from '../hooks/useTurnSenders'
 import { usePermissionRequests } from '../hooks/usePermissionRequests'
@@ -2882,7 +2881,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ThreadModeBar />
         <EarlierMessagesBar />
       </>}
-      <ThreadMoveBanner instanceId={selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId} snapshots={providerSnapshots} />
       <SecretRequestActionsContext.Provider value={secretActions}>
       <SecretCardsElsewhereContext.Provider value={secretCardsThere}>
       <SecretSharesContext.Provider value={secretShares}>
