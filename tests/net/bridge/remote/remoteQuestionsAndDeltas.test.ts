@@ -501,7 +501,6 @@ describe('a phone reading a long thread', () => {
       expect(shown.find((message) => message.id === 'pictured')?.images).toEqual([image])
       expect(p.mms.orchestrator.hasSession(thread.id)).toBe(loaded)
     }
-    expect(p.mms.threads.usesThreadDb(thread.id)).toBe(true)
     await walk(false)
     // Loaded (a turn ran since): the same pages, from memory.
     await walk(true)

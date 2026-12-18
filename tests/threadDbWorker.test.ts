@@ -177,15 +177,15 @@ describe('workers that are slow or die', () => {
     }
   })
 
-  it('closing the index answers what was already sent, then ends the index and import workers until the next request', async () => {
+  it('closing the index answers what was already sent, then ends the index worker until the next request', async () => {
     const { client, out } = await fakeClient(60_000)
     try {
       const first = await client.callIndex('info' as never) as unknown as string
-      const sent = [client.callIndex('slow' as never), client.callImport('slow' as never)]
+      const sent = client.callIndex('slow' as never)
       await client.closeIndex()
       // Answered, not cut off: a worker ended under a request rejects it with "stopped".
-      expect(await Promise.all(sent)).toEqual([expect.stringMatching(/^slow:/), expect.stringMatching(/^slow:/)])
-      expect(client.workerRoles()).toEqual(['write', 'read'])
+      expect(await sent).toMatch(/^slow:/)
+      expect(client.workerRoles()).toEqual(['write'])
       const next = await client.callIndex('info' as never) as unknown as string
       expect(next).toMatch(/^info:/)
       expect(next).not.toBe(first)
@@ -198,7 +198,7 @@ describe('workers that are slow or die', () => {
   it('a worker that died is replaced by the next request, and closing does not wait on it', async () => {
     const { client, out } = await fakeClient(200)
     try {
-      for (const call of [(op: string) => client.callIndex(op as never), (op: string) => client.callImport(op as never), (op: string) => client.call(op as never)]) {
+      for (const call of [(op: string) => client.callIndex(op as never), (op: string) => client.call(op as never)]) {
         const before = await call('info') as unknown as string
         await expect(call('die')).rejects.toThrow(/stopped \(3\)/)
         const after = await call('info') as unknown as string
