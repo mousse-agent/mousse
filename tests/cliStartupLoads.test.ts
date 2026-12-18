@@ -49,12 +49,10 @@ function loadsOf(args: string[]): { files: string[]; status: number | null; stdo
 const bundleBytes = () => readdirSync(cliFolder).filter((name) => name.endsWith('.js')).reduce((sum, name) => sum + statSync(join(cliFolder, name)).size, 0)
 
 describe('mousse-cli startup', () => {
-  it.each([['--version'], ['--help'], ['agents', '--help'], ['unknown-command']])('%s loads no package and a small part of the bundle', (...args) => {
+  it.each([['--version'], ['--help'], ['agents', '--help'], ['--json', '--version']])('%s loads no package and a small part of the bundle', (...args) => {
     const { files, status, stdout } = loadsOf(args)
-    if (args[0] !== 'unknown-command') {
-      expect(status).toBe(0)
-      expect(stdout.length).toBeGreaterThan(0)
-    } else expect(status).toBe(2)
+    expect(status).toBe(0)
+    expect(stdout.length).toBeGreaterThan(0)
     expect(files.filter((file) => file.includes('node_modules'))).toEqual([])
     const loadedBytes = files.filter((file) => file.startsWith(cliFolder)).reduce((sum, file) => sum + statSync(file).size, 0)
     expect(loadedBytes).toBeLessThan(bundleBytes() / 20)

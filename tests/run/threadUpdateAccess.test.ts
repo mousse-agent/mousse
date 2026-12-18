@@ -52,7 +52,7 @@ describe('thread_update access: a parent lifts its subagent\'s read-only access'
       if (input.prompt === 'Delegate it') {
         const started = await callTool(mcp!, 'thread_create', {
           kind: 'subagent',
-          message: 'Review the change', title: 'Reviewer', provider: 'claude-subscription', model: 'vendor-model',
+          message: 'Review the change', title: 'Reviewer', instanceId: 'claude', model: 'vendor-model',
           workspace: 'shared', role: 'review', readOnly: true, clientRequestId: 'review-1'
         })
         if (started.isError || !started.text) throw new Error(`thread_create failed: ${started.text ?? JSON.stringify(started.error)}`)
