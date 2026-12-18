@@ -192,7 +192,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
     return {
       d, adapter, credentials, server, project, repo, parent, other, thread, events, marker, messages, launchedBy, turnsOf, run,
       attach: async () => { await server.start(); d.orch.setMcpAttachment(server) },
-      create: (mcp: Mcp, args: Record<string, unknown> = {}) => call(mcp, 'thread_create', { projectId: project.id, ...args })
+      create: (mcp: Mcp, args: Record<string, unknown> = {}) => call(mcp, 'thread_create', { kind: 'thread', projectId: project.id, ...args })
     }
   }
 
@@ -224,8 +224,8 @@ describe('thread_create end to end (SPEC §15.1)', () => {
       const seen: Record<string, AgentCreatedThread> = {}
       const w = world(async (input, mcp) => {
         if (input.threadId !== w.parent.id) return 'ok'
-        seen.plain = parse<AgentCreatedThread>(await w.create(mcp!, { firstMessage: 'Edit the files', clientRequestId: 'run-plain' }))
-        seen.git = parse<AgentCreatedThread>(await call(mcp!, 'thread_create', { projectId: w.repo.id, firstMessage: 'Edit the files', clientRequestId: 'run-git' }))
+        seen.plain = parse<AgentCreatedThread>(await w.create(mcp!, { message: 'Edit the files', clientRequestId: 'run-plain' }))
+        seen.git = parse<AgentCreatedThread>(await call(mcp!, 'thread_create', { kind: 'thread', projectId: w.repo.id, message: 'Edit the files', clientRequestId: 'run-git' }))
         return 'ok'
       })
       await w.attach()
@@ -247,8 +247,8 @@ describe('thread_create end to end (SPEC §15.1)', () => {
       const w = world(async (input, mcp, _d, adapter) => {
         if (input.threadId === w.parent.id) {
           seen.made = [
-            parse<AgentCreatedThread>(await w.create(mcp!, { firstMessage: 'Long task A', clientRequestId: 'a' })),
-            parse<AgentCreatedThread>(await w.create(mcp!, { firstMessage: 'Quick task B', clientRequestId: 'b' }))
+            parse<AgentCreatedThread>(await w.create(mcp!, { message: 'Long task A', clientRequestId: 'a' })),
+            parse<AgentCreatedThread>(await w.create(mcp!, { message: 'Quick task B', clientRequestId: 'b' }))
           ]
           return 'launched'
         }
@@ -288,7 +288,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
         if (input.threadId !== w.parent.id) return 'ok'
         // The retry runs on another model, so its prompt starts with the model-change note: key by the user's own text.
         const own = input.prompt.split('\n\n').at(-1)!
-        replies[own] = await w.create(mcp!, { title: 'Crash test', instanceId: 'claude', model: 'sonnet', firstMessage: 'Start here', clientRequestId: KEY })
+        replies[own] = await w.create(mcp!, { title: 'Crash test', instanceId: 'claude', model: 'sonnet', message: 'Start here', clientRequestId: KEY })
         return 'ok'
       })
       w.d.orch.setThreadPermissionMode(w.parent.id, 'ask')
