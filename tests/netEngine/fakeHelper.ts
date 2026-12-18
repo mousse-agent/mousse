@@ -2196,6 +2196,19 @@ export class FakeHelper {
           this.addresses.set(String(message.identity), routes)
           return reply({ routes })
         }
+        case 'peer.route.remove': {
+          // As the helper: the route goes, with its approvals, and stays gone (a tombstone).
+          const identity = String(message.identity)
+          const destination = String(message.destination)
+          const known = this.network.knownFor(this.identity, identity)
+          known.owner = known.owner.filter((route) => route !== destination)
+          known.approved.delete(destination)
+          this.addresses.set(
+            identity,
+            (this.addresses.get(identity) ?? []).filter((route) => route !== destination)
+          )
+          return reply({ removed: destination })
+        }
         case 'stream.open': {
           const conn = this.conns.get(Number(message.conn))
           if (!conn || !conn.up) return reply({ error: 'peer_offline' })
