@@ -21,6 +21,7 @@ import { parseArgs } from 'node:util'
 import { homedir } from 'node:os'
 import { ensureConsoleCliExe } from '../../windows-console-exe.mjs'
 import { loadLocalMmsClient } from '../../load-local-mms-client.mjs'
+import { qualificationCliEnv } from '../cli-environment.mjs'
 import { lastJson } from '../json-lines.mjs'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
@@ -185,17 +186,14 @@ export function buildCliEnv(options) {
   if (!options.appDataDir || !options.localAppDataDir) {
     throw new Error('Task-owned APPDATA and LOCALAPPDATA directories are required')
   }
-  const env = { ...process.env }
-  env.MOUSSE_HOME = options.homeDir
+  const env = { ...process.env, ...qualificationCliEnv(options.homeDir, options.userDataDir) }
   env.MOUSSE_CLI = '1'
-  env.MOUSSE_ELECTRON_USER_DATA = options.userDataDir
   env.ELECTRON_NO_ATTACH_CONSOLE = '1'
   // Packaged CLI mode does not call app.setPath. Isolate Electron's default
   // %APPDATA%/<product> by pointing APPDATA at the task-owned tree instead of
   // passing --user-data-dir (workflow/browser reject unknown flags).
   env.APPDATA = options.appDataDir
   env.LOCALAPPDATA = options.localAppDataDir
-  delete env.ELECTRON_RUN_AS_NODE
   for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY', 'CURSOR_API_KEY']) {
     delete env[key]
   }
