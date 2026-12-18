@@ -106,7 +106,7 @@ describe('profile cross-feature production composition', () => {
       const opened = await aServices.platform.browser.dispatch(browserContext(a.id, aThread.id), 'browser_open', {})
       expect(opened.ok).toBe(true)
 
-      aServices.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+      aServices.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
       aServices.orchestrator.setHarness(testHarness({ profileHome: aServices.getProfileHomeDir(), adapters: [piAdapter(async () => {
         chatEntered()
         await new Promise<void>((resolve) => { releaseChat = resolve })

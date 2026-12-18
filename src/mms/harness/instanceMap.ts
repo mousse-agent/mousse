@@ -1,6 +1,5 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
-  instanceIdForLegacyProvider,
   isPlainInstanceId,
   legacyProviderForInstance,
   piInstanceId,
@@ -87,8 +86,7 @@ function builtinPiProviders(): ReadonlySet<string> {
 
 /**
  * A profile's provider instances: the stored map extended with the seeds (vendor instances and
- * one `pi:<provider>` per credentialed pi-ai provider), resolution of an instance id, and the
- * legacy `llmProvider` mapping used wherever an old selection still arrives. Without a store the
+ * one `pi:<provider>` per credentialed pi-ai provider) and resolution of instance ids. Without a store the
  * map lives in memory (tests, single-process tools).
  *
  * Removed instances are tombstoned (`removedInstances`): a tombstoned id is absent everywhere, even
@@ -221,45 +219,25 @@ export class ProviderInstanceService {
     return { instanceId, entry, llmProvider }
   }
 
-  /** `instanceIdForLegacyProvider` with this profile's pi-ai catalog. */
-  instanceIdForLegacyProvider(llmProvider: string): string {
-    return instanceIdForLegacyProvider(llmProvider, (providerId) => this.isKnownPiProvider(providerId))
-  }
-
-  /** The instance id a selection names: its own, or the one its legacy `llmProvider` maps to. */
-  instanceIdOf(selection: { instanceId?: string; llmProvider?: string }): string {
-    return selection.instanceId?.trim() || this.instanceIdForLegacyProvider(selection.llmProvider ?? '')
-  }
-
   /**
    * A selection arriving from protocol or tool input, as stored: the instance must exist and be
    * enabled, and `llmProvider` is re-derived from it. Throws the instance errors.
    */
-  overrideFor(input: { instanceId?: string; llmProvider?: string; model: string; effort?: string }): ModelOverride {
-    const resolved = this.resolve(this.instanceIdOf(input))
+  overrideFor(input: Pick<ModelOverride, 'instanceId' | 'model' | 'effort'>): ModelOverride {
+    const resolved = this.resolve(input.instanceId?.trim() ?? '')
     const { model, effort } = upgradeSelection({ model: input.model, ...(input.effort ? { effort: input.effort } : {}) })
     return { instanceId: resolved.instanceId, llmProvider: resolved.llmProvider, model, ...(effort ? { effort } : {}) }
   }
 
-  /**
-   * Migrate-on-read for a stored selection: adds the instance id when the legacy name maps to one,
-   * re-derives `llmProvider` from a known instance, and moves a reasoning level packed into the
-   * model into its own field. Never throws; a selection whose instance cannot be mapped keeps it and
-   * fails loudly when a turn resolves it.
-   */
-  migrate<T extends ModelOverride>(override: T): T
-  migrate<T extends ModelOverride>(override: T | undefined): T | undefined
-  migrate<T extends ModelOverride>(override: T | undefined): T | undefined {
-    if (!override) return override
+  /** Normalizes a stored selection and derives its provider name from the selected instance. */
+  normalize<T extends ModelOverride>(override: T): T
+  normalize<T extends ModelOverride>(override: T | undefined): T | undefined
+  normalize<T extends ModelOverride>(override: T | undefined): T | undefined {
+    if (!override) return undefined
     const upgraded = upgradeSelection(override)
-    try {
-      const instanceId = this.instanceIdOf(upgraded)
-      const entry = this.get(instanceId)
-      const llmProvider = entry ? legacyProviderForInstance(instanceId, entry) : undefined
-      return { ...upgraded, instanceId, llmProvider: llmProvider ?? upgraded.llmProvider } as T
-    } catch {
-      return upgraded
-    }
+    const instanceId = typeof upgraded.instanceId === 'string' ? upgraded.instanceId.trim() : ''
+    const entry = instanceId ? this.get(instanceId) : undefined
+    return { ...upgraded, instanceId, llmProvider: (entry && legacyProviderForInstance(instanceId, entry)) ?? upgraded.llmProvider }
   }
 
   /**

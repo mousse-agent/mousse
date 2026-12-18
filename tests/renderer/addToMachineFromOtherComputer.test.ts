@@ -22,7 +22,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const PC = 'nod_0123456789abcdefghjkmnpqrs'
 const now = new Date().toISOString()
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'ask' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)

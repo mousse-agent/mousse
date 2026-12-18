@@ -300,19 +300,10 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
       if (selectedProvider && modelExists) return nextSettings
 
-      const first = providers[0]
-      if (!first) {
-        if (!current.llmProvider && !current.model) return nextSettings
-        return {
-          ...nextSettings,
-          provider: { llmProvider: '', model: '' }
-        }
-      }
-
-      return {
-        ...nextSettings,
-        provider: selectionFromListing(first, first.models[0]?.id ?? '')
-      }
+      const first = providers.find((provider) => Boolean(provider.instanceId && provider.models.length))
+      const provider = first && selectionFromListing(first, first.models[0]!.id)
+      if (!provider && !current.instanceId && !current.model) return nextSettings
+      return { ...nextSettings, provider: provider ?? { instanceId: '', llmProvider: '', model: '' } }
     },
     [options?.llmProviders]
   )

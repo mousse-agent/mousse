@@ -672,7 +672,7 @@ export type ProviderWithStatus = LlmProviderOption & { caps?: HarnessCaps; permi
 
 /** A picker entry: one provider instance and its visible models, with what the daemon reports. */
 export interface PickerProvider extends LlmProviderOption {
-  instanceId?: string
+  instanceId: string
   /** The `llmProvider` name a selection on this instance stores. */
   llmProvider: string
   caps?: HarnessCaps
@@ -779,11 +779,12 @@ const catalogProvidersMade = new WeakMap<readonly LlmProviderOption[], PickerPro
 
 function makePickerProviders(snapshots: readonly InstanceSnapshot[] | undefined, catalog: readonly LlmProviderOption[]): PickerProvider[] {
   if (!snapshots) {
-    return catalog.filter((provider) => provider.models.length > 0).map((provider) => ({
+    return catalog.flatMap((provider) => provider.instanceId && provider.models.length ? [{
       ...provider,
+      instanceId: provider.instanceId,
       llmProvider: provider.id,
       models: provider.models.flatMap((model) => withSpeedVariants(model, model.speeds))
-    }))
+    }] : [])
   }
   const providers: PickerProvider[] = []
   for (const snapshot of sortInstances(snapshots)) {
@@ -815,18 +816,18 @@ function makePickerProviders(snapshots: readonly InstanceSnapshot[] | undefined,
   return providers
 }
 
-/** The picker entry a stored selection names: by instance first, then by its provider name. */
+/** The picker label of a selected instance. */
 export function pickerIdFor(selection: { instanceId?: string; llmProvider: string }, providers: readonly PickerProvider[]): string {
   if (selection.instanceId) {
     const byInstance = providers.find((provider) => provider.instanceId === selection.instanceId)
     if (byInstance) return byInstance.id
   }
-  return selection.llmProvider || selection.instanceId || ''
+  return selection.instanceId ? selection.llmProvider || selection.instanceId : ''
 }
 
 /** A model the composer can start on, in the shape `threads.setModel` takes. */
 export interface PickerSelection {
-  instanceId?: string
+  instanceId: string
   llmProvider: string
   model: string
 }
@@ -841,7 +842,7 @@ export function fallbackModel(providers: readonly PickerProvider[]): PickerSelec
   const provider = offered.find((entry) => entry.status?.tone === 'ready') ?? offered[0]
   if (!provider) return undefined
   return {
-    ...(provider.instanceId ? { instanceId: provider.instanceId } : {}),
+    instanceId: provider.instanceId,
     llmProvider: provider.llmProvider,
     model: provider.models[0]!.id
   }
@@ -850,8 +851,7 @@ export function fallbackModel(providers: readonly PickerProvider[]): PickerSelec
 /** The selection names a model on a provider the picker offers (a default on a provider switched off or removed does not). */
 export function pickerOffers(selection: { instanceId?: string; llmProvider: string; model: string }, providers: readonly PickerProvider[]): boolean {
   if (!selection.model) return false
-  const id = pickerIdFor(selection, providers)
-  return providers.some((provider) => provider.id === id)
+  return providers.some((provider) => provider.instanceId === selection.instanceId)
 }
 
 /**
@@ -860,11 +860,7 @@ export function pickerOffers(selection: { instanceId?: string; llmProvider: stri
  */
 export function pickerListsModel(selection: { instanceId?: string; llmProvider: string; model: string }, providers: readonly PickerProvider[]): boolean {
   if (!selection.model) return false
-  // By its instance when the picker lists it: two accounts of one provider can share a picker id.
-  const own = selection.instanceId ? providers.find((provider) => provider.instanceId === selection.instanceId) : undefined
-  if (own) return own.models.some((model) => model.id === selection.model)
-  const id = pickerIdFor(selection, providers)
-  return providers.some((provider) => provider.id === id && provider.models.some((model) => model.id === selection.model))
+  return providers.some((provider) => provider.instanceId === selection.instanceId && provider.models.some((model) => model.id === selection.model))
 }
 
 /**
@@ -904,7 +900,7 @@ export function remoteComposerSelection<T extends PickerSelection>(
   providers: readonly PickerProvider[]
 ): T | (PickerSelection & { effort?: string }) | undefined {
   if (threadModel) return threadModel
-  const known = remoteDefault && { ...remoteDefault, llmProvider: remoteDefault.llmProvider ?? '' }
+  const known = remoteDefault?.instanceId ? { ...remoteDefault, instanceId: remoteDefault.instanceId, llmProvider: remoteDefault.llmProvider ?? '' } : undefined
   return known && pickerOffers(known, providers) ? known : fallbackModel(providers)
 }
 

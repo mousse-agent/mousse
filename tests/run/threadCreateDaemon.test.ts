@@ -144,7 +144,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
     home = undefined
   })
 
-  const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+  const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
   const GO = 'Go'
 
   /** A daemon whose threads all run on one scripted runtime that talks to the real MCP server. `parent` is the usual creator. */

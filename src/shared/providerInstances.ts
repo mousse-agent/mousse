@@ -21,15 +21,9 @@ export interface ProviderInstanceConfig {
 /** Per-profile instance map, keyed by instance id (`providers.instances` in the profile config). */
 export type ProviderInstanceMap = Record<string, ProviderInstanceConfig>
 
-/**
- * A stored model selection (a thread's `modelOverride`). `instanceId` is
- * authoritative; `llmProvider` is derived from the instance and kept so the current GUI and older
- * daemons can still read the record. Records written before instances existed carry only
- * `llmProvider` and are mapped with `instanceIdForLegacyProvider` when read.
- */
+/** A stored model selection. Provider names are metadata derived from the instance. */
 export interface ModelOverride {
-  instanceId?: string
-  /** @deprecated Derived from `instanceId`; kept for readers that predate provider instances. */
+  instanceId: string
   llmProvider: string
   /** The model as its agent lists it, never with a reasoning level attached (see `modelSelection.ts`). */
   model: string
@@ -57,16 +51,6 @@ const LEGACY_PROVIDER_BY_DRIVER: Record<Exclude<ProviderDriverKind, 'pi'>, strin
   cursor: '',
   // Never `opencode`: that names the OpenCode Zen model API (`pi:opencode`), which Pi runs.
   opencode: ''
-}
-
-/**
- * Vendor `llmProvider` names (what the GUI's provider lists use as ids) and the seeded instance
- * each maps to.
- */
-const LEGACY_VENDOR_INSTANCES: Readonly<Record<string, string>> = {
-  'claude-subscription': CLAUDE_INSTANCE_ID,
-  antigravity: ANTIGRAVITY_INSTANCE_ID,
-  codex: CODEX_INSTANCE_ID
 }
 
 /**
@@ -115,21 +99,6 @@ export function piProviderIdOf(instanceId: string): string | undefined {
 }
 
 /**
- * Maps an `llmProvider` string from before instances existed to its instance id:
- * `claude-subscription` → `claude`, `antigravity` → `antigravity`, `codex` → `codex`, a known
- * pi-ai provider `p` → `pi:p`. Anything else throws `provider_instance_unknown`; it never falls
- * back to the pi loop.
- */
-export function instanceIdForLegacyProvider(llmProvider: string, isKnownPiProvider: (providerId: string) => boolean): string {
-  const name = llmProvider.trim()
-  if (!name) throw providerInstanceUnknown('', 'No model provider is selected. Choose a model and try again.')
-  const vendor = LEGACY_VENDOR_INSTANCES[name]
-  if (vendor) return vendor
-  if (isKnownPiProvider(name)) return piInstanceId(name)
-  throw providerInstanceUnknown(name, `Unknown model provider "${name}". Choose a connected model and try again.`)
-}
-
-/**
  * The `llmProvider` name a turn on this instance reports (transcripts, provider refs, the pi loop's
  * provider id). Undefined only for a pi instance whose id names no provider.
  */
@@ -138,17 +107,17 @@ export function legacyProviderForInstance(instanceId: string, entry: Pick<Provid
 }
 
 /**
- * Whether a picker listing (`llmProviders` entry) serves a selection: by instance when both name
- * one (two Claude instances share `llmProvider`), else by the legacy provider name.
+ * Whether the listing serves the selected instance.
  */
 export function listingServes(listing: { id: string; instanceId?: string }, selection: { instanceId?: string; llmProvider?: string }): boolean {
   const instanceId = selection.instanceId?.trim()
-  return instanceId && listing.instanceId ? listing.instanceId === instanceId : listing.id === selection.llmProvider
+  return Boolean(instanceId && listing.instanceId === instanceId)
 }
 
 /** The selection one model of a picker listing makes: its instance, provider name and model. */
-export function selectionFromListing(listing: { id: string; instanceId?: string }, model: string): ModelOverride {
-  return { ...(listing.instanceId ? { instanceId: listing.instanceId } : {}), llmProvider: listing.id, model }
+export function selectionFromListing(listing: { id: string; instanceId?: string }, model: string): ModelOverride | undefined {
+  if (!listing.instanceId) return undefined
+  return { instanceId: listing.instanceId, llmProvider: listing.id, model }
 }
 
 /** Stable key of a picker listing: its instance id, else its provider name. */

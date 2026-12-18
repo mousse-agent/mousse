@@ -79,7 +79,7 @@ describe('lifecycle public protocol acceptance', () => {
       let entered = () => {}
       const started = new Promise<void>((resolve) => { entered = resolve })
       const hold = new Promise<void>((resolve) => { release = resolve })
-      f.services.settings.set({ provider: { llmProvider: 'openai', model: 'deterministic' } })
+      f.services.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'deterministic' } })
       f.services.orchestrator.setHarness(testHarness({ profileHome: f.services.getProfileHomeDir(), adapters: [piAdapter(async () => {
         entered(); await hold
         return 'durable result after refused deletion'

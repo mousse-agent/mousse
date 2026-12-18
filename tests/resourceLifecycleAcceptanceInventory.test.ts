@@ -80,7 +80,7 @@ describe('public inventory and request identity', () => {
         for await (const ignored of reply) void ignored
         return await reply.result()
       } })
-      f.services.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+      f.services.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
       const id = randomUUID()
       const draft = await f.rpc.request<{ id: string; semanticHash: string }>('workflows.create', { profileId: f.alice.id, bundle: {
         assets: [], manifest: { schemaVersion: 1, id, name: 'Shared lifecycle instruction', slug: `lifecycle-${id.slice(0, 8)}`,

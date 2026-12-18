@@ -51,7 +51,7 @@ beforeEach(async () => {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   main = await MousseMainService.create({ homeDir: join(home, 'home'), headless: true, ownerKind: 'test' })
   await main.start()
-  main.settings.set({ provider: { llmProvider: 'openai', model: 'fixture-model' },
+  main.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture-model' },
     integrations: { ...main.settings.get().integrations, skills: { ...main.settings.get().integrations.skills, enabled: false } } })
   const adapter: ProviderAdapter = {
     driver: 'pi',

@@ -352,16 +352,10 @@ function usableProjectModel(ctx: HandlerContext, model: ModelOverride, projectId
  */
 function namedModel(ctx: HandlerContext, model: unknown, projectId: string | undefined): ModelOverride {
   if (!isObject(model)) throw new DomainRpcError('invalid_params', 'model must be an object')
-  // `instanceId` is the selection (SPEC §13.8); the current GUI still sends `llmProvider`.
-  const instanceId = asOptionalString(model.instanceId, 256)
-  // A supplied provider name is validated even when the instance decides the stored value.
-  const llmProvider = instanceId
-    ? (model.llmProvider === undefined ? undefined : asString(model.llmProvider, 'model.llmProvider', 256))
-    : asString(model.llmProvider, 'model.llmProvider', 256)
+  const instanceId = asInstanceId(model.instanceId, 'model.instanceId')
   const modelId = asString(model.model, 'model.model', 512)
   const effort = asOptionalString(model.effort, 64)
-  if ((!instanceId && !llmProvider) || !modelId) throw new DomainRpcError('invalid_params', 'Model provider and id are required')
-  const override = ctx.mms.providerInstances.overrideFor({ instanceId, llmProvider, model: modelId, ...(effort ? { effort } : {}) })
+  const override = ctx.mms.providerInstances.overrideFor({ instanceId, model: modelId, ...(effort ? { effort } : {}) })
   ctx.mms.harness?.resolveStored(override, { purpose: 'composer', scope: projectId ? { kind: 'project', projectId } : { kind: 'device' } })
   return override
 }
@@ -431,11 +425,10 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, 
   let expectedModel: ModelOverride | undefined
   if (raw.model !== undefined && raw.model !== null) {
     if (!isObject(raw.model)) throw new DomainRpcError('invalid_params', 'expect.model must be an object')
-    const instanceId = asOptionalString(raw.model.instanceId, 256)
-    const llmProvider = asOptionalString(raw.model.llmProvider, 256) ?? ''
+    const instanceId = asInstanceId(raw.model.instanceId, 'expect.model.instanceId')
     const model = asString(raw.model.model, 'expect.model.model', 512)
     const effort = asOptionalString(raw.model.effort, 64)
-    expectedModel = storedSelection(ctx, { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}) })
+    expectedModel = storedSelection(ctx, { instanceId, llmProvider: '', model, ...(effort ? { effort } : {}) })
   }
   // Read from disk each time, the admission's check included: another process may have changed the thread since this
   // daemon cached it.
@@ -478,7 +471,7 @@ function storedSelection(ctx: HandlerContext, model: ModelOverride): ModelOverri
   try {
     return ctx.mms.providerInstances.overrideFor(model)
   } catch {
-    return ctx.mms.providerInstances.migrate(model)
+    return ctx.mms.providerInstances.normalize(model)
   }
 }
 
@@ -1437,7 +1430,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
     prepareThread: (thread) => {
-      const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+      const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
       let prepared = lastUsed ? ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: lastUsed }) : thread
       // A thread another computer starts says so, as one made with `threads.create` does.
       const sentFrom = sentFromOf(ctx)
@@ -2459,7 +2452,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
   // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
   // either: then the thread has no model of its own, and the composer offers the first ready one.
-  const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
   const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
   if (model && !botAnswer?.model) {
     thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
@@ -5052,8 +5045,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('meeting_recording', STOP_MEETING_RECORDING_MESSAGE)
       // A default model chosen here carries its name, for the CLI and devices that have no listing of it.
       const chosen = partial.provider
-      if (chosen?.model && !chosen.name && ctx.mms.harness)
-        partial.provider = { ...chosen, name: ctx.mms.harness.modelName(chosen.instanceId || (chosen.llmProvider ?? ''), chosen.model) }
+      if (chosen?.model && !chosen.name && ctx.mms.harness) {
+        const instanceId = chosen.instanceId ?? ctx.mms.settings.get().provider.instanceId
+        if (instanceId) partial.provider = { ...chosen, name: ctx.mms.harness.modelName(instanceId, chosen.model) }
+      }
       const settings = ctx.mms.settings.set(partial)
       // Computer use's switch or chosen driver changed: a Not now on a setup card no longer stands, and open cards update.
       const access = partial.agentAccess as Record<string, unknown> | undefined

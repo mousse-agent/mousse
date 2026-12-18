@@ -143,7 +143,7 @@ describe('remote composer methods', () => {
     bad('threads.setModel', { threadId: 't', model: { model: 'm' } })
     bad('threads.setModel', {
       threadId: 't',
-      model: { llmProvider: 'x', model: 'm', global: true }
+      model: { instanceId: 'pi:x', llmProvider: 'x', model: 'm', global: true }
     })
     const chunk = {
       upload: 'upload-0001',

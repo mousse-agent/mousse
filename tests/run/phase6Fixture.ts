@@ -35,8 +35,8 @@ import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
 import { getDefaultSettings, normalizeRunSettings, type RunSettings } from '../../src/shared/settings'
 
 /** Model selections the scripted adapters serve. */
-export const PI = { llmProvider: 'openai', model: 'gpt-replay' }
-export const CLAUDE = { llmProvider: 'claude-subscription', model: 'sonnet' }
+export const PI = { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-replay' }
+export const CLAUDE = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' }
 
 /** What a scripted adapter saw for one turn. */
 export interface SeenTurn {
@@ -76,7 +76,7 @@ export class ScriptedAdapter implements ProviderAdapter {
       nativeHistory: input.nativeHistory,
       cwd: input.cwd
     })
-    const providerRef: ProviderRef = { provider: input.llmProvider, model: input.model, ...(this.sessionId ? { sessionId: this.sessionId } : {}) }
+    const providerRef: ProviderRef = { instanceId: input.instanceId, provider: input.llmProvider, model: input.model, ...(this.sessionId ? { sessionId: this.sessionId } : {}) }
     sink.providerRef(providerRef)
     if (this.failNext) {
       const failure = this.failNext

@@ -36,16 +36,14 @@ function deepMerge<T extends Record<string, unknown>>(base: T, partial: Partial<
 }
 
 /**
- * A stored selection with its instance id, reasoning level and name kept only when set (a blank one
- * is how a deeply merged section clears it), and a level packed into the model (written before
- * #490) moved into its own field.
+ * Trim selection fields and keep a blank instance id for unselected models.
  */
 function withInstance<T extends { instanceId?: unknown; model?: unknown; effort?: unknown; name?: unknown }>(selection: T): T {
   if (!selection || typeof selection !== 'object') return selection
   const { instanceId, effort, name, ...rest } = selection
   const kept = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
   const id = kept(instanceId)
-  const stored = { ...rest, ...(id ? { instanceId: id } : {}), ...(kept(effort) ? { effort: kept(effort) } : {}), ...(kept(name) ? { name: kept(name) } : {}) }
+  const stored = { ...rest, instanceId: id, ...(kept(effort) ? { effort: kept(effort) } : {}), ...(kept(name) ? { name: kept(name) } : {}) }
   return (typeof rest.model === 'string' ? upgradeSelection(stored as typeof stored & { model: string }) : stored) as T
 }
 
@@ -62,13 +60,13 @@ function withTitlePrompt(title: MousseSettings['title']): MousseSettings['title'
  */
 function withTitleMode(title: MousseSettings['title']): MousseSettings['title'] {
   const { mode, ...rest } = title
-  const chosen = Boolean(rest.llmProvider?.trim() && rest.model?.trim())
+  const chosen = Boolean(rest.instanceId?.trim() && rest.model?.trim())
   return mode === 'off' && !chosen ? { ...rest, mode: 'off' } : rest
 }
 
 /** An update that changes how threads are named: their model, or First line only. */
-function changesTitleNaming(update: { llmProvider?: unknown; model?: unknown; mode?: unknown } | undefined): boolean {
-  return Boolean(update) && (update!.llmProvider !== undefined || update!.model !== undefined || update!.mode !== undefined)
+function changesTitleNaming(update: { instanceId?: unknown; model?: unknown; mode?: unknown } | undefined): boolean {
+  return Boolean(update) && (update!.instanceId !== undefined || update!.model !== undefined || update!.mode !== undefined)
 }
 
 /** A selection without a reasoning level or name. */
@@ -81,11 +79,6 @@ function withoutLevel<T extends object>(selection: T): T {
 /** An update that names a model: its reasoning level and name are the update's, or none. */
 function namesModel(selection: { model?: unknown } | undefined): boolean {
   return selection?.model !== undefined
-}
-
-/** An update that picks a model by provider name alone (no instance, or one cleared to blank). */
-function namesProviderOnly(selection: { llmProvider?: unknown; instanceId?: unknown } | undefined): boolean {
-  return Boolean(selection) && selection!.llmProvider !== undefined && (selection!.instanceId === undefined || selection!.instanceId === '')
 }
 
 function normalizeSettings(settings: MousseSettings): MousseSettings {
@@ -133,7 +126,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
     storage: normalizeStorageSettings(settings.storage),
     branches: normalizeBranchNamingSettings(settings.branches),
     errorReports: normalizeErrorReportSettings(settings.errorReports),
-    ...(typeof settings.provider?.model === 'string' ? { provider: upgradeSelection(settings.provider) } : {}),
+    ...(typeof settings.provider?.model === 'string' ? { provider: withInstance(settings.provider) } : {}),
     ...(settings.title ? { title: withTitleMode(withTitlePrompt(withInstance(settings.title))) } : {}),
     // The bot's depth sets the level, so a bot model keeps none.
     ...(settings.botModel ? { botModel: withoutLevel(withInstance(settings.botModel)) } : {}),
@@ -192,10 +185,20 @@ export class SettingsStore {
     // Choosing a built-in theme without naming a user theme turns the user theme off (the CLI's `appearance.theme`).
     if (partial.appearance && Object.hasOwn(partial.appearance, 'theme') && !Object.hasOwn(partial.appearance, 'userTheme'))
       merged.appearance = { ...merged.appearance, userTheme: '' }
-    // A default chosen by provider name alone must not keep the instance of an earlier choice.
-    if (partial.provider?.llmProvider !== undefined && partial.provider.instanceId === undefined)
-      merged.provider = { ...merged.provider, instanceId: undefined }
-    // Nor the reasoning level or name of an earlier model.
+    const skillModels = Object.entries(partial.integrations?.skills?.model ?? {})
+    for (const [selection, previous] of [
+      [partial.provider, current.provider],
+      [partial.title, current.title],
+      [partial.botModel, current.botModel],
+      ...skillModels.map(([id, selection]) => [selection, current.integrations.skills.model[id]] as const)
+    ] as const) {
+      if (!selection) continue
+      const unselected = selection.model === ''
+      const id = selection.instanceId ?? previous?.instanceId
+      if (!unselected && (selection.llmProvider !== undefined && selection.instanceId === undefined || selection.model?.trim() && !id?.trim()))
+        throw new Error('Choose a provider instance for this model.')
+    }
+    // A new model starts with its own level and name.
     if (namesModel(partial.provider))
       merged.provider = { ...merged.provider, effort: partial.provider!.effort || undefined, name: partial.provider!.name || undefined }
     const normalized = normalizeSettings(merged)
@@ -203,10 +206,9 @@ export class SettingsStore {
     // an absent key, so it must be there to overwrite the stored one.
     if (namesModel(partial.provider)) normalized.provider = { ...normalized.provider, effort: normalized.provider.effort, name: normalized.provider.name }
     // The same for the title model and each skill's model. Their section is merged deeply on
-    // disk, so the instance, level and name are cleared by writing them blank; reading drops them.
-    const cleared = <T extends { instanceId?: string; effort?: string }>(selection: T, update: { llmProvider?: unknown; instanceId?: unknown; model?: unknown; effort?: string }): T => ({
+    // disk, so a cleared level is written blank.
+    const cleared = <T extends { effort?: string }>(selection: T, update: { model?: unknown; effort?: string }): T => ({
       ...selection,
-      ...(namesProviderOnly(update) ? { instanceId: '' } : {}),
       ...(namesModel(update) && !update.effort ? { effort: '' } : {})
     })
     if (partial.title) normalized.title = cleared(normalized.title, partial.title)
@@ -215,9 +217,6 @@ export class SettingsStore {
     // And the mode: a model chosen, or Automatic again, writes it blank over a stored First line only.
     // (Blank is only ever on disk: reading drops it.)
     if (changesTitleNaming(partial.title)) normalized.title = { ...normalized.title, mode: (normalized.title.mode ?? '') as MousseSettings['title']['mode'] }
-    // The bot model keeps no level, so only its instance is cleared.
-    if (partial.botModel && namesProviderOnly(partial.botModel)) normalized.botModel = { ...normalized.botModel, instanceId: '' }
-    const skillModels = Object.entries(partial.integrations?.skills?.model ?? {})
     if (skillModels.length) {
       const model = { ...normalized.integrations.skills.model }
       for (const [skillId, update] of skillModels) if (model[skillId] && update) model[skillId] = cleared(model[skillId]!, update)

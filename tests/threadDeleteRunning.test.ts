@@ -68,7 +68,7 @@ type Harness = Awaited<ReturnType<typeof lifecycleHarness>>
 async function profile() {
   const f = await lifecycleHarness()
   const adapter = new SlowAdapter('pi', PI_TEST_CAPABILITIES)
-  f.services.settings.set({ provider: { llmProvider: 'openai', model: 'deterministic' } })
+  f.services.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'deterministic' } })
   f.services.orchestrator.setHarness(testHarness({ profileHome: f.services.getProfileHomeDir(), adapters: [adapter] }))
   const sends: Promise<unknown>[] = []
   const pending = (threadId: string) => readDurableQueue(f.services.threads, threadId).filter((item) => item.state === 'pending').length

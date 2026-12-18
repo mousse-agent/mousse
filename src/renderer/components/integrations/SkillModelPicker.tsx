@@ -6,7 +6,7 @@ import { getGroupedModelButtonParts, ModelFamilyMenu } from '../ModelFamilyMenu'
 import { errorText } from '../../lib/errorText'
 
 /** `instanceId` tells apart two accounts of one provider; absent on older records. */
-export interface SkillModelChoice { instanceId?: string; llmProvider: string; model: string; effort?: string }
+export interface SkillModelChoice { instanceId: string; llmProvider: string; model: string; effort?: string }
 
 /** Settings-side default model per skill (`integrations.skills.model[skillId]`). */
 export interface SkillModelBinding {
@@ -76,7 +76,11 @@ export function SkillModelPicker({ skillId, binding, disabled }: { skillId: stri
       selectedModelId={value ? pickerModelId(value) : ''}
       anchorRef={buttonRef}
       contentRef={menuRef}
-      onSelect={(llmProvider, model, instanceId) => { setOpen(false); save({ ...(instanceId ? { instanceId } : {}), llmProvider, ...pickedSelection(model) }) }}
+      onSelect={(llmProvider, model, instanceId) => {
+        if (!instanceId) return
+        setOpen(false)
+        save({ instanceId, llmProvider, ...pickedSelection(model) })
+      }}
     /> : null}
     {error ? <p className="integration-error" role="alert">{error}</p> : null}
   </div>

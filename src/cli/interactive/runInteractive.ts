@@ -141,7 +141,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   let threadCache: Array<{ id: string; name?: string }> = []
   let modelCache: Awaited<ReturnType<typeof listModels>> = []
   let contextUsage: ContextUsageSnapshot | null = null
-  let globalModel: SessionModel = { llmProvider: 'mock', model: 'mock' }
+  let globalModel: SessionModel = { instanceId: '', llmProvider: '', model: '' }
 
   const refreshCaches = async (): Promise<void> => {
     threadCache = await listThreads()
@@ -151,7 +151,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
         settings: { provider: SessionModel }
       }>('settings.get')
       const { instanceId, llmProvider, model, effort, name } = s.settings.provider
-      globalModel = { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
+      globalModel = { instanceId, llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
     } catch {
       /* keep prior */
     }

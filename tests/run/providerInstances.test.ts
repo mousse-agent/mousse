@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import {
-  instanceIdForLegacyProvider,
   legacyProviderForInstance,
   seedProviderInstances
 } from '../../src/shared/providerInstances'
@@ -15,23 +14,7 @@ const codeOf = (fn: () => unknown): string | undefined => {
   return undefined
 }
 
-const PI_PROVIDERS = new Set(['openai', 'anthropic', 'openrouter', 'openai-codex'])
-const isPi = (id: string) => PI_PROVIDERS.has(id)
-
-describe('legacy provider mapping', () => {
-  it('maps every older llmProvider name to one instance id', () => {
-    const table: Array<[string, string]> = [
-      ['claude-subscription', 'claude'],
-      ['antigravity', 'antigravity'],
-      ['codex', 'codex'],
-      ['openai', 'pi:openai'],
-      ['anthropic', 'pi:anthropic'],
-      ['openai-codex', 'pi:openai-codex'],
-      [' openrouter ', 'pi:openrouter']
-    ]
-    for (const [legacy, instanceId] of table) expect(instanceIdForLegacyProvider(legacy, isPi)).toBe(instanceId)
-  })
-
+describe('provider metadata', () => {
   it('derives the reported llmProvider back from an instance', () => {
     expect(legacyProviderForInstance('claude', { driver: 'claude' })).toBe('claude-subscription')
     expect(legacyProviderForInstance('antigravity', { driver: 'antigravity' })).toBe('antigravity')
@@ -167,12 +150,9 @@ describe('ProviderInstanceService', () => {
     expect(codeOf(() => instances.resolve('claude'))).toBe('provider_instance_unknown')
   })
 
-  it('migrates stored selections on read and leaves unmappable ones for the turn to reject', () => {
+  it('derives metadata from the selected instance', () => {
     const { instances } = service()
-    expect(instances.migrate({ llmProvider: 'antigravity', model: 'gemini' })).toEqual({ instanceId: 'antigravity', llmProvider: 'antigravity', model: 'gemini' })
-    expect(instances.migrate({ llmProvider: 'openai', model: 'gpt' })).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt' })
-    expect(instances.migrate({ llmProvider: 'whatever', model: 'x' })).toEqual({ llmProvider: 'whatever', model: 'x' })
-    expect(instances.migrate(undefined)).toBeUndefined()
+    expect(instances.normalize({ instanceId: 'antigravity', llmProvider: 'openai', model: 'gemini' })).toEqual({ instanceId: 'antigravity', llmProvider: 'antigravity', model: 'gemini' })
   })
 })
 
@@ -212,7 +192,7 @@ describe('removed instances (tombstones)', () => {
     expect(instances.get('pi:openrouter')).toBeUndefined()
     expect(codeOf(() => instances.resolve('pi:openrouter'))).toBe('provider_instance_unknown')
     expect(codeOf(() => instances.overrideFor({ instanceId: 'pi:openrouter', model: 'm' }))).toBe('provider_instance_unknown')
-    expect(instances.migrate({ instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm' })).toEqual({ instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm' })
+    expect(instances.normalize({ instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm' })).toEqual({ instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm' })
     expect(store.writes).toBe(0)
     expect((store.value as Record<string, unknown>)['pi:openrouter']).toBe(stale)
   })

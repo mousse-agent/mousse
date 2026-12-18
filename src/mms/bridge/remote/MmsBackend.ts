@@ -17,7 +17,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
-import { normalizeContextSettings } from '../../../shared/settings'
+import { lastUsedChatModel, normalizeContextSettings } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
@@ -568,7 +568,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       case 'composer.options':
         return this.composerOptions(params.threadId as string | undefined, params.projectId as string | undefined, caller)
       case 'threads.setModel': {
-        const model = params.model as { instanceId?: string; llmProvider?: string; model: string; effort?: string }
+        const model = params.model as { instanceId: string; model: string; effort?: string }
         try {
           // Unknown or disabled instances are refused before anything is stored.
           const override = s.providerInstances.overrideFor(model)
@@ -672,18 +672,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       // In the scope `threads.setModel` and a first send check a pick in, so the picker offers what they take.
       s.harness?.llmProviders(project ? { kind: 'project', projectId: project } : { kind: 'device' })
     ])
-    const provider = settings.provider
     return {
       providers: providers ?? [],
-      defaultModel: provider?.model
-        ? {
-            ...(provider.instanceId ? { instanceId: provider.instanceId } : {}),
-            llmProvider: provider.llmProvider,
-            model: provider.model,
-            ...(provider.effort ? { effort: provider.effort } : {}),
-            ...(provider.name ? { name: provider.name } : {})
-          }
-        : null,
+      defaultModel: lastUsedChatModel(settings) ?? null,
       modes: REMOTE_CHAT_MODES,
       // What a turn written from here runs in: this computer's default mode, and the most it lets the asking device
       // have. A window shows the stricter of the two for a thread that has no mode of its own.

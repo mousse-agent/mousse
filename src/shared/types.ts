@@ -932,6 +932,8 @@ export interface ThreadMessagesSnapshot {
 
 /** A model as a message records it: the provider, the model as listed, its level and its name. */
 export interface MessageModelSelection {
+  /** The instance that served this turn, when recorded. */
+  instanceId?: string
   provider: string
   model: string
   effort?: string

@@ -97,7 +97,7 @@ export function modelOf(override: ModelOverride | undefined | null): { model: st
   return {
     model: override.model,
     ...(override.name ? { name: override.name } : {}),
-    ...(override.instanceId || override.llmProvider ? { agent: override.instanceId ?? override.llmProvider } : {}),
+    ...(override.instanceId ? { agent: override.instanceId } : {}),
     ...(override.effort ? { effort: override.effort } : {})
   }
 }

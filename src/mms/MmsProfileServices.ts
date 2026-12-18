@@ -926,10 +926,10 @@ export class MmsProfileServices {
       models: (instanceId) => harness.catalog.models(instanceId, { kind: 'device' }),
       hold: { canHoldBot: (instanceId, policy, model) => harness.canHoldBot(instanceId, policy, model) },
       refresh: (instanceId) => harness.refreshPolicyFacts(instanceId),
-      // Settings → Models → Bots: blank is Automatic. A choice saved before instances names its provider.
+      // Settings → Models → Bots: blank is Automatic.
       defaultModel: () => {
         const chosen = this.settings.get().botModel
-        const instanceId = chosen?.instanceId || chosen?.llmProvider
+        const instanceId = chosen?.instanceId
         return instanceId && chosen?.model ? { instanceId, model: chosen.model } : undefined
       },
       usageLimits: this.usageLimits

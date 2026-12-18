@@ -30,7 +30,7 @@ import { TINY_PNG } from '../support/imageData'
 vi.setConfig({ testTimeout: 60_000 })
 
 const NL = String.fromCharCode(10)
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 /** A provider whose turns take steers while they run, and hold until released or interrupted. */
 class SteeringAdapter implements ProviderAdapter {
