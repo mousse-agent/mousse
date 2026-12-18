@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Create a Group on your own server: connect it with its setup link and code, and see your devices in Group info.
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.

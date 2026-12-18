@@ -5,6 +5,7 @@ import {
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
+  type GroupServerCalls,
   type GroupSummary,
   type GroupWatchEvent,
   type GroupWatchInput,
@@ -160,9 +161,66 @@ const botOutputs = {
     exact({ state: (s) => s === 'not_committed', messageId: id })(v)
 } satisfies Record<keyof GroupBotCalls, Rule>
 
+// Creating on the profile's own server (D4). Handles are the client's opaque one-use tokens.
+const handle = token
+const errorCode: Rule = (v) => typeof v === 'string' && /^[a-z_]{1,48}$/.test(v)
+// A setup link and its code, as the user pasted them: printable text and spaces, never logged or echoed.
+const privateInput: Rule = (v) => typeof v === 'string' && v.length <= 8192 && /^[\x20-\x7e]+$/.test(v) && !!v.trim()
+const created = exact({ state: (s) => s === 'created', ...group, channelId: id })
+const creationState: Rule = (v) =>
+  created(v) ||
+  exact({ state: (s) => s === 'pending' })(v) ||
+  exact({ state: (s) => s === 'failed', errorCode })(v)
+const deviceOp = { operationId: token }
+const serverInputs = {
+  'groups.protect': exact({ value: privateInput }),
+  'groups.connect': exact({ intent: (v) => v === 'create', locator: (v) => v === 'server_link', codeHandle: handle }),
+  'groups.confirm': exact({ ...deviceOp, decision: (v) => v === 'connect', candidateId: handle }),
+  // Only a private server here: a hosted create goes through MMS, which supplies its passes.
+  'groups.create': exact({ ...op, target: exact({ serverHandle: handle }), name, displayName: name }),
+  'groups.status': exact(deviceOp),
+  'groups.devices': (v: unknown) =>
+    exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
+    exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
+    exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
+    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id })(v)
+} satisfies Record<keyof GroupServerCalls, Rule>
+const serverOutputs = {
+  'groups.protect': exact({ codeHandle: handle }),
+  'groups.connect': exact({
+    candidateId: handle,
+    host,
+    // The SHA-256 of the server key, as the pinned client prints it.
+    fingerprint: (f) => typeof f === 'string' && /^[0-9a-f]{64}$/.test(f),
+    trust: (t) => t === 'verified' || t === 'mismatch',
+    capabilities: (c) => Array.isArray(c) && c.length === 1 && c[0] === 'create'
+  }),
+  'groups.confirm': (v: unknown) =>
+    exact({ state: (s) => s === 'ready', serverHandle: handle })(v) ||
+    exact({ state: (s) => s === 'failed', errorCode })(v),
+  'groups.create': creationState,
+  'groups.status': (v: unknown) => creationState(v) || exact({ state: (s) => s === 'retry' })(v),
+  'groups.devices': (v: unknown) =>
+    exact(
+      {
+        ...group,
+        group: id,
+        memberId: id,
+        devices: list(exact({ deviceId: id, current: flag, revoked: flag }), 'deviceId', 64),
+        requests: list(exact({ requestId: id, comparison: hex, expires: millis }), 'requestId', 64)
+      },
+      { next: id }
+    )(v) ||
+    exact({ revision: count, deviceId: id })(v) ||
+    revision(v) ||
+    exact({ ...deviceOp, state: (s) => s === 'pending', requestId: id, comparison: hex, expires: millis })(v) ||
+    exact({ ...deviceOp, state: (s) => s === 'added', ...group })(v)
+} satisfies Record<keyof GroupServerCalls, Rule>
+
 const inputs: Record<GroupMethod, Rule> = {
   ...editInputs,
   ...botInputs,
+  ...serverInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group),
   'groups.channels.info': exact(channel),
@@ -196,7 +254,8 @@ const outputs: Record<GroupMethod, Rule> = {
   'groups.open': page,
   'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
   ...editOutputs,
-  ...botOutputs
+  ...botOutputs,
+  ...serverOutputs
 }
 /** The five chat methods a version 1 client advertises. */
 export const chatMethods: readonly GroupMethod[] = GROUP_CHAT_METHODS
@@ -228,6 +287,7 @@ export function validReply<M extends GroupMethod>(
   if (!outputs[method](value)) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
   if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
+  if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
   if ('groups' in result)
     return (
@@ -350,6 +410,26 @@ function validBot(method: keyof GroupBotCalls, input: unknown, value: unknown): 
     last = cursor
   }
   return true
+}
+
+// Each reply answers its request: the same action, Group and operation.
+function validServer(method: keyof GroupServerCalls, input: unknown, value: unknown): boolean {
+  const i = input as Record<string, unknown>
+  const r = value as Record<string, unknown>
+  if (method !== 'groups.devices') return true
+  if ('operationId' in r && r.operationId !== i.operationId) return false
+  switch (i.action) {
+    case 'list':
+      return 'devices' in r && r.groupId === i.groupId && (!('next' in r) || r.next !== i.cursor)
+    case 'approve':
+      return 'deviceId' in r && 'revision' in r
+    case 'revoke':
+      return Object.keys(r).length === 1 && 'revision' in r
+    case 'add':
+      return r.state === 'pending' || r.state === 'added'
+    default:
+      return false
+  }
 }
 
 const hostedOp = { operationId: id }

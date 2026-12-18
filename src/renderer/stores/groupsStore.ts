@@ -12,7 +12,8 @@ import type {
   InviteRequest,
   InviteResult,
   PendingDecision,
-  PendingRequest
+  PendingRequest,
+  DevicesInput
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
@@ -321,6 +322,19 @@ interface GroupsState {
     send(view: GroupView, request: InviteRequest): Promise<InviteResult>
   } | null
   creation: CreationSession | null
+  /** This member's devices in the open Group, when its client offers them (D4). */
+  devices: ChatPort['groups.devices'] | null
+  /** Sets the devices call and the receipt lookup its writes are read back with. */
+  connectDevices(devices: ChatPort['groups.devices'] | null, status?: GroupsAdapter['groups.commands.status']): void
+  /**
+   * Approves or removes one of this member's devices. The request is frozen with its opId (every field, including
+   * the revision it was made against) until the client answers it; a retry reads the receipt first and otherwise
+   * sends the very same request (Rule 4). Kept here, not in the panel, so closing Group info keeps it.
+   */
+  deviceWrite(
+    view: GroupView,
+    input: { action: 'approve'; requestId: string } | { action: 'revoke'; deviceId: string }
+  ): Promise<void>
   pendingCreation: { request: GroupCreateRequest; host?: string } | null
   openReceipt(
     groupId: string,
@@ -358,6 +372,7 @@ const initial = {
   requests: new Map<string, JoinRequests>(),
   approvals: false,
   invitations: null,
+  devices: null,
   creation: null,
   pendingCreation: null,
   chat: null,
@@ -383,6 +398,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // An edit whose outcome is unknown (a lost reply): its retry reuses this opId and reads status first.
   // Every edit whose outcome is unknown, each under its own opId: saving another edit never drops one.
   const unsettled = new Map<string, { key: string; opId: string; expectedRevision: string }>()
+  // Device writes whose outcome is unknown, frozen whole, by Group and target.
+  const deviceWrites = new Map<string, Readonly<DevicesInput & { opId: string }>>()
+  let deviceStatus: GroupsAdapter['groups.commands.status'] | undefined
   let stop: (() => void) | undefined
   // An interrupted read leaves no active workspace. Only this session may
   // restore the two IDs, and only after reading fresh, authorized details.
@@ -658,11 +676,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           canInvite(group)
         )
       }
+      deviceStatus = port?.['groups.commands.status']
       set({
         ...initial,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
+        devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         connected: !!port,
         join,
         pendingJoin,
@@ -930,6 +950,57 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // A pending list must still finish after leaving Chats. Its detail read
       // is fenced by the target as well as the read generation.
       set({ view: null, target: null, panel: null, error: null, busy: false })
+    },
+    connectDevices(devices, status) {
+      deviceStatus = status
+      set({ devices: devices ?? null })
+    },
+    async deviceWrite(view, input) {
+      const devices = get().devices
+      if (!devices) throw Object.assign(new Error('Devices unavailable'), { code: 'unsupported' })
+      const groupId = view.group.groupId
+      const key = JSON.stringify([groupId, input])
+      const kept = deviceWrites.get(key)
+      const request =
+        kept ??
+        (Object.freeze({
+          ...input,
+          groupId,
+          opId: crypto.randomUUID().replaceAll('-', ''),
+          expectedRevision: view.group.revision
+        }) as Readonly<DevicesInput & { opId: string }>)
+      deviceWrites.set(key, request)
+      {
+        if (kept && deviceStatus) {
+          let found: boolean
+          const unconfirmed = () => Object.assign(new Error('Device change not confirmed yet'), { code: 'uncertain' })
+          try {
+            const r = await deviceStatus({ groupId, opId: request.opId })
+            // The pinned client's receipt for a device approval or removal is `{revision}`. Anything else (another
+            // opId, a channel or invitation receipt) does not say what happened: keep the write and send nothing.
+            const result = r.result as Record<string, unknown>
+            if (r.opId !== request.opId || Object.keys(result).join() !== 'revision') throw unconfirmed()
+            found = true
+          } catch (error) {
+            if (codeOf(error) === 'uncertain') throw error
+            // Only "no such operation" means it never ran. A denied, busy or unreachable lookup leaves the
+            // outcome unknown: the frozen request stays, and nothing is sent.
+            if (codeOf(error) !== 'unknown_operation') throw unconfirmed()
+            found = false
+          }
+          if (found) {
+            deviceWrites.delete(key)
+            return
+          }
+        }
+        try {
+          await devices({ ...request })
+        } catch (error) {
+          if (settled(codeOf(error)) && deviceWrites.get(key) === request) deviceWrites.delete(key)
+          throw error
+        }
+        deviceWrites.delete(key)
+      }
     },
     async save(view, change) {
       if (

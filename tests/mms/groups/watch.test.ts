@@ -52,7 +52,8 @@ async function watched(child: Child, groups: GroupService, events: GroupWatchEve
 describe('Groups hello from the pinned client', () => {
   it('accepts capability names this app does not know and keeps only the known ones', async () => {
     const { caps, groups } = await started()
-    expect(caps).toEqual([...all, 'groups.watch'])
+    // `groups.create` is forwarded for creating on your own server (D4); hosted operations stay with MMS.
+    expect(caps).toEqual([...all, 'groups.create', 'groups.watch'])
     await groups.close()
   })
 })

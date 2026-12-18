@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { groupClientInstalled } from '../../../src/mms/groups/pipe'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS } from '../../../src/shared/groups'
 
 // Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
 // The profile is provisioned offline only: hello loads it, and nothing connects to a server.
@@ -57,26 +57,20 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
     const groups = new GroupService('smoke', home, vi.fn())
     try {
       const capabilities = await groups.capabilities()
-      // `groups.watch` and the bot ops too: this smoke profile has a private server.
+      // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
       expect([...capabilities].sort()).toEqual(
-        [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS, 'groups.watch'].sort()
+        [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_BOT_METHODS, ...GROUP_SERVER_METHODS, 'groups.watch'].sort()
       )
-      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and `groups.unwatch`, which
-      // MMS uses itself or does not forward from this client yet (they stay out of the window's list).
+      // The full version 2 list: what a window gets, plus hosted Groups and `groups.unwatch`, which MMS uses itself
+      // (they stay out of the window's list).
       const listed = await groups.listed()
       expect(listed).toHaveLength(35)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
-          'groups.confirm',
-          'groups.connect',
-          'groups.create',
           'groups.create.status',
-          'groups.devices',
           'groups.issuers.set',
           'groups.pass.supply',
-          'groups.protect',
-          'groups.status',
           'groups.unwatch'
         ].sort()
       )
