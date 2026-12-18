@@ -291,11 +291,37 @@ it('shows mention highlights on live-arrived messages', async () => {
       }
     ]
   })
-  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2', mentions: ['build'] })
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2', mentions: ['build'], messageId: 'second' })
   const articles = [...host.querySelectorAll('article.chat-participant-message')]
   expect(articles).toHaveLength(2)
   expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
   expect(articles[1].querySelector('.chat-network-mentions')?.textContent).toBe('Build')
+})
+
+it('shows no live mention highlight when the message at that sequence has another ID', async () => {
+  const { open, push } = profileClient(undefined, [], { watch: true })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await settle()
+  open.mockResolvedValueOnce({
+    groupId: 'atlas',
+    channelId: 'design',
+    head: '2',
+    messages: [
+      {
+        messageId: 'second',
+        memberId: 'jo',
+        sequence: '2',
+        text: 'Build, please check this'
+      }
+    ]
+  })
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2', mentions: ['build'], messageId: 'other' })
+  const articles = [...host.querySelectorAll('article.chat-participant-message')]
+  expect(articles).toHaveLength(2)
+  expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
+  expect(articles[1].querySelector('.chat-network-mentions')).toBeNull()
 })
 
 it('closes the Group when its watch ends with lost access, and lets the watch go on leaving', async () => {

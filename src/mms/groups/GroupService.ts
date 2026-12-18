@@ -221,7 +221,10 @@ class Session {
     return reply
   }
 
-  async watch(input: GroupWatchInput, signal?: AbortSignal): Promise<{ channels: GroupWatchReply['channels']; watchId?: string }> {
+  async watch(
+    input: GroupWatchInput,
+    signal?: AbortSignal
+  ): Promise<{ channels: GroupWatchReply['channels']; watchId?: string; mentions: boolean }> {
     const {
       result: { capabilities }
     } = await this.ready
@@ -230,12 +233,11 @@ class Session {
     // A window that closed meanwhile must not take one of the client's slots.
     if (signal?.aborted) throw failure()
     // Opt into live mention markers only when the child advertised `groups.watch.mentions`.
-    const request = (capabilities as string[]).includes('groups.watch.mentions')
-      ? { ...input, mentions: true }
-      : input
+    const mentions = (capabilities as string[]).includes('groups.watch.mentions')
+    const request = mentions ? { ...input, mentions: true } : input
     const { result: ack } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), signal)
     if (this.stopped) throw failure()
-    return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}) }
+    return { channels: ack.channels, ...(ack.watchId ? { watchId: ack.watchId } : {}), mentions }
   }
 
   /**
@@ -384,6 +386,8 @@ type Watch = {
   waiting: number
   // The client's tag for this watch (newer clients), so an older watch's frames are not taken for it.
   watchId?: string
+  // Set once the client accepted this watch with `mentions: true`; mentions on any other watch are dropped.
+  mentions?: boolean
   // Set while `groups.unwatch` ends it; a new watch of the Group waits for that.
   leaving?: Promise<void>
   left?: () => void
@@ -537,6 +541,7 @@ export class GroupService {
           (ack) => {
             created.channels = ack.channels
             created.watchId = ack.watchId
+            created.mentions = ack.mentions
           },
           (error: unknown) => {
             if (this.watches.get(input.groupId) === created) this.watches.delete(input.groupId)
@@ -638,6 +643,11 @@ export class GroupService {
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
     if (event.reason === 'message' && !watch.channels.some((c) => c.channelId === event.channelId)) return true
+    // Mentions reach a window only on a watch that opted in to them.
+    if (event.reason === 'message' && !watch.mentions) {
+      delete event.mentions
+      delete event.messageId
+    }
     // The client sends nothing after `ended` for that watch, and its slot is free at once.
     if (event.reason === 'ended') {
       this.watches.delete(event.groupId)

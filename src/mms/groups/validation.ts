@@ -402,7 +402,7 @@ export const validUnwatchReply = (groupId: string, value: unknown): value is { g
 const changes: Rule[] = [
   exact(
     { ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count },
-    { ...watchTag, mentions: list(id, undefined, 32) }
+    { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
   ),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)

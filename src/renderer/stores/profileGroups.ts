@@ -37,8 +37,9 @@ function conversation(
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
     pending: new Map<string, Attempt>(),
-    // Live-arrived mention IDs per channel and message sequence (bounded to 240 per channel).
-    liveMentions: new Map<string, Map<string, readonly string[]>>(),
+    // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
+    // against (bounded to 240 per channel).
+    liveMentions: new Map<string, Map<string, { messageId: string; mentions: readonly string[] }>>(),
     revision: 0,
     // Live updates of the open Group: `paused` after its watch ended for a reason other than lost access.
     // `full`: the client already watches as many Groups as it can.
@@ -99,12 +100,18 @@ function conversation(
       }
       store.setState({ drafts, liveMentions })
     },
-    recordMentions(group: GroupSummary, channelId: string, sequence: string, mentions: readonly string[]) {
+    recordMentions(
+      group: GroupSummary,
+      channelId: string,
+      sequence: string,
+      messageId: string,
+      mentions: readonly string[]
+    ) {
       if (!mentions.length) return
       const id = channelKey(group, channelId)
       const liveMentions = new Map(store.getState().liveMentions)
       const entries = new Map(liveMentions.get(id))
-      entries.set(sequence, mentions)
+      entries.set(sequence, { messageId, mentions })
       while (entries.size > 240) entries.delete(entries.keys().next().value!)
       liveMentions.set(id, entries)
       store.setState({ liveMentions })
@@ -317,12 +324,12 @@ export function profileGroups(profile: string) {
     if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
     const view = state().view
     if (event.reason === 'message') {
-      if (event.mentions?.length) {
+      if (event.mentions?.length && event.messageId) {
         const group =
           view?.group.groupId === event.groupId
             ? view.group
             : state().groups.find((g) => g.groupId === event.groupId)
-        if (group) chat.recordMentions(group, event.channelId, event.head, event.mentions)
+        if (group) chat.recordMentions(group, event.channelId, event.head, event.messageId, event.mentions)
       }
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
     } else if (event.reason === 'revision') void state().refresh()
