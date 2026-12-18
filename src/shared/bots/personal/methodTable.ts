@@ -329,8 +329,8 @@ export const BOT_METHODS = {
   'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']), refs: BY_BOT },
 
   // ---------------------------------------------------------------- the bot's browser (`BOTS_BROWSER_METHODS`)
-  // Taking over, input, a fresh picture, opening and closing are the desktop app's on this computer alone; each handler
-  // checks its connection, as some depend on the params (`get` with `frame`). Watching is Use; taking over is Full.
+  // The local handlers check the desktop app's connection when watching, taking over, sending input, opening or closing.
+  // Watching is Use; taking over is Full.
   // Another device reads the state, takes over, sends input and opens the browser through these rows; its pictures
   // come on a `mousse.botview` stream of their own (`RemoteBotBrowsers`), never in a call, so `watch` has no row.
   'bots.browser.get': { level: 'use', local: browser(['botId', 'viewId']), remote: reads(['botId'], ['viewId']), refs: BY_BOT },

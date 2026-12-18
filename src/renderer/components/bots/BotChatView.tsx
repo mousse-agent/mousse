@@ -524,17 +524,14 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   // A bubble that was the chat's live turn eases to each new size: a line that wraps, then its posted message's foot.
   const wasLive = useRef(false)
   if (live) wasLive.current = true
-  // A question's answers are buttons under it, so its words stop where their plain copy starts; a service whose
-  // questions can't be answered here keeps that copy, and the owner answers with Reply.
+  // A question with answer buttons stops where its plain copy starts. While offline, the plain copy stays visible.
   // A bot of another computer: its chat here does what its own does, each call going to that computer; while that
   // computer is away its copy is read only.
   const remote = Boolean(bot.lives)
   const away = Boolean(bot.lives?.offline)
   // A memory export's folder on the bot's computer, being picked.
   const [pickingFolder, setPickingFolder] = useState(false)
-  const canSnooze = useBotsStore((s) => !s.snoozeMissing) && !away
-  const canAnswer = useBotsStore((s) => !s.questionsMissing) && !away
-  const question = canAnswer ? row.question : undefined
+  const question = away ? undefined : row.question
   // Its cards are drawn under its words, so those stop at their plain copy too; the pictures a gallery shows are its
   // files as well (for other devices), which the gallery shows instead of the picture strip above the words.
   // An automation or watcher a bot of another computer set up lives there, and its row's buttons act on it there.
@@ -589,7 +586,6 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
     bubble.current?.focus({ preventScroll: true })
   }
   // A service without reactions (an older one) shows no bar; nor does a bot whose computer is away.
-  const canReact = useBotsStore((s) => !s.reactionsMissing) && !away
   // While a picture's menu is open, the tools beside the bubble step aside for it.
   const [menuOpen, setMenuOpen] = useState(false)
   // The tools hang off the bubble's right edge: beside a wide bubble they move left, inside the transcript.
@@ -622,7 +618,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
     {/* As beside a thread's reply: read it aloud, copy it as written, reply to it. Anchored to the bubble's lower
         right edge and taking no width of its own, so the bubble is as wide with them as without. */}
     {!live && <span ref={tools} className="bot-message-tools">
-      {canReact && <BotReactionBar current={message.reaction} onReact={react} onPicked={picked} onFocus={() => setReacted(false)} />}
+      {!away && <BotReactionBar current={message.reaction} onReact={react} onPicked={picked} onFocus={() => setReacted(false)} />}
       <span className="bot-message-actions">
         {(from ? from.message : message.text) && <ReadAloudButton speechKey={`bot:${message.id}`} markdown={from ? from.message : message.text} botId={bot.id} />}
         {/* Copy takes its cards too, as text. */}
@@ -660,7 +656,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       browse={(path) => sourceControlClient.browse(bot.lives!.node, path)}
       onSubmit={(dir) => store().exportMemoryTo(bot.id, openAsk.askId, dir)}
       onClose={() => setPickingFolder(false)} />}
-    {canSnooze && message.reminder && <BotReminderReplies reminder={message.reminder}
+    {!away && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
     {question && <BotQuestionReplies question={question}
       onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
@@ -1719,7 +1715,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
   // Where each video, sound and PDF first shows among the loaded messages: a later message showing it again links there.
-  const answering = useBotsStore((s) => !s.questionsMissing) && !bot.lives?.offline
+  const answering = !bot.lives?.offline
   const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(shownRow(message, answering), remote, bot.id) }))), [messages, remote, bot.id, answering])
   const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
 
