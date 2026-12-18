@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "browser-launch-clear-timers",
+      "session": "animatrix-k-661856",
+      "machine": "animatrix-k",
+      "branch": "browser-launch-clear-timers",
+      "paths": [
+        "src/browser-worker/cdp/launch.ts",
+        "tests/platformBrowserWorker.actions.test.ts"
+      ],
+      "claimedAt": "2026-12-18T22:26:09.143Z",
+      "expiresAt": "2026-12-19T00:26:09.143Z"
+    },
+    {
       "task": "bump-pi-1.10.0",
       "session": "animatrix-k-e6b89b",
       "machine": "animatrix-k",
