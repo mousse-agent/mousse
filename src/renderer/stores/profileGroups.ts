@@ -426,9 +426,14 @@ export function profileGroups(profile: string) {
     servers = offersServers(capabilities)
     composeCreation()
   }
+  // A signal while a hosted read or a discovery runs (networking turned on: the helper starts, then serves Plus) is
+  // read once more after it.
+  let again = false
   async function discover() {
     requested = true
-    if (probing || !current() || !ready || state().connected) return
+    // Asked again while discovering (networking came on meanwhile): the hosted state is read again once it ends.
+    if (probing) return void (again = true)
+    if (!current() || !ready || state().connected) return
     const token = generation
     probing = true
     try {
@@ -449,6 +454,7 @@ export function profileGroups(profile: string) {
       /* No provisioned chat capability. */
     } finally {
       if (token === generation) probing = false
+      if (again) void rehost()
     }
   }
   let hostedKey = ''
@@ -467,8 +473,6 @@ export function profileGroups(profile: string) {
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
   let rereading = false
-  // A signal while a read runs (networking turned on: the helper starts, then serves Plus) is read once more after it.
-  let again = false
   async function rehost() {
     if (!current() || !ready || !requested) return
     if (rereading) return void (again = true)

@@ -176,9 +176,6 @@ function startProblem(error: unknown): string {
   return reason === 'not_keeper' || reason === 'restart_required' ? (error as Error).message : "Couldn't start"
 }
 
-const refusedForBridge = (error: unknown): boolean =>
-  error instanceof NetError && (error.details as { reason?: unknown } | undefined)?.reason === 'needs_bridge'
-
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** The public key an endpoint folder's `identity.json` records, if it can be read. */
@@ -614,16 +611,32 @@ export class NetEngineService implements EngineDirectoryPort {
    * turned back on. A profile whose engine needs Bridge is refused before the switch moves.
    */
   async enable(options: { leaveBridge?: boolean } = {}): Promise<void> {
+    if (options.leaveBridge) await this.refuseWithoutBridge()
+    await this.turnOn(options.leaveBridge === true)
+  }
+
+  /** The switch moves on, and the engine starts (`enable`, after its check). */
+  private async turnOn(leaveBridge: boolean): Promise<void> {
     const { net } = this.options
-    if (options.leaveBridge && typeof net.engineNeedsBridge === 'function' && (await net.engineNeedsBridge()))
-      throw new NetError('forbidden', NEEDS_BRIDGE_MESSAGE, { details: { reason: 'needs_bridge' } })
     this.writeSettings(true)
     this.changed()
     // Settings has one Networking switch, whose off turns v1 off too: on a profile that joined another computer's
     // network its on turns v1 back on, which the engine needs there. Only the owner's switch does this, never a
     // start on its own (a `net disable` stays), and before the engine's start, which a start-over waits on.
-    if (!options.leaveBridge && typeof net.resumeForEngine === 'function') await net.resumeForEngine()
+    if (!leaveBridge && typeof net.resumeForEngine === 'function') await net.resumeForEngine()
     await this.start()
+  }
+
+  /**
+   * Turning networking on for something that needs only the engine, on a profile whose engine starts only with the old
+   * Bridge on: refused, and Bridge stays as it is. With the switch already on (Bridge was turned off since), Settings'
+   * switch turned off and on again reconnects; otherwise turning it on in Settings does.
+   */
+  private async refuseWithoutBridge(): Promise<void> {
+    const { net } = this.options
+    if (typeof net.engineNeedsBridge !== 'function' || !(await net.engineNeedsBridge())) return
+    const message = this.settings()?.enabled ? NON_KEEPER_MESSAGE : NEEDS_BRIDGE_MESSAGE
+    throw new NetError('forbidden', message, { details: { reason: 'needs_bridge' } })
   }
 
   /**
@@ -631,12 +644,14 @@ export class NetEngineService implements EngineDirectoryPort {
    * start (it reads the startup entry), so the reply carries it.
    */
   async switchOn(options: { leaveBridge?: boolean } = {}): Promise<void> {
+    // Before the switch moves: whatever stops it here (the refusal, or the check itself failing) goes back to the
+    // caller and leaves the switch, its problem text and its retries as they were.
+    if (options.leaveBridge) await this.refuseWithoutBridge()
     try {
-      await this.enable(options)
+      await this.turnOn(options.leaveBridge === true)
     } catch (error) {
-      // What the switch shows; a locked key is tried again, as when the daemon starts networking. A refusal before
-      // the switch moved leaves it as it was.
-      if (!refusedForBridge(error)) this.startFailed(error)
+      // What the switch shows; a locked key is tried again, as when the daemon starts networking.
+      this.startFailed(error)
       throw error
     }
     const question = this.options.loginStart?.turnedOn().catch(() => false)

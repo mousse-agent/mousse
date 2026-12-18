@@ -53,6 +53,7 @@ function ProfileLink({ id }: { id: string }) {
 async function mount(enabled: boolean | 'profile' = true) {
   await act(async () => {
     const id = 'profile-' + ++profile
+    useAppStore.setState({ profileId: id, profileReady: true })
     useChatsStore.getState().activate(id)
     if (enabled === true) await useGroupsStore.getState().connect(id, api)
     root.render(
@@ -67,9 +68,18 @@ async function mount(enabled: boolean | 'profile' = true) {
     )
   })
 }
+// The older Mousse Net Spaces are off, as on a new profile: the Groups list offers no "Open a Space".
+const OLDER_SPACES_OFF = { enabled: false, features: { netBridge: false, netSpaces: false, netBridgeThreads: false } }
 beforeEach(() => {
   const bots = fakeBots()
-  installPreload(bots)
+  installPreload(bots, {
+    platformRequest: {
+      request: async (method: string) => {
+        if (method === 'net.status') return OLDER_SPACES_OFF
+        throw new Error('offline')
+      }
+    }
+  })
   setBotsClient(bots.client)
   host = document.createElement('div')
   document.body.append(host)
@@ -145,6 +155,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       return { groupId: watch.groupId, channels: ids.map((channelId) => ({ channelId, head: '2' })) }
     }
     if (live === 'groups.unwatch') return {}
+    if (live === 'net.status') return OLDER_SPACES_OFF
     switch (method) {
       case 'groups.list': {
         const { groups: all } = await api['groups.list']({})

@@ -26,7 +26,7 @@ import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadS
 import { GroupJoinDialog } from '../groups/GroupJoinDialog'
 import { GroupsTree } from '../groups/GroupsTree'
 import { useGroupsStore } from '../../stores/groupsStore'
-import { createGroupTurningNetworkingOn, useGroupsNetworking, useOlderSpaces } from '../../stores/groupsNetworking'
+import { createGroupTurningNetworkingOn, networkingNoLongerOff, useGroupsNetworking, useOlderSpaces } from '../../stores/groupsNetworking'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
 import { plusWhenOn } from '../netEngine/usePlusAccount'
 import '../../styles/chats.css'
@@ -237,6 +237,13 @@ export function ChatsSidebar() {
   const networkingFirst = !creation && plusWhenOn(engine)
   const turningOn = useGroupsNetworking((s) => s.busy)
   const networkingError = useGroupsNetworking((s) => s.error)
+  // Networking came on another way (Settings): what was said about turning it on goes. Only on that change, so a
+  // timeout said after this window turned it on stays until creation comes.
+  const wasNetworkingFirst = useRef(networkingFirst)
+  useEffect(() => {
+    if (wasNetworkingFirst.current && !networkingFirst && !turningOn) networkingNoLongerOff()
+    wasNetworkingFirst.current = networkingFirst
+  }, [networkingFirst, turningOn])
   const groupAction = creation || networkingFirst ? pendingCreation ? 'Check Group creation' : 'Create a new Group' : profileChat ? 'New local group' : 'New group'
   const newGroup = () => {
     if (networkingFirst) void createGroupTurningNetworkingOn()

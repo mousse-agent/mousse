@@ -12,6 +12,20 @@ export const GROUPS_READY_MS = 30_000
 /** Create a new Group with networking off: busy while it turns networking on, and what went wrong. */
 export const useGroupsNetworking = create<{ busy: boolean; error: string }>(() => ({ busy: false, error: '' }))
 
+const clearError = () => {
+  if (useGroupsNetworking.getState().error) useGroupsNetworking.setState({ error: '' })
+}
+// What went wrong stays only while it is still true: Group creation came after all, or another profile is shown.
+useGroupsStore.subscribe((state, previous) => {
+  if (state.creation && !previous.creation) clearError()
+})
+useAppStore.subscribe((state, previous) => {
+  if (state.profileId !== previous.profileId) clearError()
+})
+
+/** Networking came on another way (Settings): what the Groups list said about turning it on is no longer true. */
+export const networkingNoLongerOff = clearError
+
 /**
  * Create a new Group on a profile with networking off: turns on Mousse Net (only the engine: `leaveBridge` keeps the
  * old Bridge as it is), waits for this window to be offered Group creation, then opens the create dialog. A switch
@@ -47,27 +61,53 @@ export async function createGroupTurningNetworkingOn(wait = GROUPS_READY_MS): Pr
   }
 }
 
+/** How often, and how far apart, a failed read of the older Spaces is tried again (then on the next reconnect). */
+const OLDER_SPACES_TRIES = 5
+const OLDER_SPACES_RETRY_MS = 2_000
+
 /**
  * Whether this profile has the older Mousse Net Spaces on (`net init` or `bridge join` turned them on). Only then does
- * the Groups list offer "Open a Space"; every other profile uses Groups.
+ * the Groups list offer "Open a Space"; every other profile uses Groups. Read once the profile is ready, again after a
+ * failed read (a few times, further apart each time) and after the background service or this window reconnects; a
+ * failed read keeps what was last known.
  */
 export function useOlderSpaces(): boolean {
-  const profile = useAppStore((state) => state.profileId)
-  const [on, setOn] = useState(false)
+  const profile = useAppStore((state) => (state.profileReady ? state.profileId : undefined))
+  const [known, setKnown] = useState<{ profile: string; on: boolean }>()
   useEffect(() => {
-    setOn(false)
     const platform = window.mousse?.platformRequest
-    if (!platform) return
+    if (!profile || !platform) return
     let active = true
-    void platform.request<NetStatus>('net.status', {}).then(
-      (status) => {
-        if (active) setOn(status?.enabled === true && status.features?.netSpaces === true)
-      },
-      () => undefined
-    )
+    let tries = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read = () => {
+      clearTimeout(timer)
+      void platform.request<NetStatus>('net.status', {}).then(
+        (status) => {
+          if (active) setKnown({ profile, on: status?.enabled === true && status.features?.netSpaces === true })
+        },
+        () => {
+          if (active && ++tries < OLDER_SPACES_TRIES) timer = setTimeout(read, OLDER_SPACES_RETRY_MS * tries)
+        }
+      )
+    }
+    const again = () => {
+      tries = 0
+      read()
+    }
+    read()
+    const app = window.mousse?.app
+    const off = [
+      app?.onServiceConnectionChanged?.((state: string) => {
+        if (state === 'ready') again()
+      }),
+      app?.onWindowReconnected?.(again)
+    ]
     return () => {
       active = false
+      clearTimeout(timer)
+      off.forEach((stop) => stop?.())
     }
   }, [profile])
-  return on
+  return !!known && known.profile === profile && known.on
 }

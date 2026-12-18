@@ -869,13 +869,24 @@ describe('a profile that joined another computer’s v1 network', () => {
       capabilities: new Set([NET_LOCAL_CAPABILITY]),
       binding: { profileId: t.caller.profileId, epoch: 1 }
     }
-    const switchBefore = engine.settings()
-    await expect(
+    const forGroups = () =>
       dispatchMethod({ mms: t.caller, connection: local, globalSequence: () => 0 }, 'netEngine.enable', { leaveBridge: true })
-    ).rejects.toMatchObject({ message: NEEDS_BRIDGE_MESSAGE })
-    expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
-    expect(engine.settings()).toEqual(switchBefore)
-    expect(engine.on()).toBe(false)
+    // Each row: the switch as it stands, and what the refusal says to do about it.
+    for (const [switchOn, message] of [
+      [true, NON_KEEPER_MESSAGE],
+      [false, NEEDS_BRIDGE_MESSAGE]
+    ] as const) {
+      if (!switchOn) await engine.disable()
+      const switchBefore = engine.settings()
+      const statusBefore = engine.helperStatus()
+      expect(switchBefore?.enabled).toBe(switchOn)
+      await expect(forGroups()).rejects.toMatchObject({ message, details: { reason: 'needs_bridge' } })
+      expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
+      // Nothing moved: the switch, and what it shows (no problem text, no retry).
+      expect(engine.settings()).toEqual(switchBefore)
+      expect(engine.helperStatus()).toEqual(statusBefore)
+      expect(engine.on()).toBe(false)
+    }
     // The switch turns v1 back on, and the engine starts.
     await engine.enable()
     expect(engine.on()).toBe(true)
