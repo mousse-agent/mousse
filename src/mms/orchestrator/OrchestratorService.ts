@@ -708,6 +708,49 @@ interface TurnSender {
   localSender?: true
 }
 
+interface TurnExecutionOptions extends TurnSender {
+  source?: string
+  queueItemId?: string
+  claimOwnerToken?: string
+  returnQueuedNotices?: () => void
+  /** When true, executeTurn must not chain ordinary post-turn queue drains. */
+  suppressAutoQueueDrain?: boolean
+  externalSignal?: AbortSignal
+  /** Steers a remote turn collected: plain text, or entries that keep the queue items they came from. */
+  externalDrainSteer?: () => string | SteerEntry[] | undefined
+  /** `externalDrainSteer`'s non-taking form; without it the turn keeps the behaviour from before the hold. */
+  externalPeekSteer?: () => string | SteerEntry[] | undefined
+  modelOverride?: ModelOverride
+  /** Who the turn runs for, when it is not the thread's own (a scheduled job). */
+  origin?: TurnOrigin
+  /** The scheduled occurrence this turn is; the scheduler hears when its run ends. */
+  schedule?: ScheduledTurnRef
+  /** The agent that sent this turn's message (`thread_send`): the stored message says so. */
+  agent?: AgentOrigin
+  onTurnSettled?: (aborted: boolean) => void
+  onUserInputAccepted?: () => void
+  /** The caller already admitted this session (see ThreadSession.turnAdmitted) and hands ownership to this turn. */
+  admissionHeld?: boolean
+  /** Run Engine run this turn executes; also used as the turn id. */
+  runId?: string
+  /** The subagent results this turn's message delivers (a wake, a queued steer). */
+  subagentNotice?: SubagentNoticeItem[]
+  /** The settle notices this turn's message delivers. */
+  settleNotice?: SettleNoticeItem[]
+  /** The provider background tasks a continuation's message reports. */
+  backgroundNotice?: BackgroundTaskNoticeItem[]
+  /** The turn the provider started that this run is for (`provider-continuation`). */
+  continuationId?: string
+  /** A mode this turn must not exceed (`OrchestratorSendOptions.permissionMode`). */
+  permissionMode?: PermissionMode
+  /** A bound send is refused if it cannot start after setup, never queued. */
+  refuseQueue?: boolean
+  /** A bot dispatch (PR 6 §4): its policy, authority and scratch folder. */
+  bot?: PreparedBotTurn
+  /** How the turn's binding answers tool approvals, when the caller fixes it. */
+  approvals?: RunPolicy['approvals']
+}
+
 export interface OrchestratorSendOptions extends TurnSender {
   threadId?: string
   source?: string
@@ -17129,48 +17172,7 @@ export class OrchestratorService extends EventEmitter {
     input: OrchestratorSendInput,
     reuseLastUser: boolean,
     displayUserMessage = true,
-    opts?: TurnSender & {
-      source?: string
-      queueItemId?: string
-      claimOwnerToken?: string
-      returnQueuedNotices?: () => void
-      /** When true, executeTurn must not chain ordinary post-turn queue drains. */
-      suppressAutoQueueDrain?: boolean
-      externalSignal?: AbortSignal
-      /** Steers a remote turn collected: plain text, or entries that keep the queue items they came from. */
-      externalDrainSteer?: () => string | SteerEntry[] | undefined
-      /** `externalDrainSteer`'s non-taking form; without it the turn keeps the behaviour from before the hold. */
-      externalPeekSteer?: () => string | SteerEntry[] | undefined
-      modelOverride?: ModelOverride
-      /** Who the turn runs for, when it is not the thread's own (a scheduled job). */
-      origin?: TurnOrigin
-      /** The scheduled occurrence this turn is; the scheduler hears when its run ends. */
-      schedule?: ScheduledTurnRef
-      /** The agent that sent this turn's message (`thread_send`): the stored message says so. */
-      agent?: AgentOrigin
-      onTurnSettled?: (aborted: boolean) => void
-      onUserInputAccepted?: () => void
-      /** The caller already admitted this session (see ThreadSession.turnAdmitted) and hands ownership to this turn. */
-      admissionHeld?: boolean
-      /** Run Engine run this turn executes; also used as the turn id. */
-      runId?: string
-      /** The subagent results this turn's message delivers (a wake, a queued steer). */
-      subagentNotice?: SubagentNoticeItem[]
-      /** The settle notices this turn's message delivers. */
-      settleNotice?: SettleNoticeItem[]
-      /** The provider background tasks a continuation's message reports. */
-      backgroundNotice?: BackgroundTaskNoticeItem[]
-      /** The turn the provider started that this run is for (`provider-continuation`). */
-      continuationId?: string
-      /** A mode this turn must not exceed (`OrchestratorSendOptions.permissionMode`). */
-      permissionMode?: PermissionMode
-      /** A bound send is refused if it cannot start after setup, never queued. */
-      refuseQueue?: boolean
-      /** A bot dispatch (PR 6 §4): its policy, authority and scratch folder. */
-      bot?: PreparedBotTurn
-      /** How the turn's binding answers tool approvals, when the caller fixes it. */
-      approvals?: RunPolicy['approvals']
-    }
+    opts?: TurnExecutionOptions
   ): Promise<OrchestratorResponse> {
     // One guard where every turn starts: a bot's thread runs only its bot dispatches.
     const botRefusal = opts?.bot ? undefined : this.botThreadRefusal(session.threadId)
@@ -17586,31 +17588,7 @@ export class OrchestratorService extends EventEmitter {
     input: OrchestratorSendInput,
     reuseLastUser: boolean,
     displayUserMessage: boolean,
-    opts?: TurnSender & {
-      source?: string
-      queueItemId?: string
-      claimOwnerToken?: string
-      returnQueuedNotices?: () => void
-      suppressAutoQueueDrain?: boolean
-      externalSignal?: AbortSignal
-      externalDrainSteer?: () => string | SteerEntry[] | undefined
-      externalPeekSteer?: () => string | SteerEntry[] | undefined
-      modelOverride?: ModelOverride
-      origin?: TurnOrigin
-      schedule?: ScheduledTurnRef
-      agent?: AgentOrigin
-      onTurnSettled?: (aborted: boolean) => void
-      onUserInputAccepted?: () => void
-      runId?: string
-      subagentNotice?: SubagentNoticeItem[]
-      settleNotice?: SettleNoticeItem[]
-      backgroundNotice?: BackgroundTaskNoticeItem[]
-      continuationId?: string
-      permissionMode?: PermissionMode
-      refuseQueue?: boolean
-      bot?: PreparedBotTurn
-      approvals?: RunPolicy['approvals']
-    }
+    opts?: TurnExecutionOptions
   ): Promise<OrchestratorResponse> {
     const session = this.session
     // The transcript's rows as the turn begins: its end sends only the rows added or replaced since (`emitTurnMessages`).
