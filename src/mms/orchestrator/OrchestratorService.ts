@@ -15022,7 +15022,9 @@ export class OrchestratorService extends EventEmitter {
     if (!this.threadStore || threadId === '__unbound__') return
     if (threadId !== this.boundSession.threadId && !this.sessions.has(threadId)) return
     try {
-      const preview = latestReplyPreview(this.getMessages(threadId))
+      const session = threadId === this.boundSession.threadId ? this.boundSession : this.sessions.get(threadId)
+      if (!session) return
+      const preview = latestReplyPreview(session.messages, this.keptSecretMaskerFor?.(threadId))
       if (preview !== undefined || rewound) this.threadStore.setThreadLastReply(threadId, preview)
     } catch (error) {
       console.warn('the reply preview could not be kept', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -20008,23 +20010,26 @@ export class OrchestratorService extends EventEmitter {
     // Threads whose queue has agent commands the journal holds unfinished; all of them when the journal can't be read.
     let journaled: ReadonlySet<string> | undefined
     try { journaled = new Set(store.getQueueJournal()?.commands.unfinishedThreadIds() ?? []) } catch { journaled = undefined }
-    // Only a queue that holds a claim or an unfinished command has anything to reclaim; the others are not rewritten.
-    // Each thread is looked at in turn, giving requests their turn every few milliseconds.
-    const reclaim: Thread[] = []
-    await forEachYielding(ordered, (thread) => { if (this.needsStartupReclaim(thread.id, journaled)) reclaim.push(thread) }, stopping)
-    for (const thread of reclaim) {
-      if (stopping()) return
-      // Reclaiming reads the transcript only for a queue that holds a claim.
-      if (!this.sessions.has(thread.id) && this.hasClaimedQueueItem(thread.id)) await store.warmThread(thread.id).catch(() => undefined)
-      this.reclaimForStartup(thread.id)
-    }
+    // Single pass over queue.json: classify reclaim vs drain without scanning every thread twice.
+    const reclaim: Array<{ thread: Thread; hasClaim: boolean }> = []
     const drain: Thread[] = []
     await forEachYielding(ordered, (thread) => {
+      let items: QueuedMessage[] | undefined
+      try { items = store.loadMessageQueue(thread.id) } catch { items = undefined }
+      const hasClaim = items === undefined || items.some((item) => item.state === 'claimed')
+      const needsReclaim = !journaled || journaled.has(thread.id) || hasClaim
+      if (needsReclaim) { reclaim.push({ thread, hasClaim }); return }
       if (this.startupDrainScheduled.has(thread.id)) return
-      // A thread with nothing to drain is not loaded at all: its transcript stays on disk until someone opens it.
-      if (this.sessions.has(thread.id) || this.hasPendingNormalQueueItem(thread.id)) drain.push(thread)
+      const hasPending = this.sessions.has(thread.id) || listPendingQueue(items ?? []).some((item) => (item.intent === 'normal' && item.state === 'pending') || item.state === 'steering')
+      if (hasPending) drain.push(thread)
       else this.reclaimStaleThreadLease(thread.id)
     }, stopping)
+    for (const { thread, hasClaim } of reclaim) {
+      if (stopping()) return
+      if (!this.sessions.has(thread.id) && hasClaim) await store.warmThread(thread.id).catch(() => undefined)
+      this.reclaimForStartup(thread.id)
+      if (!this.startupDrainScheduled.has(thread.id) && (this.sessions.has(thread.id) || this.hasPendingNormalQueueItem(thread.id))) drain.push(thread)
+    }
     for (const thread of drain) {
       if (stopping()) return
       if (this.startupDrainScheduled.has(thread.id)) continue
@@ -20032,17 +20037,6 @@ export class OrchestratorService extends EventEmitter {
       this.considerStartupDrain(thread.id)
     }
     this.pumpStartupDrainQueue()
-  }
-
-  /** Whether the start must reclaim this thread's queue: it holds a claim, or the journal has an unfinished command for it. */
-  private needsStartupReclaim(threadId: string, journaled: ReadonlySet<string> | undefined): boolean {
-    if (!journaled || journaled.has(threadId)) return true
-    try {
-      return this.threadStore?.loadMessageQueue(threadId).some((item) => item.state === 'claimed') ?? false
-    } catch {
-      // An unreadable queue is reclaimed as before, which reports it.
-      return true
-    }
   }
 
   private hasPendingNormalQueueItem(threadId: string): boolean {
@@ -20075,14 +20069,6 @@ export class OrchestratorService extends EventEmitter {
   /** Every thread, in the deterministic order startup recovery schedules them in. */
   private startupRecoveryOrder(): Thread[] {
     return [...(this.threadStore?.listAllThreads() ?? [])].sort((a, b) => a.id.localeCompare(b.id))
-  }
-
-  private hasClaimedQueueItem(threadId: string): boolean {
-    try {
-      return this.threadStore?.loadMessageQueue(threadId).some((item) => item.state === 'claimed') ?? false
-    } catch {
-      return false
-    }
   }
 
   private reclaimForStartup(threadId: string): void {

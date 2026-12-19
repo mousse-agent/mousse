@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Reduced disk and CPU work on turns by indexing `effects(run_id)`, skipping unchanged queue writes, and scanning only the latest reply for sidebar previews.
+
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.
 - You can finish creating a Group on Mousse servers after updating the desktop app.
 - Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
