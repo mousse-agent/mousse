@@ -1,19 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
-import { lifecycleRecordReads, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
-import { existingThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { ARTIFACT_MARKERS, lifecycleRecordReads, readThreadLifecycleRecords, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
+import { existingThreadDbClient, sharedThreadDbClient, threadDbWriteCount } from '../src/mms/data/threadDb/threadDbClient'
+import { getExternalResourceClaims, getExternalResourceClaimsFromFacts } from '../src/mms/lifecycle/LifecycleClaims'
+import { buildResourceInventory, buildResourceInventoryFromFacts, OwnershipFacts } from '../src/mms/lifecycle/ResourceInventory'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
 import type { ChatMessage, ThreadContextState } from '../src/shared/types'
 
 const homes: string[] = []
 const stores: ThreadDataStore[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   // A save queues a search index update a second later; send and finish it before the folders go.
   for (const threads of stores.splice(0)) {
     await threads.flushSearchIndex()
@@ -202,5 +206,163 @@ describe('threads kept in thread.db', () => {
     inspect.close()
     expect(beforePlan).toContain('COVERING INDEX items_visible_order')
     expect(afterPlan).toContain('COVERING INDEX items_visible_order')
+  })
+})
+
+/**
+ * Ownership passes that can wait read each thread's lifecycle records on the read worker. Read on the write worker,
+ * the main thread waited (`Atomics.wait`) behind every write queued for any thread, once per thread whose database
+ * changed. Inputs: a pass that can wait or not; a database unchanged, written between reads, written while its read
+ * is on its way, with a save sent and not yet committed; a database that is a link.
+ */
+describe('lifecycle records read off the event loop', () => {
+  /** The thread database reads by worker: `sync` waits on the write worker, `async` runs on the read worker. */
+  function countReads() {
+    const client = sharedThreadDbClient()
+    const reads = { sync: 0, async: 0 }
+    const callSync = client.callSync.bind(client)
+    const call = client.call.bind(client)
+    vi.spyOn(client, 'callSync').mockImplementation(((op: string, ...args: unknown[]) => {
+      if (op === 'readLifecycleRecords') reads.sync++
+      return (callSync as (op: string, ...args: unknown[]) => unknown)(op, ...args)
+    }) as typeof client.callSync)
+    vi.spyOn(client, 'call').mockImplementation(((op: string, ...args: unknown[]) => {
+      if (op === 'readLifecycleRecords') reads.async++
+      return (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+    }) as typeof client.call)
+    return reads
+  }
+
+  const agentIds = (data: unknown) => (data as Array<{ id: string }>).map((agent) => agent.id)
+  const sessionsOf = (claims: Array<{ kind: string; identity: string }>) => claims.filter((claim) => claim.kind === 'agent-session').map((claim) => claim.identity).sort()
+  const comparable = (inventory: { sources: unknown; resources: unknown; blockers: unknown }) => ({ sources: inventory.sources, resources: inventory.resources, blockers: inventory.blockers })
+
+  function profile(count: number) {
+    const { threads } = open(home())
+    const ids = Array.from({ length: count }, (_, i) => {
+      const thread = threads.createThread(`Owner ${i}`, undefined, undefined, { started: true })
+      threads.mutateThreadData(thread.id, () => ({ agents: [{ id: `a${i}`, status: 'done' } as never] }))
+      return thread.id
+    })
+    return { threads, store: threads.lifecycleStore, ids }
+  }
+
+  it('claims what the pass that may not wait claims, without waiting on the write worker, and sees a write made between passes', async () => {
+    const { threads, store, ids } = profile(3)
+    const reads = countReads()
+    // A thread's own inventory, its database not read before.
+    const ownFacts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, ownFacts)
+    expect(reads).toEqual({ sync: 0, async: 1 })
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), ownFacts)))
+    const facts = new OwnershipFacts()
+    const claims = await getExternalResourceClaims(store, new Set(), facts)
+    expect(reads).toEqual({ sync: 0, async: 3 })
+    expect(sessionsOf(claims)).toEqual(ids.map((id, i) => `${id}/a${i}`).sort())
+    expect(getExternalResourceClaimsFromFacts(store, new Set(), facts)).toEqual(claims)
+    // A new agent: a pass that missed it could let cleanup remove what it uses.
+    threads.mutateThreadData(ids[1]!, () => ({ agents: [{ id: 'a1', status: 'done' } as never, { id: 'b1', status: 'done' } as never] }))
+    const again = await getExternalResourceClaims(store, new Set(), facts)
+    expect(sessionsOf(again)).toContain(`${ids[1]}/b1`)
+    expect(reads).toEqual({ sync: 0, async: 4 })
+  })
+
+  it('reads again a database written while its read was on its way, and keeps only what it holds now', async () => {
+    const { threads, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    const client = sharedThreadDbClient()
+    const call = client.call.bind(client)
+    let written = false
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, ...args: unknown[]) => {
+      const answer = await (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+      if (op === 'readLifecycleRecords' && !written) {
+        written = true
+        threads.mutateThreadData(ids[0]!, () => ({ agents: [{ id: 'a0', status: 'done' } as never, { id: 'late', status: 'done' } as never] }))
+      }
+      return answer
+    }) as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    expect(agentIds((await readThreadLifecycleRecords(dir)).agents?.data)).toEqual(['a0', 'late'])
+    expect(written).toBe(true)
+    // What was kept is the second read's: the next read takes it, without a database read.
+    const before = lifecycleRecordReads.count
+    expect(agentIds(readThreadLifecycleRecordsSync(dir).agents?.data)).toEqual(['a0', 'late'])
+    expect(lifecycleRecordReads.count).toBe(before)
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+  })
+
+  it('waits for a save of the thread sent and not yet committed, so it never keeps what the save replaces', async () => {
+    const { threads, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    const client = sharedThreadDbClient()
+    // A read worker answers from the file as it is when the read is asked, which may be before the write worker commits.
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, dirArg: string, markers: string[]) => {
+      if (op !== 'readLifecycleRecords') throw new Error(`unexpected ${op}`)
+      return new ThreadDbEngine({ idleCloseMs: 0 }).readLifecycleRecords(dirArg, markers)
+    }) as unknown as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    const writes = threadDbWriteCount(dir)
+    const saving = threads.mutateThreadDataInBackground(ids[0]!, () => ({ agents: [{ id: 'a0', status: 'done' } as never, { id: 'streamed', status: 'done' } as never] }))
+    // The save is sent (counted) and its write not yet made.
+    while (threadDbWriteCount(dir) === writes) await new Promise<void>((resume) => setImmediate(resume))
+    expect(new ThreadDbEngine({ idleCloseMs: 0 }).readLifecycleRecords(dir, ARTIFACT_MARKERS).agents).toHaveLength(1)
+    expect(agentIds((await readThreadLifecycleRecords(dir)).agents?.data)).toEqual(['a0', 'streamed'])
+    // Read after the save, not by falling back to the write worker, which would take the save's answer first.
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+    await saving
+    expect(agentIds(readThreadLifecycleRecordsSync(dir).agents?.data)).toEqual(['a0', 'streamed'])
+  })
+
+  it('refuses a database that is a link as the pass that may not wait does, without reading it', async () => {
+    const { threads, store, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    threads.quiesceAllThreadStorage()
+    const moved = join(home(), 'elsewhere.db')
+    renameSync(join(dir, 'thread.db'), moved)
+    for (const suffix of ['-wal', '-shm']) rmSync(join(dir, `thread.db${suffix}`), { force: true })
+    symlinkSync(moved, join(dir, 'thread.db'))
+    const reads = countReads()
+    await expect(readThreadLifecycleRecords(dir)).rejects.toThrow('Thread database is not a regular file')
+    const facts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, facts)
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: Lifecycle path is a link/)]))
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
+    expect(reads).toEqual({ sync: 0, async: 0 })
+  })
+
+  it('refuses a thread folder swapped for a link to itself while its records were read', async () => {
+    const { store, ids } = profile(1)
+    const dir = store.require(ids[0]!).location
+    const client = sharedThreadDbClient()
+    const call = client.call.bind(client)
+    // The database stays the same file, so its own lstat and stamp still match the read.
+    vi.spyOn(client, 'call').mockImplementation((async (op: string, ...args: unknown[]) => {
+      const answer = await (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
+      if (op === 'readLifecycleRecords') {
+        renameSync(dir, `${dir}-real`)
+        symlinkSync(`${dir}-real`, dir)
+      }
+      return answer
+    }) as typeof client.call)
+    const callSync = vi.spyOn(client, 'callSync')
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {})
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: Lifecycle path is a link/)]))
+    expect(inventory.resources.some((resource) => resource.kind === 'agent-session')).toBe(false)
+    expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
+  })
+
+  it('reports a record that is not JSON as the pass that may not wait does, without waiting on the write worker', async () => {
+    const { threads, store, ids } = profile(1)
+    const dir = threads.getThreadDir(ids[0]!)
+    threads.quiesceAllThreadStorage()
+    const db = new DatabaseSync(join(dir, 'thread.db'))
+    db.prepare("UPDATE state SET payload = '{' WHERE key = 'agents'").run()
+    db.close()
+    const reads = countReads()
+    const facts = new OwnershipFacts()
+    const inventory = await buildResourceInventory(store, store.require(ids[0]!), {}, facts)
+    expect(reads).toEqual({ sync: 0, async: 1 })
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: .*JSON/)]))
+    expect(comparable(inventory)).toEqual(comparable(buildResourceInventoryFromFacts(store, store.require(ids[0]!), facts)))
   })
 })
