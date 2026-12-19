@@ -5,8 +5,9 @@ import type { AcpRpc } from './connection'
 
 /**
  * What every ACP agent offers the run engine. `childPolicy: 'isolated_only'`: Mousse cannot hold
- * an agent's own tools to read-only, so a read-only child is refused. Any other child runs; any
- * native subagent it starts is only observed, not controlled.
+ * an agent's own tools to read-only, so a read-only child is refused (a preset whose agent asks
+ * before every tool says otherwise: Antigravity). Any other child runs; any native subagent it
+ * starts is only observed, not controlled.
  */
 export const ACP_BASE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   // A generic agent takes nothing while a prompt runs: a person's steer waits for the prompt to end (or Interrupt &

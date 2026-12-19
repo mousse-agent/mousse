@@ -9,7 +9,7 @@ import {
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { chatMethods, managedJoinPreview, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -41,12 +41,6 @@ const errors = new Set([
 /** What MMS forwards to the client: the Group methods and `groups.watch`. */
 const forwarded: readonly GroupCapability[] = [...methods, GROUP_WATCH]
 
-// The client now offers invitations even without a private server. Desktop only handles private joins.
-function supported(method: string, caps: readonly string[]) {
-  if (method !== 'groups.invite' && method !== 'groups.join' && !method.startsWith('groups.join.')) return true
-  return !caps.includes('groups.pass.supply') || caps.includes('groups.connect')
-}
-
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
@@ -55,12 +49,18 @@ function failure(code = 'unavailable') {
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
 export type ManagedOp = (typeof MANAGED_OPS)[number] | 'groups.issuers.set'
 
-/** `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. */
+/**
+ * `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. A join or a joined
+ * Group names the public key the pass binds (`devicePublicKey`); a creation's key is in MMS's own journal.
+ */
 export type PassNeeded = {
-  purpose: 'open' | 'initialize' | 'bot'
+  purpose: 'open' | 'initialize' | 'bot' | 'join'
   groupId?: string
   spaceId?: string
   creationOpId?: string
+  joinOpId?: string
+  devicePublicKey?: string
+  inviteId?: string
   botKeyHash?: string
   botPublicKey?: string
 }
@@ -81,28 +81,46 @@ const HASH = /^[0-9a-f]{64}$/u
 const PUBKEY = /^04[0-9a-f]{128}$/u
 const HANDLE = /^[A-Za-z0-9_-]{1,128}$/u
 function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
-  const { ev, purpose, groupId, spaceId, creationOpId, botKeyHash, botPublicKey, ...rest } = value
+  const { ev, purpose, groupId, spaceId, creationOpId, joinOpId, devicePublicKey, inviteId, botKeyHash, botPublicKey, ...rest } =
+    value
   if (
     ev !== 'pass.needed' ||
     Object.keys(rest).length ||
-    (purpose !== 'open' && purpose !== 'initialize' && purpose !== 'bot')
+    (purpose !== 'open' && purpose !== 'initialize' && purpose !== 'bot' && purpose !== 'join')
   )
     return undefined
   if (groupId !== undefined && (typeof groupId !== 'string' || !HANDLE.test(groupId))) return undefined
-  for (const id of [spaceId, creationOpId]) if (id !== undefined && (typeof id !== 'string' || !ID.test(id))) return undefined
+  for (const id of [spaceId, creationOpId, joinOpId, inviteId])
+    if (id !== undefined && (typeof id !== 'string' || !ID.test(id))) return undefined
   if (botKeyHash !== undefined && (typeof botKeyHash !== 'string' || !HASH.test(botKeyHash))) return undefined
-  if (botPublicKey !== undefined && (typeof botPublicKey !== 'string' || !PUBKEY.test(botPublicKey))) return undefined
-  if (purpose === 'bot') {
-    if (!spaceId || !botKeyHash || !botPublicKey || creationOpId !== undefined) return undefined
-  } else {
-    if (botKeyHash !== undefined || botPublicKey !== undefined) return undefined
-    if (purpose === 'initialize' ? !creationOpId : !spaceId) return undefined
+  for (const key of [botPublicKey, devicePublicKey])
+    if (key !== undefined && (typeof key !== 'string' || !PUBKEY.test(key))) return undefined
+  if (!spaceId && purpose !== 'initialize') return undefined
+  switch (purpose) {
+    case 'bot':
+      if (!botKeyHash || !botPublicKey || creationOpId || joinOpId || devicePublicKey || inviteId) return undefined
+      break
+    case 'initialize':
+      if (!creationOpId || joinOpId || devicePublicKey || inviteId || botKeyHash || botPublicKey) return undefined
+      break
+    case 'join':
+      // An application: its journaled operation, key and the invitation the pass must bind.
+      if (!joinOpId || !devicePublicKey || !inviteId || groupId || creationOpId || botKeyHash || botPublicKey)
+        return undefined
+      break
+    case 'open':
+      // A creation's open names its operation; a join's names its operation and key; a joined Group names its key.
+      if (inviteId || botKeyHash || botPublicKey || (creationOpId && (joinOpId || devicePublicKey))) return undefined
+      if (joinOpId && !devicePublicKey) return undefined
   }
   return {
     purpose,
     ...(groupId ? { groupId: groupId as string } : {}),
     ...(spaceId ? { spaceId: spaceId as string } : {}),
     ...(creationOpId ? { creationOpId: creationOpId as string } : {}),
+    ...(joinOpId ? { joinOpId: joinOpId as string } : {}),
+    ...(devicePublicKey ? { devicePublicKey: devicePublicKey as string } : {}),
+    ...(inviteId ? { inviteId: inviteId as string } : {}),
     ...(botKeyHash ? { botKeyHash: botKeyHash as string } : {}),
     ...(botPublicKey ? { botPublicKey: botPublicKey as string } : {})
   }
@@ -196,7 +214,7 @@ class Session {
   async capabilities(): Promise<GroupCapability[]> {
     // Only operations MMS forwards reach a window.
     const caps = await this.listed()
-    return caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability) && supported(cap, caps))
+    return caps.filter((cap): cap is GroupCapability => forwarded.includes(cap as GroupCapability))
   }
 
   async call<T>(
@@ -212,7 +230,6 @@ class Session {
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
       !(capabilities as string[]).includes(method) ||
-      !supported(method, capabilities) ||
       (requireChat && !chatMethods.every((m) => capabilities.includes(m)))
     )
       throw failure('unsupported')
@@ -271,7 +288,6 @@ class Session {
         events: [],
         write: () => this.child.stdin.write(command(id, op, input)),
         accept(value, events) {
-          if (op === 'groups.join.preview' && managedJoinPreview(value)) return reject(failure('unsupported'))
           if (!valid(value)) throw failure()
           resolve({ result: value, events })
         },
@@ -416,6 +432,11 @@ export class GroupService {
    */
   clientInstalled(): boolean {
     return this.installed() && this.provisioned(this.home)
+  }
+
+  /** Whether this app ships the chat Group client, whether or not this profile has a chat profile yet. */
+  clientShipped(): boolean {
+    return this.installed()
   }
 
   private readonly changed = (reason: 'send' | 'open' | 'disconnect' = 'disconnect') => {

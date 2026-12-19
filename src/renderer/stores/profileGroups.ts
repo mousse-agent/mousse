@@ -421,7 +421,7 @@ export function profileGroups(profile: string) {
     for (const method of MEMBER_BOT_METHODS)
       if (has(method)) port[method] = ((input: never) => call(method, input)) as never
       else delete port[method]
-    port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
+    port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call, () => hostedBase) : undefined
     if (!port.join) delete port.join
     servers = offersServers(capabilities)
     composeCreation()
@@ -466,8 +466,10 @@ export function profileGroups(profile: string) {
     composeCreation()
   }
   // Plus-hosted creation when the helper serves it, and the profile's own server when its client offers pairing.
+  // The Plus adapter alone: a Mousse Plus invitation signs in and checks Plus the same way before applying.
+  let hostedBase: GroupCreationAdapter | undefined
   function composeCreation() {
-    const base = hostedState?.available ? hostedCreation(hostedState, call) : undefined
+    const base = (hostedBase = hostedState?.available ? hostedCreation(hostedState, call) : undefined)
     port.creation = servers && hostedState ? serverCreation(call, hostedState, base) : base
   }
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the

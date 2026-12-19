@@ -2054,6 +2054,8 @@ export interface SteerToolRef {
   name: string
   /** Its first input line (a command, a path). */
   detail?: string
+  /** It only reads or only waits: a person's steer stops it to go in at once instead of waiting for it. */
+  safeToStop?: true
 }
 
 /**
