@@ -106,6 +106,18 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     })
   })
 
+  it('omits orchestration instructions on MCP initialize so adapters deliver sessionInstructions once', async () => {
+    const { server, attachment } = await setup()
+    const init = await rpc(server.url, attachment.token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } }
+    })
+    expect(init.status).toBe(200)
+    expect(init.body.result.instructions).toBeUndefined()
+  })
+
   it('rejects a missing, invalid or revoked token with 401, and every call after revokeThread', async () => {
     const { server, attachment, credentials, run, bearer } = await setup()
     const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }

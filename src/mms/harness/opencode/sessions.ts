@@ -7,6 +7,7 @@ import type { LlmModelOption } from '../../../shared/settings'
 import type { AcpChatInput, AcpTurnUsage } from '../acp/session'
 import type { ClassifiedOption, PermissionPrompter } from '../acp/permissions'
 import { bearerHeader } from '../../run/mcp/attachment'
+import { recordSessionReplaced } from '../sessionTelemetry'
 import { isNotFound, OpencodeApiError, type OpencodeClient } from './client'
 import { actionKind, mousseServerName, permissionKind, sessionRules } from './rules'
 import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
@@ -375,8 +376,19 @@ export class OpencodeSessions {
       const instructionsHash = input.orchestrationInstructions ? hash(input.orchestrationInstructions, 32) : undefined
       const stored = store.saved(input.threadId)
       let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && stored.historyKey === historyKey ? stored : undefined
+      if (stored && !saved) {
+        const reason = (stored.instanceId ?? this.options.defaultInstanceId) !== instanceId
+          ? 'provider_switched'
+          : stored.cwd !== input.cwd
+            ? 'runtime_key_changed'
+            : 'head_mismatch'
+        recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason, previousSessionId: stored.sessionId })
+      }
       // A bot's session given other instructions is not resumed: its instructions are its system text.
-      if (saved && input.bot && instructionsHash && saved.instructionsHash !== instructionsHash) saved = undefined
+      if (saved && input.bot && instructionsHash && saved.instructionsHash !== instructionsHash) {
+        recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason: 'bot_authority_changed', previousSessionId: saved.sessionId })
+        saved = undefined
+      }
       let sessionId: string | undefined
       let projectID: string | undefined
       if (saved) {
@@ -390,6 +402,7 @@ export class OpencodeSessions {
           sessionId = saved.sessionId
         } catch (error) {
           if (!isNotFound(error)) throw error
+          recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: saved.sessionId })
           saved = undefined
         }
       }

@@ -4,9 +4,10 @@
  * in exactly one group's entry, and the base text keeps the safety and message rules. Also which turns get it.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { CLIENT_REQUEST_ID_BULLET, LOAD_LISTED_TOOL_BULLET } from '../../src/mms/run/mcp/instructions'
-import { listsTool } from '../../src/mms/run/mcp/appTools/authority'
-import { THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS, threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
+import { CLIENT_REQUEST_ID_BULLET, LOAD_LISTED_TOOL_BULLET, mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { listsTool, SUBAGENT_OMITTED_UI_TOOLS } from '../../src/mms/run/mcp/appTools/authority'
+import { RELAY_SESSION_INSTRUCTION, sessionInstructions, turnPreamble } from '../../src/mms/run/mcp/appTools/assemble'
+import { THREAD_CATALOGUE, THREAD_CATALOGUE_DECLARATIONS, THREAD_CORE_TOOLS, threadCatalogueGroups, threadCatalogueInstructions } from '../../src/mms/run/mcp/appTools/threadCatalogue'
 import { appToolRegistry, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -55,5 +56,43 @@ describe('the thread catalogue covers every thread tool and every sentence of th
   it('the base text names no project, setting or server: it is the same for every thread', () => {
     expect(threadCatalogueInstructions()).toBe(threadCatalogueInstructions())
     expect(threadCatalogueInstructions()).not.toMatch(/linear|\/home\/|mousse-relay/)
+  })
+
+  it('subagent role filtering omits user-UI tools and guidance consistently across registry, orchestration text, and Pi catalogue', () => {
+    fx = delegationFixture()
+    const { registry } = appToolRegistry(fx.engine, fakeAppToolHost().host)
+    for (const name of SUBAGENT_OMITTED_UI_TOOLS) {
+      const tool = registry.list().find((entry) => entry.name === name)
+      if (!tool) continue
+      expect(listsTool(tool, { threadId: 'child', readOnly: false, subagent: true }), `subagent should omit ${name}`).toBe(false)
+    }
+    const subOrch = mousseOrchestrationInstructions({ subagent: true })
+    expect(subOrch).not.toContain('publish_applet')
+    expect(subOrch).not.toContain('theme_read')
+    expect(subOrch).not.toContain('voice_settings_set')
+
+    const subCatalogue = threadCatalogueInstructions({ subagent: true })
+    expect(subCatalogue).not.toContain('- themes:')
+    expect(subCatalogue).not.toContain('- voice:')
+    expect(subCatalogue).not.toContain('- automations:')
+    expect(subCatalogue).not.toContain('applets under your reply')
+    const showing = threadCatalogueGroups({ subagent: true }).find((g) => g.id === 'showing')
+    expect(showing?.tools).toEqual(['files_attach'])
+    expect(showing?.guidance).toBe('')
+
+    const subSession = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE', subagent: true })
+    expect(subSession).not.toContain('APPLET GUIDE')
+  })
+
+  it('keeps sessionInstructions byte-identical across relay availability toggles while turnPreamble carries relay text', () => {
+    const base = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE' })
+    const again = sessionInstructions({ mcp: true, appletGuidance: 'APPLET GUIDE' })
+    expect(base).toBe(again)
+    expect(base).not.toContain(RELAY_SESSION_INSTRUCTION)
+
+    const withRelay = turnPreamble({ loadedSkills: [], relay: true })
+    const withoutRelay = turnPreamble({ loadedSkills: [], relay: false })
+    expect(withRelay).toContain(RELAY_SESSION_INSTRUCTION)
+    expect(withoutRelay).not.toContain(RELAY_SESSION_INSTRUCTION)
   })
 })

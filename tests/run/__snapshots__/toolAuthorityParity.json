@@ -1377,15 +1377,10 @@
    "browser_extract",
    "browser_request_human",
    "browser_screenshot",
-   "publish_applet",
-   "read_applet",
-   "preview_applet",
    "files_attach",
    "wake",
    "reminder_list",
    "reminder_cancel",
-   "theme_read",
-   "theme_set",
    "terminal_read"
   ],
   "pi": [
@@ -1432,15 +1427,10 @@
    "browser_extract:read",
    "browser_request_human:mutation",
    "browser_screenshot:read",
-   "publish_applet:read",
-   "read_applet:read",
-   "preview_applet:read",
    "files_attach:read",
    "wake:mutation",
    "reminder_list:read",
    "reminder_cancel:mutation",
-   "theme_read:read",
-   "theme_set:mutation",
    "terminal_read:read"
   ],
   "userMcp": [
@@ -1484,8 +1474,6 @@
    "wake",
    "reminder_list",
    "reminder_cancel",
-   "theme_read",
-   "theme_set",
    "terminal_read"
   ],
   "dispatch": {
@@ -1677,8 +1665,6 @@
    "skill_load",
    "web_search",
    "web_fetch",
-   "read_applet",
-   "theme_read",
    "terminal_read"
   ],
   "pi": [
@@ -1699,8 +1685,6 @@
    "skill_load:read",
    "web_search:read",
    "web_fetch:read",
-   "read_applet:read",
-   "theme_read:read",
    "terminal_read:read"
   ],
   "userMcp": [],
@@ -1721,7 +1705,6 @@
    "skill_load",
    "web_search",
    "web_fetch",
-   "theme_read",
    "terminal_read"
   ],
   "dispatch": {

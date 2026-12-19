@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
+import { recordSessionReplaced } from '../../sessionTelemetry'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
@@ -4244,8 +4245,14 @@ export class CodexProviderService {
       ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
     }
     const saved = this.settings.threads?.[input.threadId]
-    const resumable = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID) &&
-      saved.cwd === cwd && saved.historyKey === historyKey(input.history ?? '')
+    const sameInstance = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID)
+    const sameCwd = saved && saved.cwd === cwd
+    const sameHistory = saved && saved.historyKey === historyKey(input.history ?? '')
+    const resumable = Boolean(sameInstance && sameCwd && sameHistory)
+    if (saved && !resumable) {
+      const reason = !sameInstance ? 'provider_switched' : !sameCwd ? 'runtime_key_changed' : 'head_mismatch'
+      recordSessionReplaced({ provider: 'codex', threadId: input.threadId, reason, previousSessionId: saved.codexThreadId })
+    }
     return { threadId: input.threadId, saved: resumable ? saved : undefined, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot: Boolean(input.bot), delegated: Boolean(input.child && !input.bot) }
   }
 
@@ -4285,6 +4292,7 @@ export class CodexProviderService {
       // new Codex thread under the new text, with the history given in its prompt.
       const opened = loaded?.instructionsHash ?? saved.instructionsHash
       if (bot && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash) {
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'bot_authority_changed', previousSessionId: saved.codexThreadId })
         if (loaded) void this.unloadThread(conn, saved.codexThreadId)
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
@@ -4315,6 +4323,7 @@ export class CodexProviderService {
         this.loaded.set(resumed.thread.id, loadedMeta())
         // A resume answered with another thread holds none of the conversation: the history goes in the prompt.
         if (resumed.thread.id !== saved.codexThreadId) {
+          recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId, detail: 'substituted_thread' })
           console.warn('[codex] Codex was asked to resume a thread and opened another one', { threadId })
           return { codexThreadId: resumed.thread.id, model: resumed.model, continued: false, botSandbox, resumeLost: true }
         }
@@ -4323,10 +4332,14 @@ export class CodexProviderService {
         signal.throwIfAborted()
         conn.signal.throwIfAborted()
         if (!missingCodexThread(error)) throw error
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId })
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
         return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox, resumeLost: true }
       }
+    }
+    if (saved && (!owner || saved.account !== owner)) {
+      recordSessionReplaced({ provider: 'codex', threadId, reason: 'credential_changed', previousSessionId: saved.codexThreadId })
     }
     const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
     this.loaded.set(fresh.thread.id, loadedMeta())

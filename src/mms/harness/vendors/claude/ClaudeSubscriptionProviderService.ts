@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
 import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
 import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
+import { recordSessionReplaced } from '../../sessionTelemetry'
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -4139,6 +4140,16 @@ export class ClaudeSubscriptionProviderService {
         credentialKey ?? null
       ]
       const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, historyNow)
+      if (!resume && !branch && !reusable && candidate) {
+        const reason = !saved
+          ? 'credential_changed'
+          : fresh
+            ? 'provider_switched'
+            : !sameSetup
+              ? 'runtime_key_changed'
+              : 'head_mismatch'
+        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason, previousSessionId: candidate.sessionId })
+      }
       /** The prompt, with the history in front when no session holds it: none resumed, cut or kept warm. */
       const contentFor = (reuse: boolean): SDKUserMessage['message']['content'] => {
         const prompt = (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
