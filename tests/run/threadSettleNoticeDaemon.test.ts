@@ -359,6 +359,17 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     const status = (w.d.orch as unknown as { taskStatus: (parent: string, ref: { subagent: string }, options: { acknowledge: false }) => Record<string, unknown> })
       .taskStatus(w.parent.id, { subagent: 'Helper' }, { acknowledge: false })
     expect(status).toMatchObject({ state: 'waiting', workState: 'waiting_for_subagents', waitingOn: [], holdReasons: ['background_work'], currentRun: { status: 'completed' } })
+    // A subagent on another computer: its runs here are stand-ins, so the delegation list says nothing about them.
+    const getThread = w.d.store.getThread.bind(w.d.store)
+    const remote = vi.spyOn(w.d.store, 'getThread').mockImplementation((id) => {
+      const thread = getThread(id)
+      return thread && id === task.childThreadId ? { ...thread, runsOn: { node: 'node-b', computerName: 'Laptop' } } : thread
+    })
+    const remoteRow = w.d.orch.listDelegations(w.parent.id)[0]
+    remote.mockRestore()
+    expect(remoteRow).toMatchObject({ delegationId: task.delegationId, status: 'running' })
+    expect(remoteRow).not.toHaveProperty('currentRun')
+    expect(remoteRow).not.toHaveProperty('holdReasons')
 
     // Once the work ends, the task publishes and its row says nothing more about a hold.
     background.mockRestore()

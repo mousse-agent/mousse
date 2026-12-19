@@ -11587,18 +11587,17 @@ export class OrchestratorService extends EventEmitter {
       return child
     }
     return engine.delegations.listForParentThread(parentThreadId).map((delegation) => {
-      const childRun = engine.getRun(delegation.childRunId)
-      // An open task says where its subagent stands now; a finished one says only how its own run ended.
-      const child = delegation.status === 'running' ? childOf(delegation.childThreadId) : {}
-      const endReason = childRun ? runStandingOf(childRun).endReason : undefined
+      // An open task says where its subagent stands now, unless it runs on another computer: its runs here are stand-ins
+      // that stay `queued`. A finished task says how it ended by its published result, not by its first run.
+      const child = delegation.status === 'running' && !this.remoteSubagentComputer(delegation) ? childOf(delegation.childThreadId) : {}
       return {
         delegationId: delegation.delegationId,
         childThreadId: delegation.childThreadId,
         title: this.threadStore?.getThread(delegation.childThreadId)?.name ?? null,
         status: delegation.status,
         wake: delegation.wake,
-        childRunStatus: childRun?.status ?? null,
-        ...(endReason ? { childRunEndReason: endReason } : {}),
+        childRunStatus: engine.getRun(delegation.childRunId)?.status ?? null,
+        ...(delegation.result ? { resultRunStatus: delegation.result.runStatus } : {}),
         ...child,
         createdAt: delegation.createdAt
       }

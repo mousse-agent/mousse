@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Delegations } from '../../src/mms/run/Delegations'
-import { childBusy, childBusyInputs, childHoldReasons } from '../../src/mms/run/delegation/hold'
+import { childBusy, childBusyInputs, childHoldReasons, pickCurrentRun } from '../../src/mms/run/delegation/hold'
 import { buildSubagentView, runStandingOf } from '../../src/mms/run/delegation/subagentView'
 import { MAX_INBOX_REDELIVERIES } from '../../src/mms/run/delegation/wake'
 import { EFFECT_LEASE_GRACE_MS } from '../../src/mms/run/EffectOutbox'
@@ -202,6 +202,23 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       expect(run('interrupted', { interruptedBy: 'user' }).endReason).toBe('stopped by a person')
       expect(run('completed', null)).toEqual({ runId: 'r', status: 'completed' })
       expect(run('running', null)).toEqual({ runId: 'r', status: 'running' })
+    })
+
+    it('the current run is the one that executes, then a paused one, then the oldest queued, never just the oldest live', () => {
+      const run = (runId: string, ordinal: number, status: string) => ({ runId, ordinal, status: status as never })
+      // Resume now runs the continuation (3) ahead of a message held during the pause (2).
+      expect(pickCurrentRun([run('held', 2, 'queued'), run('continuation', 3, 'running'), run('paused', 1, 'interrupted')])?.runId).toBe('continuation')
+      expect(pickCurrentRun([run('held', 2, 'queued'), run('paused', 1, 'paused')])?.runId).toBe('paused')
+      expect(pickCurrentRun([run('second', 3, 'queued'), run('first', 2, 'queued'), run('done', 1, 'completed')])?.runId).toBe('first')
+      expect(pickCurrentRun([run('older', 1, 'failed'), run('latest', 2, 'completed')])?.runId).toBe('latest')
+      expect(pickCurrentRun([])).toBeUndefined()
+    })
+
+    it('a run Resume now handed to its continuation did not fail: it has no end reason', () => {
+      const pause = { reason: 'usage_limit', until: '2026-12-20T00:00:00.000Z', estimated: false, count: 1, autoResume: true }
+      for (const endedBy of ['resume', 'resume_now'])
+        expect(runStandingOf({ runId: 'r', status: 'interrupted', outcome: { interruptedBy: 'provider', pause: { ...pause, endedBy } } as never })).toEqual({ runId: 'r', status: 'interrupted' })
+      expect(runStandingOf({ runId: 'r', status: 'interrupted', outcome: { interruptedBy: 'provider' } as never }).endReason).toBe('interrupted by its provider')
     })
 
     it('a provider callback that throws is no background work', async () => {

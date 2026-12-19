@@ -13,7 +13,7 @@ import type { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
 import { stoppedByPerson, TERMINAL_RUN_STATUSES, type DelegationRecord, type RunRecord, type RunStatus } from '../types'
 import { botWorkActivationOf, listBotWork } from './botWork'
-import { childBusyInputs, childHoldReasons, isChildBusy, type ChildBusyInputs } from './hold'
+import { childBusyInputs, holdReasonsOf, isChildBusy, pickCurrentRun, type ChildBusyInputs } from './hold'
 import type { RemoteSubagentOverlay } from './remoteSubagents'
 
 /** What the view reads besides the run store. */
@@ -103,6 +103,8 @@ function endReasonOf(run: Pick<RunRecord, 'status' | 'outcome'>): string | undef
     case 'cancelled':
       return outcome?.error ?? 'cancelled'
     case 'interrupted': {
+      // Resume (or Resume now) handed a paused run over to its continuation: an end, not a failure.
+      if (outcome?.pause?.endedBy === 'resume' || outcome?.pause?.endedBy === 'resume_now') return undefined
       const by = outcome?.interruptedBy
       if (by === 'user') return 'stopped by a person'
       if (by === 'agent') return 'stopped by an agent'
@@ -134,12 +136,6 @@ export function runStandingOf(run: Pick<RunRecord, 'runId' | 'status' | 'outcome
     ...(outcome?.resumedFromPause ? { resumedBy: outcome.resumedFromPause } : {}),
     ...(endReason ? { endReason } : {})
   }
-}
-
-/** A thread's live run (the earliest one that has not ended), else its latest; `runs` newest first, as `listRuns` returns them. */
-export function currentRunOf<R extends Pick<RunRecord, 'status'>>(runs: readonly R[]): R | undefined {
-  for (let at = runs.length - 1; at >= 0; at -= 1) if (!TERMINAL_RUN_STATUSES.has(runs[at]!.status)) return runs[at]
-  return runs[0]
 }
 
 /** One row per subagent of `parentThreadId`, oldest first. */
@@ -204,8 +200,9 @@ function summarize(
 ): SubagentSummary {
   const runs = sources.store.listRuns(childThreadId)
   const runById = new Map(runs.map((run) => [run.runId, run]))
-  // The same inputs the engine publishes by (`settleWaitingDelegations`), so the row and the task agree.
-  const busyInputs = childBusyInputs(sources.store, childThreadId)
+  // The same inputs the engine publishes by (`settleWaitingDelegations`), so the row and the task agree. Read in full
+  // once: the busy flag and the hold reasons both come from it.
+  const busyInputs = childBusyInputs(sources.store, childThreadId, { complete: true })
   const busy = isChildBusy(runs, busyInputs)
   const remote = sources.remote?.(childThreadId)
   const local = childActivity(runs, sources.hasPendingQuestion(childThreadId), busyInputs)
@@ -247,11 +244,10 @@ function summarize(
   const wakeSet = activity === 'idle' && state === 'done' && sources.hasWake?.(childThreadId) === true
   if (wakeSet) state = 'waiting'
   const waiting = state === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
-  // Read in full only while it waits with no live run: the busy inputs above stop at the first cause.
   const held = activity === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
-  const holdReasons: SubagentHoldReason[] = held ? childHoldReasons(sources.store, childThreadId) : []
+  const holdReasons: SubagentHoldReason[] = held ? holdReasonsOf(busyInputs) : []
   // A remote subagent's runs here are stand-ins that stay `queued`: its computer says what it does (`computer`).
-  const current = remote ? undefined : currentRunOf(runs)
+  const current = remote ? undefined : pickCurrentRun(runs)
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
   return {
     childThreadId,

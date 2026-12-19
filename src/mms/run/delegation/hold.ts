@@ -68,13 +68,33 @@ export function hasLiveRun(store: RunStore, threadId: string): boolean {
   )
 }
 
-/** The thread's live run (the earliest that has not ended, paused included), else its latest; null when it has none. */
+/** Run statuses that own the thread's execution now: at most one run has one (`RunStore.getActiveRun`). */
+const EXECUTING: ReadonlySet<string> = new Set(['starting', 'running', 'finalizing'])
+
+/**
+ * Which of a thread's runs is its current one: the run that executes now, else its paused run, else its oldest queued
+ * run, else its latest. Ordinal alone would be wrong: Resume now runs a pause's continuation ahead of messages queued
+ * during the pause, so a held message can be older than the run that works.
+ */
+export function pickCurrentRun<R extends Pick<RunRecord, 'status' | 'ordinal'>>(runs: readonly R[]): R | undefined {
+  const by = (match: (run: R) => boolean, newest: boolean) =>
+    runs.filter(match).reduce<R | undefined>((pick, run) => (!pick || (newest ? run.ordinal > pick.ordinal : run.ordinal < pick.ordinal) ? run : pick), undefined)
+  return (
+    by((run) => EXECUTING.has(run.status), false) ??
+    by((run) => run.status === 'paused', false) ??
+    by((run) => !TERMINAL_RUN_STATUSES.has(run.status), false) ??
+    by(() => true, true)
+  )
+}
+
+/** `pickCurrentRun` of the thread's runs: its live runs (few), else its latest; null when it has none. */
 export function currentRun(store: RunStore, threadId: string): RunRecord | null {
   const live = store.db
-    .statement(`SELECT run_id FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS}) ORDER BY ordinal LIMIT 1`)
-    .get(threadId, ...TERMINAL_LIST)
-  if (typeof live?.run_id === 'string') return store.getRun(live.run_id)
-  return store.listRuns(threadId, { limit: 1 })[0] ?? null
+    .statement(`SELECT run_id FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS})`)
+    .all(threadId, ...TERMINAL_LIST)
+    .map((row) => (typeof row.run_id === 'string' ? store.getRun(row.run_id) : null))
+    .filter((run): run is RunRecord => run !== null)
+  return pickCurrentRun(live) ?? store.listRuns(threadId, { limit: 1 })[0] ?? null
 }
 
 /**
@@ -152,38 +172,42 @@ function hasInFlightDeliveryEffect(store: RunStore, threadId: string): boolean {
   )
 }
 
-/** The cheap inputs first; the provider's callback last. Each is a read of the current state. */
-export function childBusyInputs(store: RunStore, threadId: string): ChildBusyInputs {
+/**
+ * The cheap inputs first; the provider's callback last. Each is a read of the current state. The hold needs one cause,
+ * so by default the reads stop at the first that holds (later inputs read false); `complete` reads every one, for a
+ * status view that says why (`holdReasonsOf`).
+ */
+export function childBusyInputs(store: RunStore, threadId: string, options: { complete?: boolean } = {}): ChildBusyInputs {
+  const all = options.complete === true
   const runningOutboundDelegation = Boolean(
     // A bot's chat is not busy with its work: that is the bots' (`delegation/botWork.ts`).
     store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} LIMIT 1`).get(threadId)
   )
   const unconsumedInbox = actionableInbox(store, threadId)
   const inFlightEffects = hasInFlightDeliveryEffect(store, threadId)
-  const unreadSteers = runningOutboundDelegation || unconsumedInbox || inFlightEffects ? false : store.hasUnreadSteers(threadId)
+  const unreadSteers = !all && (runningOutboundDelegation || unconsumedInbox || inFlightEffects) ? false : store.hasUnreadSteers(threadId)
   const threadBackgroundWork =
-    runningOutboundDelegation || unconsumedInbox || inFlightEffects || unreadSteers ? false : store.threadBackgroundWork(threadId)
+    !all && (runningOutboundDelegation || unconsumedInbox || inFlightEffects || unreadSteers) ? false : store.threadBackgroundWork(threadId)
   const providerBackgroundWork =
-    runningOutboundDelegation || unconsumedInbox || inFlightEffects || unreadSteers || threadBackgroundWork ? false : store.providerBackgroundWork(threadId)
+    !all && (runningOutboundDelegation || unconsumedInbox || inFlightEffects || unreadSteers || threadBackgroundWork) ? false : store.providerBackgroundWork(threadId)
   return { runningOutboundDelegation, unconsumedInbox, inFlightEffects, providerBackgroundWork, threadBackgroundWork, unreadSteers }
 }
 
-/**
- * Every cause that holds `threadId` now, in `SubagentHoldReason` order, read in full: unlike `childBusyInputs`, which
- * stops at the first cause it finds (that is all the hold needs), this reads each one, so a status view says why a
- * thread waits and never names only the first. Empty when nothing holds it; a live run is not a hold reason (its
- * status says so). Never throws for state it can read.
- */
-export function childHoldReasons(store: RunStore, threadId: string): SubagentHoldReason[] {
+/** The causes `inputs` hold, in `SubagentHoldReason` order. A live run is not one: its status says so. */
+export function holdReasonsOf(inputs: ChildBusyInputs): SubagentHoldReason[] {
   const reasons: SubagentHoldReason[] = []
-  if (store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} LIMIT 1`).get(threadId))
-    reasons.push('subagents')
-  if (actionableInbox(store, threadId)) reasons.push('inbox')
-  if (hasInFlightDeliveryEffect(store, threadId)) reasons.push('delivery')
-  if (store.hasUnreadSteers(threadId)) reasons.push('unread_steers')
-  if (store.threadBackgroundWork(threadId)) reasons.push('background_work')
-  if (store.providerBackgroundWork(threadId)) reasons.push('provider_background_work')
+  if (inputs.runningOutboundDelegation) reasons.push('subagents')
+  if (inputs.unconsumedInbox) reasons.push('inbox')
+  if (inputs.inFlightEffects) reasons.push('delivery')
+  if (inputs.unreadSteers) reasons.push('unread_steers')
+  if (inputs.threadBackgroundWork) reasons.push('background_work')
+  if (inputs.providerBackgroundWork) reasons.push('provider_background_work')
   return reasons
+}
+
+/** Every cause that holds `threadId` now (`childBusyInputs` read in full); empty when nothing does. */
+export function childHoldReasons(store: RunStore, threadId: string): SubagentHoldReason[] {
+  return holdReasonsOf(childBusyInputs(store, threadId, { complete: true }))
 }
 
 /** Whether `threadId` is busy now: the hold of every delegation that waits on it. */
