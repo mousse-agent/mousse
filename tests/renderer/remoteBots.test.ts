@@ -453,10 +453,11 @@ describe('the chat of a bot of another computer', () => {
     expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
-  it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {
+  it('sends words, files and the quoted message to it by its qualified id, and none of this computer\'s threads', async () => {
     await open(remote())
     // A thread of this computer held for it some other way than its composer: never sent there.
     await act(async () => {
+      useBotsStore.getState().setReplyingTo('n_laptop:b_inbox', { id: 'm1', author: 'bot', text: 'Three new invoices.' })
       useBotsStore.getState().setAttachments('n_laptop:b_inbox', [{ id: 'f1', file: new File(['x'], 'notes.txt', { type: 'text/plain' }) }])
       useBotsStore.getState().addReference('n_laptop:b_inbox', { id: 'r1', kind: 'thread', threadId: 't_local', title: 'Local thread' } as never)
     })
@@ -467,9 +468,13 @@ describe('the chat of a bot of another computer', () => {
     expect(sent.slice(0, 2)).toEqual(['send', 'n_laptop:b_inbox'])
     expect(sent[2]).toBe('Clear the old drafts')
     expect(sent[4]).toEqual([{ name: 'notes.txt', path: '/home/me/Desktop/notes.txt' }])
+    expect(sent[5]).toBe('m1')
     // The sent message names the file by its place there; it is no path to read here, and not a picture to fetch.
     const shown = useBotsStore.getState().chats['n_laptop:b_inbox']!.messages.at(-1)!
     expect(shown.attachments).toEqual([{ name: 'notes.txt', path: '', remote: 'attachments/2026-11-08/notes.txt' }])
+    // Sent right under the message it answers, it still shows its quote.
+    expect(shown.replyTo?.id).toBe('m1')
+    expect(transcript().querySelector(`article[data-message-id="${shown.id}"] .bot-reply-quote`)).not.toBeNull()
     expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
   })
 

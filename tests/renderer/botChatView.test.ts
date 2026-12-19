@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createHash } from 'node:crypto'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
-import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
+import type { BotChatMessage, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import type { PendingUserQuestions } from '../../src/shared/types'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 
@@ -754,6 +754,45 @@ describe('landing on a message', () => {
     await act(async () => useChatsStore.getState().openBot('garden'))
     await away.release()
     expect(isToastShown('bot-message-gone')).toBe(false)
+  })
+})
+
+describe('reply quotes', () => {
+  const quoted = () => [...transcript().querySelectorAll('.bot-reply-quote')].map((element) => element.closest('article')?.getAttribute('data-message-id'))
+
+  it("the owner's reply keeps its quote from sending to sent, even right under what it quotes; the bot's does not repeat the message above", async () => {
+    fake.chats.inbox = [message(1, { text: 'First' }), message(2, { text: 'Second' })]
+    await open()
+    let answer: ((row: BotChatMessage) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementation(() => new Promise<BotChatMessage>((resolve) => { answer = resolve }))
+    await act(async () => {
+      useBotsStore.getState().setReplyingTo('inbox', { id: 'm2', author: 'bot', text: 'Second' })
+      useBotsStore.getState().setDraft('inbox', 'About that')
+      void useBotsStore.getState().send('inbox')
+    })
+    await settle()
+    const key = vi.mocked(fake.client.send).mock.calls[0]![2]
+    expect(quoted()).toEqual([`pending:${key}`])
+
+    // Its saved copy comes as an event before the send's answer, then the answer: the quote stays on both.
+    const sent = message(3, { author: 'owner', text: 'About that', clientRequestId: key, replyTo: { id: 'm2', author: 'bot', text: 'Second' } })
+    await act(async () => { fake.emit.message('inbox', sent) })
+    expect(quoted()).toEqual(['m3'])
+    await act(async () => { answer!(sent) })
+    await settle()
+    expect(quoted()).toEqual(['m3'])
+
+    // Read again from history, with a reply of the owner's further down and two of the bot's: the bot's right under what
+    // it answers shows no quote, one further down does.
+    fake.chats.inbox = [
+      message(1, { text: 'First' }), message(2, { text: 'Second' }), sent,
+      message(4, { author: 'owner', text: 'And this', replyTo: { id: 'm1', author: 'bot', text: 'First' } }),
+      message(5, { text: 'Sure', replyTo: { id: 'm4', author: 'owner', text: 'And this' } }),
+      message(6, { text: 'Done', replyTo: { id: 'm3', author: 'owner', text: 'About that' } })
+    ]
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    await settle()
+    expect(quoted()).toEqual(['m3', 'm4', 'm6'])
   })
 })
 
