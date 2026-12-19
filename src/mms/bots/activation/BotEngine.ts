@@ -3375,7 +3375,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return chatEpochEnd({
       epoch, selection, digest, compact,
       turns: epoch ? this.store.turnUsageOfContext(row.botId, 'chat', epoch.id) : [],
-      budget: (last) => contextBudget({ contextWindow: last?.contextWindow ?? null, ...(settings ? { context: settings.context } : {}) })
+      budget: (last) => contextBudget({ contextWindow: last?.contextWindow ?? null })
     })
   }
 

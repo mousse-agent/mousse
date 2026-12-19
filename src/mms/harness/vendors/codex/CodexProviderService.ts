@@ -682,11 +682,6 @@ export type CodexChatInput = {
    */
   developerInstructions?: string
   /**
-   * Codex compacts its thread once it holds this many tokens (`model_auto_compact_token_limit`): the
-   * user's compaction threshold. Absent keeps Codex's own limit.
-   */
-  autoCompactTokens?: number
-  /**
    * `never`: every command and file change that needs approval is declined, and every question to
    * the user refused, without asking (`RunPolicy.approvals`).
    */
@@ -4160,8 +4155,6 @@ export class CodexProviderService {
     const mcpToken = input.mcp?.token ?? null
     // The MCP relay and its catalogue revision: Codex lists a server's tools when it loads a thread.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    const compactLimit = input.autoCompactTokens !== undefined && Number.isFinite(input.autoCompactTokens) && input.autoCompactTokens > 0
-      ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
     let botEnvironment: Record<string, unknown> | undefined
@@ -4217,8 +4210,7 @@ export class CodexProviderService {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
-      ...codexMcpConfigOverrides(input.mcp),
-      ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
+      ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig
     // A bot's turn without the web has Codex's hosted web search off too, whatever the owner's Codex config says.
     const webOff = input.bot !== undefined && codexBotWebOff(input.bot)
@@ -4231,7 +4223,7 @@ export class CodexProviderService {
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
     // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
     // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,

@@ -94,7 +94,6 @@ function splitSettings(full: MousseSettings): {
       ...(full.pill ? { pill: full.pill } : {}),
       ...(full.speech ? { speech: full.speech } : {}),
       permissions: full.permissions,
-      context: full.context,
       agentAccess: full.agentAccess,
       runs: full.runs,
       guardrails: full.guardrails,
@@ -525,7 +524,6 @@ export class MousseConfigStore {
       partial.pill ||
       partial.speech ||
       partial.permissions ||
-      partial.context ||
       partial.agentAccess ||
       partial.runs ||
       partial.guardrails ||
@@ -540,7 +538,6 @@ export class MousseConfigStore {
       this.updateSettingsSection({
         ...(partial.pill ? { pill: partial.pill } : {}),
         ...(partial.speech ? { speech: partial.speech as MousseSettingsSection['speech'] } : {}),
-        ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),
         ...(partial.guardrails ? { guardrails: partial.guardrails as MousseSettingsSection['guardrails'] } : {}),

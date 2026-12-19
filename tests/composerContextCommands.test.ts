@@ -134,7 +134,8 @@ function longThread(orch: OrchestratorService, threadId: string) {
   return orch.getNativeContext(threadId)
 }
 /** The runtime's compaction never finishes on its own; it rejects once stopped. */
-const hangs = (harness: { compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+const hangs = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+  harness.canCompactConversation = () => true
   harness.compactConversation = (request) => new Promise<boolean>((_resolve, reject) => {
     request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
   })
@@ -156,6 +157,7 @@ describe('/compact beside work in progress', () => {
   /** The runtime's compaction, recorded. */
   const recordRuntime = ({ harness }: Setup) => {
     const runtime = vi.fn(async () => true)
+    ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
     ;(harness as unknown as { compactConversation: typeof runtime }).compactConversation = runtime
     return runtime
   }
@@ -268,9 +270,10 @@ describe('a compaction row a restart cut short', () => {
 })
 
 describe('a message sent while the context compacts', () => {
-  /** The runtime's compaction, finished by the test: `true` (the runtime compacted), `false` (Mousse cuts its copy), or an error. */
-  const controlled = (harness: { compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+  /** The runtime's compaction, finished by the test: `true` (the runtime compacted), `false` (no active session), or an error. */
+  const controlled = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
     let finish!: (result: boolean | Error) => void
+    harness.canCompactConversation = () => true
     harness.compactConversation = (request) => new Promise<boolean>((resolve, reject) => {
       finish = (result) => (result instanceof Error ? reject(result) : resolve(result))
       request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
@@ -314,12 +317,31 @@ describe('a message sent while the context compacts', () => {
     expect(orch.listQueue(thread.id).map((item) => item.content)).toEqual(['sent while compacting'])
     expect(lastRow(orch, thread.id)).toMatchObject({ kind: 'context_compaction', streaming: true })
 
-    finish(false)
-    expect(await compaction).toBe('compacted')
+    finish(true)
+    expect(await compaction).toBe('native')
     expect(existsSync(getQueueHoldPath(store.getThreadDir(thread.id)))).toBe(false)
     await until(() => Boolean(sentWith(prompts, 'sent while compacting')))
-    expect(orch.getNativeContext(thread.id).compaction).toBeDefined()
     expect(orch.listQueue(thread.id)).toEqual([])
+  }, 30_000)
+
+  it('refuses /compact on providers without native compaction, and never falls back to synthetic compaction on false or error', async () => {
+    const { orch, thread, harness } = await setup()
+    const before = longThread(orch, thread.id)
+    // ACP has no native compactConversation: reported in usage and refused directly.
+    expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(false)
+    await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('Compaction is not supported for this provider.')
+
+    // Native provider returns false (nothing to compact yet): unchanged, no synthetic compaction.
+    ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
+    ;(harness as unknown as { compactConversation: () => Promise<boolean> }).compactConversation = async () => false
+    expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(true)
+    expect(await orch.compactConversationContext(thread.id)).toBe('unchanged')
+    expect(fullHistory(orch, thread.id, before)).toBe(true)
+
+    // Native provider throws: fails visibly, no synthetic compaction fallback.
+    ;(harness as unknown as { compactConversation: () => Promise<boolean> }).compactConversation = async () => { throw new Error('provider compact failed') }
+    await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('provider compact failed')
+    expect(fullHistory(orch, thread.id, before)).toBe(true)
   }, 30_000)
 
   it('renews its saved hold while it runs, and stops when the hold was lifted elsewhere', async () => {
@@ -410,10 +432,13 @@ describe('a compaction hold found at startup', () => {
   /** The thread as a daemon left it: a queued message, a compaction row still running, and the hold saved for it. */
   const leftBehind = (store: ThreadDataStore, threadId: string, owner: { pid: number; instance: string }, renewedAt = Date.now()) => {
     mutateDurableQueue(store, threadId, (items) => enqueueMessage(items, { threadId, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
-    store.mutateThreadData(threadId, () => ({ messages: [
-      { id: 'u1', role: 'user', content: 'hello', timestamp: new Date().toISOString() },
-      { id: 'compacting', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, compaction: { manual: true }, timestamp: new Date().toISOString() }
-    ] }))
+    store.mutateThreadData(threadId, () => ({
+      messages: [
+        { id: 'u1', role: 'user', content: 'hello', timestamp: new Date().toISOString() },
+        { id: 'compacting', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, compaction: { manual: true }, timestamp: new Date().toISOString() }
+      ],
+      llmContext: createNativeContext([userMessage('hello')])
+    }))
     writeFileSync(getQueueHoldPath(store.getThreadDir(threadId)), JSON.stringify({ kind: 'compaction', id: 'compacting', since: new Date(renewedAt).toISOString(), renewedAt: new Date(renewedAt).toISOString(), ownerPid: owner.pid, ownerInstance: owner.instance }))
   }
 

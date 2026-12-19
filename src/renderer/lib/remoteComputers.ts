@@ -1,7 +1,7 @@
 import { isComputerErrorCode } from '../../shared/bridge/computerErrors'
 import { describePermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isNetErrorCode, NET_ERRORS, type NodeId } from '../../shared/net'
-import type { ContextSettings, LlmProviderOption } from '../../shared/settings'
+import type { LlmProviderOption } from '../../shared/settings'
 import type { ComposerSkill } from '../../shared/composerCommands'
 import type { Project } from '../../shared/types'
 import type { ChatReference } from '../../shared/chatReferences'
@@ -101,8 +101,6 @@ export interface RemoteComposerOptions {
    * computer's, never this one's: a skill it does not have would be left out of the turn without a word.
    */
   skills?: ComposerSkill[]
-  /** Its Compact context setting; absent from a computer that predates it, which then shows no compaction point. */
-  context?: ContextSettings
 }
 
 /**

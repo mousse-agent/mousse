@@ -33,7 +33,8 @@ function rendererSources(dir = join(__dirname, '../../src/renderer')): string[] 
 describe('the settings search', () => {
   it('finds a setting by its title, naming its page and where it lands', () => {
     expect(searchSettings('telemetry', PAGES)[0]).toEqual({ title: 'Telemetry', section: 'providers', anchor: 'providers-telemetry' })
-    expect(searchSettings('compact context', PAGES)[0]).toEqual({ title: 'Compact context', section: 'agents', anchor: 'agents-context-compaction' })
+    expect(searchSettings('default model', PAGES)[0]).toEqual({ title: 'Default model', section: 'agents', anchor: 'agents-default-model' })
+    expect(searchSettings('compact context', PAGES)).toEqual([])
     expect(searchSettings('worktree folder', PAGES)[0]).toEqual({ title: 'Worktree folder', section: 'storage', anchor: 'storage-worktree-folder' })
     expect(searchSettings('window transparency', PAGES)[0]).toMatchObject({ title: 'Window transparency', section: 'appearance' })
     expect(searchSettings('in-app glass', PAGES)[0]).toMatchObject({ title: 'In-app glass', anchor: 'appearance-app-glass' })

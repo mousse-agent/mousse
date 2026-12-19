@@ -296,6 +296,8 @@ export interface HarnessGateway {
   hasLiveProcess?(threadId: string): boolean
   /** Closes the process a bot's chat keeps warm on the thread, on whichever instance holds it (`ProviderAdapter.releaseBotProcess`). */
   releaseBotProcess?(threadId: string): boolean
+  /** Whether `instanceId`'s runtime implements native manual compaction (`DriverRuntime.compactConversation`). */
+  canCompactConversation(instanceId: string): boolean
   /**
    * `/compact` on the instance a thread runs on: its own compaction of the thread's native session.
    * False when it has none or compacted nothing (`DriverRuntime.compactConversation`).
@@ -2375,6 +2377,10 @@ export class Harness implements HarnessGateway {
     const adapter = this.recordOrUndefined(instanceId)?.runtime.adapter
     if (!adapter?.stopNativeHelper) return 'unsupported'
     return adapter.stopNativeHelper(hostThreadId, agentId)
+  }
+
+  canCompactConversation(instanceId: string): boolean {
+    return Boolean(this.recordOrUndefined(instanceId)?.runtime.compactConversation)
   }
 
   async compactConversation(request: NativeCompactRequest): Promise<boolean> {

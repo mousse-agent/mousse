@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import type { IdleCompactionSetting } from '../../shared/settings'
 import { CONTEXT_DRAFT_CATEGORY, type ContextPromptCache, type ContextUsageSnapshot } from '../../shared/types'
 import { IDLE_COLD_MS } from '../../shared/promptCacheCold'
 
@@ -73,28 +72,26 @@ export function uncachedCostText(cache: ContextPromptCache, tokens: number): str
   return usd < 0.01 ? '<$0.01' : `≈$${usd.toFixed(2)}`
 }
 
-/** Compacting is offered: the setting allows it, and the cache has gone cold. */
-export function suggestsCompaction(usage: ContextUsageSnapshot, now: number, setting: IdleCompactionSetting): boolean {
-  return setting !== 'off' && Boolean(usage.promptCache) && cacheGoneCold(promptCacheState(usage.promptCache!, now))
+/** Compacting is offered when the cache has gone cold. */
+export function suggestsCompaction(usage: ContextUsageSnapshot, now: number): boolean {
+  return Boolean(usage.promptCache) && cacheGoneCold(promptCacheState(usage.promptCache!, now))
 }
 
 /**
  * What the composer's chip shows: "Compacting…" while a compaction runs; the Full/Compact choice when the
- * cache has gone cold on a long thread with no run going; nothing otherwise, and nothing at all with the
- * suggestion turned off or where the thread cannot be compacted from here.
+ * cache has gone cold on a long thread with no run going; nothing otherwise or where the provider cannot compact.
  */
 export function idleCompactionChip(input: {
   usage: ContextUsageSnapshot
   now: number
-  setting: IdleCompactionSetting
   canCompact: boolean
   runActive: boolean
   compacting: boolean
 }): 'compacting' | 'suggest' | null {
-  if (!input.canCompact || input.setting === 'off') return null
+  if (!input.canCompact) return null
   if (input.compacting) return 'compacting'
   if (input.runActive || historyTokens(input.usage) < IDLE_COMPACTION_MIN_TOKENS) return null
-  return suggestsCompaction(input.usage, input.now, input.setting) ? 'suggest' : null
+  return suggestsCompaction(input.usage, input.now) ? 'suggest' : null
 }
 
 /**
