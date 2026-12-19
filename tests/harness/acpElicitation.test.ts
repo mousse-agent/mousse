@@ -470,6 +470,6 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     // call ends the steer goes in by Interrupt & send's path: one cancel, after the answer, never before.
     expect(hold.read).toEqual([STEER])
     expect(asked).toMatchObject({ action: 'accept' })
-    expect(cancels.length).toBeLessThanOrEqual(1)
+    expect(cancels).toEqual(['cancel'])
   })
 })

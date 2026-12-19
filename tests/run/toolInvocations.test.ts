@@ -67,7 +67,13 @@ describe('stopCost: what stopping a running call for a person\'s steer leaves be
     ['another MCP server\'s read-sounding tool', { toolName: 'mcp__github__get_issue' }, 'acts'],
     ['a relayed MCP tool', { toolName: 'mcp__mousse-relay__Gmail__gmail_search' }, 'acts'],
     ['Codex MCP call on another server', { toolName: 'read_file', kind: 'generic', server: 'github' }, 'acts'],
-    ['an unknown tool', { toolName: 'Frobnicate' }, 'acts']
+    ['an unknown tool', { toolName: 'Frobnicate' }, 'acts'],
+    ['a consult (another model\'s whole turn)', { toolName: 'consult' }, 'acts'],
+    ['a consult over MCP', { toolName: 'mcp__mousse__consult' }, 'acts'],
+    ['an escalation that waits on the owner', { toolName: 'permission_ask' }, 'acts'],
+    ['browser_tabs over MCP with no operation', { toolName: 'mcp__mousse__browser_tabs', input: {} }, 'acts'],
+    ['a bare browser_tabs with no operation', { toolName: 'browser_tabs', input: {} }, 'acts'],
+    ['a bare browser_tabs listing', { toolName: 'browser_tabs', input: { operation: 'list' } }, 'acts']
   ]
   it.each(rows)('%s', (_name, call, expected) => {
     expect(stopCost(call)).toBe(expected)

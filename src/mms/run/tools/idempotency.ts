@@ -122,6 +122,12 @@ const PROVIDER_READ_TOOLS: ReadonlySet<string> = new Set([
 /** The card names (`knownToolName`) of tools that only read. */
 const READ_CARDS: ReadonlySet<string> = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
 
+/**
+ * Tools the ledger counts as replay-safe that a steer still waits for: `consult` runs another model's whole turn, and
+ * `permission_ask` waits on the owner. Stopping either throws its work away.
+ */
+const STOP_WAITS_FOR: ReadonlySet<string> = new Set(['consult', 'permission_ask'])
+
 /** A command that only sleeps (`sleep 30`, `sleep 1.5m`). */
 const SLEEP_ONLY = /^\s*sleep\s+\d+(?:\.\d+)?[smhd]?\s*$/
 
@@ -144,6 +150,9 @@ export function stopCost(call: { toolName: string; kind?: string; command?: stri
     if (served.server !== 'mousse') return 'acts'
     const tool = canonicalToolName(served.tool)
     if (WAIT_TOOL_NAMES.has(tool)) return 'waits'
+    if (STOP_WAITS_FOR.has(tool)) return 'acts'
+    // Tabs are only listed when the arguments say so.
+    if (tool === 'browser_tabs') return (call.input as { operation?: unknown } | undefined)?.operation === 'list' ? 'reads' : 'acts'
     return isIdempotentTool(tool, undefined, call.input) ? 'reads' : 'acts'
   }
   switch (call.kind) {
@@ -161,5 +170,7 @@ export function stopCost(call: { toolName: string; kind?: string; command?: stri
   if (PROVIDER_READ_TOOLS.has(raw)) return 'reads'
   const card = knownToolName(raw)
   if (card && READ_CARDS.has(card)) return 'reads'
+  // Mousse's own tools by their bare names (a bot's); another runtime's tool of the same name is not known to read.
+  if (STOP_WAITS_FOR.has(canonicalToolName(raw)) || canonicalToolName(raw) === 'browser_tabs') return 'acts'
   return isIdempotentTool(raw, undefined, call.input) ? 'reads' : 'acts'
 }

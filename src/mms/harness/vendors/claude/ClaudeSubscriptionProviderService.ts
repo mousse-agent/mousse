@@ -3930,7 +3930,7 @@ export class ClaudeSubscriptionProviderService {
           if (!ids.length || !canProceed()) return delivery.rejected(token)
           // Owned until the stop settles: the interrupt it may fall back to is checked against this batch then.
           delivery.providerOwned(token)
-          void live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed).finally(() => delivery.consumed(token))
+          void live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed, batch.automatic === true).finally(() => delivery.consumed(token))
           return
         }
         // A person's batch cuts the reply being written; one that comes while a tool runs, and an agent's note, wait
@@ -3963,7 +3963,8 @@ export class ClaudeSubscriptionProviderService {
               input.onTool?.({ phase: 'update', callId, title, toolName: title, activity: { notMovable: true } })
             },
             canProceed,
-            foreground: () => frames.foregroundCalls()
+            foreground: () => frames.foregroundCalls(),
+            ...(batch.automatic ? { automatic: true } : {})
           }).then((id) => {
             if (pending) dropPendingLiveSteer(pending)
             if (id === false && !pending?.returned) {

@@ -318,6 +318,12 @@ export interface DeliveryBatch {
    */
   readonly owned: readonly OwnedDelivery[]
   /**
+   * An `interrupt` Mousse sent by itself (a person's steer while stopping what runs is cheap), not a person's click. It
+   * must not stop what the turn runs in the background: where only an interrupt of the whole turn would stop the calls,
+   * and background agents or tasks run, the provider takes the batch at its next step instead.
+   */
+  readonly automatic?: true
+  /**
    * Whether the offer may still go ahead, checked synchronously right before an irreversible step (a push, an
    * interrupt, an abort): false once the batch's rows left `dispatched`, the turn ended, or what the turn does now
    * no longer allows this trigger (a question, a compaction, a tool that started). False: report `rejected(token)`.
@@ -343,8 +349,12 @@ export interface TurnDeliveryPort {
    * offer path. True when the adapter accepted a batch (it continues with it as the provider's next turn).
    */
   atBoundary(): Promise<boolean>
-  /** The provider took responsibility for the batch (queued it on its side). */
-  providerOwned(token: string): void
+  /**
+   * The provider took responsibility for the batch (queued it on its side). `until: 'turn_end'`: it takes it only when
+   * its turn ends (a follow-up run, a prompt queued behind the running one); the message still waits, with Interrupt &
+   * send, as a queued one does.
+   */
+  providerOwned(token: string, opts?: { until?: 'turn_end' }): void
   /** The provider read the batch: it is written to the transcript once. */
   consumed(token: string): void
   /**

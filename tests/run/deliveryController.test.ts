@@ -108,11 +108,13 @@ describe('the matrix: what a mode offers mid-turn, and what waits', () => {
   const modes: Array<Caps['humanSteerMode']> = ['native', 'cut_on_announce', 'turn_end']
   const notices: Array<Caps['agentNoticeDelivery']> = ['native_background', 'tool_boundary']
 
-  // A person's steer goes in at once unless a call that acts runs: with nothing running, as the provider's own mid-turn
-  // take where it has one (`native` itself, `cut_on_announce` by Mousse's cut), and otherwise by an interrupt. While a
-  // command runs, only a `native` provider takes it (after the command).
+  // A person's steer goes in at once unless a call that acts runs: as the provider's own mid-turn take where it has one
+  // (`native` itself, also after a read; `cut_on_announce` by Mousse's cut while nothing runs), and otherwise by an
+  // interrupt. While a command runs, only a `native` provider takes it (after the command).
   const person = (mode: Caps['humanSteerMode'], doing: Doing): Expect => {
     if (doing === 'tool') return mode === 'native' ? { offered: true, trigger: 'mid_turn' } : { offered: false, reason: 'tool' }
+    // A `native` provider takes it after a read by itself: an interrupt would also stop the turn's background agents.
+    if (mode === 'native') return { offered: true, trigger: 'mid_turn' }
     if (mode !== 'turn_end' && doing !== 'reading') return { offered: true, trigger: 'mid_turn' }
     return { offered: true, trigger: 'interrupt' }
   }
@@ -217,10 +219,60 @@ describe('interrupt when cheap', () => {
         expect(w.offers[0]!.batch.messages.map((message) => message.messageId)).toEqual([item.id])
       }
       expect(w.state(item.id)).toBe('provider_owned')
-      // Never "waits for the turn to end": it is in, or about to be read at the provider's next step.
+      // Never "waits for the turn to end": the interrupt sent it in; a `native` provider takes it once the read ends,
+      // and the wait says so.
+      if (mode === 'native') expect(w.wait()?.reason).toEqual({ kind: 'tool', calls: [READ], interruptible: true })
+      else expect(w.wait()).toBeUndefined()
+      // Nothing runs any more: the native provider's next step takes it.
+      w.turn.tools = []
+      w.controller.wake()
       expect(w.wait()).toBeUndefined()
     })
   }
+
+  it('a refusal that comes after what runs changed is answered by one automatic interrupt for the new state', async () => {
+    const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
+    w.register()
+    w.turn.tools = [READ]
+    const item = await w.steer('use pnpm')
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['interrupt'])
+    // The read ends before the provider's refusal arrives: the refusal was of the earlier state.
+    w.turn.tools = []
+    w.controller.rejected(w.offers[0]!.batch.token)
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['interrupt', 'interrupt'])
+    expect(w.offers[1]!.batch.messages.map((message) => message.messageId)).toEqual([item.id])
+    // Refused again as things stand now: no loop.
+    w.controller.rejected(w.offers[1]!.batch.token)
+    expect(w.offers).toHaveLength(2)
+  })
+
+  it("only a message a person typed interrupts by itself: an owner's bot note or a notice waits, with no automatic interrupt", async () => {
+    for (const origin of [{ ...AGENT, bot: { id: 'bot-1', name: 'Loki' }, asOwner: true }, AGENT]) {
+      const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true }, { isPerson: (item) => !item.origin || (item.origin.kind === 'agent' && item.origin.asOwner === true) })
+      w.register()
+      const item = await w.steer('owner says: also check the logs', origin as AgentOrigin)
+      expect(w.queue.list(THREAD).find((entry) => entry.id === item.id)?.origin).toMatchObject({ kind: 'agent', ...(origin.asOwner ? { asOwner: true } : {}) })
+      expect(w.offers).toEqual([])
+      expect(w.wait()?.reason.kind).toBe('turn_end')
+      // An owner's note still counts as the person's for the button they may press.
+      expect(w.wait()?.reason.interruptible).toBe(origin.asOwner === true)
+    }
+  })
+
+  it("a message the provider holds only for its turn's end still waits, with Interrupt & send, and goes in by an interrupt once nothing that acts runs", async () => {
+    const w = world({ humanSteerMode: 'native', agentNoticeDelivery: 'tool_boundary', interrupt: true })
+    w.register((batch, trigger) => w.controller.providerOwned(batch.token, trigger === 'mid_turn' ? { until: 'turn_end' } : undefined))
+    w.turn.tools = [TOOL_A]
+    const item = await w.steer('use pnpm')
+    expect(w.state(item.id)).toBe('provider_owned')
+    expect(w.wait()?.reason).toEqual({ kind: 'tool', calls: [TOOL_A], interruptible: true })
+    // The command ends; the model only writes: the provider would read it only at its turn's end.
+    w.turn.tools = []
+    w.controller.wake()
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['mid_turn', 'interrupt'])
+    expect(w.offers[1]!.batch.owned.map((owned) => owned.messages.map((message) => message.messageId))).toEqual([[item.id]])
+    expect(w.offers[1]!.batch.automatic).toBe(true)
+  })
 
   it('a refused automatic interrupt is not tried again until what runs changes; the click still works, and the message is read once', async () => {
     const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })

@@ -80,6 +80,12 @@ interface Pending {
   settled: boolean
   /** Reported read (`consumed`) or owned (`providerOwned`): an `atBoundary` that offered it gets true. */
   accepted?: boolean
+  /** Owned, but the provider takes it only at its turn's end (`providerOwned` `until: 'turn_end'`): it still waits. */
+  untilTurnEnd?: true
+  /** What ran and which messages it carried when it was offered (`autoKey`): a refusal is answered by no automatic interrupt for that. */
+  attempt: string
+  /** An automatic interrupt (`interruptsNow`), not a person's click: it must not stop the turn's background work. */
+  automatic?: true
   /** An Interrupt & send: what it was clicked to stop (`stopKey`). A stop decided later goes ahead only while it holds. */
   stops?: string
   done: Promise<void>
@@ -168,11 +174,13 @@ export class DeliveryController implements TurnDeliveryPort {
     return pending.accepted === true
   }
 
-  providerOwned(token: string): void {
+  providerOwned(token: string, opts?: { until?: 'turn_end' }): void {
     const pending = this.batches.get(token)
     if (!pending) return
     for (const item of pending.rows) this.options.queue.markProviderOwned(item.id, token)
     pending.accepted = true
+    if (opts?.until === 'turn_end') pending.untilTurnEnd = true
+    else delete pending.untilTurnEnd
     this.settle(pending)
   }
 
@@ -202,9 +210,9 @@ export class DeliveryController implements TurnDeliveryPort {
     // A refusal while the offer could still go ahead is the provider's own: re-offering it would be refused again.
     if (opts?.until === 'turn_end' || (pending.trigger === 'mid_turn' && this.allows('mid_turn', this.personIn(pending)))) this.midTurnClosed = true
     for (const item of pending.rows) this.options.queue.requeue(item.id, token)
-    // Refused as things stand: no automatic interrupt for them until what runs or what waits changes (a refusal as the
-    // turn ends must not be answered by an interrupt of what is left of it).
-    if (pending.rows.length) this.autoTried = this.autoKey(this.rows().filter((row) => row.state === 'queued').map((row) => row.item))
+    // Refused as things stood when it was offered: no automatic interrupt for that (a refusal as the turn ends must not
+    // be answered by an interrupt of what is left of it). What runs may have changed since; then one is tried.
+    if (pending.rows.length) this.autoTried = pending.attempt
     for (const note of pending.bot) this.options.bot?.handedBack(note.token)
     this.settle(pending)
   }
@@ -290,12 +298,41 @@ export class DeliveryController implements TurnDeliveryPort {
     if (this.closed) return
     const rows = this.rows()
     const queued = rows.filter((row) => row.state === 'queued').map((row) => row.item)
-    if (!this.inflight && this.delivery && (queued.length || this.botWaits())) {
+    // A person's messages the provider holds only until its turn ends wait as queued ones do.
+    const held = rows.filter((row) => row.state === 'provider_owned' && this.heldToTurnEnd(row.item.id)).map((row) => row.item)
+    if (!this.inflight && this.delivery && (queued.length || held.length || this.botWaits())) {
       const person = queued.some((item) => this.isPerson(item))
-      if (person && this.interruptsNow(queued)) this.claimAndOffer('interrupt')
-      else if (this.allows('mid_turn', person)) this.claimAndOffer('mid_turn')
+      if (this.interruptsNow(queued, held)) this.claimAndOffer('interrupt', true)
+      else if (queued.length || this.botWaits()) {
+        if (this.allows('mid_turn', person)) this.claimAndOffer('mid_turn')
+      }
     }
     this.publishState(this.computeState())
+  }
+
+  /**
+   * A person's message the provider holds is about to be read: an interrupt or a boundary sent it in, or, with nothing
+   * running (`running` false), the provider takes it at its next step. Not one it holds for its turn's end.
+   */
+  private goingIn(item: QueuedMessage, running: boolean): boolean {
+    if (!this.options.caps.interrupt || !this.isPerson(item)) return false
+    for (const pending of this.batches.values()) {
+      if (!pending.rows.some((row) => row.id === item.id)) continue
+      if (pending.untilTurnEnd) return false
+      return pending.trigger !== 'mid_turn' || !running
+    }
+    return !running
+  }
+
+  /** The batch holding message `id` is owned by the provider only until its turn ends. */
+  private heldToTurnEnd(id: string): boolean {
+    for (const pending of this.batches.values()) if (pending.untilTurnEnd && pending.rows.some((item) => item.id === id)) return true
+    return false
+  }
+
+  /** A message a person typed: only that may interrupt the turn by itself (a bot's note or a notice never does). */
+  private typedByPerson(item: QueuedMessage): boolean {
+    return !item.origin && !item.inboxIds?.length && this.isPerson(item)
   }
 
   /**
@@ -307,21 +344,30 @@ export class DeliveryController implements TurnDeliveryPort {
    * there. Tried once for what runs and what waits now: neither a refused interrupt nor a refused offer of the same
    * messages is answered by one until what runs or what waits changes.
    */
-  private interruptsNow(queued: QueuedMessage[]): boolean {
+  private interruptsNow(queued: QueuedMessage[], held: QueuedMessage[]): boolean {
     const caps = this.options.caps
+    const typed = queued.some((item) => this.typedByPerson(item))
+    const typedHeld = held.some((item) => this.typedByPerson(item))
+    if (!typed && !typedHeld) return false
     if (!caps.interrupt || !this.allows('interrupt', true)) return false
     const calls = this.options.foreground()
     if (calls.some((call) => !call.safeToStop)) return false
-    if (calls.length === 0 && (caps.humanSteerMode === 'cut_on_announce' || (caps.humanSteerMode === 'native' && !this.midTurnClosed))) return false
-    const key = this.autoKey(queued)
+    // The provider takes what is queued mid-turn by itself: a `native` one at once while the model writes, and after a
+    // call that only reads or waits on its own (an interrupt there would also stop the turn's background agents);
+    // Mousse's own cut on a `cut_on_announce` one while nothing runs. Not what the provider holds for its turn's end.
+    if (!typedHeld) {
+      if (caps.humanSteerMode === 'native' && !this.midTurnClosed) return false
+      if (caps.humanSteerMode === 'cut_on_announce' && calls.length === 0) return false
+    }
+    const key = this.autoKey([...queued, ...held])
     if (key === this.autoTried) return false
     this.autoTried = key
     return true
   }
 
   /** What runs and what waits: an automatic interrupt is tried once for each. */
-  private autoKey(queued: QueuedMessage[]): string {
-    return JSON.stringify([this.stopKey(), queued.map((item) => item.id)])
+  private autoKey(items: QueuedMessage[]): string {
+    return JSON.stringify([this.stopKey(), items.map((item) => item.id).sort()])
   }
 
   /** The thread's steer rows bound to this run, minus those it may not take (handed to the orchestrator). */
@@ -367,16 +413,18 @@ export class DeliveryController implements TurnDeliveryPort {
   }
 
   /** Claims the queued rows (and the bot's note) under one token and offers them. Undefined when nothing was claimed. */
-  private claimAndOffer(trigger: DeliveryTrigger): Pending | undefined {
+  private claimAndOffer(trigger: DeliveryTrigger, automatic = false): Pending | undefined {
     const delivery = this.delivery
     if (!delivery || this.inflight || this.closed) return undefined
     const owned = this.ownedNow()
-    const queued = this.rows().filter((row) => row.state === 'queued')
+    const current = this.rows()
+    const queued = current.filter((row) => row.state === 'queued')
+    const attempt = this.autoKey(current.filter((row) => row.state === 'queued' || (row.state === 'provider_owned' && this.heldToTurnEnd(row.item.id))).map((row) => row.item))
     if (!queued.length && !this.botWaits() && !(trigger === 'interrupt' && owned.length)) return undefined
     const token = this.options.newToken?.() ?? randomUUID()
     let resolve!: () => void
     const done = new Promise<void>((r) => (resolve = r))
-    const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve, ...(trigger === 'interrupt' ? { stops: this.stopKey() } : {}) }
+    const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve, attempt, ...(trigger === 'interrupt' ? { stops: this.stopKey() } : {}), ...(automatic ? { automatic: true as const } : {}) }
     // Held from the first claim: a wake that a claim's own commit causes offers nothing beside it.
     this.inflight = pending
     for (const row of queued) {
@@ -408,6 +456,7 @@ export class DeliveryController implements TurnDeliveryPort {
       images: messages.flatMap((message) => message.images ?? []),
       person: messages.some((message) => message.person),
       owned,
+      ...(automatic ? { automatic: true as const } : {}),
       canProceed: () => this.canProceed(pending)
     }
     try {
@@ -476,10 +525,12 @@ export class DeliveryController implements TurnDeliveryPort {
       const calls = this.options.foreground()
       const acting = calls.filter((call) => !call.safeToStop)
       if (acting.length) reason = { kind: 'tool', calls: acting, interruptible }
-      // Nothing that acts runs, and each message is on its way: an offer not answered yet, or a person's message the
-      // provider holds, which an interrupt sent in or which it takes at its next step now that the call it waited for
-      // ended. It is about to be read, not waiting.
-      else if (unread.every((row) => row.state === 'dispatched' || (row.state === 'provider_owned' && this.options.caps.interrupt && this.isPerson(row.item)))) return undefined
+      // Each message is on its way: an offer not answered yet; or, with nothing running, a person's message the provider
+      // holds, which an interrupt sent in or which it takes at its next step now that the call it waited for ended. It is
+      // about to be read, not waiting. One it holds for its turn's end still waits, and so does one held behind a call
+      // that only reads or waits (the provider takes it when that call ends).
+      else if (unread.every((row) => row.state === 'dispatched')) return undefined
+      else if (unread.every((row) => row.state === 'dispatched' || (row.state === 'provider_owned' && this.goingIn(row.item, calls.length > 0)))) return undefined
       else if (calls.length) reason = { kind: 'tool', calls, interruptible }
       else reason = { kind: 'turn_end', interruptible }
     }

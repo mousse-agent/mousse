@@ -283,9 +283,9 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     ["a provider that takes steers only at its turn's end", { ...CLAUDE_SUBSCRIPTION_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' }]
   ] as Array<[string, ProviderCapabilities]>) {
     for (const runs of [undefined, { callId: 'read-1', title: 'Read' }]) {
-      // Claude Code takes it into what the model writes at once by itself; a read is stopped for it, as a provider that
-      // takes steers only at its turn's end is interrupted for it.
-      const trigger = caps.humanSteerMode === 'native' && !runs ? 'mid_turn' : 'interrupt'
+      // Claude Code takes it by itself: at once into what the model writes, and after a read at its next step (an interrupt
+      // would also stop its background agents). A provider that takes steers only at its turn's end is interrupted for it.
+      const trigger = caps.humanSteerMode === 'native' ? 'mid_turn' : 'interrupt'
       it(`on ${label}, a steer while ${runs ? 'only a file read runs' : 'the model only thinks'} goes in at once (${trigger}), with no click`, async () => {
         const w = world(caps)
         w.adapter.runs = runs
