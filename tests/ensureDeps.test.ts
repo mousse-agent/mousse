@@ -1,7 +1,6 @@
 /**
  * Process-level checks for checkout-owned dependency setup against real disposable checkouts.
- * Uses a local `file:./vendor/electron` stub so real `npm ci --offline` and `postinstall`
- * run end to end without mocks, DI, or network access.
+ * Uses local `file:` stubs so real `npm ci --offline` and `postinstall` run without mocks or network.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
@@ -23,7 +22,7 @@ const repoRoot = resolve(import.meta.dirname, '..')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const dirs: string[] = []
 const receiptOf = (dir: string) => join(dir, 'node_modules', '.mousse-deps-receipt.json')
-const lockOf = (dir: string) => join(dir, '.mousse-dev', 'deps.lock')
+const lockDbOf = (dir: string) => join(dir, '.mousse-dev', 'deps.lock.sqlite')
 const linkDir = (target: string, path: string) =>
   symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir')
 
@@ -47,12 +46,24 @@ function makeFixture(opts: { postinstall?: string; extraPkg?: Record<string, unk
   writeFileSync(join(vendor, 'dist', 'electron-bin'), 'stub')
   writeFileSync(join(vendor, 'install.js'), '')
 
+  const optHost = join(dir, 'vendor', 'opt-host')
+  mkdirSync(optHost, { recursive: true })
+  writeFileSync(join(optHost, 'package.json'), JSON.stringify({
+    name: 'opt-host', version: '1.0.0', os: [process.platform], cpu: [process.arch]
+  }))
+  const optOther = join(dir, 'vendor', 'opt-other')
+  mkdirSync(optOther, { recursive: true })
+  writeFileSync(join(optOther, 'package.json'), JSON.stringify({
+    name: 'opt-other', version: '1.0.0', os: ['aix'], cpu: ['ppc64']
+  }))
+
   const pkg = {
     name: 'deps-fixture',
     version: '1.0.0',
     type: 'module',
     scripts: { postinstall: opts.postinstall ?? 'node scripts/ensure-deps.mjs --postinstall' },
     devDependencies: { electron: 'file:./vendor/electron' },
+    optionalDependencies: { 'opt-host': 'file:./vendor/opt-host', 'opt-other': 'file:./vendor/opt-other' },
     ...opts.extraPkg
   }
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
@@ -82,7 +93,7 @@ describe('owned dependency setup', () => {
     const dir = makeFixture()
     expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
     expect(existsSync(receiptOf(dir))).toBe(true)
-    expect(existsSync(lockOf(dir))).toBe(false)
+    expect(existsSync(lockDbOf(dir))).toBe(true)
 
     // Non-dep manifest change (e.g. npm version) must reuse node_modules.
     const sentinel = join(dir, 'node_modules', '.sentinel')
@@ -102,13 +113,19 @@ describe('owned dependency setup', () => {
     expect(existsSync(receiptOf(dir))).toBe(true)
   }, 30_000)
 
-  it('stamps full npm ci and drops receipt on npm ci --ignore-scripts or partial installs', () => {
+  it('stamps full npm ci and refuses receipts for --ignore-scripts, --omit=peer --omit=optional, and --no-optional', () => {
     const dir = makeFixture()
     expect(runNpm(dir, ['ci', '--offline']).status).toBe(0)
     expect(existsSync(receiptOf(dir))).toBe(true)
 
     // A later partial npm ci replaces node_modules and wipes the receipt inside it.
     expect(runNpm(dir, ['ci', '--ignore-scripts', '--offline']).status).toBe(0)
+    expect(existsSync(receiptOf(dir))).toBe(false)
+
+    // npm 11 joins repeated --omit values with double newlines; neither --omit nor --no-optional may stamp.
+    expect(runNpm(dir, ['ci', '--omit=peer', '--omit=optional', '--offline']).status).toBe(0)
+    expect(existsSync(receiptOf(dir))).toBe(false)
+    expect(runNpm(dir, ['ci', '--no-optional', '--offline']).status).toBe(0)
     expect(existsSync(receiptOf(dir))).toBe(false)
 
     // verify.mjs stays read-only and rejects the partial install.
@@ -123,9 +140,10 @@ describe('owned dependency setup', () => {
     expect(verify.stderr).toMatch(/receipt is missing or stale/i)
     expect(existsSync(receiptOf(dir))).toBe(false)
 
-    // Managed setup refuses partial env flags without stamping.
+    // Managed setup refuses partial env flags (including npm 11 newline-joined omit) without stamping.
     expect(runNode(dir, ['scripts/ensure-deps.mjs'], { npm_config_ignore_scripts: 'true' }).status).not.toBe(0)
-    expect(runNode(dir, ['scripts/ensure-deps.mjs'], { npm_config_omit: 'dev' }).status).not.toBe(0)
+    expect(runNode(dir, ['scripts/ensure-deps.mjs'], { npm_config_omit: 'peer\n\noptional' }).status).not.toBe(0)
+    expect(runNode(dir, ['scripts/ensure-deps.mjs'], { npm_config_optional: 'false' }).status).not.toBe(0)
     expect(existsSync(receiptOf(dir))).toBe(false)
 
     // .npmrc ignore-scripts=true prevents postinstall marker so no receipt is stamped.
@@ -136,32 +154,39 @@ describe('owned dependency setup', () => {
     expect(existsSync(receiptOf(dir))).toBe(false)
   }, 30_000)
 
-  it('handles concurrent setup, dead-PID lock recovery, and interrupted postinstall', async () => {
-    const dir = makeFixture()
-    const runOne = () => new Promise<number | null>((ok) => {
-      spawn(process.execPath, ['scripts/ensure-deps.mjs'], { cwd: dir, stdio: 'ignore' }).on('exit', ok)
-    })
-    const codes = await Promise.all([runOne(), runOne()])
-    expect(codes).toEqual([0, 0])
-    expect(existsSync(receiptOf(dir))).toBe(true)
-    expect(existsSync(lockOf(dir))).toBe(false)
+  it('serializes concurrent installs through SQLite after an interrupted owner is killed', async () => {
+    const started = 'started.flag'
+    const oncePostinstall = `node -e "const fs=require('fs');if(!fs.existsSync('${started}')){fs.writeFileSync('${started}','1');setTimeout(()=>{},60000);}" && node scripts/ensure-deps.mjs --postinstall`
+    const dir = makeFixture({ postinstall: oncePostinstall })
 
-    // Dead PID lock is recovered automatically when setup runs.
-    rmSync(receiptOf(dir))
-    mkdirSync(join(dir, '.mousse-dev'), { recursive: true })
-    writeFileSync(lockOf(dir), JSON.stringify({ pid: 999999, token: 'dead' }))
-    expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
-    expect(existsSync(lockOf(dir))).toBe(false)
-    expect(existsSync(receiptOf(dir))).toBe(true)
+    const holder = spawn(process.execPath, ['scripts/ensure-deps.mjs'], { cwd: dir, stdio: 'ignore' })
+    const deadline = Date.now() + 10_000
+    while (!existsSync(join(dir, started)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    expect(existsSync(join(dir, started))).toBe(true)
 
-    // Failing postinstall leaves no receipt and releases the lock.
+    // Start two waiters while holder owns BEGIN EXCLUSIVE, then SIGKILL the holder.
+    const waitExit = (child: ReturnType<typeof spawn>) =>
+      new Promise<number | null>((ok) => child.on('exit', ok))
+    const w1 = spawn(process.execPath, ['scripts/ensure-deps.mjs'], { cwd: dir, stdio: 'ignore' })
+    const w2 = spawn(process.execPath, ['scripts/ensure-deps.mjs'], { cwd: dir, stdio: 'ignore' })
+    await new Promise((r) => setTimeout(r, 100))
+    const holderDone = waitExit(holder)
+    holder.kill('SIGKILL')
+    await holderDone
+
+    expect(await Promise.all([waitExit(w1), waitExit(w2)])).toEqual([0, 0])
+    expect(existsSync(receiptOf(dir))).toBe(true)
+    expect(existsSync(lockDbOf(dir))).toBe(true)
+
+    // Failing postinstall leaves no receipt.
     const broken = makeFixture({ postinstall: 'node -e "process.exit(1)"' })
     expect(runNode(broken, ['scripts/ensure-deps.mjs']).status).not.toBe(0)
     expect(existsSync(receiptOf(broken))).toBe(false)
-    expect(existsSync(lockOf(broken))).toBe(false)
   }, 30_000)
 
-  it('rejects live and dangling node_modules links across bootstrapped entry scripts before imports', () => {
+  it('rejects live and dangling node_modules links before imports or release cleanup', () => {
     const outside = mkdtempSync(join(tmpdir(), 'mousse-outside-'))
     dirs.push(outside)
     writeFileSync(join(outside, 'keep.txt'), 'safe')
@@ -186,6 +211,12 @@ describe('owned dependency setup', () => {
     expect(lstatSync(join(dir, 'node_modules')).isSymbolicLink()).toBe(true)
     expect(existsSync(missing)).toBe(false)
     expect(existsSync(join(dir, 'out'))).toBe(false)
+
+    // dist scripts that clean release/ must guard node_modules before clean:build-output.
+    const repoPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+    for (const name of ['dist', 'dist:win:cli:prep', 'dist:linux:package', 'dist:mac:prep']) {
+      expect(repoPkg.scripts[name], name).toMatch(/^node scripts\/ensure-deps\.mjs && npm run clean:build-output/)
+    }
 
     // Live link target contents are untouched.
     rmSync(join(dir, 'node_modules'))
