@@ -1219,24 +1219,33 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.7;
 }
 
-/* No projects yet: one muted line, and the one place the words "Add project" appear. */
+/* No projects yet: direct ghost rows to open a folder or clone a repository. */
 .threads-sidebar-empty-projects {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  opacity: 1;
+  gap: 2px;
+  padding: 2px 4px;
 }
 
 .threads-sidebar-inline-action {
-  padding: 2px 0;
-  border-radius: 4px;
-  color: var(--text-primary);
-  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .threads-sidebar-inline-action:hover {
-  text-decoration: underline;
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 /* A project with no threads: one muted "No threads" line; the header's New thread starts one. */
