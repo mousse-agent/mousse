@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
+- Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
@@ -32,6 +33,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can finish creating a Group on Mousse servers after updating the desktop app.
 - Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
 - Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
+- Uploads from another device report progress sooner and save it in larger batches.
 - Provider launch settings and sign-out state are saved with each provider entry.
 - Antigravity uses agy, and Grok Build is the Grok agent in Providers.
 - Requests to another computer now ask for an update when that computer cannot do what you asked.
