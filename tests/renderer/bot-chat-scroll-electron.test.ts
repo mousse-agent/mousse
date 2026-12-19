@@ -27,7 +27,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -94,6 +94,16 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     expect(evidence.windowed.fromEnd, all).toBeLessThan(2)
     expect(evidence.windowed.rows, all).toBeLessThanOrEqual(62)
     expect(evidence.both.rows, all).toBeGreaterThan(90)
+
+    // A landing at the end, on a message already in view or on one that is gone, leaves the chat following its end.
+    for (const at of [evidence.landedAtEnd, evidence.failedAtEnd]) {
+      expect(at.fromEnd, all).toBeLessThan(2)
+      expect(at.jump, all).toBeNull()
+    }
+    for (const next of [evidence.followedAfterLanding, evidence.followedAfterFailed]) {
+      expect(next.fromEnd, all).toBeLessThan(2)
+      expect(next.jump, all).toBeNull()
+    }
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')
