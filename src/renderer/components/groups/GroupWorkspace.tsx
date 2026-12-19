@@ -33,6 +33,11 @@ function totals(people: number, bots: number) {
   )
 }
 
+function formatRetention(days: number) {
+  if (days === 0) return 'Forever'
+  return days === 1 ? '1 day' : days + ' days'
+}
+
 /** Owners and admins approve or deny people who asked to join. Only when the client offers it. */
 function JoinRequests({ view }: { view: GroupView }) {
   const { group } = view
@@ -254,7 +259,10 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
               }),
             can('groups.permissions')
           )}
-          <SettingsRow title="Message retention" control={group.retentionDays + ' days'} />
+          <SettingsRow
+            title="Message retention"
+            control={<span className="group-retention-value">{formatRetention(group.retentionDays)}</span>}
+          />
         </SettingsGroup>
       ) : (
         <SettingsGroup>
