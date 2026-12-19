@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const decodeRecording = vi.hoisted(() => vi.fn())
@@ -40,8 +41,8 @@ class FakeWorker extends EventTarget {
   terminate(): void {
     this.terminated = true
   }
-  answer(index: number, text: string): void {
-    this.dispatchEvent(new MessageEvent('message', { data: { type: 'result', id: this.requests[index].id, text } }))
+  answer(index: number, text: string, gate?: string): void {
+    this.dispatchEvent(new MessageEvent('message', { data: { type: 'result', id: this.requests[index].id, text, gate } }))
   }
   finishWarm(index: number, failure?: string): void {
     const id = this.warms[index].id
@@ -115,5 +116,49 @@ describe('local dictation that the phone cancels', () => {
       FakeWorker.all[0].answer(index, `part${index}`)
     }
     expect(await done).toBe('part0 part1 part2')
+  })
+})
+
+describe('short recordings on Parakeet', () => {
+  // A real spoken phrase ("Can you hear me?", 0.74 s) after 0.4 s of quiet room noise, below the
+  // level trimming treats as sound, and 0.1 s after it.
+  const pcm = readFileSync(new URL('./voiceTurnDetector/speech.s16le', import.meta.url))
+  const speech = Float32Array.from({ length: pcm.length / 2 }, (_, i) => pcm.readInt16LE(i * 2) / 32768)
+  function recording(leadSeconds: number): Float32Array {
+    const clip = new Float32Array(Math.round((leadSeconds + 0.1) * SAMPLE_RATE) + speech.length)
+    for (let i = 0; i < clip.length; i += 1) clip[i] = i % 2 ? 0.001 : -0.001
+    clip.set(speech, Math.round(leadSeconds * SAMPLE_RATE))
+    return clip
+  }
+
+  it('sends a clip under 1.5 s to the model as recorded, and still trims and pads a longer one', async () => {
+    // Trimming or padding a short clip loses the word on Parakeet (19 of 200 one-word recordings).
+    const short = recording(0.4) // 1.24 s
+    const long = recording(1) // 1.84 s
+    for (const clip of [short, long]) {
+      decodeRecording.mockResolvedValueOnce(clip)
+      const done = engine.transcribeWithLocalModel('parakeet-unified-en-0.6b', new Blob([new Uint8Array([1])]))
+      const index = clip === short ? 0 : 1
+      await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(index + 1))
+      FakeWorker.all[0].answer(index, 'Can you hear me?')
+      await done
+    }
+    const [sentShort, sentLong] = FakeWorker.all[0].samples
+    expect(Array.from(sentShort)).toEqual(Array.from(short))
+    // The long clip keeps about 100 ms of its 1 s lead and gains 0.4 s of silence at the end.
+    expect(sentLong.length).toBeLessThan(long.length - 0.4 * SAMPLE_RATE)
+    expect(sentLong.subarray(-0.4 * SAMPLE_RATE).every((sample) => sample === 0)).toBe(true)
+  })
+
+  it('logs one line with the duration, loudness, gate result and model when no text comes back', async () => {
+    const log = vi.mocked(console.info)
+    decodeRecording.mockResolvedValueOnce(recording(0.4))
+    const done = engine.transcribeWithLocalModel('parakeet-unified-en-0.6b', new Blob([new Uint8Array([1])]))
+    await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(1))
+    FakeWorker.all[0].answer(0, '', 'none')
+    expect(await done).toBe('')
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('no text'))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/parakeet-unified-en-0\.6b: no text from 1\.2 s of audio, peak RMS 0\.\d{4}, speech gate none/)
   })
 })
