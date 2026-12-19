@@ -39,6 +39,7 @@ export interface BrowserHostRequestContext {
 /** A desktop control request as main sends it: the client adds its live host session. */
 export type BrowserHostControlRequest =
   | { lease: string; op: 'take' | 'release'; threadId: string; tabId: string; epoch: number; documentVersion: number }
+  | { lease: string; op: 'closed'; threadId: string; tabId: string }
   | { lease: string; op: 'open'; threadId: string }
   | { lease: string; op: 'end' }
 

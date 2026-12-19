@@ -637,7 +637,10 @@ export class NativeBrowserHost {
   close(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown): NativeBrowserState {
     const surface = this.caller(caller)
     const threadId = threadIdOf(rawThreadId)
-    this.tabs.close(this.ownTab(surface, threadId, tabIdOf(rawTabId)))
+    const tabId = this.ownTab(surface, threadId, tabIdOf(rawTabId))
+    this.tabs.close(tabId)
+    // Tell MMS immediately that a person closed this tab (distinct from agent/system closes).
+    void this.deps.control?.(surface.profileId, { lease: surface.lease, op: 'closed', threadId, tabId }).catch(() => {})
     return this.snapshot(surface, threadId)
   }
 

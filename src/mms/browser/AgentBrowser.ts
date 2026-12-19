@@ -84,6 +84,8 @@ export interface AgentBrowserOptions {
   signInSecrets?: AgentSignInSecrets
   /** Whether a thread is a live bot's own: a saved password is typed only in a bot's own browser. */
   botThread?(threadId: string): boolean
+  /** Called immediately when a person closes a tab an agent was using or targeting. */
+  onPersonClosed?(event: { threadId: string; tabId: string; runId: string | null }): void
 }
 
 interface Seen {
@@ -117,6 +119,7 @@ export class AgentBrowser {
   private readonly host: BrowserHostTransport
   private readonly signInSecrets: AgentSignInSecrets | undefined
   private readonly botThread: ((threadId: string) => boolean) | undefined
+  private readonly onPersonClosed: AgentBrowserOptions['onPersonClosed']
   private readonly runs = new Map<string, RunState>()
   private readonly ended = new Set<string>()
   private readonly targets = new Map<string, string>()
@@ -128,6 +131,27 @@ export class AgentBrowser {
     this.host = options.host
     this.signInSecrets = options.signInSecrets
     this.botThread = options.botThread
+    this.onPersonClosed = options.onPersonClosed
+    this.host.onPersonClosedTab?.((event) => this.personClosedTab(event))
+  }
+
+  private personClosedTab(event: { threadId: string; tabId: string; runId: string | null }): void {
+    const { threadId, tabId, runId } = event
+    const wasTarget = this.targets.get(threadId) === tabId
+    this.downloadsTold.delete(tabId)
+    if (wasTarget) this.setTarget(threadId, null)
+    let heldByRun: string | null = runId
+    for (const [id, run] of this.runs) {
+      if (run.threadId !== threadId) continue
+      if (run.claimed.delete(tabId) || run.seen.delete(tabId)) heldByRun ??= id
+    }
+    if (heldByRun !== null || wasTarget) {
+      try {
+        this.onPersonClosed?.({ threadId, tabId, runId: heldByRun })
+      } catch {
+        // Never break host notification handling.
+      }
+    }
   }
 
   /** Whether a local browser host is connected now. */

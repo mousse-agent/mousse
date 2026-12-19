@@ -498,7 +498,21 @@ export class MmsProfileServices {
         host: this.browserHost,
         // A bot's saved sign-in passwords, typed only in its own browser and only on their own site.
         signInSecrets: vaultSignInSecrets(() => this.secretVault),
-        botThread: (threadId) => this.personalBots?.liveBotOfThread(threadId) !== undefined
+        botThread: (threadId) => this.personalBots?.liveBotOfThread(threadId) !== undefined,
+        onPersonClosed: ({ threadId, runId }) => {
+          try {
+            this.runEngine?.inbox.append({
+              threadId,
+              runId,
+              kind: 'reconcile_notice',
+              payload: {
+                text: 'A person closed the browser tab you were using. Decide whether to open a new tab, use another tab, or continue without the browser.'
+              }
+            })
+          } catch {
+            // A thread without a run store still sees the closed tab via AgentBrowser.
+          }
+        }
       })
       this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
         const home = this.personalBots?.liveBotOfThread(threadId) ? this.personalBots.homeOf(threadId) : undefined

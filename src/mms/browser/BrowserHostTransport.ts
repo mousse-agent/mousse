@@ -126,6 +126,8 @@ export class BrowserHostTransport {
    * holds anything again: a take that was waiting on the tab list when its surface ended is refused, not left holding.
    */
   private readonly endedLeases = new Set<string>()
+  /** Runs when a person explicitly closes a tab from the desktop UI. */
+  private readonly personClosedListeners = new Set<(event: { threadId: string; tabId: string; runId: string | null }) => void>()
   private readonly authorizeThread: BrowserHostTransportOptions['authorizeThread']
   private readonly downloadDirOf: BrowserHostTransportOptions['downloadDir']
   private readonly maxPendingRequests: number
@@ -290,6 +292,12 @@ export class BrowserHostTransport {
     }).catch(() => {})
   }
 
+  /** Subscribes to immediate notifications when a person closes a tab in the desktop app. */
+  onPersonClosedTab(listener: (event: { threadId: string; tabId: string; runId: string | null }) => void): () => void {
+    this.personClosedListeners.add(listener)
+    return () => this.personClosedListeners.delete(listener)
+  }
+
   /** Who controls `id` as main may know it: never a run id or another device's connection. */
   describeControl(id: string, control: TabControl): BrowserHostTabControl {
     const state = control.current
@@ -375,6 +383,23 @@ export class BrowserHostTransport {
       if (!current()) throw new DomainRpcError('connection_closed', 'The browser host session changed')
       const downloadDir = this.downloadDirOf?.(params.threadId, browserSessionOf(thread))
       return downloadDir ? { downloadDir } : {}
+    }
+    if (params.op === 'closed') {
+      const control = this.controls.get(params.tabId)
+      const state = control?.current
+      const runId = state
+        ? (state.kind === 'agent' || state.kind === 'asked' ? state.runId
+          : state.kind === 'human' || state.kind === 'paused' ? state.interrupted : null)
+        : null
+      control?.close()
+      for (const listener of this.personClosedListeners) {
+        try {
+          listener({ threadId: params.threadId, tabId: params.tabId, runId })
+        } catch {
+          // A listener failure must not break control acknowledgement.
+        }
+      }
+      return {}
     }
     const tabs = await this.readTabs()
     if (!current()) throw new DomainRpcError('connection_closed', 'The browser host session changed')

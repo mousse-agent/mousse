@@ -325,6 +325,7 @@ export interface BrowserHostDetachParams {
  */
 export type BrowserHostControlParams =
   | { hostSessionId: string; lease: string; op: 'take' | 'release'; threadId: string; tabId: string; epoch: number; documentVersion: number }
+  | { hostSessionId: string; lease: string; op: 'closed'; threadId: string; tabId: string }
   | { hostSessionId: string; lease: string; op: 'open'; threadId: string }
   | { hostSessionId: string; lease: string; op: 'end' }
 
@@ -567,6 +568,11 @@ export function parseBrowserHostControlParams(value: unknown): BrowserHostContro
   if (value.op === 'open') {
     if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId']) || !isValidLocalThreadId(value.threadId)) return null
     return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'open', threadId: value.threadId }
+  }
+  if (value.op === 'closed') {
+    if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId', 'tabId']) ||
+      !isValidLocalThreadId(value.threadId) || !isValidBrowserTabId(value.tabId)) return null
+    return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'closed', threadId: value.threadId, tabId: value.tabId }
   }
   if (value.op !== 'take' && value.op !== 'release') return null
   if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId', 'tabId', 'epoch', 'documentVersion'])) return null

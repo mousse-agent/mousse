@@ -226,9 +226,36 @@ describe('the control messages', () => {
     expect(parseBrowserHostControlParams(take)).toEqual(take)
     expect(parseBrowserHostControlParams({ ...take, profileId: 'p1' })).toEqual(take)
     expect(parseBrowserHostControlParams({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })).toEqual({ hostSessionId: take.hostSessionId, lease: LEASE, op: 'end' })
+    const closed = { hostSessionId: take.hostSessionId, lease: LEASE, op: 'closed', threadId: 't', tabId: 'tab' }
+    expect(parseBrowserHostControlParams(closed)).toEqual(closed)
     for (const bad of [{ ...take, op: 'input' }, { ...take, lease: 'nope' }, { ...take, threadId: 'node:t' }, { ...take, epoch: 0 }, { ...take, extra: 1 },
       { ...take, documentVersion: 0 }, { ...take, documentVersion: undefined },
+      { hostSessionId: take.hostSessionId, lease: LEASE, op: 'closed', threadId: 't' },
       { hostSessionId: take.hostSessionId, lease: LEASE, op: 'end', tabId: 'tab' }])
       expect(parseBrowserHostControlParams(bad)).toBeNull()
+    const base = { kind: 'control', hostSessionId: take.hostSessionId, tabId: 'tab', epoch: 4 }
+    expect(parseBrowserHostDownstreamMessage({ ...base, holder: 'asked', asks: 'Solve the captcha' }))
+      .toMatchObject({ kind: 'control', tabId: 'tab', epoch: 4, holder: 'asked', asks: 'Solve the captcha' })
+    expect(parseBrowserHostDownstreamMessage({ ...base, holder: 'agent', asks: 'nope' })).toBeNull()
+    expect(parseBrowserHostDownstreamMessage({ ...base, holder: 'asked', asks: 'x'.repeat(501) })).toBeNull()
+  })
+
+  it('tells the agent run right away when a person closes its tab, and stays quiet for unused tabs', async () => {
+    const { transport, hostSessionId } = await setup()
+    const notified: Array<{ threadId: string; tabId: string; runId: string | null }> = []
+    const browser = new AgentBrowser({ host: transport, onPersonClosed: (event) => notified.push(event) })
+    const signal = new AbortController().signal
+    await browser.observe({ threadId: 't', runId: 'r1' }, 'tab', { mayAct: true, signal })
+    const waiting = browser.requestHuman({ threadId: 't', runId: 'r1' }, 'tab', 'Check the box', signal)
+    await vi.waitFor(() => expect(transport.askOf('tab')?.asks).toBe('Check the box'))
+
+    await transport.desktopControl('main', 'p1', 1, { hostSessionId, lease: LEASE, op: 'closed', threadId: 't', tabId: 'tab' })
+    await expect(waiting).rejects.toThrow(/person closed/i)
+    expect(browser.target('t')).toBeNull()
+    expect(notified).toEqual([{ threadId: 't', tabId: 'tab', runId: 'r1' }])
+
+    // Closing a tab no agent touched or targeted does not spam the run.
+    await transport.desktopControl('main', 'p1', 1, { hostSessionId, lease: LEASE, op: 'closed', threadId: 'other', tabId: 'theirs' })
+    expect(notified).toHaveLength(1)
   })
 })
