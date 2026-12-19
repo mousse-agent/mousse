@@ -13592,15 +13592,18 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Hides the transcript copies of queued messages a turn was handed but never read. Each runs again as a turn of
    * its own, whose prompt shows it; the copy inside the ended turn would show it twice. A steer that came with no item
-   * (an agent's) keeps its copy: its follow-up is an internal turn whose prompt is not shown.
+   * (an agent's) keeps its copy: its follow-up is an internal turn whose prompt is not shown. That copy is marked
+   * unread (`steerAccepted: false`), so it never counts as model history (`isModelDeliveredMessage`).
    */
   private withdrawSteerEchoes(session: ThreadSession, entries: SteerEntry[]): void {
     const echoes = new Set(entries.filter((entry) => entry.itemId && entry.echoId).map((entry) => entry.echoId!))
-    if (!echoes.size) return
+    const unread = new Set(entries.filter((entry) => !entry.itemId && entry.echoId).map((entry) => entry.echoId!))
+    if (!echoes.size && !unread.size) return
     let changed = false
     session.messages.forEach((message, index) => {
-      if (!echoes.has(message.id) || message.hidden) return
-      session.messages[index] = { ...message, hidden: true }
+      if (echoes.has(message.id) && !message.hidden) session.messages[index] = { ...message, hidden: true }
+      else if (unread.has(message.id) && message.steerAccepted !== false) session.messages[index] = { ...message, steerAccepted: false }
+      else return
       changed = true
     })
     if (!changed) return
@@ -17804,8 +17807,9 @@ export class OrchestratorService extends EventEmitter {
     // first turn was stamped "Auto-accept edits" and its continuation "Ask before acting", so work that went on past
     // the turn cap was told, wrongly, that its edits now wait for the owner.)
     const turnPermission = !reuseLastUser && displayUserMessage && !opts?.bot ? this.previewTurnPermission(session, mode, opts) : undefined
-    // The approvals this run was started to deliver (a continue turn, or a message that denied them).
-    const approvalNote = !reuseLastUser ? this.approvalDecisionNote(opts?.runId) : undefined
+    // The approvals this run was started to deliver (a continue turn, or a message that denied them). A run started again
+    // after a crash reuses its saved message, and its prompt still carries them.
+    const approvalNote = this.approvalDecisionNote(opts?.runId)
     try {
       if (!reuseLastUser) {
         // Automatic orchestration wakes belong in model context, not the user-facing timeline.
@@ -18233,7 +18237,9 @@ export class OrchestratorService extends EventEmitter {
       const folderNote = opts?.bot ? undefined : session.workspace?.workspaceNote
       const workspaceNote = folderNote && folderNote !== session.workspaceNoteGiven ? folderNote : undefined
       session.workspaceNoteGiven = folderNote ?? null
-      const prompted = [modelNote, goalText, workspaceNote, userContent].filter(Boolean).join('\n\n')
+      // Approval decisions made while the agent could not be asked (SPEC §17.4) go in with the message that delivers
+      // them: the hidden transcript row alone never reaches a runtime, whether it resumes its session or starts cold.
+      const prompted = [modelNote, goalText, workspaceNote, approvalNote, userContent].filter(Boolean).join('\n\n')
       const priorMessages = session.messages.slice(0, turnPresentationStart)
       const turnStartHeadEntryId = latestModelHeadEntryId(priorMessages)
       const latestCp = this.runEngine.latestCheckpoint(session.threadId, instance.instanceId)

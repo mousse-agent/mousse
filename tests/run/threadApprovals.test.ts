@@ -815,7 +815,7 @@ describe('approval requests across a daemon restart', () => {
     return daemon
   }
 
-  const seen = (adapter: ReturnType<typeof piAdapter>): string[] => adapter.turns.flatMap((turn) => turn.messages.map((message) => String(message.content)))
+  const seen = (adapter: ReturnType<typeof piAdapter>): string[] => adapter.turns.map((turn) => turn.prompt)
   const settled = (daemon: Phase6Daemon, threadId: string, count: number) => waitFor(() => {
     const runs = asc(daemon.engine.listRuns(threadId))
     return runs.length >= count && runs.every((run) => ['completed', 'failed', 'interrupted', 'cancelled', 'uncertain'].includes(run.status))
@@ -1250,7 +1250,8 @@ describe('approval requests across a daemon restart', () => {
       // The user answers: the continuation runs first, then the scheduled prompt.
       second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
       await waitFor(() => adapter.turns.some((turn) => turn.prompt === 'check the build'), 'the scheduled prompt to run')
-      expect(adapter.turns.map((turn) => turn.prompt)[0]).toBe('Continue where you left off.')
+      // The continuation first: the decisions it delivers, then the request.
+      expect(adapter.turns[0]!.prompt).toMatch(/The user approved[\s\S]*\n\nContinue where you left off\.$/)
     })
 
     it('an answer committed before a crash does not continue an uncertain run behind the user\'s back: the thread says so, and Continue delivers it', async () => {
