@@ -2127,8 +2127,13 @@ export class ClaudeSubscriptionProviderService {
     let retried = false
     if (owner) {
       if (warmed) {
-        await warmed.reading
+        // A Stop ends the wait; the shared reading goes on for whoever else waits on it.
         signal.throwIfAborted()
+        await new Promise<void>((settle, reject) => {
+          const stop = (): void => reject(signal.reason)
+          signal.addEventListener('abort', stop, { once: true })
+          void warmed.reading.then(() => settle(), reject).finally(() => signal.removeEventListener('abort', stop))
+        })
       }
       const reading = this.cliProbe
       if (

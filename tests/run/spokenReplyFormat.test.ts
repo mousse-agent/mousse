@@ -219,6 +219,7 @@ describe('spokenReasoningLevel', () => {
     ['uses minimal where the model offers it', ['minimal', 'low', 'medium', 'high'], 'medium', 'minimal'],
     ['uses none where the model offers it (Codex)', ['none', 'low', 'medium', 'high', 'xhigh'], 'xhigh', 'none'],
     ['keeps the level of a model listed without levels', [], 'high', undefined],
+    ['never turns Ultracode on when it is the only level', ['ultracode'], undefined, undefined],
     ['takes the first of levels Mousse does not know', ['fast', 'deep'], 'deep', 'fast']
   ] as const)('%s', (_name, levels, current, expected) => {
     expect(spokenReasoningLevel(levels, current)).toBe(expected)

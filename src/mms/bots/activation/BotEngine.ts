@@ -161,6 +161,7 @@ import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, catalogueWithout, namedP
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
 import type { NeutralTool } from '../../../shared/harness/tools'
 import type { RunEngine } from '../../run/RunEngine'
+import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
 import { TERMINAL_RUN_STATUSES, type BotDelegation, type BotTurnPayload, type DelegationRecord, type RunRecord } from '../../run/types'
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
@@ -4020,6 +4021,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     ])
   }
 
+  /** Whether a chat dispatch asks for its reply read aloud: a start by how it began, a continuation by what it carries. */
+  private dispatchSpoken(row: BotActivationRow, dispatch: Pick<BotDispatchRow, 'kind' | 'n'>): boolean {
+    return dispatch.kind === 'start'
+      ? (row.trigger.kind === 'manual' && row.trigger.spoken === true) || this.spokenStarts.has(row.id)
+      : this.spokenDispatches.has(`${row.id}:d${dispatch.n}`)
+  }
+
   prepare(payload: BotTurnPayload): PreparedBotTurn | { refused: string; code: string } {
     // A work's subagent: a delegation in the run database, with no dispatch of its own.
     if (payload.delegationId !== undefined) return this.prepareDelegatedSubagent(payload)
@@ -4174,9 +4182,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn that only reads the owner's threads (no typed message of theirs started it) is told so, and why, in
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && !this.threadsActFor(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
-    const spoken = row.lane === 'chat' && (dispatch.kind === 'start'
-      ? (row.trigger.kind === 'manual' && row.trigger.spoken) || this.spokenStarts.has(row.id)
-      : this.spokenDispatches.has(`${row.id}:d${dispatch.n}`))
+    const spoken = row.lane === 'chat' && this.dispatchSpoken(row, dispatch)
     // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
     const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
     const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
@@ -4222,10 +4228,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !managedReply && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
     const preamble = [pack, readOnlyThreads, ifNeeded].filter(Boolean).join('\n\n') || undefined
+    // The measurement counts what the provider is sent, the orchestrator's read-aloud instruction included.
+    const meteredPreamble = [preamble, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
     const meter = startTurnMeter({
       row, n: dispatch.n, fresh: dispatch.kind === 'start' && (cleared || row.lane !== 'chat'), contextGen: epoch?.id ?? row.id, prompt,
-      ...(told.instructions ? { instructions: told.instructions } : {}), ...(preamble ? { preamble } : {})
+      ...(told.instructions ? { instructions: told.instructions } : {}), ...(meteredPreamble ? { preamble: meteredPreamble } : {})
     }, {
       store: this.store, now: () => this.now(), ...(this.host.toolList ? { tools: () => this.host.toolList!(payload.threadId, payload.runId, selection.instanceId) } : {}),
       mirror: accounting.mirror
@@ -8618,7 +8626,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (notes && !readAtStart) this.store.applyWorkNotes(notes.ids)
       // A voice chat's message the turn never read goes on in this continuation, which asks for its reply read aloud; a
       // usage retry repeats the previous dispatch, and with it whether that one did.
-      if (row.lane === 'chat' && (notes?.spoken || (input.usageRetry && previous && this.spokenDispatches.has(`${row.id}:d${previous.n}`)))) remember(this.spokenDispatches, `${row.id}:d${n}`)
+      if (row.lane === 'chat' && (notes?.spoken || (input.usageRetry && previous && this.dispatchSpoken(row, previous)))) remember(this.spokenDispatches, `${row.id}:d${n}`)
       // A chat turn that asked a question and then for a permission: its question was never shown, so it asks again now.
       const again = answers.length && current.lane === 'chat' && !input.usageRetry ? this.store.questionsToAskAgain(row.id) : []
       if (again.length) this.store.markQuestionsRead(again.map((question) => question.id))
