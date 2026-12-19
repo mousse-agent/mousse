@@ -1055,14 +1055,21 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   useEffect(() => { useThreadFilterStore.getState().load(filterProfileId) }, [filterProfileId])
   const filterQuery = useThreadFilterStore((s) => s.query)
   const filterShow = useThreadFilterStore((s) => s.show)
-  const savedFilterProjectId = useThreadFilterStore((s) => s.projectId)
-  const filterProjectId = savedFilterProjectId === null ? null : groupOf.get(savedFilterProjectId) ?? savedFilterProjectId
+  const savedFilterProjectIds = useThreadFilterStore((s) => s.projectIds)
+  // The projects the Threads tab keeps, as their groups. Only that tab reads them: the Projects tab has its own
+  // unticked projects (hiddenProjectIds), so its tree, Archived and "Needs me" never follow the Threads tab's choice.
+  const filterProjectIds = useMemo(
+    () => (contentView !== 'threads' || savedFilterProjectIds === null
+      ? null
+      : [...new Set(savedFilterProjectIds.map((id) => groupOf.get(id) ?? id))]),
+    [contentView, savedFilterProjectIds, groupOf]
+  )
   const filterBotIds = useThreadFilterStore((s) => s.botIds)
   const filterComputerIds = useThreadFilterStore((s) => s.computerIds)
   const hiddenProjectIds = useThreadFilterStore((s) => s.hiddenProjects)
   const filter = useMemo<ThreadFilter>(
-    () => ({ query: filterQuery, show: filterShow, projectId: filterProjectId, botIds: filterBotIds, computerIds: filterComputerIds, archived: filterArchived }),
-    [filterQuery, filterShow, filterProjectId, filterBotIds, filterComputerIds, filterArchived]
+    () => ({ query: filterQuery, show: filterShow, projectIds: filterProjectIds, botIds: filterBotIds, computerIds: filterComputerIds, archived: filterArchived }),
+    [filterQuery, filterShow, filterProjectIds, filterBotIds, filterComputerIds, filterArchived]
   )
   const filtering = filterNarrows(filter)
   const bots = useBotsStore((s) => s.bots)
@@ -1436,16 +1443,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const projectThreadsOf = (groupId: string) => treeThreadsByGroup.get(groupId) ?? NO_GROUP_THREADS
   // The filter leaves out the projects unticked in its menu and, while it narrows to some threads, the projects with none
   // of them; those it keeps show open.
-  const treeNarrowed = filter.show === 'bots' || filter.botIds.length > 0 || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
+  const treeNarrowed = filter.show === 'bots' || filter.botIds.length > 0 || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
   const hiddenProjectSet = new Set(hiddenProjectIds)
   const shownGroups = projectGroups.filter((group) => !hiddenProjectSet.has(group.id) &&
-    (filter.projectId === null || group.id === filter.projectId) &&
     (!treeNarrowed || projectThreadsOf(group.id).length > 0))
   const groupOpen = (groupId: string) => treeNarrowed || expandedProjects.has(groupId)
   // "No project" is always listed once there is a project, like a project with no threads, unless the filter narrows
-  // to one project or to threads it has none of. With no project at all it waits for a thread (the empty state says
-  // "No projects").
-  const showOtherThreads = filter.projectId === null && (otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0))
+  // to threads it has none of. With no project at all it waits for a thread (the empty state says "No projects").
+  const showOtherThreads = otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0)
   const treeGroupIds = [...shownGroups.map((group) => group.id), ...(showOtherThreads ? [OTHER_THREADS_ID] : [])]
   const treeKeys = treeGroupIds.flatMap((groupId) => {
     const key = `project:${groupId}`
@@ -2237,7 +2242,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedGroupByStatus(on)} />
+        <ThreadFilterBar view={contentView} projectIds={filterProjectIds} projectGroupOf={groupOf} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedGroupByStatus(on)} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>
