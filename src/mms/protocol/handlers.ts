@@ -2607,6 +2607,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     method !== 'bots.focus' &&
     method !== 'bots.remote.browserView' &&
     method !== 'bots.remote.browserControl' &&
+    method !== 'threads.remote.browserView' &&
+    method !== 'threads.remote.browserControl' &&
     isObject(params) &&
     !((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
   ) {
@@ -2625,6 +2627,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
       !['threads.delete', 'threads.inventory', 'threads.focus',
+        // A thread of another computer's browser, by its qualified id: that computer admits it.
+        'threads.remote.browserView', 'threads.remote.browserControl',
         // Answers "not found" for a thread being deleted, so a window that shows it knows to leave it.
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
@@ -2724,6 +2728,26 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!isBotFolderRef(path)) throw new DomainRpcError('invalid_params', 'path is a place inside the bot’s files folder.')
       if (!ctx.mms.botRouter?.folder) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return ctx.mms.botRouter.folder(ctx, botId, path)
+    }
+    case 'threads.remote.browserView': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (p.tabId !== undefined && !isRemoteBrowserTabId(p.tabId))
+        throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
+      if (!ctx.mms.threadRouter?.browserView)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.threadRouter.browserView(ctx, threadId, p.tabId)
+    }
+    case 'threads.remote.browserControl': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId', 'epoch', 'documentVersion', 'op', 'input'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const action = parseRemoteBrowserControlAction(p)
+      if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
+      if (!ctx.mms.threadRouter?.browserControl)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.threadRouter.browserControl(ctx, { threadId, ...action })
     }
     case 'bots.remote.browserView': {
       if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)

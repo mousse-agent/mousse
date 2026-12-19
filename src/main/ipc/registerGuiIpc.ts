@@ -34,6 +34,7 @@ import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
+import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
 import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
@@ -340,6 +341,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
+  ...REMOTE_THREAD_BROWSER_METHODS,
   ...BOT_MARK_METHODS,
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,

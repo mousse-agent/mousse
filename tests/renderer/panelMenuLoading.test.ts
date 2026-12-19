@@ -61,9 +61,14 @@ describe('the "+" panel menu in a thread of another computer', () => {
     if (!('local' in expected)) expect(tabs[0]).not.toHaveProperty('local')
   })
 
-  it('offers no browser: another computer\'s thread has none here', () => {
+  it('offers that computer\'s Browser, never a new browser tab here', () => {
     openMenu(REMOTE)
-    expect(rows().map((item) => text(item.querySelector('.surface-menu-row-label')))).not.toContain('New browser tab')
+    const labels = rows().map((item) => text(item.querySelector('.surface-menu-row-label')))
+    expect(labels).not.toContain('New browser tab')
+    expect(row('Browser').title).toBe('Browser on Mac mini')
+    act(() => row('Browser').click())
+    expect(useAppStore.getState()).toMatchObject({ mainView: 'browser' })
+    expect(useAppStore.getState().openedSurfaceKinds).toContain('browser')
   })
 })
 

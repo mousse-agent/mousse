@@ -268,7 +268,7 @@ export function useBotRemoteBrowser(
           if (isDeniedCode(code)) {
             dropControl()
             lastSrc.current = undefined
-            setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not view this bot’s browser.'), seen: 0 })
+            setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not view this browser.'), seen: 0 })
             return
           }
           if (code === 'rate_limited') {
@@ -386,7 +386,7 @@ export function useBotRemoteBrowser(
       dropControl()
       if (isDeniedCode(code)) {
         lastSrc.current = undefined
-        setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not control this bot’s browser.'), seen: 0 })
+        setState({ status: 'denied', tabs: [], message: messageOf(error, 'This device may not control this browser.'), seen: 0 })
         return
       }
       if (code === 'computer_outdated') {
@@ -423,16 +423,55 @@ export function BotRemoteBrowser({
   visible: boolean
   transport?: RemoteBrowserTransport
 }) {
-  const { state, selected, choose, refresh, frameShown, inControl, ready, sending, notice, control } = useBotRemoteBrowser(bot.id, visible, transport)
+  return <RemoteBrowser id={bot.id} name={bot.name} computer={bot.lives?.name ?? 'the other computer'} follow="Follow bot" visible={visible} {...(transport ? { transport } : {})} />
+}
+
+/** The browser of a thread of another computer (`threads.remote.browserView`, `threadsRemoteBrowser`). */
+const threadTransport = (): RemoteBrowserTransport => ({
+  view: (threadId, tabId) => window.mousse.platformRequest.request<RemoteBotBrowserViewResult>('threads.remote.browserView', { threadId, ...(tabId !== undefined ? { tabId } : {}) }),
+  control: ({ botId: threadId, ...rest }) => window.mousse.platformRequest.request<RemoteBotBrowserControl>('threads.remote.browserControl', { threadId, ...rest })
+})
+
+/**
+ * The browser of a thread of another computer in that thread's Browser panel, as a bot's remote browser shows: its
+ * pictures, its tabs, and Take control, taps, scrolls, typing and keys under the same rules.
+ */
+export function RemoteThreadBrowser({ threadId, name, computer, visible, transport }: {
+  threadId: string
+  name: string
+  computer: string
+  visible: boolean
+  transport?: RemoteBrowserTransport
+}) {
+  const fallback = useRef<RemoteBrowserTransport | undefined>(undefined)
+  fallback.current ??= threadTransport()
+  return <RemoteBrowser id={threadId} name={name} computer={computer} follow="Follow agent" visible={visible} transport={transport ?? fallback.current} />
+}
+
+function RemoteBrowser({
+  id,
+  name,
+  computer,
+  follow,
+  visible,
+  transport
+}: {
+  id: string
+  name: string
+  computer: string
+  follow: string
+  visible: boolean
+  transport?: RemoteBrowserTransport
+}) {
+  const { state, selected, choose, refresh, frameShown, inControl, ready, sending, notice, control } = useBotRemoteBrowser(id, visible, transport)
   const { status, tabs, frame } = state
   const showing = frame && tabs.find((tab) => tab.id === frame.tabId)
-  const computer = bot.lives?.name ?? 'the other computer'
   const [text, setText] = useState('')
 
   // Never retain unsent text across bot changes, visibility changes, or losing control.
   useEffect(() => {
     if (!visible || !inControl) setText('')
-  }, [bot.id, visible, inControl])
+  }, [id, visible, inControl])
 
   const onClick = (event: MouseEvent<HTMLImageElement>) => {
     if (!ready || !frame) return
@@ -464,7 +503,7 @@ export function BotRemoteBrowser({
   if (status === 'unsupported') {
     return (
       <div className="remote-browser remote-browser-empty">
-        <p>{state.message ?? `Update Mousse on ${computer} to view ${bot.name}’s browser here.`}</p>
+        <p>{state.message ?? `Update Mousse on ${computer} to view ${name}’s browser here.`}</p>
       </div>
     )
   }
@@ -472,7 +511,7 @@ export function BotRemoteBrowser({
   if (status === 'denied') {
     return (
       <div className="remote-browser remote-browser-empty">
-        <p>{state.message ?? `This device doesn’t have permission to view ${bot.name}’s browser.`}</p>
+        <p>{state.message ?? `This device doesn’t have permission to view ${name}’s browser.`}</p>
         <button type="button" className="remote-browser-btn" onClick={refresh}>Try again</button>
       </div>
     )
@@ -481,7 +520,7 @@ export function BotRemoteBrowser({
   if (status === 'empty' && tabs.length === 0) {
     return (
       <div className="remote-browser remote-browser-empty">
-        <p>{state.message ?? `${bot.name} has no browser tabs open on ${computer}.`}</p>
+        <p>{state.message ?? `${name} has no browser tabs open on ${computer}.`}</p>
         <button type="button" className="remote-browser-btn" onClick={refresh}>Refresh</button>
       </div>
     )
@@ -497,7 +536,7 @@ export function BotRemoteBrowser({
             aria-pressed={selected === undefined}
             onClick={() => choose(undefined)}
           >
-            Follow bot
+            {follow}
           </button>
           {tabs.map((tab) => (
             <button
@@ -530,7 +569,7 @@ export function BotRemoteBrowser({
             width={frame.width}
             height={frame.height}
             draggable={false}
-            alt={`${bot.name}’s browser${showing ? `: ${showing.title}` : ''}`}
+            alt={`${name}’s browser${showing ? `: ${showing.title}` : ''}`}
             onLoad={() => frameShown(true)}
             onError={() => frameShown(false)}
             onClick={onClick}

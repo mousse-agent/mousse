@@ -17,6 +17,8 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { ExtensionPanelView } from './extensions/ExtensionPanelView'
 import { followPanelCommandOwners, ownerPanelTabs, panelInputText, sessionPanel, useProfilePanelOwners } from './extensions/panelHosts'
 import { NativeBrowserPanel } from './NativeBrowserPanel'
+import { RemoteThreadBrowser } from './bots/BotRemoteBrowser'
+import { threadComputerName } from '../chat/components/agent-elements/remote-attachments'
 import { useBrowserThread, useNativeBrowserStore, useNativeBrowserTabs } from '../stores/nativeBrowserStore'
 
 /**
@@ -70,6 +72,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
   const profilePanelOwners = useProfilePanelOwners((s) => s.owners)
   const activePanelSession = useExtensionsStore((s) => (activeThreadId ? s.activePanelSessionByOwner[panelOwnerKey('thread', activeThreadId)] : undefined))
   const threadRemote = useAppStore((s) => Boolean(activeThreadId && s.threads.find((thread) => thread.id === activeThreadId)?.node))
+  const remoteThreadName = useAppStore((s) => (threadRemote && s.threads.find((thread) => thread.id === activeThreadId)?.name) || 'This thread')
   const extensionPanels = activeThreadId ? ownerPanelTabs('thread', activeThreadId, panelSessions, installedExtensions, profilePanelOwners) : []
   useExtensionPanelSummons()
   const browserThread = useBrowserThread()
@@ -81,7 +84,8 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     documents,
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     extensionPanels,
-    ...(browsers ? { browsers } : {})
+    ...(browsers ? { browsers } : {}),
+    remoteBrowser: threadRemote
   })
   // A thread without surfaces shows the picker, while every thread's terminals stay mounted.
   const empty = items.length === 0
@@ -135,6 +139,10 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
       </KeepMounted>
       {/* The browser's pages live in main; this is their toolbar and the place main shows the selected one. */}
       {mainView === 'browser' && browserThread && <NativeBrowserPanel threadId={browserThread} showing={visible && !closing} />}
+      {/* A thread of another computer: that computer's browser of it, as a bot's remote browser shows. */}
+      {mainView === 'browser' && threadRemote && activeThreadId && (
+        <RemoteThreadBrowser threadId={activeThreadId} name={remoteThreadName} computer={threadComputerName(activeThreadId)} visible={visible && !closing} />
+      )}
       {/* An extension panel mounts while in front; one that keeps running (`keepAlive`) stays mounted behind the others. */}
       {activeThreadId && extensionPanels.map((panel) => {
         const front = mainView === 'extensionPanel' && panel.sessionKey === frontPanel?.sessionKey

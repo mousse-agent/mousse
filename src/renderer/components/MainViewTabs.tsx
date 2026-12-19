@@ -92,6 +92,7 @@ function ThreadViewTabs() {
     ...(devices ? { devices } : {}),
     extensionPanels,
     ...(browserState ? { browsers: browserState.tabs } : {}),
+    remoteBrowser: Boolean(threadNode),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -193,7 +194,7 @@ function ThreadViewTabs() {
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'documents') return item.resourceId === activeDocumentId
-    if (item.view === 'browser') return item.resourceId === browserState?.selectedId
+    if (item.view === 'browser') return item.resourceId === undefined || item.resourceId === browserState?.selectedId
     if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
@@ -255,7 +256,7 @@ function ThreadViewTabs() {
   return (
     <PanelTabStrip tabs={tabs} label="Main area view" onSelect={(tab) => void select(tab.item)} onClose={(tab) => close(tab.item)}
       {...(subagentOnly ? {} : { menu: (closeMenu: () => void) => <>
-        <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} browser={browserThread !== null} onFocusOpen={focusOpen} onPick={closeMenu} />
+        <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} browser={browserThread !== null || Boolean(threadNode)} onFocusOpen={focusOpen} onPick={closeMenu} />
         {panelChoices.length > 0 && <>
           <p className="surface-menu-heading" role="presentation">Extensions</p>
           <ul className="surface-menu-list" role="none">

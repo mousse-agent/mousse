@@ -35,7 +35,7 @@ import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { BotCarrier } from './routed/BotCarrier'
 import { qualifyId } from '../../shared/threadRef'
-import { LegacyBotBrowsers, type LegacyBotBrowserSource } from './remote/legacyBotBrowser'
+import { LegacyBotBrowsers, LegacyThreadBrowsers, type LegacyBotBrowserSource } from './remote/legacyBotBrowser'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { remoteListMethods } from './remote/RemoteLists'
@@ -94,6 +94,8 @@ export class BridgeProfileService {
   readonly botRouter: BotRouter
   /** This computer's bots' browsers as the phone apps released before the native browser watch and use them (`mousse.botview`). */
   readonly botViews: LegacyBotBrowsers
+  /** This computer's threads' browsers as the user's other computers and phones watch and use them (`browser.view.*`). */
+  readonly threadViews: LegacyThreadBrowsers
   private readonly routerStop = new AbortController()
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
@@ -503,9 +505,44 @@ export class BridgeProfileService {
       offHarness?.()
       providerEvents.close()
     })
+    // The bots' and threads' browsers: the native browser host's tabs. A bot's are its own threads' (`owns`), for both
+    // the bot rows of today (`bots.browser.view`, `control`) and those of the phone apps released before it; a thread's
+    // are its own (`LegacyThreadBrowsers`).
+    const botBrowser: LegacyBotBrowserSource = {
+      controls: services.browserHost.controls,
+      latestTarget: owned => services.agentBrowser.latestTarget(owned),
+      list: signal => services.browserHost.listTabs({ signal }),
+      owns: (botId, threadId) => {
+        if (services.personalBots?.liveBotOfThread(threadId) !== botId) return false
+        const thread = services.threads.getThread(threadId)
+        return !!thread && !thread.archivedAt && !thread.node && !thread.runsOn
+      },
+      input: (threadId, tabId, version, input, signal, focus) =>
+        services.browserHost.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
+      capture: (threadId, tabId, signal) => services.browserHost.captureFrame(threadId, tabId, { signal })
+    }
+    // Its threads' browsers, watched and used from the user's other computers and its phones under the routed checks.
+    this.threadViews = new LegacyThreadBrowsers({
+      source: () => botBrowser,
+      admit: (caller, threadId) => routes.admitThreadView(caller as RpcContext['caller'], threadId),
+      mayUse: (caller) => routes.mayUseThreadBrowser(caller as RpcContext['caller']),
+      shared: (threadId) => routes.sharesThread(threadId),
+      // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
+      onChange: (listener) => {
+        const offPolicy = rt.policy.onChange(() => listener())
+        const offWork = this.options.net.onWorkOnThreadsOff(() => listener())
+        return () => {
+          offPolicy()
+          offWork()
+        }
+      }
+    })
+    const threadViews = this.threadViews
+    this.disposers.add(() => threadViews.close())
     const routes = new OwnerRoutes({
       services,
       providerEvents,
+      threadBrowsers: threadViews,
       rpc: rt.rpc,
       policy: rt.policy,
       audit: rt.audit,
@@ -649,21 +686,6 @@ export class BridgeProfileService {
       stopStagingSweep()
       botStaging.close()
     })
-    // The bots' browsers: the tabs of each bot's own threads on the native browser host, for both the bot rows of today
-    // (`bots.browser.view`, `control`) and those of the phone apps released before it (`legacyBotBrowser.ts`).
-    const botBrowser: LegacyBotBrowserSource = {
-      controls: services.browserHost.controls,
-      latestTarget: owned => services.agentBrowser.latestTarget(owned),
-      list: signal => services.browserHost.listTabs({ signal }),
-      owns: (botId, threadId) => {
-        if (services.personalBots?.liveBotOfThread(threadId) !== botId) return false
-        const thread = services.threads.getThread(threadId)
-        return !!thread && !thread.archivedAt && !thread.node && !thread.runsOn
-      },
-      input: (threadId, tabId, version, input, signal, focus) =>
-        services.browserHost.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
-      capture: (threadId, tabId, signal) => services.browserHost.captureFrame(threadId, tabId, { signal })
-    }
     // Watched on a stream of each view's own at Use, held at Full; a device that loses either loses its view and its
     // hold at once, as does every device of a bot that is gone.
     this.botViews = new LegacyBotBrowsers({
@@ -1383,8 +1405,9 @@ export class BridgeProfileService {
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)
-    // Its views of the bots' browsers, and the tabs it took over.
+    // Its views of the bots' and threads' browsers, and the tabs it took over.
     this.botViews.releaseNode(node)
+    this.threadViews.releaseNode(node)
     this.peers.changed()
   }
 

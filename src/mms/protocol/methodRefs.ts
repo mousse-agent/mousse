@@ -67,6 +67,9 @@ const DECLARED = {
   'threads.archive': AS_ROUTED,
   'threads.dismissArchiveKept': AS_ROUTED,
   'threads.focus': KEYS,
+  // The browser of a thread of another computer, by its qualified id, as a bot's remote one is.
+  'threads.remote.browserView': KEYS,
+  'threads.remote.browserControl': KEYS,
   'bots.focus': BOT_KEYS,
   // The bots of the other computers: each by its qualified id.
   'bots.remote.list': { keys: 'bot', result: { bots: ['bots[].id'] } },

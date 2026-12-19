@@ -115,6 +115,8 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
+  /** Send at most once: no busy retry and no reconnect retry (a thread browser's hold and input from a window here). */
+  noRetry?: boolean
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -366,7 +368,7 @@ export class RoutedClient {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
     const release = ROUTED_LARGE_READS.includes(method) ? await this.enterLargeRead(node, signal, computer) : undefined
     try {
-      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
+      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
     } catch (error) {
       // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.

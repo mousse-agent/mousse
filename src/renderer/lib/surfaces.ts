@@ -69,6 +69,8 @@ export function surfaceTabItems(input: {
   extensionPanels?: ReadonlyArray<ExtensionPanelTab>
   /** The thread's native browser tabs, as main lists them. */
   browsers?: ReadonlyArray<NativeBrowserTab>
+  /** The thread runs on another computer: its browser is one tab, that computer's (`RemoteThreadBrowser`). */
+  remoteBrowser?: boolean
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
   input.browsers?.forEach((tab) => {
@@ -105,6 +107,8 @@ export function surfaceTabItems(input: {
     } else if (kind === 'files') {
       items.push({ key: 'files', view: 'files', label: 'Files', closable: true })
       appendFiles()
+    } else if (kind === 'browser' && input.remoteBrowser) {
+      items.push({ key: 'browser', view: 'browser', label: 'Browser', closable: true })
     } else if (kind === 'git') {
       items.push({ key: 'git', view: 'git', label: 'Changes', closable: true })
     } else if (kind === 'pullRequest') {
@@ -192,9 +196,17 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
   store.openSurfaceKind(kind)
 }
 
-/** A new native tab of the active thread, shown in the panel once main has it. */
+/**
+ * A new native tab of the active thread, shown in the panel once main has it. A thread of another computer shows that
+ * computer's browser of it instead (`RemoteThreadBrowser`): its tabs are that computer's.
+ */
 async function openBrowserTab(): Promise<void> {
   const { activeThreadId: threadId, profileId, threads } = useAppStore.getState()
+  const thread = threads.find((entry) => entry.id === threadId)
+  if (thread?.node && threadId?.includes(':')) {
+    useAppStore.getState().openSurfaceKind('browser')
+    return
+  }
   if (!threadId || !threadHasBrowser(threads.find((thread) => thread.id === threadId))) return
   try {
     await openNativeTab(threadId)

@@ -10,7 +10,7 @@ import type { ProtocolResponse } from './types'
 /** Local reads that are neither routed reads nor shared by the client, but only return state. */
 const LOCAL_READ_METHODS = ['health', 'meetings.audio.read', 'meetings.get', 'meetings.list'] as const
 /** Ephemeral remote browser calls: neither pictures nor control results are ever cached or replayed. */
-const EPHEMERAL_METHODS = ['bots.remote.browserView', 'bots.remote.browserControl'] as const
+const EPHEMERAL_METHODS = ['bots.remote.browserView', 'bots.remote.browserControl', 'threads.remote.browserView', 'threads.remote.browserControl'] as const
 
 /**
  * Methods whose answer is not kept for a repeated id. Everything else is kept, so a new method that

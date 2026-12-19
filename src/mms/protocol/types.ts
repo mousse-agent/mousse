@@ -314,6 +314,8 @@ export const PROTOCOL_METHODS = [
   'bots.remote.list',
   'bots.remote.file',
   'bots.remote.files',
+  'threads.remote.browserView',
+  'threads.remote.browserControl',
   'bots.remote.browserView',
   'bots.remote.browserControl',
   'bots.remote.webPicture',

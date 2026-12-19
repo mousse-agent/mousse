@@ -1,7 +1,7 @@
 import { NetError } from '../../../shared/net/errors'
 import { logBusy } from '../../../shared/net/busy'
 import type { NodeId } from '../../../shared/net'
-import { ROUTED_LARGE_READS, routedNetMethod } from '../../../shared/bridge/routed'
+import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
 import { parseRelayDestination } from '../../../shared/netEngine/routes'
 import { engineLimits } from '../limits'
 import {
@@ -19,12 +19,14 @@ import type { AppChannel, HandleSink, StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice } from '../../../shared/netEngine/local'
 
 /**
- * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads and loopback tunnels, else interactive.
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures (which
+ * the helper counts as bulk whatever it is told), a thread's (`THREAD_VIEW_STREAM_METHOD`) and loopback tunnels, else
+ * interactive.
  */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
   if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
   if (label === 'mousse.tunnel' && method === 'loopback') return 'bulk'
-  if (label === 'mousse.rpc' && method && LARGE.has(method)) return 'bulk'
+  if (label === 'mousse.rpc' && method && (LARGE.has(method) || method === THREAD_VIEW_STREAM_METHOD)) return 'bulk'
   return 'interactive'
 }
 const LARGE = new Set(ROUTED_LARGE_READS.map(routedNetMethod))

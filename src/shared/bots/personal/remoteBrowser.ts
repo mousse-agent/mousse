@@ -6,6 +6,8 @@ import { imageTypeOfBase64, isCanonicalBase64 } from '../../inlineImageData'
 
 export const REMOTE_BOT_BROWSER_VIEW_METHOD = 'bots.remote.browserView' as const
 export const REMOTE_BOT_BROWSER_CONTROL_METHOD = 'bots.remote.browserControl' as const
+/** The same view and control for the browser of a thread of another computer, named by its qualified id. */
+export const REMOTE_THREAD_BROWSER_METHODS = ['threads.remote.browserView', 'threads.remote.browserControl'] as const
 
 export const MAX_REMOTE_BROWSER_TABS = 48
 export const MAX_REMOTE_BROWSER_TAB_ID_LENGTH = 64

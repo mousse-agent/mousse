@@ -121,7 +121,8 @@ export function closeSubagentSideTab(parentThreadId: string): void {
     files,
     opened: app.openedSurfaceKinds,
     terminals: app.projectTerminalTabs.filter((tab) => tab.ownerThreadId === parentThreadId || tab.ownerThreadId === null),
-    documents: documentTabsForThread(app.documentTabs, parentThreadId)
+    documents: documentTabsForThread(app.documentTabs, parentThreadId),
+    remoteBrowser: Boolean(app.threads.find((entry) => entry.id === parentThreadId)?.node)
   })
   if (remaining.length === 0 || botThreadShownNow()) {
     app.setMainAreaOpen(false)

@@ -17,7 +17,7 @@ import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord
 import type { BridgeNodePolicy } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
-import { isBotStreamKind } from '../../shared/bridge/routed'
+import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
 import {
   isNetEngineWay,
   type EngineFeature,
@@ -243,11 +243,13 @@ const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
  */
 /**
  * A device with no connection left to this computer (`serving` false; another still open keeps everything): its views
- * of the bots' browsers end, and a tab it took over goes back to its bot at once, not when the hold's lease runs out.
+ * of the bots' and threads' browsers end, and a tab it took over goes back to its bot or agent at once, not when the
+ * hold's lease runs out.
  */
-export function releaseUnservedViews(node: NodeId, serving: boolean, bridge: Pick<BridgeProfileService, 'botViews'> | undefined): void {
+export function releaseUnservedViews(node: NodeId, serving: boolean, bridge: Pick<BridgeProfileService, 'botViews' | 'threadViews'> | undefined): void {
   if (serving || !bridge) return
   bridge.botViews.releaseNode(node)
+  bridge.threadViews.releaseNode(node)
 }
 
 export class NetEngineService implements EngineDirectoryPort {
@@ -2669,6 +2671,8 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
+        // A thread's browser view rides the thread's own lane: a `mousse.rpc` stream whose first message is its watch.
+        threadview: (caller, channel) => bridge().threadViews.attach({ node: caller.node, caller }, channel),
         calledBy: (caller, name, features, deviceKind, about) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
@@ -3654,7 +3658,17 @@ export class NetEngineService implements EngineDirectoryPort {
       who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`,
       { details: { reason: 'needs_update' } }
     )
+  }  /**
+   * Opens one live view of a thread's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
+   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   */
+  openThreadView(node: NodeId): EngineStream {
+    const started = this.started
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
+    if (this.cutOff(node)) throw new NetError('incompatible_peer')
+    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
+
   client(node: NodeId): BridgeClient {
     const started = this.started
     if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
