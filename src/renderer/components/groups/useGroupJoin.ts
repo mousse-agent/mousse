@@ -18,6 +18,15 @@ const unavailable = 'This invitation is unavailable. Ask for a new link.'
 const failure = (code?: string) => {
   if (code === 'expired' || code === 'invite_expired') return expired
   if (code === 'denied' || code === 'access_denied') return 'Your request to join was denied.'
+  if (code === 'closed') return 'This invitation was cancelled or denied.'
+  if (code === 'existing' || code === 'conflict') return "You're already a member of this Group."
+  if (code === 'hosted_unsupported') return 'Mousse Plus Groups need a newer Mousse on this computer.'
+  if (code === 'hosted_not_ready')
+    return 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
+  if (code === 'not_plus') return 'A Mousse Plus plan is needed to join this Group.'
+  if (code === 'rate_limited') return 'Too many requests. Wait a moment and try again.'
+  if (code === 'trust_failed') return 'Could not verify this server. Check the invitation and try again.'
+  if (code === 'unauthorized') return 'Sign in to Mousse Plus to join this Group.'
   if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
 }
 
