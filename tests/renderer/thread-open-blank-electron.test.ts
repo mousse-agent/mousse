@@ -9,7 +9,7 @@ import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
 
 type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean }
-type Evidence = { opens: Record<string, View[]>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; pageErrors: string[]; rendererErrors: string[] }
+type Evidence = { opens: Record<string, View[]>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; panelOpenClose: View[]; panelOpenCloseQueued: View[]; pageErrors: string[]; rendererErrors: string[] }
 
 it('shows the end of a running thread when it opens, never a blank view', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-thread-open-blank-'))
@@ -31,7 +31,7 @@ it('shows the end of a running thread when it opens, never a blank view', async 
     const result = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
     for (const samples of Object.values(result.opens)) expect(samples[0]!.windowed).toBe(true)
     expect(result.subagent.at(-1)?.promptFolded).toBe(true)
-    for (const [name, samples] of Object.entries({ ...result.opens, newestPart: result.newestPart, newestPartOpening: result.newestPartOpening, subagent: result.subagent })) {
+    for (const [name, samples] of Object.entries({ ...result.opens, newestPart: result.newestPart, newestPartOpening: result.newestPartOpening, subagent: result.subagent, panelOpenClose: result.panelOpenClose, panelOpenCloseQueued: result.panelOpenCloseQueued })) {
       const where = `${name}: ${JSON.stringify(samples)}`
       // Every frame after the first paint: the reply in progress is on screen, near the bottom, and no empty space
       // stands in for the content.
