@@ -38,10 +38,10 @@ const enginePlus = account === 'in'
 ;(window as any).mousse = {
   platformRequest: {
     request: async (method: string) => {
-      // The Chats sidebar lists the bots itself, this computer's and its other computers'; the log holds account
-      // requests only.
+      // The Chats sidebar lists the bots and checks whether older Spaces are on; the log holds account requests only.
       if (method === 'bots.personal.list') return { bots: [] }
       if (method === 'bots.remote.list') return { bots: [], computers: [] }
+      if (method === 'net.status') return { enabled: false }
       // The networking engine: Mousse ID signed in or out; with none, networking is off and nothing is logged.
       if (method === 'netEngine.status') {
         if (account === 'none') throw new Error('networking is off')
