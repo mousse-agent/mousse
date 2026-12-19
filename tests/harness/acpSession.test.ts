@@ -96,7 +96,7 @@ function scriptedAgent(script: AgentScript) {
   return { ...agentApp, calls, cancels }
 }
 
-function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
+function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; commandSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
   const saved = new Map<string, SavedAcpSession>()
   let models: LlmModelOption[] = []
   const questions = new UserQuestionService()
@@ -110,6 +110,7 @@ function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { c
     ...(options.closeSessions ? { closeSessions: true } : {}),
     ...(options.cancelDeadlineMs !== undefined ? { cancelDeadlineMs: options.cancelDeadlineMs } : {}),
     ...(options.promptSilenceMs !== undefined ? { promptSilenceMs: options.promptSilenceMs } : {}),
+    ...(options.commandSilenceMs !== undefined ? { commandSilenceMs: options.commandSilenceMs } : {}),
     ...(options.continuationSettleMs !== undefined ? { continuationSettleMs: options.continuationSettleMs } : {}),
     ...(options.continuationQuietMs !== undefined ? { continuationQuietMs: options.continuationQuietMs } : {}),
     ...(options.wakeGraceMs !== undefined ? { wakeGraceMs: options.wakeGraceMs } : {}),
@@ -350,6 +351,29 @@ describe('ACP sessions', () => {
       await vi.waitFor(() => expect(agent.calls.some((call) => call.method === 'session/prompt')).toBe(true))
       stop.abort()
       await failed
+      expect(agent.connections[0].killed).toBe(true)
+    })
+
+    // agy holds the prompt open, with no update, until a non-daemon command it sent to the background ends.
+    it.each([
+      ['waits the longer window on a running command, then names it', {}, 'was still waiting on its command `node scratch/verify_render.mjs` after'],
+      ['keeps the short window when the open command is a daemon', { IsDaemon: true }, 'did not answer: it sent no reply and no update']
+    ])('%s', async (_name, extra, message) => {
+      const rawInput = { CommandLine: 'node scratch/verify_render.mjs', WaitMsBeforeAsync: 10000, ...extra }
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Run command', rawInput, status: 'in_progress' })
+          await ctx.notify('Waiting for the last screenshot.')
+          return new Promise<string>(() => {})
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, promptSilenceMs: 150, commandSilenceMs: 900 })
+      const started = Date.now()
+      const error = await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn() }).catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ code: 'timeout', message: expect.stringContaining(message) })
+      const elapsed = Date.now() - started
+      if ('IsDaemon' in extra) expect(elapsed).toBeLessThan(800)
+      else expect(elapsed).toBeGreaterThanOrEqual(850)
       expect(agent.connections[0].killed).toBe(true)
     })
   })
