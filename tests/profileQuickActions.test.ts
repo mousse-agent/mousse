@@ -41,42 +41,18 @@ describe('a profile’s quick actions for every project', () => {
     expect(ids(new ProfileQuickActions(path))).toEqual(['agent-1'])
   })
 
-  it('merges each window’s own list by id, one sent again after it stopped partway too, adding nothing twice', () => {
+  it('keeps saved actions and rejects new actions at the limit', () => {
     const path = file()
+    const actions = Array.from({ length: QUICK_ACTIONS_MAX - 1 }, (_, index) => action(`qa-${index}`, `Action ${index}`))
+    writeFileSync(path, JSON.stringify({ schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: 3, removed: [], actions }))
     const store = new ProfileQuickActions(path)
-    // Window A sends the first of its two parts and stops.
-    const partsOfA = [[action('qa-a1', 'A one')], [action('qa-a2', 'A two'), action('qa-both', 'A’s copy')]]
-    store.change({ op: 'adopt', actions: partsOfA[0]! })
-    store.change({ op: 'remove', id: 'qa-a1' })
-    // Window B, with a list of its own, merges all of it first: that does not stop A.
-    store.change({ op: 'adopt', actions: [action('qa-b1', 'B one'), action('qa-both', 'B’s copy')] })
-    // A sends its whole list again: what was removed stays removed, and B's copy stays.
-    for (const part of partsOfA) store.change({ op: 'adopt', actions: part })
-    expect(labels(store)).toEqual(['Commit and push', 'B one', 'B’s copy', 'A two'])
-    const version = store.snapshot().version
-    for (const part of partsOfA) expect(store.change({ op: 'adopt', actions: part })).toMatchObject({ changed: false })
-    expect(new ProfileQuickActions(path).snapshot().version).toBe(version)
-  })
-
-  it('keeps every action a window hands over, beyond the limit too, which holds for adding one', () => {
-    const store = new ProfileQuickActions(file())
-    store.change({ op: 'save', action: action('agent-1', 'From the agent') })
-    const many = Array.from({ length: QUICK_ACTIONS_MAX }, (_, index) => action(`qa-${index}`, `Action ${index}`))
-    expect(store.change({ op: 'adopt', actions: many })).toMatchObject({ changed: true })
-    expect(store.snapshot().actions).toHaveLength(2 + QUICK_ACTIONS_MAX)
+    expect(store.snapshot().actions).toHaveLength(QUICK_ACTIONS_MAX)
     expect(() => store.change({ op: 'save', action: action('qa-more', 'One more') })).toThrow(`You already have ${QUICK_ACTIONS_MAX} quick actions`)
-  })
-
-  it('keeps every removed id, far past a thousand, so no window’s list brings one back', () => {
-    const path = file()
-    const gone = Array.from({ length: 1500 }, (_, index) => `gone-${index}`)
-    writeFileSync(path, JSON.stringify({ schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: 3, removed: gone, actions: [action('qa-1', 'One')] }))
-    const store = new ProfileQuickActions(path)
-    store.change({ op: 'remove', id: 'qa-1' })
-    expect(onDisk(path).removed).toEqual([...gone, 'qa-1'])
-    const again = new ProfileQuickActions(path)
-    again.change({ op: 'adopt', actions: [action('gone-0', 'Removed first'), action('gone-1499', 'Removed last'), action('qa-1', 'One')] })
-    expect(ids(again)).toEqual(['built-in-commit-push'])
+    store.change({ op: 'remove', id: 'qa-0' })
+    store.change({ op: 'save', action: action('qa-more', 'One more') })
+    const reopened = new ProfileQuickActions(path)
+    expect(ids(reopened)).toContain('qa-more')
+    expect(ids(reopened)).not.toContain('qa-0')
   })
 
   it('reads a list a newer Mousse saved without changing it, and sets aside one it cannot read', () => {
@@ -106,20 +82,20 @@ describe('quickActions.get and quickActions.change', () => {
     return { projects, call, events }
   }
 
-  it('merges each of two windows’ lists, and answers each once its list is in', async () => {
+  it('keeps actions saved by two windows and publishes both changes', async () => {
     const { call, events } = setup()
-    const first = call('quickActions.change', { change: { op: 'adopt', actions: [action('qa-a', 'From window A')] } }, 'gui', 'window-a')
-    const second = call('quickActions.change', { change: { op: 'adopt', actions: [action('qa-b', 'From window B')], removed: ['built-in-commit-push'] } }, 'gui', 'window-b')
+    const first = call('quickActions.change', { change: { op: 'save', action: action('qa-a', 'From window A') } }, 'gui', 'window-a')
+    const second = call('quickActions.change', { change: { op: 'save', action: action('qa-b', 'From window B') } }, 'gui', 'window-b')
     const [a, b] = await Promise.all([first, second]) as Array<{ actions: QuickAction[] }>
     expect(a.actions.map((entry) => entry.id)).toContain('qa-a')
-    expect(b.actions.map((entry) => entry.id)).toEqual(['qa-a', 'qa-b'])
+    expect(b.actions.map((entry) => entry.id)).toEqual(['built-in-commit-push', 'qa-a', 'qa-b'])
     expect(events).toHaveLength(2)
   })
 
   it('refuses a request for another profile than the window’s connection is on, or naming none', async () => {
     const { call, projects } = setup()
     // The window still means its old profile while its connection has moved to prf_1.
-    await expect(call('quickActions.change', { profileId: 'prf_0', change: { op: 'adopt', actions: [action('qa-old', 'Old profile')] } })).rejects.toMatchObject({ code: 'profile_mismatch' })
+    await expect(call('quickActions.change', { profileId: 'prf_0', change: { op: 'save', action: action('qa-old', 'Old profile') } })).rejects.toMatchObject({ code: 'profile_mismatch' })
     await expect(call('quickActions.get', { profileId: 'prf_0' })).rejects.toMatchObject({ code: 'profile_mismatch' })
     await expect(call('quickActions.change', { profileId: undefined, change: { op: 'remove', id: 'built-in-commit-push' } })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(call('quickActions.get', { profileId: undefined })).rejects.toMatchObject({ code: 'invalid_params' })
@@ -134,8 +110,8 @@ describe('quickActions.get and quickActions.change', () => {
     await expect(call('quickActions.change', { change: { op: 'rename' } })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(call('quickActions.change', { change: { op: 'remove' } })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(call('quickActions.change', { change: { op: 'remove', id: 'x' }, extra: 1 })).rejects.toMatchObject({ code: 'unknown_field' })
-    await expect(call('quickActions.change', { change: { op: 'adopt', actions: [], removed: 'built-in-commit-push' } })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(call('quickActions.change', { change: { op: 'adopt', actions: [], last: false } })).rejects.toMatchObject({ code: 'unknown_field' })
+    await expect(call('quickActions.change', { change: { op: 'adopt' } })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('quickActions.change', { change: { op: 'remove', id: 'x', actions: [] } })).rejects.toMatchObject({ code: 'unknown_field' })
     expect(projects.quickActions.snapshot().version).toBe(0)
   })
 })

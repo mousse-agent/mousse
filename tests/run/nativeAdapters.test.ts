@@ -32,7 +32,8 @@ function input(overrides: Partial<TurnInput> = {}): TurnInput {
     prompt: 'hello',
     messages: [user('hello')],
     appletInstructions: '\ncatalogue',
-    nativeHistory: 'prior turns',
+    priorHistory: 'prior turns',
+    headEntryId: 'entry-prior',
     signal: new AbortController().signal,
     ...overrides
   }
@@ -70,9 +71,7 @@ function host(context: Partial<AdapterHost['context']> = {}): AdapterHost & { co
     tools: {},
     bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: 'SESSION', turnPreamble: 'PREAMBLE', userMcp: 'native' },
     context: {
-      recoverOverflow: () => null,
-      prepareNativeContext: () => null,
-      nativeHistoryAfterTurn: (text) => {
+      headEntryIdAfterTurn: (text) => {
         committed.push(text)
         return `history+${text}`
       },
@@ -108,31 +107,6 @@ describe('ClaudeSubscriptionAdapter', () => {
     expect(returned).toEqual(['too late'])
   })
 
-  it('retries a context overflow once with the recovered history, only before progress', async () => {
-    let calls = 0
-    const quiet = claudeClient(async (chat) => {
-      calls += 1
-      if (calls === 1) throw new Error('maximum context exceeded')
-      expect(chat.history).toBe('recovered history')
-      return 'ok'
-    })
-    const recoverOverflow = vi.fn(() => ({ messages: [], nativeHistory: 'recovered history' }))
-    await new ClaudeSubscriptionAdapter(() => quiet).startTurn(input(), recordingSink(), control(), host({ recoverOverflow }))
-    expect(quiet.chat).toHaveBeenCalledTimes(2)
-    expect(recoverOverflow).toHaveBeenCalledOnce()
-
-    const streamed = claudeClient(async (chat) => {
-      chat.onText('partial')
-      throw new Error('maximum context exceeded')
-    })
-    const untouched = vi.fn(() => ({ messages: [], nativeHistory: '' }))
-    await expect(
-      new ClaudeSubscriptionAdapter(() => streamed).startTurn(input(), recordingSink(), control(), host({ recoverOverflow: untouched }))
-    ).rejects.toThrow('maximum context exceeded')
-    expect(streamed.chat).toHaveBeenCalledOnce()
-    expect(untouched).not.toHaveBeenCalled()
-  })
-
   describe('a stopped turn (issue #142)', () => {
     const stopped = () => {
       const stop = new AbortController()
@@ -143,7 +117,7 @@ describe('ClaudeSubscriptionAdapter', () => {
     it('fingerprints the history as the stopped turn left it, so the next turn can resume the session', async () => {
       const { stop, client } = stopped()
       await expect(
-        new ClaudeSubscriptionAdapter(() => client).startTurn(input({ signal: stop.signal }), recordingSink(), control(), host({ nativeHistoryNow: () => 'history up to the stopped request' }))
+        new ClaudeSubscriptionAdapter(() => client).startTurn(input({ signal: stop.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the stopped request' }))
       ).rejects.toThrow('aborted')
       expect(client.commitInterrupted).toHaveBeenCalledWith('thread-1', 'history up to the stopped request')
       expect(client.commitConversation).not.toHaveBeenCalled()
@@ -152,7 +126,7 @@ describe('ClaudeSubscriptionAdapter', () => {
     it('reports the history boundary of a turn that failed without being stopped, without fingerprinting it', async () => {
       const client = { ...claudeClient(async () => { throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn() }
       await expect(
-        new ClaudeSubscriptionAdapter(() => client).startTurn(input(), recordingSink(), control(), host({ nativeHistoryNow: () => 'history' }))
+        new ClaudeSubscriptionAdapter(() => client).startTurn(input(), recordingSink(), control(), host({ headEntryIdNow: () => 'history' }))
       ).rejects.toThrow('boom')
       expect(client.commitInterrupted).not.toHaveBeenCalled()
       expect(client.commitFailed).toHaveBeenCalledExactlyOnceWith('thread-1', 'history')
@@ -161,17 +135,16 @@ describe('ClaudeSubscriptionAdapter', () => {
     it('says the session is kept only when the live process holds the failed turn, and a continuation carries the history as it is', async () => {
       const seen: Array<string | undefined> = []
       for (const holds of [true, false]) {
-        const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.history); throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn(() => holds) }
+        const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.headEntryId ?? undefined); throw new Error('boom') }), commitInterrupted: vi.fn(), commitFailed: vi.fn(() => holds) }
         const kept = vi.fn()
         await expect(
-          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host({ nativeHistoryNow: () => 'H1 + request', prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }) }))
+          new ClaudeSubscriptionAdapter(() => client).startTurn(input({ headEntryId: 'H1' }), { ...recordingSink(), sessionKept: kept }, control(), host({ headEntryIdNow: () => 'H1 + request' }))
         ).rejects.toThrow('boom')
         expect(kept).toHaveBeenCalledTimes(holds ? 1 : 0)
       }
-      const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.history); return 'done' }), commitFailed: vi.fn(() => false) }
-      await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true }), recordingSink(), control(), host({ prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }) }))
-      // An ordinary turn may compact first; a continuation goes on at the boundary the live process holds.
-      expect(seen).toEqual(['compacted', 'compacted', 'H1 + request'])
+      const client = { ...claudeClient(async (chatInput) => { seen.push(chatInput.headEntryId ?? undefined); return 'done' }), commitFailed: vi.fn(() => false) }
+      await new ClaudeSubscriptionAdapter(() => client).startTurn(input({ headEntryId: 'H1 + request', continuesFailedRequest: true }), recordingSink(), control(), host())
+      expect(seen).toEqual(['H1', 'H1', 'H1 + request'])
     })
 
     it('cannot fingerprint without the host\'s history or the service\'s support, and still rethrows the stop', async () => {
@@ -183,7 +156,7 @@ describe('ClaudeSubscriptionAdapter', () => {
       const plain = new AbortController()
       const bare = claudeClient(async () => { plain.abort(); throw new Error('aborted') })
       await expect(
-        new ClaudeSubscriptionAdapter(() => bare).startTurn(input({ signal: plain.signal }), recordingSink(), control(), host({ nativeHistoryNow: () => 'history' }))
+        new ClaudeSubscriptionAdapter(() => bare).startTurn(input({ signal: plain.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history' }))
       ).rejects.toThrow('aborted')
     })
   })
@@ -209,7 +182,7 @@ describe('CodexAdapter', () => {
     it('fingerprints the history as the stopped turn left it, so the next turn resumes the Codex thread', async () => {
       const { stop, client } = stopped()
       await expect(
-        new CodexAdapter(() => client).startTurn(input({ llmProvider: 'codex', signal: stop.signal }), recordingSink(), control(), host({ nativeHistoryNow: () => 'history up to the stopped request' }))
+        new CodexAdapter(() => client).startTurn(input({ llmProvider: 'codex', signal: stop.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the stopped request' }))
       ).rejects.toThrow('aborted')
       expect(client.commitInterrupted).toHaveBeenCalledExactlyOnceWith('thread-1', 'history up to the stopped request')
       expect(client.commitConversation).not.toHaveBeenCalled()
@@ -225,12 +198,12 @@ describe('AntigravityAdapter', () => {
   it('reports the history a failed or stopped turn left, so the next turn may resume the agent session', async () => {
     const turn = { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'm' }
     const failing = { ...client(async () => { throw new Error('quota') }), commitInterrupted: vi.fn() }
-    await expect(antigravityAdapter(() => failing).startTurn(input(turn), recordingSink(), control(), host({ nativeHistoryNow: () => 'history up to the failed request' }))).rejects.toThrow('quota')
+    await expect(antigravityAdapter(() => failing).startTurn(input(turn), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the failed request' }))).rejects.toThrow('quota')
     expect(failing.commitInterrupted).toHaveBeenCalledExactlyOnceWith('thread-1', 'history up to the failed request')
     expect(failing.commitConversation).not.toHaveBeenCalled()
     const stop = new AbortController()
     const stopped = { ...client(async () => { stop.abort(); throw new Error('aborted') }), commitInterrupted: vi.fn() }
-    await expect(antigravityAdapter(() => stopped).startTurn(input({ ...turn, signal: stop.signal }), recordingSink(), control(), host({ nativeHistoryNow: () => 'history up to the stopped request' }))).rejects.toThrow('aborted')
+    await expect(antigravityAdapter(() => stopped).startTurn(input({ ...turn, signal: stop.signal }), recordingSink(), control(), host({ headEntryIdNow: () => 'history up to the stopped request' }))).rejects.toThrow('aborted')
     expect(stopped.commitInterrupted).toHaveBeenCalledExactlyOnceWith('thread-1', 'history up to the stopped request')
   })
 })

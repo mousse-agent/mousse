@@ -51,7 +51,19 @@ async function versionOneService(): Promise<{ home: string; endpoint: string; he
 }
 
 describe('daemon protocol version skew', () => {
-  it('lets this app open text from a service that supports files.read without workspace binding', async () => {
+  it.each(['files.drives', 'git.heads'])('refuses to connect when the service lacks %s', async (missing) => {
+    const client = {
+      connect: async () => ({ protocolVersion: MMS_PROTOCOL_VERSION }),
+      request: async () => ({
+        protocolVersion: MMS_PROTOCOL_VERSION,
+        methods: GUI_REQUIRED_METHODS.filter((method) => method !== missing)
+      })
+    } as unknown as LocalMmsClient
+
+    await expect(connectGuiClient(client, '/isolated')).rejects.toThrow(`Missing APIs: ${missing}.`)
+  })
+
+  it('refuses to open or save local editor files when the service cannot bind the workspace', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-version-skew-'))
     homes.push(home)
     const endpoint = resolveLocalEndpoint(home).path
@@ -78,9 +90,9 @@ describe('daemon protocol version skew', () => {
     const params = { threadId: 'draft', path: 'notes.txt' }
     try {
       await connectGuiClient(client, home)
-      await expect(readThreadEditorFile(client, params)).resolves.toEqual({ content: 'project text' })
+      await expect(readThreadEditorFile(client, params)).rejects.toThrow(/workspace/)
       await expect(writeThreadEditorFile(client, { ...params, content: 'changed' }, home)).rejects.toThrow(/workspace/)
-      expect(editorRequests).toEqual([{ method: 'files.read', params }])
+      expect(editorRequests).toEqual([])
     } finally {
       await client.close()
     }

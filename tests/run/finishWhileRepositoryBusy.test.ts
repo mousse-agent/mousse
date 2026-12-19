@@ -48,7 +48,7 @@ class WritingAdapter implements ProviderAdapter {
     if (name && input.cwd) writeFileSync(join(input.cwd, `${name}.txt`), `${name}\n`)
     if (name && this.held.has(name)) await new Promise<void>((resolve) => { this.gate = resolve })
     sink.text({ phase: 'complete', content: 'Done', contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn('Done')
+    host.context.headEntryIdAfterTurn('Done')
     return { text: 'Done', modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 
@@ -98,7 +98,7 @@ describe('a finished turn while its repository is busy', () => {
     daemon = d
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Busy repository', project.id)
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     const running = () => d.orch.getOrCreateSession(thread.id).isTurnRunning()
 
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
@@ -168,7 +168,7 @@ describe('a steer while a finished turn saves its answer', () => {
     daemon = d
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Steer while saving', project.id)
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
     await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider')
     held = await acquireRepositoryLease(resolveRepositoryIdentity(projectDir))

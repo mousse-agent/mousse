@@ -95,7 +95,7 @@ export interface RoutedRow {
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
   absolutePath?: true
   /**
-   * Keys whose value may be sent ahead through `routed.stage` instead of inline (a large message, an
+   * Keys whose value may be sent ahead through `routed.stage.open` and `routed.stage.part` instead of inline (a large message, an
    * image, a file's content) and named in `stagedValues`. The owner puts the value back before it checks
    * the call, so a staged call is held to the row's keys exactly like an inline one.
    */
@@ -171,42 +171,9 @@ const write = (target: RoutedTarget, keys: readonly string[], refs: MethodRefs, 
 /**
  * On a routed send, set by the calling computer's router (never by a window): a window sent it, and whether that window
  * binds a chat's first message (`'binds'`) or is older (`'older'`). The owner holds such a send to the rule for its own
- * windows (`Thread.firstSendPending`). An owner from before it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
+ * windows (`Thread.firstSendPending`).
  */
 export const ROUTED_SEND_WINDOW_KEY = 'window'
-
-/** Optional behavior an older owner can omit while still providing its original answer. */
-export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'sourceControl.clone': ['checkoutLink'],
-  // An owner from before `agentBot` labels a bot's message as any agent's. One from before `spoken` replies as to a
-  // typed message, as an older daemon here does. One from before Steer with the message takes the message alone, and
-  // the router then asks it to send that message now (`ThreadRouter`), told by `RoutedCallOptions.onDropped`.
-  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken', 'steer', 'steerRunId'],
-  // An owner from before `spoken` queues it as a typed message, or steers it in as typed text.
-  'queue.enqueue': ['spoken'],
-  'orchestrator.steer': ['spoken'],
-  // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
-  // thread as one an agent started, without saying it is that agent's subagent.
-  'threads.create': ['hidden', 'subagent'],
-  // An owner from before it answers with every message hit, which still names the threads that match.
-  'threads.search': ['perThread', 'titlesOnly'],
-  // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
-  'threads.archive': ['force'],
-  'threads.delete': ['discard'],
-  // An owner from before it starts the terminal in the thread's folder.
-  'pty.create': ['cwd'],
-  // An owner from before it removes an operation's events once any window's cursor moved past them.
-  'providers.events': ['ack'],
-  // An owner from before it answers with the whole history, which the window then summarizes itself.
-  'actions.list': ['view'],
-  // An owner from before it offers a new chat's personal skills only, not its project's.
-  'composer.options': ['projectId'],
-  'git.status': GIT_READ,
-  'git.diff': GIT_READ,
-  'git.log': GIT_READ,
-  'git.branches': GIT_READ,
-  'git.diffStats': GIT_READ
-})
 
 /**
  * On the seven rows below (and on `threads.archive` from `ROUTED_AGENT_ARCHIVE_SINCE`), set only by the calling computer's
@@ -259,21 +226,16 @@ export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.fre
  * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the minutes of running
  * time the run it starts may use (a remote subagent's `maxMinutes`, issue #685), a whole number of at least 1. The owner
  * counts the time the run works, not the time it waits on a person, stops the run when it is used up, and answers with
- * the same key when it took the limit. A caller sends it only to an owner whose row is at `ROUTED_DEADLINE_SINCE`;
- * an older owner is stopped by the caller after that many minutes instead.
+ * the same key when it took the limit.
  */
 export const ROUTED_DEADLINE_KEY = 'deadlineMinutes'
-/**
- * The version of `orchestrator.send` that added a person's Steer (`steer`, `steerRunId`) and `spoken`. An owner from before
- * it is sent the message without them (`ROUTED_DROPPABLE_KEYS`), and then asked to send it now (`ThreadRouter`), as windows
- * here did before.
- */
+/** The version of `orchestrator.send` that added Steer and voice metadata. */
 export const ROUTED_SEND_STEER_SINCE = 13
 
-/** The version of `queue.enqueue` that added `spoken`. An older owner is sent the message without it (`ROUTED_DROPPABLE_KEYS`). */
+/** The version of `queue.enqueue` that added `spoken`. */
 export const ROUTED_QUEUE_SPOKEN_SINCE = 6
 
-/** The version of `orchestrator.steer` that added `spoken`. An older owner is sent the steer without it (`ROUTED_DROPPABLE_KEYS`). */
+/** The version of `orchestrator.steer` that added `spoken`. */
 export const ROUTED_STEER_SPOKEN_SINCE = 4
 
 /** Keys of a routed send that only a person's (a window's) message carries: an agent's marked send never does. */
@@ -313,8 +275,7 @@ export interface RoutedAgentMark {
 /**
  * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon when the sender is one of
  * the user's personal bots: its id, name and look, so that computer shows the message with the bot's name and face. It
- * is display only: that computer has no record of the bot, and the key grants nothing. An owner from before it is sent
- * the call without it (`ROUTED_DROPPABLE_KEYS`) and shows the plain agent label.
+ * is display only: that computer has no record of the bot, and the key grants nothing.
  */
 export const ROUTED_AGENT_BOT_KEY = 'agentBot'
 /** The version of `orchestrator.send` that added `agentBot`. */
@@ -345,8 +306,7 @@ export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = O
  * messages there (issue #2045). It says the sender takes a held answer: past the limit that computer keeps the message for
  * a person to Continue or Stop there (`status: 'held'`), as one computer does, instead of refusing it. That computer counts
  * it under its own name for the chain, `remote:<calling computer>:<hash of the thread and this id>`, so it never names a
- * chain of its own, and a budget a person renewed on one thread is never spent on another. An owner
- * from before it is sent the call without it (`ROUTED_DROPPABLE_KEYS`) and refuses past the limit, as before.
+ * chain of its own, and a budget a person renewed on one thread is never spent on another.
  */
 export const ROUTED_AGENT_CHAIN_KEY = 'agentChain'
 /** The version of `orchestrator.send` that added `agentChain`. */
@@ -743,8 +703,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // never sent the call without it: the caller refuses it as outdated (`RoutedClient.unsupportedKey`).
   // Version 3: `agent` (`ROUTED_AGENT_KEY`). Version 4 keeps the profile default on a marked call.
   'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { version: ROUTED_AGENT_THREAD_MODEL_SINCE, since: { ifRevision: 2, [ROUTED_AGENT_KEY]: 3 } }),
-  // Version 2 accepts `mode: 'auto'` (issue #419); a caller sends an older owner `accept_edits` instead
-  // (`routedParamsForOwner`).
+  // Version 2 adds the Auto permission mode.
   // Version 4: `agent` (`ROUTED_AGENT_KEY`); a marked call never sets a mode above the one the thread was held to.
   'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { required: ['mode'], version: 4, since: { ifRevision: 3, [ROUTED_AGENT_KEY]: 4 } }),
   'threads.clearApprovalRules': chat('thread', ['threadId', 'ruleId'], KEYS),
@@ -820,12 +779,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.pin': write('thread', ['threadId', 'pinned'], THREAD_AND_PROJECT),
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
-  // Version 3: `force`, Stop and archive: the person's Archive is refused while it would stop something (`thread_busy`),
-  // unless it says so. An owner from before it archives anyway, so it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
+  // Version 3: `force` opts into stopping work as part of archiving. A busy thread otherwise refuses Archive.
   'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
-  // Legacy: `threads.archive` under its old name. An owner keeps it for a caller that runs an older Mousse; a caller
-  // sends it only to an owner that does not advertise `threads.archive` (`ROUTED_RENAMED_METHODS`).
-  'threads.settle': write('thread', ['threadId', 'settled'], THREAD_AND_PROJECT),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
@@ -957,7 +912,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // or variables (`ROUTED_TERMINAL_LAUNCH_KEYS`), as a window on the owner may: the row needs the device's terminal
   // switch, which already gives it a shell there as the owner.
   // Version 3 (version 2 is `label`'s, #2202): `cwd`, `command`, `shellArgs` and `env`. An owner from before it opens
-  // the terminal in the thread's folder, so `cwd` is dropped for it (`ROUTED_DROPPABLE_KEYS`); the rest need an update.
+  // the terminal in the thread's folder. Starting elsewhere requires `cwd`.
   'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], KEYS, {
     terminal: true,
     required: ['agentId'],
@@ -1086,7 +1041,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   'projects.match': read('computer', ['roots', 'remotes'], { keys: 'routed', result: { projects: ['projectId'] } }, { via: 'backend', required: ['roots'] }),
   // Version 2: `projectId`, the project a new chat there is drafted in, whose skills it then offers too. An owner from
-  // before it is asked without it and offers its personal skills only (`ROUTED_DROPPABLE_KEYS`).
+  // before it can only answer for a personal draft.
   'composer.options': read('computer', ['threadId', 'projectId'], KEYS, { via: 'backend', version: 2, since: { projectId: 2 } }),
   // `provider` filters the agent logs (`agent` on the Hub/phone API) so it does not collide with `ROUTED_AGENT_KEY`.
   'usage.history': read('computer', ['range', 'timeZone', 'provider'], KEYS, { via: 'backend', required: ['range'] }),
@@ -1471,39 +1426,6 @@ export const isRoutedNetMethod = (name: string): boolean => name.startsWith('rou
 export const routedMethodOf = (name: string): string | undefined =>
   isRoutedNetMethod(name) ? name.slice('routed.'.length) : undefined
 
-/**
- * Rows that were renamed: by new name, the old row and the call as the old row takes it. A caller sends the old row to
- * an owner that advertises it but not the new one (an owner that runs an older Mousse); the owner keeps the old row
- * for callers that run an older Mousse.
- */
-export const ROUTED_RENAMED_METHODS: Readonly<
-  Record<string, { legacy: string; params: (params: Record<string, unknown>) => Record<string, unknown> }>
-> = Object.freeze({
-  // Archived threads were called settled. Such an owner archives whatever the thread still runs, so `force` goes.
-  'threads.archive': {
-    legacy: 'threads.settle',
-    params: ({ archived, force: _force, ...rest }: Record<string, unknown>) => ({ ...rest, settled: archived })
-  }
-})
-
-/**
- * The params of a call as an owner at `version` of the row takes them, for a row whose newer version
- * accepts a value an older one rejects. An owner from before the Auto permission mode (`threads.setPermissionMode`
- * below version 2) is sent Auto-accept edits for Auto: the mode Auto runs as on an agent without an auto mode,
- * so the thread never gets more than its person chose. Other calls are unchanged.
- */
-export function routedParamsForOwner(method: string, version: number, params: Record<string, unknown>): Record<string, unknown> {
-  if (method === 'threads.setPermissionMode' && version < 2 && params.mode === 'auto') return { ...params, mode: 'accept_edits' }
-  const row = ROUTED_METHODS[method]
-  const dropped = (ROUTED_DROPPABLE_KEYS[method] ?? []).filter((key) => key in params && (row?.since?.[key] ?? 1) > version)
-  if (dropped.length) {
-    const kept = { ...params }
-    for (const key of dropped) delete kept[key]
-    return kept
-  }
-  return params
-}
-
 /** The keys a row has at `version`; a caller sends no key its owner's version does not know. */
 export function routedKeysAt(rowOf: RoutedRow, version: number): string[] {
   return rowOf.keys.filter((key) => (rowOf.since?.[key] ?? 1) <= version)
@@ -1557,8 +1479,6 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
       refs: { params: STREAM_REFS.params }
     },
     page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'], refs: CARRIES_A_ROW },
-    /** Takes a value uploaded as a request artifact and keeps it for the call that names it in `stagedValues`. */
-    stage: { capability: 'chat', version: 1, keys: ['input'], required: ['input'], refs: CARRIES_A_ROW },
     /**
      * Starts or resumes a value sent a part at a time: names its size and digest (`blob`) and is answered with the id
      * the value has and how many of its bytes the owner already holds in order (`received`). The owner keeps what it
@@ -1568,15 +1488,14 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
     'stage.open': { capability: 'chat', version: 1, keys: ['size', 'blob'], required: ['size', 'blob'], refs: CARRIES_A_ROW },
     /**
      * Takes a part of a value. A part opened with `stage.open` names the id (`stage`); parts may arrive out of order up
-     * to `ROUTED_STAGE_WINDOW_PARTS` ahead, and each answer says how many bytes the owner holds in order. A caller from
-     * before `stage.open` sends its parts in order, the first naming the value's size and digest instead of an id.
+     * to `ROUTED_STAGE_WINDOW_PARTS` ahead, and each answer says how many bytes the owner holds in order.
      * The value can be named in `stagedValues` once its last byte is in.
      */
     'stage.part': {
       capability: 'chat',
-      version: 1,
-      keys: ['offset', 'dataB64', 'size', 'blob', 'stage'],
-      required: ['offset', 'dataB64'],
+      version: 2,
+      keys: ['offset', 'dataB64', 'stage'],
+      required: ['offset', 'dataB64', 'stage'],
       refs: CARRIES_A_ROW
     },
     /**
@@ -1704,11 +1623,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'runs.effects',
       'runs.credentials',
       'runs.transfers',
-      'runs.handoffs',
-      'agents.spawn',
       'stats.recordManualEdits'
     ],
-    reason: 'Diagnostics or retired methods that no window calls for a thread.'
+    reason: 'Diagnostics that no window calls for a thread.'
   },
   {
     methods: ['github.createRepository', 'github.cloneRepository'],

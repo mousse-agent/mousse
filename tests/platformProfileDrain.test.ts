@@ -134,7 +134,7 @@ describe('profile drain and durable scheduler ownership', () => {
   }, 20_000)
 
   it('awaits a cancelled scheduler tick, suppresses late output and interrupts every claimed job without spending repeat counts', async () => {
-    const root = ownedRoot(), store = new ScheduledJobStore(MousseConfigStore.load(root))
+    const root = ownedRoot(), store = new ScheduledJobStore(MousseConfigStore.loadProfile(root))
     const projects = new ProjectManager(root), threads = new ThreadDataStore(projects, root)
     const target = threads.createThread('Owned scheduled target')
     const jobs = [0, 1].map((index) => store.createJob({ name: `Owned ${index}`, prompt: 'fixture', threadId: target.id,
@@ -170,7 +170,7 @@ describe('profile drain and durable scheduler ownership', () => {
   })
 
   it('does not let an interrupted stale claim overwrite a replacement owner', () => {
-    const root = ownedRoot(), store = new ScheduledJobStore(MousseConfigStore.load(root))
+    const root = ownedRoot(), store = new ScheduledJobStore(MousseConfigStore.loadProfile(root))
     const job = store.createJob({ name: 'Owned recurring job', prompt: 'fixture', schedule: { kind: 'interval', minutes: 5 } })
     store.updateJob(job.id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
     const [claimed] = store.claimDueJobs()
@@ -181,7 +181,7 @@ describe('profile drain and durable scheduler ownership', () => {
   })
 
   it('retains exact scheduler claim ownership when interruption persistence fails and retries it', async () => {
-    const root = ownedRoot(), store = new ScheduledJobStore(MousseConfigStore.load(root))
+    const root = ownedRoot(), store = new ScheduledJobStore(MousseConfigStore.loadProfile(root))
     const job = store.createJob({ name: 'Retry interruption', prompt: 'fixture', schedule: { kind: 'once', runAt: new Date(Date.now() + 60_000).toISOString() } })
     store.updateJob(job.id, { nextRunAt: '2000-01-01T00:00:00.000Z', state: 'scheduled' })
     const entered = deferred(), release = deferred()

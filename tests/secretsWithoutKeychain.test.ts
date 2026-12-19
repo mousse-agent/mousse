@@ -1,9 +1,11 @@
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { InstanceVault } from '../src/mms/harness/vault'
 import { FileKeyStore, setAsideKeychainNetwork } from '../src/mms/net/identity'
+import { NetDatabase } from '../src/mms/net/store/database'
 import { FileCredentialStore } from '../src/mms/providers/FileCredentialStore'
 import { UsageProxyKeyStore } from '../src/mms/providers/usageProxyKeys'
 import { stableMacSignature, teamMacSignature, type SecretCodec } from '../src/mms/providers/secretCodec'
@@ -82,6 +84,7 @@ describe('secrets on a macOS build without a stable signature', () => {
   it('moves network data saved through the keychain aside so networking starts over', async () => {
     const profile = directory()
     await new FileKeyStore(profile, { codec: keychain }).initialize({ asAuthority: true })
+    new NetDatabase({ profileDir: profile }).close()
     expect(setAsideKeychainNetwork(profile, keychain)).toBe(false)
     expect(setAsideKeychainNetwork(profile, ownerFile)).toBe(true)
     expect(readdirSync(profile).filter((name) => name.startsWith('net'))).toEqual([expect.stringMatching(/^net\.keychain-\d+$/)])
@@ -92,6 +95,20 @@ describe('secrets on a macOS build without a stable signature', () => {
     await keys.initialize({ asAuthority: true })
     expect(JSON.parse(readFileSync(join(profile, 'net', 'keys.json'), 'utf-8')).mode).toBe('plain')
     expect(keys.protectedAtRest()).toBe(true)
+  })
+
+  it('leaves an unsupported network database in place even when its keys need recovery', async () => {
+    const profile = directory()
+    await new FileKeyStore(profile, { codec: keychain }).initialize({ asAuthority: true })
+    const path = join(profile, 'net', 'net.db')
+    const database = new DatabaseSync(path)
+    database.exec('CREATE TABLE net_node_policy(node TEXT PRIMARY KEY, bots INTEGER NOT NULL)')
+    database.close()
+    const before = readFileSync(path)
+
+    expect(() => setAsideKeychainNetwork(profile, ownerFile)).toThrow(expect.objectContaining({ code: 'unsupported_version' }))
+    expect(readdirSync(profile)).toEqual(['net'])
+    expect(readFileSync(path)).toEqual(before)
   })
 })
 

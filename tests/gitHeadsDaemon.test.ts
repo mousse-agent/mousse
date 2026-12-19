@@ -51,7 +51,7 @@ beforeEach(async () => {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   main = await MousseMainService.create({ homeDir: join(home, 'home'), headless: true, ownerKind: 'test' })
   await main.start()
-  main.settings.set({ provider: { llmProvider: 'openai', model: 'fixture-model' },
+  main.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture-model' },
     integrations: { ...main.settings.get().integrations, skills: { ...main.settings.get().integrations.skills, enabled: false } } })
   const adapter: ProviderAdapter = {
     driver: 'pi',
@@ -61,8 +61,7 @@ beforeEach(async () => {
       const providerRef = { provider: input.llmProvider, model: input.model }
       sink.providerRef(providerRef)
       sink.text({ phase: 'complete', content: 'done', contentIndex: 0 })
-      const reply = providerResponse([{ type: 'text', text: 'done' }], 'stop') as AssistantMessage
-      return { text: 'done', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [...input.messages, reply], providerRef }
+      return { text: 'done', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', providerRef }
     },
     interrupt: async () => 'not_active'
   }
@@ -122,7 +121,7 @@ it.each([
       main.storageCleanup.setClockForTests(() => Date.now() + 40 * 86_400_000)
       await request('storage.configure', { policy: {
         schemaVersion: 1,
-        worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: false },
+        worktrees: { inactiveDays: 30, removeMerged: false },
         browser: { captureDays: null }
       } })
       await request('storage.cleanup.run', {})

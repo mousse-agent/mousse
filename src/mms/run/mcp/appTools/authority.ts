@@ -48,6 +48,17 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * User-UI tools that act only on the person's top-level app/chat surface (applets, themes, voice chat,
+ * automations). Omitted from non-bot subagent listings and derived instruction/catalogue text alike.
+ */
+export const SUBAGENT_OMITTED_UI_TOOLS: ReadonlySet<string> = new Set([
+  'publish_applet', 'read_applet', 'preview_applet',
+  'theme_read', 'theme_set',
+  'voice_settings_read', 'voice_settings_set',
+  'automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause', 'automation_enable'
+])
+
+/**
  * What a call changes (§6, finding 6: `class: 'read'` covered both reads and writes to the caller's own state):
  * - `none`: nothing (`READ_ONLY_TOOL_NAMES`);
  * - `own`: only the caller's own conversation and state (a question, its task list, its memory);
@@ -179,6 +190,7 @@ export function listsTool(tool: MousseTool, listing: ToolListing): boolean {
   if (tool.variants) return tool.variants.some((variant) => listsTool(variant, listing))
   const needs = toolNeeds(tool)
   if (listing.readOnly && !needs.readOnlyChild && !needs.messages) return false
+  if (listing.subagent && !listing.botRole && SUBAGENT_OMITTED_UI_TOOLS.has(tool.name)) return false
   // A bot's main thread lists the thread tools its grant allows: "use your threads" is what lets it use them. Only
   // those its turn holds now are listed (none without the permission, with the switch off, or in a turn that only
   // reads), and every call is held to it again. A consult never has them. The profiler's tools likewise follow "use

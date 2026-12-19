@@ -13,7 +13,6 @@
  */
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
 import { BOT_TAG } from '../botLink'
-import { withArchivedAt } from '../archivedAt'
 import { ROUTED_METHODS } from './routed'
 import {
   ROUTED_EVENT_REFS,
@@ -258,10 +257,9 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
     }
     // An object under `thread`, `threads`, `project` or `projects` is a thread or a project: its `id` is the id.
     if (ID_OBJECT_KEYS[key] && (isRecord(inner) || Array.isArray(inner))) {
-      // A thread from a computer that runs an older Mousse carries its archive time as `settledAt`.
       const named = (item: unknown): unknown =>
         isRecord(item) && typeof item.id === 'string'
-          ? { ...(ID_OBJECT_KEYS[key] === 'thread' ? withArchivedAt(item) : item), id: ensureQualified(context.node, item.id) }
+          ? { ...item, id: ensureQualified(context.node, item.id) }
           : item
       const next = walk(Array.isArray(inner) ? inner.map(named) : named(inner), context, depth + 1, transcript)
       if (next !== inner) set(key, next)

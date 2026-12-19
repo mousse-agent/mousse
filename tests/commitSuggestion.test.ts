@@ -31,7 +31,7 @@ describe('OrchestratorService.generateCommitMessage', () => {
   function orchestrator(options: { titleModel?: boolean; answer?: () => Promise<string>; input?: CommitInput } = {}) {
     const settings = {
       ...getDefaultSettings(),
-      title: options.titleModel ? { llmProvider: 'openai', model: 'gpt-big' } : getDefaultSettings().title
+      title: options.titleModel ? { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-big' } : getDefaultSettings().title
     }
     const answer = options.answer ?? (async () => 'Add retry to login.\n\nIt retries twice.')
     const oneShot = vi.fn(async (_request: OneShotRequest) => ({ text: await answer() }))

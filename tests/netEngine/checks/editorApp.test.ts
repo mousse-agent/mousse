@@ -86,7 +86,7 @@ describe('phase1b.editor-app', () => {
 
   it('carries an editor connection with v1 off, to the owner\'s own endpoint, through the local methods', async () => {
     const one = await caller('one', true)
-    expect(one.computer.mms.net.featureEnabled('netBridge')).toBe(false)
+    expect(one.computer.mms.net.v1On()).toBe(false)
     await step('tunnel_failed', async () => {
       const opened = await one.computer.dispatch('net.editor.tunnel.open', { node: one.ownerOn }, true)
       expect(opened).toMatchObject({ ok: true })

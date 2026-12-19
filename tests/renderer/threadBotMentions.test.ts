@@ -105,7 +105,7 @@ async function openThread(node?: string): Promise<void> {
   const { useComputersStore } = await import('../../src/renderer/lib/computers')
   const id = node ? `${node}:thread-a` : 'thread-a'
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {},
     turnStates: { [id]: { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: id,
     threads: [{ id, name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, ...(node ? { node } : {}) }] as never,

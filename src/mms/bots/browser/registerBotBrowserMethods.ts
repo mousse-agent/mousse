@@ -7,23 +7,21 @@ import {
   type BotBrowserTabRequest,
   type BotsBrowserMethod
 } from '../../../shared/bots/personal/browser'
-import { validateWatchedBrowserInput as validateBotBrowserInput, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
-import { localBotMethod, localBotMethods } from '../../../shared/bots/personal/methodTable'
+import type { WatchedBrowserPageSize } from '../../../shared/browser/watched'
+import { BOT_METHODS, localBotMethod, localBotMethods } from '../../../shared/bots/personal/methodTable'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isChooserId, isCount, isHoldId, isRequestId, isWatchId, pageSize, requireResumable, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
 import type { BotTabs } from './BotTabs'
-import { BOT_METHODS } from '../../../shared/bots/personal/methodTable'
 
 /**
  * The owner's view of each bot's browser (`bots.browser.*`): the live preview and the split view.
  * Profile-bound like the Bot UI's methods, exact keys, and none returns a session id or a path.
  * `watch` pushes pictures on the calling connection only (`bots.browser.frame`), and only to the
- * desktop app on this computer. Taking the browser over, and every input, is the desktop app's on
- * this computer alone too (`hold`, `send`, and an older app's `control`, `input` and `open`), and so
- * are a fresh picture (`get` with `frame`) and closing the browser. A hold is bound to the connection
+ * desktop app on this computer. Taking over, sending input, opening and closing the browser also
+ * require the desktop app. A hold is bound to the connection
  * that took it. `bots.browser.files` is the app's main process's alone: the renderer cannot call it.
  */
 
@@ -36,17 +34,6 @@ function validate(method: BotsBrowserMethod, value: unknown): Record<string, unk
   if (p.viewId !== undefined && !isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
   try {
     switch (method) {
-      case 'bots.browser.get':
-        if (p.frame !== undefined && typeof p.frame !== 'boolean') throw new DomainRpcError('invalid_params', 'frame must be true or false')
-        break
-      case 'bots.browser.control':
-        if (p.control !== 'owner' && p.control !== 'bot') throw new DomainRpcError('invalid_params', 'control must be owner or bot')
-        break
-      case 'bots.browser.input':
-        // An older app's input: files never come this way.
-        p.input = validateBotBrowserInput(p.input)
-        if ((p.input as { kind: string }).kind === 'files') throw new DomainRpcError('invalid_params', 'Files go through the hold\'s channel')
-        break
       case 'bots.browser.open':
         if (p.url !== undefined) p.url = browserNavigationUrl(p.url)
         p.platform = platform(p.platform)
@@ -98,12 +85,9 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
   const view = (pending: Promise<Awaited<ReturnType<BotTabs['view']>>>) => pending.then((browser) => ({ browser }))
   switch (method) {
     case 'bots.browser.get': {
-      // A fresh picture is the desktop app's alone; the state is anyone's in the profile who may read the bot.
-      const connectionId = p.frame === true ? ownerConnection(context, 'watch').id : context.connection?.id
-      return view(browsers.view(botId, { frame: p.frame === true, ...(p.viewId ? { viewId: p.viewId as string } : {}), ...(connectionId ? { connectionId } : {}) }))
+      const connectionId = context.connection?.id
+      return view(browsers.view(botId, { ...(p.viewId ? { viewId: p.viewId as string } : {}), ...(connectionId ? { connectionId } : {}) }))
     }
-    case 'bots.browser.control': return view(browsers.control(botId, p.control as 'owner' | 'bot', ownerConnection(context, 'take over').id))
-    case 'bots.browser.input': return view(browsers.input(botId, p.input as Parameters<BotTabs['input']>[1], ownerConnection(context, 'use').id))
     case 'bots.browser.open': {
       const connection = ownerConnection(context, 'open')
       return browsers.open(botId, p.url as string | undefined, { connectionId: connection.id, ...(p.viewId ? { viewId: p.viewId as string } : {}), ...(p.platform ? { platform: p.platform as 'mac' | 'other' } : {}) })

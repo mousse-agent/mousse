@@ -1,13 +1,12 @@
 import { existsSync, readdirSync, readFileSync } from 'fs'
-import { basename, dirname, join, relative, sep } from 'path'
+import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
 import { fileURLToPath } from 'node:url'
 import { logDebug } from '../log/diag'
+import { splitSkillMarkdown } from '../integrations/skills/yamlFrontmatter'
 import type { ModeDescriptor } from '../../shared/modes'
 
 const moduleDirectory = dirname(typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url))
-
-type UnknownRecord = Record<string, unknown>
 
 export interface ModeDiscoveryOptions {
   projectPath?: string
@@ -17,120 +16,6 @@ export interface ModeRegistryOptions {
   profileRoot?: string
   /** When false, skip ~/.cursor ~/.claude ~/.agents and similar foreign CLI roots. */
   includeExternalCliConfigs?: boolean
-}
-
-function parseFrontmatter(content: string): { attributes: UnknownRecord; body: string; error?: string } {
-  if (!content.startsWith('---')) {
-    return { attributes: {}, body: content, error: 'Missing YAML frontmatter.' }
-  }
-  const closeMatch = content.slice(3).match(/\r?\n---\s*(\r?\n|$)/)
-  if (!closeMatch || closeMatch.index === undefined) {
-    return { attributes: {}, body: content, error: 'Frontmatter not closed.' }
-  }
-  const frontmatter = content.slice(3, closeMatch.index + 3)
-  const bodyStart = 3 + closeMatch.index + 3 + closeMatch[0].length
-  const body = content.slice(bodyStart).trimStart()
-  return { attributes: parseYamlSubset(frontmatter), body }
-}
-
-function parseYamlSubset(raw: string): UnknownRecord {
-  const attributes: UnknownRecord = {}
-  const lines = raw.split(/\r?\n/)
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]
-    if (!line.trim() || line.trimStart().startsWith('#')) continue
-    if (/^\s/.test(line)) continue
-    const separatorIndex = line.indexOf(':')
-    if (separatorIndex === -1) continue
-    const key = line.slice(0, separatorIndex).trim()
-    const rest = stripYamlComment(line.slice(separatorIndex + 1).trim())
-    if (rest) {
-      attributes[key] = parseYamlScalar(rest)
-      continue
-    }
-    const blockValues: string[] = []
-    const blockObject: UnknownRecord = {}
-    let isObject = false
-    while (index + 1 < lines.length && /^\s+/.test(lines[index + 1])) {
-      index += 1
-      const child = stripYamlComment(lines[index].trim())
-      if (!child) continue
-      if (child.startsWith('- ')) {
-        blockValues.push(String(parseYamlScalar(child.slice(2).trim())))
-        continue
-      }
-      const childSeparatorIndex = child.indexOf(':')
-      if (childSeparatorIndex !== -1) {
-        isObject = true
-        const ck = child.slice(0, childSeparatorIndex).trim()
-        const cv = child.slice(childSeparatorIndex + 1).trim()
-        if (cv) {
-          blockObject[ck] = parseYamlScalar(stripYamlComment(cv))
-        } else {
-          const nested: Record<string, string> = {}
-          while (index + 1 < lines.length && /^\s{2,}/.test(lines[index + 1])) {
-            index += 1
-            const nestedLine = stripYamlComment(lines[index].trim())
-            if (!nestedLine) continue
-            const nIdx = nestedLine.indexOf(':')
-            if (nIdx !== -1) {
-              nested[nestedLine.slice(0, nIdx).trim()] = String(parseYamlScalar(nestedLine.slice(nIdx + 1).trim()))
-            }
-          }
-          if (Object.keys(nested).length > 0) blockObject[ck] = nested
-          else blockObject[ck] = {}
-        }
-      }
-    }
-    attributes[key] = isObject ? blockObject : blockValues
-  }
-  return attributes
-}
-
-function parseYamlScalar(value: string): unknown {
-  if (value === 'true') return true
-  if (value === 'false') return false
-  if (value.startsWith('[') && value.endsWith(']')) {
-    const inner = value.slice(1, -1).trim()
-    return inner ? splitInlineList(inner).map((e) => unquoteYamlString(e.trim())) : []
-  }
-  if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value)
-  return unquoteYamlString(value)
-}
-
-function splitInlineList(value: string): string[] {
-  const parts: string[] = []
-  let current = ''
-  let quote: string | null = null
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i]
-    if (quote) {
-      current += ch
-      if (ch === quote && value[i - 1] !== '\\') quote = null
-      continue
-    }
-    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
-    if (ch === ',') { parts.push(current); current = ''; continue }
-    current += ch
-  }
-  if (current) parts.push(current)
-  return parts
-}
-
-function stripYamlComment(value: string): string {
-  let q: string | null = null
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i]
-    if (q) { if (ch === q && value[i - 1] !== '\\') q = null; continue }
-    if (ch === '"' || ch === "'") { q = ch; continue }
-    if (ch === '#') return value.slice(0, i).trim()
-  }
-  return value
-}
-
-function unquoteYamlString(v: string): string {
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) return v.slice(1, -1).replace(/\\"/g, '"')
-  return v
 }
 
 function stringValue(v: unknown): string | undefined {
@@ -180,15 +65,6 @@ function findRepoAgentsRoot(projectPath?: string): string | undefined {
     if (parent === dir) break
     dir = parent
   }
-  let probe = dirname(moduleDirectory)
-  for (let i = 0; i < 12; i += 1) {
-    const candidate = join(probe, '..', '..', 'agents')
-    const abs = join(probe, candidate)
-    if (existsSync(abs)) return abs
-    const parent = dirname(probe)
-    if (parent === probe) break
-    probe = parent
-  }
   return undefined
 }
 
@@ -209,14 +85,17 @@ const builtinDir = resolveBuiltinAgentsDir()
 function readModeFile(filePath: string, source: string, scope: string): ModeDescriptor | undefined {
   try {
     const content = readFileSync(filePath, 'utf-8')
-    const parsed = parseFrontmatter(content)
+    const parsed = splitSkillMarkdown(content)
     const id = basename(filePath, '.md').toLowerCase()
     const name = stringValue(parsed.attributes.name) ?? id
     const description = stringValue(parsed.attributes.description) ?? ''
     const mode = (stringValue(parsed.attributes.mode as unknown as string) as ModeDescriptor['mode']) ?? 'primary'
     const color = stringValue(parsed.attributes.color as unknown as string)
     const hidden = parsed.attributes.hidden === true
-    const permission = parsed.attributes.permission as ModeDescriptor['permission'] | undefined
+    // Invalid YAML may contain a permission rule the parser could not read.
+    const permission = parsed.rawFrontmatter !== undefined && parsed.error
+      ? { '*': 'deny', edit: 'deny', bash: 'deny', task: 'deny' }
+      : parsed.attributes.permission as ModeDescriptor['permission'] | undefined
     const tools = parsed.attributes.tools as ModeDescriptor['tools'] | undefined
     const model = stringValue(parsed.attributes.model as unknown as string)
     return {
@@ -224,7 +103,7 @@ function readModeFile(filePath: string, source: string, scope: string): ModeDesc
       name,
       description,
       mode: mode as ModeDescriptor['mode'],
-      prompt: parsed.body,
+      prompt: parsed.rawFrontmatter === undefined ? parsed.body : parsed.body.trimStart(),
       permission: permission as Record<string, string | Record<string, string>> | undefined,
       tools: tools as Record<string, boolean> | undefined,
       model,
@@ -267,7 +146,6 @@ export class ModeRegistry {
       for (const entry of entries) {
         if (!entry.endsWith('.md')) continue
         const full = join(root, entry)
-        const rel = relative(root, full)
         const source = root.includes('.config') ? 'opencode-global' : root.includes('.mousse') ? 'mousse' : 'project'
         const scope = root.includes(homedir()) ? 'global' : 'project'
         const desc = readModeFile(full, source, scope)

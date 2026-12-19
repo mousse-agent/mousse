@@ -105,8 +105,8 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     d.orch.on('steer-now', (event: { threadId: string; requestId: string; outcome: string }) => {
       if (event.threadId === thread.id) outcomes.push({ requestId: event.requestId, outcome: event.outcome })
     })
-    /** How many times `text` is a user message of the model's context. */
-    const inContext = (text: string) => d.orch.getNativeContext(thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message).includes(text)).length
+    /** How many times `text` is a model-visible user message in the thread transcript. */
+    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden && !message.notSent && message.content.includes(text)).length
     const sendNow = (clientRequestId: string, hold = held()!) =>
       d.orch.steerNow({ threadId: thread.id, runId: hold.runId ?? runId, holdGeneration: hold.holdGeneration, itemIds: hold.itemIds, clientRequestId })
     /** A person's steer during a call: it waits, shown; then they press Send now. */

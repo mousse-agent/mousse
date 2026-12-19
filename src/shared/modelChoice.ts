@@ -1,6 +1,5 @@
-import { formatEffortLabel, parseIdSuffixes, parseModelVariant, parseThinkingSuffixFromModelId } from './modelVariants'
+import { formatEffortLabel, parseIdSuffixes, parseModelVariant } from './modelVariants'
 import { canonicalModelName, modelNameFromId, shortModelName } from './modelNames'
-import { upgradeSelection } from './modelSelection'
 
 /**
  * A model as Mousse shows it: which instance runs it, the model, what was chosen for it, and its
@@ -23,8 +22,7 @@ export interface ModelChoice {
 
 /**
  * A stored selection: the model as listed, its reasoning level, and the name it had when chosen.
- * A listed id can itself name a context or speed (`fable-5@1m`, `gpt-6:fast`); records written
- * before #490 also carry the level in the model.
+ * A listed id can itself name a context or speed (`fable-5@1m`, `gpt-6:fast`).
  */
 export interface StoredModelSelection {
   instanceId?: string
@@ -39,10 +37,10 @@ export interface StoredModelSelection {
  * under, when anything on hand lists it; without one the selection's stored name stands, else the
  * name comes from the id.
  */
-export function modelChoiceOf(stored: StoredModelSelection, listedLabel?: string): ModelChoice {
-  const selection = upgradeSelection(stored)
-  const parsed = parseIdSuffixes(selection.model)
-  const effort = selection.effort ?? parsed.effort
+export function modelChoiceOf(selection: StoredModelSelection, listedLabel?: string): ModelChoice {
+  const variant = parseIdSuffixes(selection.model)
+  const parsed = variant.effort ? { baseId: selection.model } : variant
+  const { effort } = selection
   const base = {
     ...(selection.instanceId ? { instanceId: selection.instanceId } : {}),
     provider: selection.provider,
@@ -87,18 +85,16 @@ export function modelLabel(choice: ModelChoice, options: ModelLabelOptions = {})
  * (a model change, which names each side's level in its label) or the level is the same.
  */
 export function reasoningChange(from: StoredModelSelection, to: StoredModelSelection): { from: string; to: string } | undefined {
-  const before = upgradeSelection({ ...from })
-  const after = upgradeSelection({ ...to })
-  if (before.provider !== after.provider || before.model !== after.model || before.effort === after.effort) return undefined
+  const sameProvider = from.instanceId && to.instanceId ? from.instanceId === to.instanceId : from.provider === to.provider
+  if (!sameProvider || from.model !== to.model || from.effort === to.effort) return undefined
   const label = (effort: string | undefined): string => (effort ? formatEffortLabel(effort) : 'Default')
-  return { from: label(before.effort), to: label(after.effort) }
+  return { from: label(from.effort), to: label(to.effort) }
 }
 
-/** The model of a listing a stored model string names: the exact id, else the id without its level or other suffixes. */
+/** Finds a listed ID. A speed or context variant can use its base model's listing. */
 export function findListedModel<T extends { id: string }>(models: readonly T[], model: string): T | undefined {
-  return (
-    models.find((entry) => entry.id === model) ??
-    models.find((entry) => entry.id === parseThinkingSuffixFromModelId(model).baseId) ??
-    models.find((entry) => entry.id === parseIdSuffixes(model).baseId)
-  )
+  const exact = models.find((entry) => entry.id === model)
+  if (exact) return exact
+  const variant = parseIdSuffixes(model)
+  return variant.effort ? undefined : models.find((entry) => entry.id === variant.baseId)
 }

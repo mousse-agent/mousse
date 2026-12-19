@@ -147,7 +147,7 @@ export interface HelloProofPort {
   /** This computer's own endpoint (the helper's identity), for T. */
   endpoint(): string | undefined
   /** The pairing's row: its own enrollment, and the computer that proved it before, if any. */
-  row(pairing: NodeId): { ownEnrollment: string; pinned?: ComputerId } | undefined
+  row(pairing: NodeId): { ownEnrollment: string; pinned?: ComputerId; required?: boolean } | undefined
   /** The other side proved `computer`: pins it (and records the aliases at the first proof), or says why not. */
   proven(pairing: NodeId, computer: ComputerId, name?: string): ProofRefusal | undefined
   /** A check failed: the row is marked with the reason Devices shows. */

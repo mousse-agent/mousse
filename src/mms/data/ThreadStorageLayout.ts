@@ -3,7 +3,7 @@ import { getMousseHomeDir } from './paths'
 
 /** Home-scoped locations for durable thread payloads. */
 export class ThreadStorageLayout {
-  constructor(private readonly homeDir = getMousseHomeDir(), readonly allowLegacyProjectData = true) {}
+  constructor(private readonly homeDir = getMousseHomeDir()) {}
 
   get standaloneRoot(): string {
     return join(this.homeDir, 'thread-data', 'standalone')
@@ -23,22 +23,6 @@ export class ThreadStorageLayout {
 
   repositoryThreadDir(repositoryId: string, threadId: string): string {
     return join(this.repositoryRoot(repositoryId), storageIdentity(threadId))
-  }
-
-  legacyStandaloneThreadDir(threadId: string): string {
-    return join(this.homeDir, '.data', storageIdentity(threadId))
-  }
-
-  legacyRepositoryThreadDir(projectPath: string, threadId: string): string {
-    return join(projectPath, '.mousse', '.data', storageIdentity(threadId))
-  }
-
-  legacyRepositoryRoot(projectPath: string): string {
-    return join(projectPath, '.mousse', '.data')
-  }
-
-  migrationTrashDir(threadId: string): string {
-    return join(this.homeDir, 'thread-data', '.migration-trash', `${storageIdentity(threadId)}-${Date.now()}`)
   }
 }
 

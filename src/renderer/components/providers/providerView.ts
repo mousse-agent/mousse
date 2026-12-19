@@ -66,8 +66,6 @@ export interface DriverInfo {
    * with its defaults and starts that sign-in at once; Configure manually stays beside it.
    */
   signInLabel?: string
-  /** Mousse no longer runs it: saved entries stay, turned off, and the Add dialog never offers it. */
-  replaced?: boolean
 }
 
 /** The entry runs Mousse's own Codex download with Sign in with ChatGPT. */
@@ -107,7 +105,7 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     // A further entry is another Google account, kept in a home of its own.
     multiInstance: true,
     customModels: false,
-    executableHint: "agy, or Google's 1.1.1 ACP server",
+    executableHint: 'agy',
     addHint: 'Mousse uses agy on this computer, or installs it after adding.',
     // The first entry only: an entry with a home of its own signs out of that home alone.
     signOutHint: 'Also signs out agy on this computer',
@@ -123,17 +121,6 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     customModels: false,
     bundled: true,
     signInLabel: 'Continue with Grok Build'
-  },
-  // The Grok CLI, which ran over ACP until Grok Build replaced it: saved entries only.
-  grok: {
-    label: 'Grok CLI',
-    iconId: 'xai',
-    family: 'agent',
-    description: 'Replaced by Grok Build.',
-    multiInstance: true,
-    customModels: false,
-    homeHint: '~/.grok',
-    replaced: true
   },
   opencode: {
     label: 'OpenCode',

@@ -13,7 +13,6 @@ import { RESERVED_ROOTS, sealedEnv } from '../../src/mms/harness/oneShot/launch'
 import type { OneShotOp, OneShotRouteDecision, OneShotTransport, RouteFacts } from '../../src/mms/harness/oneShot/route'
 import { GENERIC_ACP_FACTS, PI_DIRECT_FACTS, PI_LOCAL_FACTS } from '../../src/mms/harness/oneShot/routes'
 import { classifyOneShotFailure, executableKey, oneShotWasSent, runPlan } from '../../src/mms/harness/oneShot/runner'
-import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from '../../src/mms/harness/acp/presets/antigravity/oneShotGuards'
 import { PLACE_SWEEP_DELAY_MS, schedulePlaceSweep } from '../../src/mms/harness/oneShot/sweep'
 
 const homes: string[] = []
@@ -28,7 +27,7 @@ function entry(patch: Partial<AdmissionEntry> & { decision?: OneShotRouteDecisio
   const { decision: given, hidden = false, local = false, ...rest } = patch
   const decision = 'decision' in patch ? given : { route: { id: 'acp:generic' as const, facts: GENERIC_ACP_FACTS } }
   return {
-    instanceId: 'x', label: 'Agent', enabled: true, retired: false, stopped: false, signedOut: false, locked: false, checked: true,
+    instanceId: 'x', label: 'Agent', enabled: true, stopped: false, signedOut: false, locked: false, checked: true,
     route: () => decision,
     model: () => ({ hidden, local }),
     identity: () => ({ ...IDENTITY }),
@@ -45,7 +44,6 @@ describe('admit', () => {
   // and the operation (a thread's, a bot's).
   const rows: Array<[string, OneShotOp, OneShotBinding, AdmissionEntry | undefined, string | 'plan']> = [
     ['an entry that is gone', 'thread_title', MODEL, undefined, 'unknown_entry'],
-    ['a retired entry', 'thread_title', MODEL, entry({ retired: true }), 'retired'],
     ['a turned-off entry', 'thread_title', MODEL, entry({ enabled: false }), 'disabled'],
     ['an entry stopped while requests ran', 'thread_title', MODEL, entry({ stopped: true }), 'stopped'],
     ['a bot-only entry, for a thread', 'thread_title', MODEL, entry({ locked: true }), 'locked'],
@@ -178,25 +176,6 @@ describe('the post-ready sweep', () => {
     await swept
     expect(readdirSync(join(profile, 'one-shot'))).toEqual([])
     expect(readdirSync(join(profile, 'one-shot-ledger'))).toEqual([])
-  })
-
-  it("cleans what Antigravity's older versions left in its own folders in the same pass, with no naming request", async () => {
-    const profile = mkdtempSync(join(tmpdir(), 'mousse-sweep-'))
-    homes.push(profile)
-    // A single request of an older version, in the first entry's state folder, left by a daemon that ended mid-request.
-    const old = join(profile, 'providers', 'antigravity', 'one-shot', '00000000-0000-4000-8000-00000000000a')
-    mkdirSync(old, { recursive: true })
-    const hourAgo = (Date.now() - 60 * 60_000) / 1000
-    utimesSync(old, hourAgo, hourAgo)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let swept!: () => void
-    const sweep = new Promise<void>((resolve) => { swept = resolve })
-    // As the daemon schedules it (`MmsProfileServices`).
-    const cancel = schedulePlaceSweep(profile, { stopped: () => false, rules: ANTIGRAVITY_LEFTOVER_RULES, also: () => sweepLegacyAntigravityOneShots(profile), done: () => swept() })
-    await vi.advanceTimersByTimeAsync(PLACE_SWEEP_DELAY_MS)
-    await sweep
-    cancel()
-    expect(existsSync(old)).toBe(false)
   })
 
   it('does not run once the daemon is stopping, or once cancelled', async () => {

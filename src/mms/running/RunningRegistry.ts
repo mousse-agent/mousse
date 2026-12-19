@@ -591,12 +591,26 @@ function starterText(entry: RunningEntry, viewer: RunningViewer, sources: Pick<R
   }
 }
 
-/** One line per entry: `Dev server (`npm run dev`), started by …, up 12 min, at http://localhost:5173/`. */
+const MAX_NOTE_COMMAND_CHARS = 80
+
+/** Single-line command preview for `runningNote`: never dumps raw multi-line shell scripts into the turn prompt. */
+function compactCommand(command: string): string {
+  const flat = command.replace(/\s+/g, ' ').trim()
+  return flat.length > MAX_NOTE_COMMAND_CHARS ? `${flat.slice(0, MAX_NOTE_COMMAND_CHARS - 1)}…` : flat
+}
+
+/** One line per entry: `Dev server (`npm run dev`), started by …, at http://localhost:5173/`. Volatile uptime & pid stay in `running_list` (`detail`). */
 export function runningLine(entry: RunningEntry, viewer: RunningViewer, sources: Pick<RunningSources, 'thread' | 'botName'>, now: number, detail = false): string {
-  // A label that already holds the command (a bot's title often does) is not followed by it again.
-  const name = entry.label && !entry.label.includes(entry.command) ? `${entry.label} (\`${entry.command}\`)` : entry.label ?? `\`${entry.command}\``
+  // A label that already holds the command (or whose command is a long/multi-line script in the brief turn note) is shown without duplicating the script.
+  const name = detail
+    ? (entry.label && !entry.label.includes(entry.command) ? `${entry.label} (\`${entry.command}\`)` : entry.label ?? `\`${entry.command}\``)
+    : (entry.label
+        ? (entry.label.includes(entry.command) || entry.command.includes('\n') || entry.command.length > MAX_NOTE_COMMAND_CHARS
+            ? entry.label
+            : `${entry.label} (\`${compactCommand(entry.command)}\`)`)
+        : `\`${compactCommand(entry.command)}\``)
   const parts = [name, starterText(entry, viewer, sources)]
-  if (entry.startedAt !== undefined) parts.push(`up ${uptime(Math.max(0, now - entry.startedAt))}`)
+  if (detail && entry.startedAt !== undefined) parts.push(`up ${uptime(Math.max(0, now - entry.startedAt))}`)
   if (entry.addresses.length) parts.push(`at ${entry.addresses.join(', ')}`)
   const folder = entry.folder && (!viewer.folder || canonical(entry.folder) !== canonical(viewer.folder)) ? entry.folder : undefined
   if (folder) parts.push(`in ${folder}`)

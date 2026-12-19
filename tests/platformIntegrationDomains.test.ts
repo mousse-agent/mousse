@@ -25,12 +25,12 @@ function service(profileId: string): IntegrationDomainServices {
   const profileRoot = mkdtempSync(join(tmpdir(), 'mousse-integration-domain-'))
   roots.push(profileRoot)
   const context = { profileId, profileRoot, secrets: { resolveEnv: (text: string) => text } }
-  const settings = new SettingsStore(MousseConfigStore.load(profileRoot))
+  const settings = new SettingsStore(MousseConfigStore.loadProfile(profileRoot))
   const projects = new ProjectManager(profileRoot)
   const skills = new SkillsRegistry(context), mcp = new McpRegistry(context)
-  const manager = new McpManager(mcp, settings, async () => {}, { context })
+  const manager = new McpManager(mcp, settings, async () => {})
   managers.push(manager)
-  const catalog = new IntegrationCatalog(skills, mcp, manager, settings, new SkillLifecycleService(skills, context), new McpLifecycleService(mcp, manager, context))
+  const catalog = new IntegrationCatalog(skills, mcp, manager, settings, new SkillLifecycleService(skills), new McpLifecycleService(mcp, manager))
   return { profileId, settings, projects, catalog, mcpManager: manager }
 }
 function fixture() {

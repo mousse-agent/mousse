@@ -54,7 +54,7 @@ import { OFFICIAL_REGISTRY_ID, sha256HexSync } from '../../src/mms/extensions/tr
 import { SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { McpRegistry } from '../../src/mms/integrations/mcp/McpRegistry'
 import { McpManager } from '../../src/mms/integrations/mcp/McpManager'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { extensionPanelTools } from '../../src/mms/run/mcp/appTools/extensions'
 import type { ExtensionSummonablePanel, ExtensionToolHost } from '../../src/mms/run/mcp/appTools/host'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
@@ -369,7 +369,7 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
     const now = () => new Date('2026-12-09T12:00:00.000Z')
     store = new ExtensionStateStore(join(profileRoot, 'extensions'))
     secrets = new ExtensionSecrets(profileRoot)
-    const context = createLegacySingleProfileContext({ profileId: 'p1', profileRoot })
+    const context = testProfileContext({ profileId: 'p1', profileRoot })
     skills = new SkillsRegistry(context)
     const mcpRegistry = new McpRegistry(context)
     // Only extension servers: the developer's own MCP config files stay out of this test.
@@ -384,7 +384,7 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
       value.integrations.mcp.enableForMainAgent = true
       value.integrations.mcp.enabledServers = [SERVER_ID]
     })
-    mcp = new McpManager(extensionOnly, settings as never, async () => {}, { context })
+    mcp = new McpManager({ ...extensionOnly, context: context }, settings as never, async () => {})
 
     bridge = new ExtensionIntegrationBridge({
       store,

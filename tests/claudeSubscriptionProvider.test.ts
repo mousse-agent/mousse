@@ -1,3 +1,4 @@
+import { approvalWorker } from './support/approvalWorker'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -149,11 +150,11 @@ describe('Claude Subscription native provider', () => {
     saveKey('original-fixture-key')
     writeFileSync(f.settingsPath, JSON.stringify({
       ...f.settings(),
-      sessions: { thread: { sessionId: 'vendor-session', cwd: f.home, historyKey: createHash('sha256').update(history).digest('hex') } }
+      sessions: { thread: { sessionId: 'vendor-session', cwd: f.home, headEntryId: history } }
     }))
     const service = f.openService()
     try {
-      const send = service.chat({ ...chatInput(f.home), history })
+      const send = service.chat({ ...chatInput(f.home), headEntryId: history, history })
       void send.catch(() => undefined)
       await entered.promise
       saveKey('replacement-fixture-key')
@@ -170,7 +171,7 @@ describe('Claude Subscription native provider', () => {
         credentialIdentity: expect.any(String)
       })
       service.commitConversation('thread', history)
-      await service.chat({ ...chatInput(f.home), history })
+      await service.chat({ ...chatInput(f.home), headEntryId: history, history })
       expect(query.mock.calls[1][0].options.resume).toBe('replacement-session')
     } finally {
       release.resolve()
@@ -308,12 +309,12 @@ describe('Claude Subscription native provider', () => {
     expect(onTool).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'start', toolName: 'Read' })
     )
-    expect(settings().sessions.thread.historyKey).toBeUndefined()
+    expect(settings().sessions.thread.headEntryId).toBeUndefined()
     service.commitConversation('thread', 'canonical history')
-    await service.chat({ ...chatInput(home), history: 'canonical history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'canonical history', history: 'canonical history' })
     expect(inputs[1].options.resume).toBe('vendor-session')
     service.commitConversation('thread', 'next history')
-    await service.chat({ ...chatInput(home), history: 'edited history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'edited history', history: 'edited history' })
     expect(inputs[2].options.resume).toBeUndefined()
     expect(inputs[0].options).toMatchObject({
       permissionMode: 'bypassPermissions',
@@ -330,29 +331,37 @@ describe('Claude Subscription native provider', () => {
     }
     expect(JSON.stringify(settings())).not.toContain('secret')
   })
-  it('/compact resumes the saved session with the focus and keeps it resumable', async () => {
+  it('/compact resumes the saved session with the focus, returns a checkpoint without mutating settings mid-flight, and adopts rotated sessionId via priorCheckpoint', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
-    const boundary = { type: 'system', subtype: 'compact_boundary', session_id: 'vendor-session', compact_metadata: { trigger: 'manual', pre_tokens: 1000 } }
-    const { service, home } = fixture((input) => {
+    const boundary = { type: 'system', subtype: 'compact_boundary', session_id: 'compacted-session', compact_metadata: { trigger: 'manual', pre_tokens: 1000 } }
+    const { service, home, settings } = fixture((input) => {
       inputs.push(input)
-      return fakeQuery(input.prompt === '/compact keep the test names' ? [boundary, result] : [result])
+      return fakeQuery(input.prompt === '/compact keep the test names' ? [boundary, { ...result, session_id: 'compacted-session' }] : [result])
     })
     const signal = new AbortController().signal
     await service.chat(chatInput(home))
     service.commitConversation('thread', 'history')
-    // Another history (an undo since) or another instance: nothing native to compact.
-    expect(await service.compactConversation('thread', 'other history', undefined, undefined, signal)).toBe(false)
-    expect(await service.compactConversation('thread', 'history', 'claude-work', undefined, signal)).toBe(false)
+    // Another head entry (an undo since) or another instance: nothing native to compact.
+    expect(await service.compactConversation('thread', 'other history', undefined, undefined, signal)).toBeNull()
+    expect(await service.compactConversation('thread', 'history', 'claude-work', undefined, signal)).toBeNull()
     expect(inputs).toHaveLength(1)
 
-    expect(await service.compactConversation('thread', 'history', undefined, 'keep the test names', signal)).toBe(true)
+    const checkpoint = await service.compactConversation('thread', 'history', undefined, 'keep the test names', signal)
+    expect(checkpoint).toMatchObject({ provider: 'claude-subscription', sessionId: 'compacted-session', headEntryId: 'history' })
     expect(inputs[1].options.resume).toBe('vendor-session')
     expect(inputs[1].options.model).toBe('sonnet')
+    // Settings file is NOT mutated mid-flight; RunEngine publishes the replacement sessionId atomically.
+    expect(settings().sessions.thread.sessionId).toBe('vendor-session')
     const denied = await inputs[1].options.canUseTool!('Bash', {}, { signal, suggestions: [], toolUseID: 'x' } as never)
     expect(denied.behavior).toBe('deny')
-    // The session keeps its fingerprint: the next turn resumes the compacted session.
-    await service.chat({ ...chatInput(home), history: 'history' })
-    expect(inputs[2].options.resume).toBe('vendor-session')
+    // Next turn adopts the published replacement sessionId via priorCheckpoint.
+    await service.chat({
+      ...chatInput(home),
+      headEntryId: 'history',
+      history: 'history',
+      priorCheckpoint: { sessionId: checkpoint!.sessionId, headEntryId: 'history', runStatus: 'completed' }
+    })
+    expect(inputs[2].options.resume).toBe('compacted-session')
   })
   it.each(['bound', 'legacy'])('/compact falls back for a %s session after managed credentials rotate', async (binding) => {
     const { accountSubject, saveKey } = managedDropIn()
@@ -374,7 +383,7 @@ describe('Claude Subscription native provider', () => {
     try {
       await service.status()
       saveKey('replacement-fixture-key')
-      expect(await service.compactConversation('thread', history, undefined, undefined, new AbortController().signal)).toBe(false)
+      expect(await service.compactConversation('thread', history, undefined, undefined, new AbortController().signal)).toBeNull()
       expect(query.mock.calls.filter(([input]) => input.prompt === '/compact')).toEqual([])
     } finally {
       await service.stop()
@@ -423,7 +432,7 @@ describe('Claude Subscription native provider', () => {
     expect(await settled).toMatchObject({ message: 'Compaction stopped' })
     clock.mockRestore()
     expect(inputs.filter((input) => typeof input.prompt === 'string' && input.prompt.startsWith('/compact'))).toEqual([])
-    await service.chat({ ...chatInput(home), history: 'history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'history', history: 'history' })
     expect(inputs.at(-1)!.options.resume).toBe('vendor-session')
   })
   it('/compact stopped after Claude Code compacted is not taken: the next turn starts a new session', async () => {
@@ -444,7 +453,7 @@ describe('Claude Subscription native provider', () => {
     await service.chat(chatInput(home))
     service.commitConversation('thread', 'history')
     await expect(service.compactConversation('thread', 'history', undefined, undefined, stop.signal)).rejects.toThrow('Compaction stopped')
-    await service.chat({ ...chatInput(home), history: 'history' })
+    await service.chat({ ...chatInput(home), headEntryId: 'history', history: 'history' })
     expect(inputs.at(-1)!.options.resume).toBeUndefined()
   })
   it('a one-shot runs one turn with no tools and no saved session, and returns the answer', async () => {
@@ -743,7 +752,7 @@ describe('Claude Subscription native provider', () => {
     const { credentialIdentity } = settings().sessions.thread
     service.commitConversation('thread', 'history')
     // Another instance never resumes this instance's session.
-    await service.chat({ ...chatInput(home), instanceId: 'claude-work', history: 'history' })
+    await service.chat({ ...chatInput(home), instanceId: 'claude-work', headEntryId: 'history', history: 'history' })
     expect(inputs[1].options.resume).toBeUndefined()
     expect(settings().sessions.thread.instanceId).toBe('claude-work')
 
@@ -751,26 +760,25 @@ describe('Claude Subscription native provider', () => {
     const directory = join(home, 'providers', 'claude-subscription')
     const legacy = (session: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...settings(), ...extra, sessions: { thread: session } }))
-    const key = createHash('sha256').update('history').digest('hex')
-    legacy({ sessionId: 'old-session', cwd: home, model: 'sonnet', historyKey: key, credentialIdentity })
+    legacy({ sessionId: 'old-session', cwd: home, model: 'sonnet', headEntryId: 'history', credentialIdentity })
     const reloaded = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
       launchConfig: () => ({ binaryPath: join(home, 'claude') }),
       live: false,
       query: (input) => { inputs.push(input); return fakeQuery([result]) },
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
-    await reloaded.chat({ ...chatInput(home), history: 'history' })
+    await reloaded.chat({ ...chatInput(home), headEntryId: 'history', history: 'history' })
     expect(inputs[2].options.resume).toBe('old-session')
 
     // A session from an older separate (profile-private) sign-in is never resumed.
-    legacy({ sessionId: 'isolated-session', cwd: home, model: 'sonnet', historyKey: key, instanceId: 'claude', credentialIdentity }, { loginPolicy: 'isolated' })
+    legacy({ sessionId: 'isolated-session', cwd: home, model: 'sonnet', headEntryId: 'history', instanceId: 'claude', credentialIdentity }, { loginPolicy: 'isolated' })
     const switched = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
       launchConfig: () => ({ binaryPath: join(home, 'claude') }),
       live: false,
       query: (input) => { inputs.push(input); return fakeQuery([result]) },
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
-    await switched.chat({ ...chatInput(home), instanceId: 'claude', history: 'history' })
+    await switched.chat({ ...chatInput(home), instanceId: 'claude', headEntryId: 'history', history: 'history' })
     expect(inputs[3].options.resume).toBeUndefined()
   })
   describe('a stopped turn keeps its native session (issue #142)', () => {
@@ -788,12 +796,12 @@ describe('Claude Subscription native provider', () => {
         })()
         return Object.assign(events, { close: vi.fn(), interrupt: vi.fn(async () => {}) }) as unknown as Query
       })
-      await service.chat({ ...chatInput(home), history: '' })
+      await service.chat({ ...chatInput(home), headEntryId: null, history: '' })
       service.commitConversation('thread', 'H1')
-      await expect(service.chat({ ...chatInput(home), history: 'H1', signal: stop.signal })).rejects.toThrow()
-      // The adapter fingerprints the history as the stopped turn left it: H1 and the stopped request.
+      await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1', signal: stop.signal })).rejects.toThrow()
+      // The adapter records the head cursor the stopped turn left: H1 and the stopped request.
       service.commitInterrupted('thread', 'H1 + stopped request')
-      await service.chat({ ...chatInput(home), history: 'H1 + stopped request' })
+      await service.chat({ ...chatInput(home), headEntryId: 'H1 + stopped request', history: 'H1 + stopped request' })
       return inputs
     }
 
@@ -970,14 +978,15 @@ describe('Claude Subscription native provider', () => {
             const run = engine.getActiveRun(threadId)
             return run ? { runId: run.runId, instanceId: 'claude-subscription', provider: 'claude', origin: 'interactive', ...state, startedByPerson: true } : null
           },
-          effectDelivery: () => false,
           continuationDue: () => undefined
         })
         const sent = await engine.dispatch({ kind: 'send', threadId: 'thread', clientRequestId: 'claude-run', source: 'gui' })
         if (sent.status !== 'accepted') throw new Error('send rejected')
         engine.markStarting(sent.runId)
         engine.markRunning(sent.runId)
-        return { engine, state, close: () => db.close() }
+        const worker = approvalWorker(engine, questions)
+        worker.start()
+        return { engine, state, close: async () => { await worker.stop(); db.close() } }
       }
 
       it('is offered on a Bash prompt, answers the same command again, and still asks for another command or another shell', async () => {
@@ -1016,7 +1025,7 @@ describe('Claude Subscription native provider', () => {
           expect(prompts.every((entry) => entry.options.join() === 'allow,allow_always,reject')).toBe(true)
           expect(engine.approvals.listRules('thread')).toEqual([expect.objectContaining({ permissionKey: 'claude:command', grantedUnder: 'accept_edits' })])
         } finally {
-          close()
+          await close()
         }
       })
 
@@ -1050,7 +1059,7 @@ describe('Claude Subscription native provider', () => {
           expect(prompts[1]!.prompt).toMatch(/^Claude Code asks even in Full access: its own safety check\./)
           expect(prompts[1]!.options).toEqual(['allow', 'reject'])
         } finally {
-          close()
+          await close()
         }
       })
     })
@@ -1447,10 +1456,10 @@ describe('a plan usage limit (one-shot query)', () => {
       inputs.push(input)
       return inputs.length === 1 ? fakeQuery([init, rejected(), failure()]) : fakeQuery([result])
     })
-    await expect(service.chat({ ...chatInput(home), history: 'H1' })).rejects.toMatchObject({ code: 'provider_usage_limit' })
-    // The adapter reports the history the failed turn left: H1 and its request.
+    await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1' })).rejects.toMatchObject({ code: 'provider_usage_limit' })
+    // The adapter reports the head cursor the failed turn left: H1 and its request.
     service.commitFailed('thread', 'H1 + request')
-    await service.chat({ ...chatInput(home), history: 'H1 + request' })
+    await service.chat({ ...chatInput(home), headEntryId: 'H1 + request', history: 'H1 + request' })
     expect(inputs[1].options.resume).toBe('vendor-session')
   })
 
@@ -1461,9 +1470,9 @@ describe('a plan usage limit (one-shot query)', () => {
       inputs.push(input)
       return inputs.length === 1 ? fakeQuery([init, rejected(), assistantText, failure({ api_error_status: 503, errors: ['overloaded'] })]) : fakeQuery([result])
     })
-    await expect(service.chat({ ...chatInput(home), history: 'H1' })).rejects.toThrow('overloaded')
+    await expect(service.chat({ ...chatInput(home), headEntryId: 'H1', history: 'H1' })).rejects.toThrow('overloaded')
     service.commitFailed('thread', 'H1 + request')
-    await service.chat({ ...chatInput(home), history: 'H1 + request' })
+    await service.chat({ ...chatInput(home), headEntryId: 'H1 + request', history: 'H1 + request' })
     expect(inputs[1].options.resume).toBeUndefined()
   })
 })

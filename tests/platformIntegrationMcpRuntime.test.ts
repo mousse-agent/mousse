@@ -1,4 +1,5 @@
 import { rm } from 'fs/promises'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
 import { describe, expect, it } from 'vitest'
@@ -38,15 +39,14 @@ function managerFor(
       diagnostics: []
     })
   } as unknown as McpRegistry
-  return new McpManager(registry, store as never, async () => {}, {
-    clientFactory: factory,
-    context: context
+  return new McpManager({ ...registry, context: context
       ? {
           profileId: context.profileId,
           profileRoot: context.profileRoot,
           secrets: { resolveEnv: (value) => value }
         }
-      : undefined
+      : testProfileContext() }, store as never, async () => {}, {
+    clientFactory: factory
   })
 }
 
@@ -225,14 +225,13 @@ describe('I01 MCP runtime defects', () => {
         })
       } as unknown as McpRegistry
       const manager = new McpManager(
-        registry,
+        { ...registry, context: context },
         settingsStore((settings) => {
           settings.integrations.mcp.enabled = true
           settings.integrations.mcp.enableForMainAgent = true
           settings.integrations.mcp.enabledServers = ['inst-echo']
         }) as never,
-        async () => {},
-        { context }
+        async () => {}
       )
       const listed = await manager.listTools('inst-echo')
       expect(listed.map((tool) => tool.toolName).sort()).toEqual(['echo', 'fail', 'hang', 'picture'])
@@ -273,10 +272,9 @@ describe('I01 MCP runtime defects', () => {
       expect(hasMcpOAuthTokens('removed-installation', oauthDir, context.profileId)).toBe(true)
 
       const manager = new McpManager(
-        { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) } as never,
+        { context: context, discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settingsStore() as never,
-        async () => {},
-        { context }
+        async () => {}
       )
       await manager.revokeServer('removed-installation')
       expect(hasMcpOAuthTokens('removed-installation', oauthDir, context.profileId)).toBe(false)
@@ -292,10 +290,9 @@ describe('I03 managed MCP lifecycle', () => {
     try {
       const registry = new McpRegistry(context)
       const manager = new McpManager(registry, settingsStore() as never, async () => {}, {
-        context,
         clientFactory: injectedFactory()
       })
-      const lifecycle = new McpLifecycleService(registry, manager, context)
+      const lifecycle = new McpLifecycleService(registry, manager)
       const created = await lifecycle.create({
         name: 'managed-echo',
         scope: 'global',
@@ -320,8 +317,8 @@ describe('I03 managed MCP lifecycle', () => {
     const { root, context } = await makeTempProfile()
     try {
       const registry = new McpRegistry(context)
-      const manager = new McpManager(registry, settingsStore() as never, async () => {}, { context })
-      const lifecycle = new McpLifecycleService(registry, manager, context)
+      const manager = new McpManager(registry, settingsStore() as never, async () => {})
+      const lifecycle = new McpLifecycleService(registry, manager)
       await expect(
         lifecycle.create({
           name: 'bad-url',
@@ -348,10 +345,9 @@ describe('I03 managed MCP lifecycle', () => {
     try {
       const registry = new McpRegistry(context)
       const manager = new McpManager(registry, settingsStore() as never, async () => {}, {
-        context,
         clientFactory: injectedFactory()
       })
-      const lifecycle = new McpLifecycleService(registry, manager, context)
+      const lifecycle = new McpLifecycleService(registry, manager)
       const global = await lifecycle.create({
         name: 'same-name', scope: 'global', transport: 'stdio', command: 'node'
       })
@@ -460,13 +456,13 @@ it.each(['disable', 'delete', 'edit', 'unauthorized', 'unreachable'])('managed c
   let connects = 0, broken = false
   const registry = new McpRegistry(context)
   const manager = new McpManager(registry, settingsStore() as never, async () => {}, {
-    context, clientFactory: injectedFactory({ onConnect: () => {
+    clientFactory: injectedFactory({ onConnect: () => {
       connects++
       if (broken) throw new Error(change)
     } })
   })
   try {
-    const lifecycle = new McpLifecycleService(registry, manager, context)
+    const lifecycle = new McpLifecycleService(registry, manager)
     const created = await lifecycle.create({ name: 'managed', scope: 'global', transport: 'http', url: 'https://example.test/mcp', authMode: 'anonymous' })
     await manager.listTools(created.installationId)
     broken = change === 'unauthorized' || change === 'unreachable'

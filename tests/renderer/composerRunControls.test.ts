@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pickedSelection } from '../../src/shared/modelSelection'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,20 +31,21 @@ const sonnet: LlmModelOption = { id: 'sonnet', label: 'Sonnet 5', efforts: ['low
 const plain: LlmModelOption = { id: 'plain', label: 'Plain 1' }
 
 function provider(models: LlmModelOption[], autoPermissionMode = true, label = 'Claude Code', id = 'claude-subscription'): ProviderWithStatus {
-  return { id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
+  return { id, instanceId: id === 'claude-subscription' ? 'claude' : id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
 function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
+  const providers = options.providers ?? [provider(options.models ?? [opus, sonnet, plain], options.auto ?? true, options.agent)]
   const props: ComposerFooterProps = {
     ...options.footer,
     run: {
-      providers: options.providers ?? [provider(options.models ?? [opus, sonnet, plain], options.auto ?? true, options.agent)],
+      providers,
       selectedProviderId: options.providerId ?? 'claude-subscription',
-      ...(options.instanceId ? { selectedInstanceId: options.instanceId } : {}),
-      selectedModelId: options.modelId ?? 'opus:high',
+      selectedInstanceId: options.instanceId ?? providers[0]?.instanceId,
+      selectedModel: pickedSelection(options.modelId ?? 'opus:high', providers.flatMap((entry) => entry.models)),
       modelMenuOpen: options.open ?? true,
       onModelMenuOpenChange,
       onModelSelect,
@@ -95,7 +97,7 @@ describe('composer model picker', () => {
     expect(levels()).toEqual(['Low', 'Medium', 'High', ...(offered.includes('Extra high') ? ['Extra high'] : [])])
     expect(checkedLevel()).toBe('High')
     act(() => level('Low').click())
-    expect(onModelSelect).toHaveBeenCalledWith(id, `${model}-low`, undefined)
+    expect(onModelSelect).toHaveBeenCalledWith(id, `${model}-low`, id)
   })
 
   it('shows reasoning levels for native Antigravity agy models from session/new configOptions and availableModels', async () => {
@@ -157,11 +159,11 @@ describe('composer model picker', () => {
     expect(levels()).toEqual(['Low', 'Medium', 'HighDefault', 'Extra high'])
     expect(checkedLevel()).toBe('Extra high')
     act(() => level('Medium').click())
-    expect(onModelSelect).toHaveBeenCalledWith('antigravity', 'gemini-4-neon:medium', undefined)
+    expect(onModelSelect).toHaveBeenCalledWith('antigravity', 'gemini-4-neon:medium', 'antigravity')
 
     // Clicking Claude Opus 5.5 selects it at its default level. Beside Antigravity's logo it is named in full.
     clickModel('Claude Opus 5.5')
-    expect(onModelSelect).toHaveBeenLastCalledWith('antigravity', 'claude-opus-5-5:high', undefined)
+    expect(onModelSelect).toHaveBeenLastCalledWith('antigravity', 'claude-opus-5-5:high', 'antigravity')
 
     // Claude Opus 5.5 shows its three levels and notes that a saved Extra high runs at the default.
     render({ ...agy, modelId: 'claude-opus-5-5:xhigh' })

@@ -54,7 +54,7 @@ function Preview() {
         profileId: 'profile-a',
         settings: {
           identity: { name: 'Unavailable model', slug: 'unavailable-model', purpose: 'Broken catalog ref', tags: ['broken'] },
-          primaryModel: { ref: { providerId: 'xai', modelId: 'removed-model' }, capabilityOverrides: {} }
+          primaryModel: { ref: { instanceId: 'pi:xai', providerId: 'xai', modelId: 'removed-model' }, capabilityOverrides: {} }
         },
         systemPrompt: 'Keep this prompt.'
       })

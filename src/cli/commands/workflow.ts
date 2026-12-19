@@ -5,6 +5,7 @@ import type { WorkflowDocumentDto, WorkflowLibraryDto } from '../../shared/workf
 import type { WorkflowRunStartParams, WorkflowRunView } from '../../shared/workflowRunPlatform'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { flagString, type ParsedArgs } from '../parseArgs'
 import { writeError, writeOutput } from '../output'
 
@@ -244,12 +245,9 @@ export async function runWorkflow(args: ParsedArgs): Promise<void> {
     request = await prepareWorkflowCommand(args)
     // Do not use openMms: its chat override path can persist provider settings.
     client = await connectDaemonClient({ homeDir: args.globals.homeDir || undefined })
-    const status = await client.request<{ defaultProfileId: string }>('profiles.status')
-    await client.request('profiles.bind', { profile: args.globals.profile ?? status.defaultProfileId })
-    const bound = await client.request<{ binding: { profileId: string } | null }>('profiles.status')
-    if (!bound.binding?.profileId) throw new Error('Daemon did not bind the requested profile')
+    const { profile } = await bindDaemonProfile(client, args.globals.profile)
     process.on('SIGINT', interrupt)
-    process.exitCode = await executeWorkflowCommand(request, client, bound.binding.profileId, {
+    process.exitCode = await executeWorkflowCommand(request, client, profile.id, {
       emit: (event) => writeOutput(args.globals.mode, event), signal: controller.signal
     })
   } catch (error) {

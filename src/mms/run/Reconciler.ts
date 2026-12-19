@@ -286,7 +286,7 @@ export class Reconciler {
    * the dead effect stored the send, a fresh `turn.start` (next effect ordinal) is enqueued with that
    * payload (`reconcile.restarted_queued_run`; image data is not stored, so images arrive empty);
    * without one (a pre-Phase-2b run) the run ends `cancelled` with `NO_TURN_PAYLOAD_ERROR`
-   * (`reconcile.cancelled_stranded_run`). Queue items and wake or integration runs are left to
+   * (`reconcile.cancelled_stranded_run`). Queue items and wake runs are left to
    * their own recovery (`strandedQueuedRuns`).
    */
   private queuedStarts(

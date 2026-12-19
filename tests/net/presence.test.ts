@@ -74,16 +74,16 @@ async function pair(
   return { a, b, follower: joined.node, authority: joined.authority }
 }
 
-it('reads a peer whose daemon has no net.info as older, with the other fields absent', async () => {
+it('leaves the version unknown when the peer refuses a version query', async () => {
   const { a, b, follower, authority } = await pair((rpc) => rpc.registry.delete('net.info'))
-  // The follower still asks the authority, and that answer is what marks the authority as old.
-  await vi.waitFor(async () => expect((await rowFor(b.net, authority)).olderThanThis).toBe(true))
+  await b.net.request('net.update.there', { node: authority, step: 'refresh' })
   const old = await rowFor(b.net, authority)
   expect(old.state).toBe('open')
+  expect(old.olderThanThis).toBe(false)
   expect(old.version).toBeUndefined()
   expect(old.platform).toBeUndefined()
   expect(old.route).toMatchObject({ transport: 'direct', direction: 'out' })
-  // The follower is current, and the old authority can still read it.
+  // The authority can still read the follower's actual version.
   await vi.waitFor(async () => expect((await rowFor(a.net, follower)).version).toBe('0.1.3'))
   expect((await rowFor(a.net, follower)).olderThanThis).toBe(false)
 }, 30000)
@@ -99,7 +99,7 @@ it('adds the update column to a presence table from an older build, keeping its 
   db.database.prepare("INSERT INTO net_peer_presence(node,version) VALUES('n1','0.1.0')").run()
   ensurePresenceTable(db)
   const presence = new PeerPresence(db, new FakeClock(1_000))
-  expect(presence.get('n1' as NodeId)).toMatchObject({ version: '0.1.0', legacy: false })
+  expect(presence.get('n1' as NodeId)).toMatchObject({ version: '0.1.0' })
   presence.info('n1' as NodeId, {
     v: 1,
     version: '0.1.2',

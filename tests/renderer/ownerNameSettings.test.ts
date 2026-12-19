@@ -7,7 +7,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -27,10 +27,9 @@ let service: { settings: SettingsStore; ownerAddress: OwnerAddress }
 
 /** The profile as the service opens it, and a window bridged to it as the app's preload is. */
 function openProfile() {
-  const config = MousseConfigStore.load(home)
+  const config = MousseConfigStore.loadProfile(home)
   const settings = new SettingsStore(config)
   const ownerAddress = new OwnerAddress(config)
-  ownerAddress.migrate()
   service = { settings, ownerAddress }
   const listeners = new Set<(settings: MousseSettings) => void>()
   const ctx = { mms: service, connection: { clientType: 'gui' }, emitEvent: (type: string, data: { settings: MousseSettings }) => { if (type === 'settings.changed') for (const listener of listeners) listener(data.settings) } } as unknown as HandlerContext
@@ -65,7 +64,6 @@ async function blur() {
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'mousse-owner-name-settings-'))
-  writeFileSync(join(home, 'mousse.conf'), JSON.stringify({ version: 1, settings: { profile: { username: 'Wobbly Pickle' } } }))
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)

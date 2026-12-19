@@ -7,7 +7,7 @@ const startup = vi.hoisted(() => {
   // A feature someone passed on the command line, which the app must keep.
   const switches = new Map([['enable-features', 'FeatureFromCommandLine']])
   return {
-    pending, ready, ipc: false, chrome: false, windows: [] as Array<any>, controller: null as any, controllers: [] as Array<any>, ipcDeps: null as any, failLoads: 0, switches, featuresWhenReady: undefined as string | undefined,
+    pending, ready, ipc: false, chrome: null as unknown, windows: [] as Array<any>, controller: null as any, controllers: [] as Array<any>, ipcDeps: null as any, failLoads: 0, switches, featuresWhenReady: undefined as string | undefined,
     // The notification-area icon main makes on Windows.
     tray: { enabled: false, made: [] as Array<{ destroyed: boolean; template: Array<{ label?: string; click?: () => void }> }> },
     stopServiceForQuit: null as any,
@@ -52,7 +52,7 @@ vi.mock('electron', async () => {
     readonly loadURL = vi.fn(async (url: string) => {
       if (startup.failLoads > 0) { startup.failLoads--; throw new Error('load failed') }
       expect(startup.ipc).toBe(true)
-      expect(startup.chrome).toBe(true)
+      expect(startup.chrome).toBe(this)
       expect(url).not.toMatch(/^data:/)
       this.emit('ready-to-show')
       this.#webContents.emit('did-finish-load')
@@ -60,7 +60,7 @@ vi.mock('electron', async () => {
     readonly loadFile = vi.fn(async () => {
       if (startup.failLoads > 0) { startup.failLoads--; throw new Error('load failed') }
       expect(startup.ipc).toBe(true)
-      expect(startup.chrome).toBe(true)
+      expect(startup.chrome).toBe(this)
       this.emit('ready-to-show')
       this.#webContents.emit('did-finish-load')
     })
@@ -114,7 +114,7 @@ vi.mock('electron', async () => {
 })
 vi.mock('../src/cli/cliLaunch', () => ({ detectCliMode: () => false, stripCliModeArgs: (args: unknown) => args }))
 vi.mock('../src/cli/electronContext', () => ({ configureElectronContext: vi.fn() }))
-vi.mock('../src/mms/config/MousseConfigStore', () => ({ MousseConfigStore: { load: () => ({}) } }))
+vi.mock('../src/mms/config/MousseConfigStore', () => ({ MousseConfigStore: { windowSettings: () => ({}) } }))
 vi.mock('../src/main/startupAppearance', () => ({ readStartupAppearance: (_home: string, fallback: unknown) => fallback }))
 vi.mock('../src/mms/settings/SettingsStore', async () => {
   const { getDefaultSettings } = await import('../src/shared/settings')
@@ -145,7 +145,7 @@ vi.mock(import('../src/main/mms/guiConnectionLog'), async (importOriginal) => ({
 vi.mock('../src/main/ipc/registerGuiIpc', () => ({
   registerGuiIpc: (deps: unknown) => { startup.ipc = true; startup.ipcDeps = deps },
   getWindowShortcuts: () => startup.appShortcuts,
-  attachWindowListeners: () => { startup.chrome = true }
+  attachWindowListeners: (getWindow: () => unknown) => { startup.chrome = getWindow() }
 }))
 vi.mock('../src/main/fonts/registerFontIpc', () => ({ registerFontIpc: vi.fn() }))
 vi.mock('../src/main/browser/BrowserViewManager', () => ({ BrowserViewManager: class {} }))
@@ -182,6 +182,7 @@ async function startMain(): Promise<void> {
 it('uses memory saver by default only in the Linux main window', async () => {
   await startMain()
   await vi.waitFor(() => expect(startup.windows).toHaveLength(1))
+  expect(startup.chrome).toBe(startup.windows[0])
   const args: string[] = startup.windows[0].options.webPreferences.additionalArguments
   expect(args.includes('--js-flags=--memory-saver-mode')).toBe(process.platform === 'linux')
 })

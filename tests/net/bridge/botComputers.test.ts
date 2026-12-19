@@ -38,7 +38,7 @@ function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?:
     computerStatus: (node: NodeId) => (options.engine!.notUsed && node === REFUSING ? { kind: 'not_used' } : { kind: 'online' })
   }
   return new PeerDirectory({
-    net: { featureEnabled: () => true, runtime: () => runtime } as never,
+    net: { v1On: () => true, runtime: () => runtime } as never,
     engine: () => engine as unknown as EngineDirectoryPort | undefined
   })
 }

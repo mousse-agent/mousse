@@ -15,7 +15,6 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { createHarnessGateway, type Harness } from '../../src/mms/harness/gateway'
-import { ALL_MIRROR_FIELDS, LAUNCH_MIRROR_FIELDS } from '../../src/mms/harness/vendorMirror'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -159,12 +158,7 @@ export function startProfile(home: string, store: ProfileStore, binaries: { clau
         store.seedVersion = next.seedVersion
         store.removed = next.removed
       }
-    },
-    mirrorFor: (instanceId) =>
-      instanceId === 'claude' ? claude.vendorMirror(ALL_MIRROR_FIELDS)
-        : instanceId === 'codex' ? codex.vendorMirror(ALL_MIRROR_FIELDS)
-          : instanceId === 'antigravity' ? antigravity.vendorMirror(LAUNCH_MIRROR_FIELDS)
-            : undefined
+    }
   })
   instanceMap.list()
   harness = createHarnessGateway({

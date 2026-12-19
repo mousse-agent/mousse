@@ -27,7 +27,6 @@ import { BOT_WORK_LEVELS } from '../../../../shared/bots/personal/definition'
 import { workLevelOf } from '../../../../shared/bots/personal/modelSlots'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
 import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
-import { archivedAtOf } from '../../../../shared/archivedAt'
 import { RemoteThreadRefusal, SEARCH_MS, type RemoteComputerReach, type RemoteTarget, type RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import { cutEnd, messageRows, nextAfterIndexOf, textOffsetProblem, type MessageRow } from './messageRows'
 import { fitPage as fitBytes, makeCursor, pageEnd, readCursor } from './paging'
@@ -114,17 +113,6 @@ export const BOT_NOTIFY_NEXT = 'You wake here in your chat when that thread fini
  */
 export const BOT_JOB_NEXT = 'This job is in your ledger: you are told here in your chat when that thread finishes or waits for a person, with its report and link. Do not call thread_wait to check: tell your owner in one line what you started, with the link, and end your turn.'
 
-/** What an agent (not a bot) is told of a thread it started out of the person's sidebar. */
-/**
- * What an agent's older call that asked for `hidden` (no `kind`) is told: its thread shows (#2004), and what it meant by
- * hiding one is a subagent.
- */
-const HIDDEN_SHOWN_NOTE = ' hidden is for a personal bot\'s thread, so it shows all the same: for a private helper of your own, start a subagent (thread_create kind "subagent").'
-/**
- * What an agent's older call (no `kind`) that asked for `notify` in its own project is told: the thread is still
- * created for compatibility, and the note points it to `kind: "subagent"`.
- */
-const SAME_PROJECT_NOTIFY_NOTE = ' For work in your own project that reports back to you, start a subagent (thread_create kind "subagent") instead of an independent thread.'
 const AGENT_HIDDEN_NOTE = 'It is out of the person\'s sidebar: the side panel of your thread lists it, and so does All in the sidebar; it notifies them like any thread when it needs them, and shows in the sidebar once they write in it. thread_update with hidden: false shows it there.'
 
 /** Whether a local `thread_create` targets the caller's own project (both in the same project, or both in No project). */
@@ -1027,7 +1015,6 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
         ...base,
         ...(result.resultText !== undefined ? { resultText: result.resultText } : {}),
         ...(result.resultChars !== undefined ? { resultTruncated: true, resultChars: result.resultChars, hint: RESULT_READ_ON } : {}),
-        ...(result.resultText === undefined && result.via === 'poll' ? { hint: `${computer} runs an older Mousse, which does not hand over the run's final text with the wait: read it with thread_read view "messages".` } : {})
       }
     case 'needs_input':
       return {
@@ -1672,7 +1659,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const notify = notifyArg(args)
     const caller = !bot ? host.threadMeta?.(ctx.caller.threadId) : undefined
     const sameProject = !bot && isSameRemoteProject(caller, args)
-    if (!bot && notify && sameProject && args.kind !== undefined && args.userRequestedThread !== true)
+    if (!bot && notify && sameProject && args.userRequestedThread !== true)
       throw new Error(sameProjectNotifyRefusal({ remote: true, hasProject: Boolean(caller?.projectId) }))
     if (notify && args.firstMessage === undefined) throw new Error('notify tells you when the work of message settles: give a message, or leave notify out.')
     // A bot's notify is a wake on the thread there (`botNotify`), as on this computer; Mousse follows it there.
@@ -1743,7 +1730,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `The thread exists on ${launched.computer}; ${launched.computer} has not confirmed the first message yet. Mousse keeps trying under the same key, so do not send it again: call thread_create again with the same clientRequestId to learn what became of it.`
           : `Started on ${launched.computer}. Its questions and approvals wait on that computer.${bot
             ? ' Your chat lists it.'
-            : ` It shows in that computer's sidebar.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}${notify && sameProject && args.userRequestedThread !== true ? SAME_PROJECT_NOTIFY_NOTE : ''}`}`
+            : ` It shows in that computer's sidebar.`}`
     })
   }
   /**
@@ -1843,7 +1830,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         pullRequest: pullRequestOf(isRecordValue(thread.pullRequest) ? (thread.pullRequest as unknown as ThreadPullRequestLink) : null),
         messages: count.total,
         updatedAt: typeof thread.updatedAt === 'string' ? thread.updatedAt : null,
-        ...listedFlags({ archivedAt: archivedAtOf(thread) ?? null, hidden: thread.hidden === true }),
+        ...listedFlags({ archivedAt: typeof thread.archivedAt === 'string' ? thread.archivedAt : null, hidden: thread.hidden === true }),
         hint: SUMMARY_NEXT
       })
     }
@@ -3131,7 +3118,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       }
     },
     {
-      // Was `thread_interrupt`, which still calls it (`MOUSSE_TOOL_ALIASES`).
       name: 'thread_stop',
       description: 'Stop a run of another thread: the run you name, which must still be the thread\'s active (or paused) run, and the subagents below it, as a Stop in the app does. Queued messages a person sent stay, held: nothing runs them by itself after the Stop. A personal bot\'s Stop does not hold the messages that bot queued there: they run after the stopped turn, and the rest then goes on after them. The result lists under held the queued messages the Stop left waiting (count, ids, first words); they wait until a person sends them or the thread runs a turn again. Name the run you read; if it has ended or another run started, nothing is stopped and you are told which run is active. A paused run is ended too. ' + REMOTE_REACH + ' There it stops the run whoever started it on a thread that computer lets this one\'s agents change; on any other thread there it stops only a run an agent of this computer started (yours, or one a message from an agent here started), and a person\'s run is left to a person there. ' + SUBAGENT_CANCEL,
       inputSchema: {
@@ -3286,7 +3272,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       }
     },
     {
-      // `thread_hide` calls its `hidden` (`MOUSSE_TOOL_ALIASES`).
       name: 'thread_update',
       botDescription: 'Hide a thread you started from your owner\'s sidebar (hidden: true), or show it there again (hidden: false). Nothing in the thread changes: it keeps working, and your chat lists it, where your owner opens it. Show it only if your owner explicitly asks to see, follow or chat in that thread. Only threads you started.',
       botInputSchema: {
@@ -3430,7 +3415,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           effort: { type: 'string', description: 'The reasoning level of the model, one of its efforts in model_list; needs model.' },
           level: { type: 'string', enum: [...BOT_WORK_LEVELS], description: 'For a personal bot, the Work level. Defaults to your usual level.' },
           slot: { type: 'string', description: 'For a personal bot, a custom Work slot your owner set up.' },
-          message: { type: 'string', description: 'Sent to the new thread as your message, so it starts working. firstMessage is its older name.' },
+          message: { type: 'string', description: 'Sent to the new thread as your message, so it starts working.' },
           ask: { type: 'string', description: 'For a personal bot: the ask asks_save returned for this work; left out, Mousse saves one.' },
           retryFrom: { type: 'string', description: 'Bot only. Previous attempt ID for an owner-requested retry.' },
           hidden: { type: 'boolean', description: 'A personal bot\'s only. Defaults to true: the thread is out of your owner\'s sidebar (with computer, that computer\'s), where it would crowd their own threads. Your chat lists it, your owner opens or shows it from there, and it shows in the sidebar once they write in it; it still notifies them when it needs them. Set hidden: false only if your owner explicitly asks to see, follow or chat in that thread. thread_update hidden changes it later. An agent\'s thread always shows: leave hidden out, and start a subagent (kind "subagent") for work of your own out of the person\'s sight.' },
@@ -3449,11 +3434,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       // computer names nothing here.
       target: (args) => ({ projectId: args.computer === undefined && typeof args.projectId === 'string' && args.projectId ? args.projectId : undefined }),
       handler: async (args, ctx) => {
-        // #2004: an agent's thread is a handoff (another project, or work the person will take over) and always shows in the
-        // person's sidebar; work of its own out of their sight is a subagent. `hidden` stays a personal bot's (#2003). A new
-        // caller that names the kind is told; an older one (no `kind`) gets the thread it always got, shown, and is told why
-        // in its result. The service and the launch there never hide an agent's thread.
-        if (!ctx.turn.bot && args.hidden === true && args.kind !== undefined)
+        if (!ctx.turn.bot && args.hidden === true)
           throw new Error('hidden is for a personal bot\'s thread. A thread you start is a handoff to the person and always shows in their sidebar: leave hidden out. For work you still follow, even when the person calls it a thread, or out of their sight, start a subagent (kind "subagent").')
         if (args.computer !== undefined) return createOnComputer(args, ctx)
         if (!host.createThread) return notAvailable('thread_create')
@@ -3494,7 +3475,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const notify = notifyArg(args)
         const caller = !bot ? host.threadMeta?.(ctx.caller.threadId) : undefined
         const sameProject = !bot && isSameLocalProject(caller, projectId)
-        if (!bot && notify && sameProject && args.kind !== undefined && args.userRequestedThread !== true)
+        if (!bot && notify && sameProject && args.userRequestedThread !== true)
           throw new Error(sameProjectNotifyRefusal({ hasProject: projectId !== null }))
         if (notify && args.firstMessage === undefined) throw new Error('notify tells you when the work of message settles: give a message, or leave notify out.')
         if (notify && !bot && !host.watchSettle) return notAvailable('thread_create with notify')
@@ -3591,7 +3572,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const setup = !created.replayed && created.firstMessage?.sent === true ? await setupOf(host, created.threadId, created.firstMessage) : {}
         // As the thread is now: a retry reports the thread the first call made.
         const hidden = host.threadMeta?.(created.threadId)?.hidden === true
-        const shownNote = `It shows in the person's sidebar: an independent thread they follow there.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}${notify && sameProject && args.userRequestedThread !== true ? SAME_PROJECT_NOTIFY_NOTE : ''}`
+        const shownNote = `It shows in the person's sidebar: an independent thread they follow there.`
         return json({ ...created, link: linkOf(created.threadId), ...watched, ...setup, hidden, note: hidden ? AGENT_HIDDEN_NOTE : shownNote })
       }
     },
@@ -3773,7 +3754,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       }
     },
     {
-      // Was `thread_merge_back`, which still calls it (`MOUSSE_TOOL_ALIASES`).
       name: 'thread_return',
       botDescription: BOT_THREAD_TOOL_TEXT.thread_return,
       description: 'From a fork, hand what it did since the fork point to the thread it was forked from. The parent receives a summary on its next turn; code is not merged (the parent brings it in with git). Only when the fork\'s latest run completed.',

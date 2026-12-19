@@ -296,7 +296,7 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       recorder.respond(slowThenQuick('Done.'))
       const turn = harness(project)
       // As the orchestrator does after a Stop: the thread's history then, which the session is saved against.
-      turn.host.context.nativeHistoryNow = () => 'user: Say hello\nassistant: (stopped)'
+      turn.host.context.headEntryIdNow = () => 'user: Say hello\nassistant: (stopped)'
       const record = onHold(turn)
       const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
       await vi.waitFor(() => expect(record.shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })

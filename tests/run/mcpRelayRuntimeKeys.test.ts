@@ -179,7 +179,7 @@ describe('Codex', () => {
   const host = (mcp: McpAttachment | null): AdapterHost => ({
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (value) => `history+${value}` }
+    context: { headEntryIdAfterTurn: (value) => `history+${value}` }
   })
   const control = () => ({ drainSteer: () => undefined, heartbeat: () => {} })
 
@@ -209,11 +209,11 @@ describe('Codex', () => {
     const codex = service(replay)
     const adapter = new CodexAdapter(() => codex)
     await adapter.startTurn(input(), sink(), control(), host(MCP))
-    const second = await adapter.startTurn(input({ prompt: 'two', nativeHistory: 'history+one' }), sink(), control(), host(relayed('rev-1')))
+    const second = await adapter.startTurn(input({ prompt: 'two', headEntryId: 'history+one', priorHistory: 'history+one' }), sink(), control(), host(relayed('rev-1')))
     expect(second).toMatchObject({ text: 'two', providerRef: { sessionId: 'thr-2' } })
-    const third = await adapter.startTurn(input({ prompt: 'three', nativeHistory: 'history+two' }), sink(), control(), host(relayed('rev-1')))
+    const third = await adapter.startTurn(input({ prompt: 'three', headEntryId: 'history+two', priorHistory: 'history+two' }), sink(), control(), host(relayed('rev-1')))
     expect(third).toMatchObject({ text: 'three', providerRef: { sessionId: 'thr-2' } })
-    const fourth = await adapter.startTurn(input({ prompt: 'four', nativeHistory: 'history+three' }), sink(), control(), host(relayed('rev-2')))
+    const fourth = await adapter.startTurn(input({ prompt: 'four', headEntryId: 'history+three', priorHistory: 'history+three' }), sink(), control(), host(relayed('rev-2')))
     expect(fourth).toMatchObject({ text: 'four', providerRef: { sessionId: 'thr-3' } })
     replay.assertDone()
   })
@@ -283,7 +283,7 @@ describe('ACP agents', () => {
 
     await antigravity.chat({ ...chat, prompt: 'first', mcp: MCP })
     antigravity.commitConversation('t', 'history-1')
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: relayed('rev-1') })
+    await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', history: 'history-1', mcp: relayed('rev-1') })
     expect(opened()).toHaveLength(2)
     expect(opened()[1]).toMatchObject({ method: 'session/resume' })
     expect(opened()[1].params.mcpServers).toEqual([
@@ -292,11 +292,11 @@ describe('ACP agents', () => {
     ])
 
     antigravity.commitConversation('t', 'history-2')
-    await antigravity.chat({ ...chat, prompt: 'third', history: 'history-2', mcp: relayed('rev-1') })
+    await antigravity.chat({ ...chat, prompt: 'third', headEntryId: 'history-2', history: 'history-2', mcp: relayed('rev-1') })
     expect(opened()).toHaveLength(2)
 
     antigravity.commitConversation('t', 'history-3')
-    await antigravity.chat({ ...chat, prompt: 'fourth', history: 'history-3', mcp: relayed('rev-2') })
+    await antigravity.chat({ ...chat, prompt: 'fourth', headEntryId: 'history-3', history: 'history-3', mcp: relayed('rev-2') })
     expect(opened()).toHaveLength(3)
     expect(opened()[2]).toMatchObject({ method: 'session/resume' })
     await antigravity.stop()

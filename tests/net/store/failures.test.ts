@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -28,7 +28,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true })
 })
 
-describe('storage failure and migration boundaries', () => {
+describe('storage failure and initialization boundaries', () => {
   it.each([false, true])(
     'physically prevents shared identity writes after corruption (coordinated=%s)',
     async (coordinated) => {
@@ -135,25 +135,70 @@ describe('storage failure and migration boundaries', () => {
     expect(intact.prepare('PRAGMA user_version').get()!.user_version).toBe(NET_SCHEMA_VERSION + 1)
     intact.close()
   })
-  it('rolls back an interrupted schema migration and can initialize it on retry', () => {
+  it.each([0, NET_SCHEMA_VERSION - 1])(
+    'refuses a populated store at unsupported schema version %i without changing it',
+    (version) => {
+      const path = fresh()
+      const directory = join(path, 'net')
+      mkdirSync(directory)
+      const file = join(directory, 'net.db')
+      const database = new DatabaseSync(file)
+      database.exec(`
+        CREATE TABLE net_node_policy(node TEXT PRIMARY KEY, bots INTEGER NOT NULL);
+        INSERT INTO net_node_policy VALUES('existing', 0);
+        PRAGMA user_version=${version};
+      `)
+      database.close()
+      const before = readFileSync(file)
+
+      expect(() => open(path)).toThrowError(expect.objectContaining({ code: 'unsupported_version' }))
+      expect(readFileSync(file)).toEqual(before)
+      expect(readdirSync(directory)).toEqual(['net.db'])
+    }
+  )
+  it.each([
+    ['a missing policy table', 'DROP TABLE net_node_policy'],
+    ['an older audit table', 'ALTER TABLE bridge_audit DROP COLUMN actor'],
+    ['an unknown policy column', 'ALTER TABLE net_node_policy ADD COLUMN restrict INTEGER'],
+    ['an older bot switch', 'ALTER TABLE net_node_policy DROP COLUMN bots; ALTER TABLE net_node_policy ADD COLUMN bots INTEGER NOT NULL DEFAULT 1']
+  ])('refuses the current version with %s before discarding staged data', (_name, sql) => {
+    const path = fresh()
+    const f = fixture()
+    const store = open(path)
+    store.streams.createStream(f.descriptor, 1)
+    store.streams.beginSnapshot(f.descriptor.id, { epoch: 2, seq: 1 }).append([f.record(1, 2)])
+    store.database.exec(sql)
+    store.close()
+    const file = join(path, 'net', 'net.db')
+    const before = readFileSync(file)
+
+    expect(() => open(path)).toThrowError(expect.objectContaining({ code: 'unsupported_version' }))
+    expect(readFileSync(file)).toEqual(before)
+  })
+  it('rolls back interrupted schema creation and reopens the initialized ledger', () => {
     const path = fresh()
     expect(() =>
       open(path, {
         fault(point) {
-          if (point === 'database.migration.beforeCommit') throw new Error('migration interruption')
+          if (point === 'database.initialize.beforeCommit') throw new Error('initialization interruption')
         }
       })
-    ).toThrow('migration interruption')
+    ).toThrow('initialization interruption')
     const database = new DatabaseSync(join(path, 'net', 'net.db'))
     expect(database.prepare('PRAGMA user_version').get()!.user_version).toBe(0)
     expect(
       database.prepare("SELECT name FROM sqlite_master WHERE name='net_executions'").get()
     ).toBeUndefined()
     database.close()
+    expect(existsSync(join(path, 'net', 'ledger-established'))).toBe(false)
+
+    const f = fixture()
     const store = open(path)
-    expect(store.database.prepare('SELECT version FROM net_schema_migrations').get()!.version).toBe(
-      1
-    )
+    expect(store.database.prepare("SELECT name FROM sqlite_schema WHERE name IN ('net_schema_migrations', 'net_local_markers')").all()).toEqual([])
+    store.streams.createStream(f.descriptor, 1)
+    store.streams.applyFromAuthority(f.descriptor.id, [f.record(1)])
+    store.close()
+    expect(open(path).streams.cursor(f.descriptor.id)).toMatchObject({ epoch: 1, seq: 1 })
   })
   it('quarantines an actually corrupt database and surfaces ledger recovery', () => {
     const path = fresh()

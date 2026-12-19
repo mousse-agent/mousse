@@ -110,24 +110,17 @@ describe('watching a bot\'s browser over the daemon protocol', () => {
     const { send, call } = setup()
     await expect(call('bots.browser.send', { botId: BOT, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'files', paths: ['/etc/passwd'] } }] })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(call('bots.browser.send', { botId: BOT, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'dialog', accept: true, text: 'x'.repeat(4_097) } }] })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(call('bots.browser.input', { botId: BOT, input: { kind: 'files', token: 'files_0123456789ab' } })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('gives a fresh picture and closes the browser for the desktop app alone; its state is read by any caller of the profile', async () => {
-    const { view, close, call, connection } = setup()
+  it('lets callers read browser state and reserves closing for the desktop app', async () => {
+    const { call, connection } = setup()
     for (const stranger of strangers(connection)) {
-      await expect(call('bots.browser.get', { botId: BOT, frame: true }, stranger)).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(call('bots.browser.get', { botId: BOT }, stranger)).resolves.toMatchObject({ browser: { open: true } })
       await expect(call('bots.browser.close', { botId: BOT }, stranger)).rejects.toMatchObject({ code: 'unsupported' })
     }
-    expect(view).not.toHaveBeenCalled()
-    expect(close).not.toHaveBeenCalled()
-    await call('bots.browser.get', { botId: BOT }, connection({ clientType: 'cli' }))
-    expect(view).toHaveBeenCalledWith(BOT, { frame: false, connectionId: 'conn-1' })
-    await call('bots.browser.get', { botId: BOT, frame: true, viewId: 'view-1' })
-    expect(view).toHaveBeenLastCalledWith(BOT, { frame: true, viewId: 'view-1', connectionId: 'conn-1' })
-    await call('bots.browser.close', { botId: BOT })
-    expect(close).toHaveBeenCalledWith(BOT)
+    await expect(call('bots.browser.get', { botId: BOT, frame: true })).rejects.toMatchObject({ code: 'unknown_field' })
+    await expect(call('bots.browser.close', { botId: BOT })).resolves.toMatchObject({ browser: { open: false } })
   })
 
   it('takes chosen files from the desktop app alone, as a method the renderer\'s bridge does not offer', async () => {

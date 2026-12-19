@@ -97,7 +97,7 @@ export function useRecordedTurn(
           if (!closed && found !== undefined) setRead({ key, value: found });
         });
       }, RECORDED_READ_DWELL_MS);
-    });
+    }, "visibility");
     return () => {
       closed = true;
       clearTimeout(timer);

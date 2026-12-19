@@ -4,7 +4,6 @@ import { computerFailureKind, computerFailureKindOfCode, type ComputerFailureKin
 import type { ComposerSkill } from '../../shared/composerCommands'
 import type { NodeId } from '../../shared/net'
 import { isPermissionMode } from '../../shared/permissionMode'
-import { normalizeContextSettings } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
 import { followComputerProjects, useComputerProjectsStore } from './computerProjects'
 import { useComputersStore } from './computers'
@@ -132,7 +131,6 @@ function remoteSkills(value: unknown): ComposerSkill[] | undefined {
 /** A computer's answer to `composer.options`, checked: anything it left out or got wrong is left out. */
 function optionsOf(value: Partial<Record<keyof RemoteComposerOptions, unknown>> | undefined): RemoteComposerOptions {
   const permission = value?.permission as Partial<RemotePermission> | undefined
-  const context = value?.context
   const skills = remoteSkills(value?.skills)
   return {
     providers: Array.isArray(value?.providers) ? value.providers : [],
@@ -140,8 +138,7 @@ function optionsOf(value: Partial<Record<keyof RemoteComposerOptions, unknown>> 
     ...(permission && isPermissionMode(permission.defaultMode)
       ? { permission: { defaultMode: permission.defaultMode, ...(isPermissionMode(permission.limit) ? { limit: permission.limit } : {}) } }
       : {}),
-    ...(skills ? { skills } : {}),
-    ...(context && typeof context === 'object' ? { context: normalizeContextSettings(context) } : {})
+    ...(skills ? { skills } : {})
   }
 }
 

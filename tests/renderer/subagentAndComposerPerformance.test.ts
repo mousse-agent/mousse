@@ -37,7 +37,7 @@ function stubBridge(): void {
     orchestrator: section({ pendingQuestions: () => Promise.resolve([]) }),
     settings: section({
       get: () => Promise.resolve({
-        provider: { llmProvider: 'claude-subscription', model: 'opus' },
+        provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
         permissions: { defaultMode: 'accept_edits' },
         integrations: { skills: { enabledSkills: [] } }
       }),

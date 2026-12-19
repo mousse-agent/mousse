@@ -1,8 +1,8 @@
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { canonicalizeHome, clearStopRequest, getMmsRuntimePath, MMS_STOP_REQUEST_FILENAME, inspectRuntimeFile, pollUntilRuntimeStopped, publishOwnRuntimeRecord, readRuntimeRecord, readStopRequest, removeOwnRuntimeRecord, resolveRuntimeStatus, RuntimeOwnershipError, writeStopRequest } from '../src/cli/mmsRuntime'
+import { canonicalizeHome, clearStopRequest, getMmsRuntimePath, pollUntilRuntimeStopped, publishOwnRuntimeRecord, readRuntimeRecord, readStopRequest, removeOwnRuntimeRecord, resolveRuntimeStatus, RuntimeOwnershipError, writeStopRequest } from '../src/cli/mmsRuntime'
 import {
   acquireMmsOwnerLease,
   resolveOwnerStatus,
@@ -60,23 +60,6 @@ describe('mmsRuntime readiness (secondary to owner lease)', () => {
     expect(readStopRequest(home, 'token-a')).toBeNull()
     expect(readStopRequest(home, 'token-b')?.token).toBe('token-b')
     expect(readStopRequest(home, 'token-c')).toBeNull()
-  })
-
-  it("the earlier versions' shared stop file: written for a daemon holding the home, honoured only for its token, removed once that daemon has stopped", () => {
-    const shared = join(home, MMS_STOP_REQUEST_FILENAME)
-    // The daemon holding the home may be an earlier version, which reads only the shared file.
-    writeStopRequest(home, 'token-held', { shared: true })
-    expect(JSON.parse(readFileSync(shared, 'utf-8')).token).toBe('token-held')
-    // An earlier version's `service stop` replaced it for its own daemon.
-    writeFileSync(shared, JSON.stringify({ token: 'token-old', requestedAt: new Date().toISOString() }))
-    expect(readStopRequest(home, 'token-old')?.token).toBe('token-old')
-    expect(readStopRequest(home, 'token-b')).toBeNull()
-    // Clearing another daemon's stop leaves the shared file to the daemon it names.
-    clearStopRequest(home, 'token-held')
-    expect(JSON.parse(readFileSync(shared, 'utf-8')).token).toBe('token-old')
-    // Once that daemon has stopped, nothing reads it any more.
-    clearStopRequest(home, 'token-old')
-    expect(existsSync(shared)).toBe(false)
   })
 
   it('pollUntilRuntimeStopped reports a replacement owner with a different token', async () => {

@@ -72,7 +72,7 @@ describe('the rate limit and the event slot', () => {
     previousHome = process.env.MOUSSE_HOME
     home = mkdtempSync(join(tmpdir(), 'mousse-thread-events-'))
     process.env.MOUSSE_HOME = home
-    store = new ScheduledJobStore(MousseConfigStore.load(home))
+    store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
   })
   afterEach(() => {
     if (previousHome === undefined) delete process.env.MOUSSE_HOME

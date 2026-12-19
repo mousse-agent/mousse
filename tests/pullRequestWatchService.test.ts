@@ -3,6 +3,7 @@ import { vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
 import { PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
 import { type WatchState } from '../src/mms/git/pullRequestWatch'
@@ -167,7 +168,7 @@ function setup(options: { threads?: string[]; maxReadsPerTick?: number; maxReque
       f.advance(ms)
       await service.tick()
     },
-    rows: (id = 't1') => f.engine.inbox.listForThread(id).filter((row) => row.kind === 'pr_update'),
+    rows: (id = 't1') => f.store.db.statement('SELECT inbox_id FROM inbox WHERE thread_id = ?').all(id),
     /** Time at `ms` after the start, as the host writes it. */
     at: (ms: number) => stamp(T0 + ms),
     dispose: () => {
@@ -204,7 +205,7 @@ describe('PullRequestWatchService', () => {
       h.service.on('updated', (event) => updates.push(event))
       h.service.on('read', (event) => reads.push(event))
       expect(h.service.ensureEventWatch('t1').mode).toBe('event')
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('event')
+      expect(updates.shift()).toMatchObject({ changes: [] })
       await h.service.tick()
       h.gh.conversation = [{ id: 'c1', login: 'maria', association: 'MEMBER', body: 'please rename', createdAt: h.at(MINUTE) }]
       h.gh.headSha = 'b'.repeat(40)
@@ -222,10 +223,31 @@ describe('PullRequestWatchService', () => {
       h.service.setMode('t1', 'notify')
       expect(h.service.ensureEventWatch('t1').mode).toBe('notify')
       h.service.releaseEventWatch('t1')
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('notify')
+      expect(h.service.status('t1').mode).toBe('notify')
       h.service.ensureEventWatch('t2')
       h.service.releaseEventWatch('t2')
-      expect(h.store.get('t2')!.pullRequest!.watch).toBe('off')
+      expect(h.service.status('t2')).toMatchObject({ mode: 'off', state: 'off' })
+    })
+
+    it('lists Notify watches after restart based on the watch file alone', async () => {
+      const fixture = h = setup({ threads: ['t1', 't2'] })
+      await fixture.watch('notify', 't1')
+      const oldLink = { ...fixture.store.get('t1')!.pullRequest!, watch: 'off' }
+      fixture.threads.updateThreadMeta('t1', { pullRequest: oldLink })
+      const unwatchedLink = { ...fixture.store.get('t2')!.pullRequest!, watch: 'notify' }
+      fixture.threads.updateThreadMeta('t2', { pullRequest: unwatchedLink })
+      const index = () => buildAutomationIndex({
+        jobs: () => [], thread: fixture.threads.getThread, threads: fixture.threads.listAllThreads,
+        projectName: () => undefined, threadMode: () => 'ask',
+        watchStatus: (id) => fixture.service.status(id)
+      })
+
+      fixture.restart()
+      expect(index().items.map((item) => item.id)).toEqual(['t1'])
+      await fixture.service.tick()
+      fixture.service.setMode('t1', 'off')
+      fixture.restart()
+      expect(index().items).toEqual([])
     })
   })
 
@@ -280,29 +302,6 @@ describe('PullRequestWatchService', () => {
       expect(h.notices[0].text).not.toContain('Address what needs code changes')
       expect(h.rows()).toEqual([])
       expect(h.f.reconciler.runOnce().wakes.wakes).toEqual([])
-    })
-
-    it('reads a watch an earlier version set to wake the agent as Notify, and reports what it had prepared as a notice', async () => {
-      h = setup()
-      await h.watch()
-      h.gh.lines = [line(1, 30_000, { body: 'please fix' })]
-      h.sink.failures = 1
-      await h.tick()
-      // As an earlier version left it: the watch, its link and the prepared delivery set to wake the agent.
-      const path = join(h.service['deps'].threads.getThreadDir('t1'), WATCH_SIDECAR_FILE)
-      const earlier = JSON.parse(readFileSync(path, 'utf8'))
-      earlier.mode = 'act'
-      earlier.state.pending = earlier.state.pending.map((delivery: object) => ({ ...delivery, mode: 'act', payload: { text: 'x' } }))
-      writeFileSync(path, JSON.stringify(earlier))
-      h.threads.updateThreadMeta('t1', { pullRequest: { ...h.store.get('t1')!.pullRequest!, watch: 'act' as unknown as PullRequestWatchMode } })
-      const service = h.restart()
-      expect(service.status('t1').mode).toBe('notify')
-      await h.tick(3 * MINUTE)
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('notify')
-      expect(h.rows()).toEqual([])
-      expect(h.notices).toHaveLength(1)
-      expect(h.notices[0].text).toContain('please fix')
-      expect(h.sidecar().mode).toBe('notify')
     })
 
     it('reports a remark made after the watch was turned on even when the first read comes ten minutes late', async () => {
@@ -363,7 +362,7 @@ describe('PullRequestWatchService', () => {
       const revision = h.sidecar().watchRevision
       h.service.setMode('t1', 'off')
       expect(h.sidecar()).toMatchObject({ mode: 'off' })
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('off')
+      expect(h.restart().status('t1')).toMatchObject({ mode: 'off', state: 'off' })
       h.gh.lines = [line(1, 30_000)]
       await h.tick()
       expect(h.notices).toEqual([])
@@ -544,6 +543,9 @@ describe('PullRequestWatchService', () => {
       // Not one update was delivered; the only line is the one that says the watch ended.
       expect(h.notices.map((notice) => notice.text).join('\n')).not.toContain('Update on pull request')
       expect(h.service.status('t1').state).toBe('ended')
+      fault.failWrite = () => false
+      await h.tick()
+      expect(h.restart().status('t1')).toMatchObject({ mode: 'off', state: 'ended', ended: { reason: 'read_failures' } })
     })
 
     it('refuses a change the person made when it cannot be saved, and leaves the watch as it was', async () => {
@@ -553,8 +555,7 @@ describe('PullRequestWatchService', () => {
       expect(() => h!.service.setMode('t1', 'notify')).toThrow(/could not be saved/)
       expect(() => h!.service.setMode('t1', 'off')).toThrow(/could not be saved/)
       fault.failWrite = () => false
-      expect(h.service.status('t1').mode).toBe('notify')
-      expect(h.store.get('t1')!.pullRequest!.watch).toBe('notify')
+      expect(h.restart().status('t1').mode).toBe('notify')
     })
   })
 

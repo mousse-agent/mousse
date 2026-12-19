@@ -25,9 +25,6 @@ export const IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   'computer_list',
   // Reads the provider entries and models offered here or on another computer; changes nothing.
   'model_list',
-  // The retired merge tools only report a finished task's result (and pin it again).
-  'integrate_delegation',
-  'integrate_subagent',
   // Phase 5 Mousse MCP server (SPEC §15.1). `thread_list` reads only; a ledger row of `list_subagents` names it now.
   'thread_read',
   'thread_list',
@@ -56,9 +53,6 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   'task_create',
   'task_update',
   'task_delete',
-  'create_subagent',
-  'create_subagents',
-  'recall_subagent',
   // Phase 4 delegation (SPEC §14.2). `task_status` acknowledges a published result.
   'delegate_task',
   'continue_subagent',

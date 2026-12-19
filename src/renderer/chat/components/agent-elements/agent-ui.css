@@ -723,6 +723,69 @@ html[data-theme='light'] .chat-user-bubble {
   color: var(--an-foreground-muted);
 }
 
+/* GFM task lists: keep normal list type/indentation, drop bullets only on task items,
+   and keep bullets on regular items mixed into the same list. */
+.an-markdown .an-md-ul.contains-task-list {
+  list-style-type: none;
+  padding-left: 0;
+}
+.an-markdown .an-md-ul.contains-task-list > .an-md-li:not(.task-list-item) {
+  list-style-type: disc;
+  margin-left: 1.5rem;
+  padding-left: 0;
+}
+.an-markdown .an-md-li.task-list-item {
+  position: relative;
+  list-style-type: none;
+  padding-left: 1.5rem;
+  color: var(--an-md-text);
+}
+.an-markdown .an-md-li.task-list-item > .an-md-ul.contains-task-list {
+  padding-left: 0;
+}
+.an-markdown .an-md-li.task-list-item > .an-md-ul:not(.contains-task-list),
+.an-markdown .an-md-li.task-list-item > .an-md-ol {
+  padding-left: 1.25rem;
+}
+.an-markdown .an-md-li.task-list-item > input[type="checkbox"],
+.an-markdown .an-md-li.task-list-item > p:first-child > input[type="checkbox"] {
+  position: absolute;
+  left: 0;
+  top: 0.32em;
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 4px;
+  border: 1.5px solid color-mix(in srgb, var(--an-foreground) 34%, transparent);
+  background: transparent;
+  cursor: default;
+  pointer-events: none;
+}
+.an-markdown .an-md-li.task-list-item > input[type="checkbox"]:checked,
+.an-markdown .an-md-li.task-list-item > p:first-child > input[type="checkbox"]:checked {
+  border-color: var(--accent-deep, var(--an-primary-color));
+  background-color: var(--accent-deep, var(--an-primary-color));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.4 6.2 4.9 8.6 9.6 3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10px 10px;
+}
+.an-markdown .an-md-li.task-list-item:has(> input[type="checkbox"]:checked),
+.an-markdown .an-md-li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked) {
+  color: var(--an-foreground-muted);
+}
+/* Do not dim unchecked children nested under a checked parent task. */
+.an-markdown .an-md-li.task-list-item:has(> input[type="checkbox"]:checked) > .an-md-ul,
+.an-markdown .an-md-li.task-list-item:has(> p:first-child > input[type="checkbox"]:checked) > .an-md-ul {
+  color: var(--an-md-text);
+}
+
 /* Inline `code`: the code font at 0.85em on a light tint, with no border and no token colours.
    Ligatures are off so `->` and `<p` keep their characters. */
 .an-markdown .an-md-code {

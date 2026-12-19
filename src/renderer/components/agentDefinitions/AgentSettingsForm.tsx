@@ -1,4 +1,4 @@
-import { countLimited, effectiveAgentLimits, NO_COUNT_LIMIT } from '../../../shared/agents/defaults'
+import { countLimited, NO_COUNT_LIMIT } from '../../../shared/agents/defaults'
 import { AGENT_CAPABILITY_KINDS } from '../../../shared/agents/types'
 import type {
   AgentCapabilityKind,
@@ -53,7 +53,7 @@ export function AgentSettingsForm({
 }: AgentSettingsFormProps) {
   const identity = settings.identity
   // The limits it runs under: a definition still on the old defaults shows (and, once edited, keeps) the ceilings.
-  const limits = effectiveAgentLimits(settings.limits)
+  const limits = settings.limits
   const promptPath = `agent-definitions/${definitionId}/system.md`
   const runsOn = runsOnLabel(catalogs, settings.primaryModel.ref)
 

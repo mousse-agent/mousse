@@ -38,10 +38,7 @@ export interface RunCheckpoint {
   instances: Record<string, InstanceRecord>
   outputs: Record<string, unknown>
   result?: unknown
-  pendingApprovalId?: string
-  pendingInput?: { instanceKey: string; nodeId: string; schema?: unknown; prompt: string }
-  wakeAt?: string
-  /** Durable wait records keyed by instance path. Singleton fields above remain compatibility projections. */
+  /** Durable wait records keyed by instance path. */
   waits?: Record<string, WorkflowPendingWait>
   /** One independent intent per in-flight instance/attempt. */
   intents?: Record<string, AttemptIntent>

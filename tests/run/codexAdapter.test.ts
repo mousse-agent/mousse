@@ -1,3 +1,4 @@
+import { approvalWorker } from '../support/approvalWorker'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -143,7 +144,8 @@ function service(replay: ReplayTransport, settings: Record<string, unknown> = {}
   return created
 }
 
-function input(overrides: Partial<TurnInput> = {}): TurnInput {
+function input(overrides: Partial<TurnInput> & { nativeHistory?: string } = {}): TurnInput {
+  const { nativeHistory, ...rest } = overrides
   return {
     runId: 'run-1',
     attemptId: 'attempt-1',
@@ -157,8 +159,9 @@ function input(overrides: Partial<TurnInput> = {}): TurnInput {
     permissionMode: 'ask',
     prompt: 'hello',
     messages: [],
+    ...(nativeHistory !== undefined ? { headEntryId: nativeHistory || null, priorHistory: nativeHistory } : {}),
     signal: new AbortController().signal,
-    ...overrides
+    ...rest
   }
 }
 
@@ -188,9 +191,7 @@ function host(mcp: { url: string; token: string } | null = null): AdapterHost {
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
     context: {
-      recoverOverflow: () => null,
-      prepareNativeContext: () => null,
-      nativeHistoryAfterTurn: (reply) => `history+${reply}`
+      headEntryIdAfterTurn: (reply) => `history+${reply}`
     }
   }
 }
@@ -225,7 +226,6 @@ describe('CodexAdapter', () => {
       fork: 'portable',
       events: 'rich',
       containment: 'weak',
-      historyInjection: 'prompt',
       mcp: true,
       childPolicy: 'enforced'
     })
@@ -396,7 +396,7 @@ describe('CodexAdapter', () => {
     // The turn committed: the Codex thread is saved with the canonical history it now holds.
     const saved = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads: Record<string, unknown> }
     // Bound to the instance that started it (the default `codex` instance here).
-    expect(saved.threads['thread-1']).toEqual({ account: expect.stringMatching(/^[a-f0-9]{64}$/), codexThreadId: T, cwd: work, historyKey: sha('history+Hello'), instanceId: 'codex' })
+    expect(saved.threads['thread-1']).toEqual({ account: expect.stringMatching(/^[a-f0-9]{64}$/), codexThreadId: T, cwd: work, headEntryId: 'history+Hello', instanceId: 'codex' })
   })
 
   it('continues the loaded thread, resumes it from a new process, and starts fresh when resume fails', async () => {
@@ -741,14 +741,15 @@ describe('CodexAdapter', () => {
           const run = engine.getActiveRun(threadId)
           return run ? { runId: run.runId, instanceId: 'codex', provider: 'codex', origin: 'interactive', permissionMode: mode, approvals: 'ask', startedByPerson: true } : null
         },
-        effectDelivery: () => false,
         continuationDue: () => undefined
       })
       const sent = await engine.dispatch({ kind: 'send', threadId: 'thread-1', clientRequestId: 'codex-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)
-      return { engine, close: () => db.close() }
+      const worker = approvalWorker(engine, questions)
+      worker.start()
+      return { engine, close: async () => { await worker.stop(); db.close() } }
     }
 
     it('answers the exact command again without asking, and still asks for another command, folder or file change', async () => {
@@ -771,7 +772,7 @@ describe('CodexAdapter', () => {
         expect(asked[0]!.questions[0]!.options.map((option) => option.id)).toEqual(['allow', 'allow_always', 'reject'])
         expect(engine.approvals.listRules('thread-1')).toEqual([expect.objectContaining({ permissionKey: 'codex:command', grantedUnder: 'ask' })])
       } finally {
-        close()
+        await close()
       }
     })
 
@@ -809,7 +810,7 @@ describe('CodexAdapter', () => {
         ])
         expect(engine.approvals.listRules('thread-1')).toHaveLength(1)
       } finally {
-        close()
+        await close()
       }
     })
 
@@ -836,7 +837,7 @@ describe('CodexAdapter', () => {
         expect(asked.map((request) => request.questions[0]!.options.map((option) => option.id).join())).toEqual(['allow,allow_always,reject', 'allow,reject'])
         expect(engine.approvals.listRules('thread-1')).toHaveLength(1)
       } finally {
-        close()
+        await close()
       }
     })
 
@@ -856,7 +857,7 @@ describe('CodexAdapter', () => {
         expect(asked.map((request) => request.questions[0]!.options.map((option) => option.id))).toEqual([['allow', 'reject'], ['allow', 'reject']])
         expect(engine.approvals.listRules('thread-1')).toEqual([])
       } finally {
-        close()
+        await close()
       }
     })
   })
@@ -906,8 +907,8 @@ describe('CodexAdapter', () => {
     replay.assertDone()
     expect(sink.calls.filter(([name]) => name === 'text').map(([, event]) => (event as { content: string }).content)).toEqual(['', 'Part'])
     await expect.poll(() => adapter.interrupt({ provider: 'codex', sessionId: T })).toBe('not_active')
-    const saved = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads: Record<string, { historyKey?: string }> }
-    expect(saved.threads['thread-1'].historyKey).toBeUndefined()
+    const saved = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads: Record<string, { headEntryId?: string }> }
+    expect(saved.threads['thread-1'].headEntryId).toBeUndefined()
   })
 
   describe('after Stop', () => {
@@ -915,10 +916,10 @@ describe('CodexAdapter', () => {
     /** A host that reports the history a stopped turn left, as the engine's does. */
     const stoppedHost = (): AdapterHost => {
       const base = host()
-      return { ...base, context: { ...base.context, nativeHistoryNow: () => STOPPED } }
+      return { ...base, context: { ...base.context, headEntryIdNow: () => STOPPED } }
     }
     const savedThreads = () =>
-      (JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads?: Record<string, { codexThreadId: string; historyKey?: string }> }).threads
+      (JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads?: Record<string, { codexThreadId: string; headEntryId?: string }> }).threads
 
     it('keeps the Codex thread of a stopped turn, so the next turn continues it without the history preamble', async () => {
       const controller = new AbortController()
@@ -942,7 +943,7 @@ describe('CodexAdapter', () => {
       const codex = service(replay)
       const adapter = new CodexAdapter(() => codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), stoppedHost())).rejects.toThrow('stopped by the user')
-      expect(savedThreads()['thread-1']).toMatchObject({ codexThreadId: T, historyKey: sha(STOPPED) })
+      expect(savedThreads()['thread-1']).toMatchObject({ codexThreadId: T, headEntryId: STOPPED })
       const next = await adapter.startTurn(input({ prompt: 'again', nativeHistory: STOPPED }), recordingSink(), control(), host())
       replay.assertDone()
       expect(next).toMatchObject({ text: 'two', providerRef: { sessionId: T } })
@@ -1249,7 +1250,7 @@ describe('CodexAdapter', () => {
         commitInterrupted: (threadId: string, history: string) => void committed.push([threadId, history])
       }) as unknown as CodexProviderService
     const base = host()
-    const withHistory: AdapterHost = { ...base, context: { ...base.context, nativeHistoryNow: () => 'history up to the limit' } }
+    const withHistory: AdapterHost = { ...base, context: { ...base.context, headEntryIdNow: () => 'history up to the limit' } }
     const limit = usageLimitError({ provider: 'codex', estimated: true })
     await expect(new CodexAdapter(() => client(limit)).startTurn(input(), recordingSink(), control(), withHistory)).rejects.toBe(limit)
     expect(committed).toEqual([['thread-1', 'history up to the limit']])
@@ -1268,7 +1269,7 @@ describe('CodexAdapter', () => {
       commitInterrupted: (_threadId: string, history: string) => void committed.push(history)
     } as unknown as CodexProviderService
     const base = host()
-    const withHistory: AdapterHost = { ...base, context: { ...base.context, nativeHistoryNow: () => 'history up to the limit' } }
+    const withHistory: AdapterHost = { ...base, context: { ...base.context, headEntryIdNow: () => 'history up to the limit' } }
     const error = await new CodexAdapter(() => client, { managed: true }).startTurn(input(), recordingSink(), control(), withHistory).catch((caught: unknown) => caught)
     expect(error).toMatchObject({ code: 'rate_limited' })
     expect(committed).toEqual(['history up to the limit'])
@@ -1331,22 +1332,22 @@ describe('CodexAdapter', () => {
         failedThreadKept: () => true,
         commitInterrupted: (_threadId: string, history: string) => void order.push(`commit:${history}`),
         chat: async (chatInput: CodexChatInput) => {
-          order.push(`chat:${chatInput.history}`)
+          order.push(`chat:${chatInput.headEntryId}`)
           throw new CodexTurnFailure(envelope, { message: envelope, codexErrorInfo: 'other' })
         }
       } as unknown as CodexProviderService
       const sink = recordingSink()
       const kept = vi.fn()
-      const context = { ...host().context, prepareNativeContext: () => ({ messages: [], nativeHistory: 'compacted' }), nativeHistoryNow: () => 'H1 + request' }
+      const context = { ...host().context, headEntryIdNow: () => 'H1 + request' }
       const failed = await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1' }), { ...sink, sessionKept: kept }, control(), { ...host(), context }).catch((caught: unknown) => caught)
       expect(failed).toMatchObject({ code: 'provider_api_error', message: '400 · Bad Request' })
       expect(kept).toHaveBeenCalledTimes(1)
       // A failed turn is not fingerprinted by itself: the thread's next ordinary turn starts fresh, as before.
-      expect(order).toEqual(['chat:compacted'])
+      expect(order).toEqual(['chat:H1'])
 
       order.length = 0
       await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true, prompt: 'continue' }), recordingSink(), control(), { ...host(), context }).catch(() => undefined)
-      // The continuation resumes at the history it carries, never a compacted one.
+      // The continuation resumes at the history it carries.
       expect(order).toEqual(['commit:H1 + request', 'chat:H1 + request'])
     })
 
@@ -2267,34 +2268,6 @@ describe('CodexAdapter', () => {
     replay.assertDone()
     const reports = sink.calls.filter(([name]) => name === 'usage').map(([, usage]) => usage)
     expect(reports).toEqual([{ input: 400, output: 30, cacheRead: 800, cacheWrite: 0, requests: 1 }])
-  })
-
-  it('an attempt retried after a context overflow reports what it used, and the retry its own', async () => {
-    const used = (input: number) => ({ input, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: input + 5, reasoning: 0, requests: 1 })
-    let attempts = 0
-    const client = {
-      configured: () => true,
-      commitConversation: () => {},
-      chat: async (chatInput: { onUnreturnedUsage?: (usage: ReturnType<typeof used>) => void }) => {
-        attempts += 1
-        if (attempts === 1) {
-          // The service reports a failed attempt's usage just before it throws.
-          chatInput.onUnreturnedUsage?.(used(900))
-          throw new Error('maximum context length exceeded')
-        }
-        return { text: 'ok', codexThreadId: 'codex-thread', turnId: 'turn-2', model: 'gpt-x', usage: used(300) }
-      }
-    } as unknown as CodexProviderService
-    const base = host()
-    const recovering: AdapterHost = { ...base, context: { ...base.context, recoverOverflow: () => ({ messages: [], nativeHistory: 'compacted' }) } }
-    const sink = recordingSink()
-    await new CodexAdapter(() => client).startTurn(input(), sink, control(), recovering)
-    expect(attempts).toBe(2)
-    const reports = sink.calls.filter(([name]) => name === 'usage').map(([, usage]) => usage)
-    expect(reports).toEqual([
-      { input: 900, output: 5, cacheRead: 0, cacheWrite: 0, requests: 1 },
-      { input: 300, output: 5, cacheRead: 0, cacheWrite: 0, requests: 1 }
-    ])
   })
 })
 

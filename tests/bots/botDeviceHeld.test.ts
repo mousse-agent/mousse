@@ -5,8 +5,6 @@ import type { JobThreadView } from '../../src/mms/bots/jobs'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import { MousseConfigStore, jobToDefinition } from '../../src/mms/config/MousseConfigStore'
-import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /**
@@ -162,23 +160,5 @@ describe('a saved device that can\'t be read only reads the owner\'s threads, ne
     f.clock.now += 2 * MIN
     await f.bots.deliverDueReminders()
     expect(f.bots.ownerTurn(f.store.activationByKey(`reminder:${reminderId}`)!.id)).toBeUndefined()
-  })
-})
-
-describe('an older build that saves the jobs', () => {
-  it('drops only the device of such a job, keeping its other fields; this build puts the device back and keeps what that build wrote', () => {
-    const config = (f.scheduler as unknown as { store: { config: MousseConfigStore } }).store.config
-    const jobs = new ScheduledJobStore(config)
-    const heldTo = { botId, node: PHONE, limit: 'ask' as PermissionMode }
-    const job = jobs.createJob({ name: 'Tidy', prompt: 'Tidy my threads.', schedule: { kind: 'interval', minutes: 60 }, createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full', tellMe: 'every', heldTo })
-    config.updateScheduledSection({ jobs: jobs.listJobs().map((row) => {
-      const definition = jobToDefinition(row)
-      if (row.id === job.id) { delete definition.heldTo; definition.name = 'Renamed there' }
-      return definition
-    }) })
-    expect(jobs.getJob(job.id)).toMatchObject({ tellMe: 'every', name: 'Renamed there' })
-    expect(jobs.getJob(job.id)!.heldTo).toBeUndefined()
-    expect(jobs.restoreDroppedFields()).toEqual([job.id])
-    expect(jobs.getJob(job.id)).toMatchObject({ heldTo, tellMe: 'every', name: 'Renamed there' })
   })
 })

@@ -49,7 +49,6 @@ function pair(
     blobs: {} as never,
     store: {} as never,
     clock: { now: () => Date.now() },
-    readInput: () => new Uint8Array(),
     folder: join(dir, 'staging'),
     limits: { saveBytes: 2 * P, ...options.limits }
   })

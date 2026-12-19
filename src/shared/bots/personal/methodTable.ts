@@ -124,8 +124,8 @@ const writes = (required: readonly string[], optional?: readonly string[], versi
  * A row with a level but no `remote` is not offered to another device yet; its level is the one it gets when it is.
  *
  * The remote keys differ from the local ones where a device has no use for them: `staged` files instead of a message's
- * `attachments` (which name files on this computer), and no single `model` by name on a new bot (an app from before
- * rows). A new bot's `access` from another device always keeps that device, as does `bots.devices.set`.
+ * `attachments` (which name files on this computer). A new bot's `access` from another device always keeps that device,
+ * as does `bots.devices.set`.
  */
 export const BOT_METHODS = {
   // ---------------------------------------------------------------- the Bot UI (`bots.personal.v2`)
@@ -133,7 +133,7 @@ export const BOT_METHODS = {
   'bots.create': {
     level: 'full',
     // `extensions`: New bot's Extensions step (installed extensions to connect), on this computer only.
-    local: chat(['look', 'name', 'description', 'clientRequestId', 'model', 'slots', 'image', 'access', 'sandbox', 'extensions']),
+    local: chat(['look', 'name', 'description', 'clientRequestId', 'slots', 'image', 'access', 'sandbox', 'extensions']),
     // 2: `reach` (`RemoteBotReach`). 3: the rows, the Images row and the Devices step of New bot "Lives on" (`slots`,
     // `image`, `access`), each as the bot's computer offers them. 4: its Sandbox step (`sandbox`).
     remote: writes(['look', 'description', 'clientRequestId'], ['name', 'reach', 'slots', 'image', 'access', 'sandbox'], 4), refs: BOT_KEYS
@@ -175,7 +175,6 @@ export const BOT_METHODS = {
   'bots.schedules.remove': { level: 'full', local: chat(['botId', 'scheduleId']), remote: writes(['botId', 'scheduleId']), refs: BY_BOT },
   // Runs on: the bot's models and the entries they are on, as the bot's computer has them.
   'bots.model.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']), refs: BY_BOT },
-  'bots.model.set': { level: 'full', local: chat(['botId', 'model']), refs: BY_BOT },
   'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']), refs: BY_BOT },
   'bots.memory.forget': { level: 'full', local: chat(['botId', 'id']), remote: writes(['botId', 'id']), refs: BY_BOT },
   // Writes a new folder into a folder of the bot's computer: from another device, one that could be a project for it.
@@ -329,13 +328,11 @@ export const BOT_METHODS = {
   'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']), refs: BY_BOT },
 
   // ---------------------------------------------------------------- the bot's browser (`BOTS_BROWSER_METHODS`)
-  // Taking over, input, a fresh picture, opening and closing are the desktop app's on this computer alone; each handler
-  // checks its connection, as some depend on the params (`get` with `frame`). Watching is Use; taking over is Full.
+  // The local handlers check the desktop app's connection when watching, taking over, sending input, opening or closing.
+  // Watching is Use; taking over is Full.
   // Another device reads the state, takes over, sends input and opens the browser through these rows; its pictures
   // come on a `mousse.botview` stream of their own (`RemoteBotBrowsers`), never in a call, so `watch` has no row.
-  'bots.browser.get': { level: 'use', local: browser(['botId', 'frame', 'viewId']), remote: reads(['botId'], ['viewId']), refs: BY_BOT },
-  'bots.browser.control': { level: 'full', local: browser(['botId', 'control']), refs: BY_BOT },
-  'bots.browser.input': { level: 'full', local: browser(['botId', 'input']), refs: BY_BOT },
+  'bots.browser.get': { level: 'use', local: browser(['botId', 'viewId']), remote: reads(['botId'], ['viewId']), refs: BY_BOT },
   'bots.browser.open': { level: 'full', local: browser(['botId', 'url', 'viewId', 'platform']), remote: acts(['botId'], ['url', 'viewId', 'platform']), refs: BY_BOT },
   'bots.browser.close': { level: 'full', local: browser(['botId']), refs: BY_BOT },
   'bots.browser.watch': { level: 'use', local: browser(['botId', 'watchId', 'width', 'fps', 'viewId', 'page'], BOTS_BROWSER_STREAM_CAPABILITY), refs: BY_BOT },

@@ -48,7 +48,7 @@ function stubBridge(): void {
     })
   const sections: Record<string, unknown> = {
     settings: section({
-      get: async () => ({ provider: { llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
+      get: async () => ({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
       getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
     }),
     skills: section({ list: async () => ({ skills: [] }) }),

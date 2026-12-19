@@ -19,7 +19,7 @@ describe('cleaning what the title model sees', () => {
     const references = formatChatReferences([{ kind: 'file', title: 'ThreadsSidebar.tsx', path: 'src/renderer/components/ThreadsSidebar.tsx' }])
     const content = [
       references,
-      '[Attached files: notes.pdf, C:\\Users\\me\\Desktop\\shot.png]',
+      '[Attached files: notes.pdf (/tmp/notes.pdf), shot.png (C:\\Users\\me\\Desktop\\shot.png)]',
       '[Voice message (0:12)]',
       '[Selected browser element]\nURL: http://localhost:5173/\nHTML: <div class="row">' + 'x'.repeat(4000) + '</div>\n[/Selected browser element]',
       'make the row title shorter'

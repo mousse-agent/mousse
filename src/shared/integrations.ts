@@ -236,8 +236,7 @@ export interface SkillModelSettings {
   llmProvider: LlmProviderId
   model: string
   effort?: string
-  /** Provider instance of the skill's model; absent on records from before instances (legacy mapping). */
-  instanceId?: string
+  instanceId: string
 }
 
 export interface MousseToolsSettings {
@@ -347,7 +346,6 @@ export function relayEnabledFor(
   settings: Pick<MousseIntegrationsSettings['mcp'], 'enabled' | 'relay'>,
   runtime: ProviderDriverKind
 ): boolean {
-  // A kind Mousse no longer runs (`grok`) attaches nothing.
-  if (runtime === 'pi' || runtime === 'grok') return false
+  if (runtime === 'pi') return false
   return settings.enabled && settings.relay?.runtimes?.[runtime] !== false
 }
