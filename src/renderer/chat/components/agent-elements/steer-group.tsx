@@ -12,7 +12,7 @@ interface SteerGroupProps {
   className?: string;
   enableImagePreview?: boolean;
   /**
-   * A steered message's actions (time, Read aloud, Copy, Repeat this), shown beside its bubble on hover or focus.
+   * A steered message's actions (time, Read aloud, Copy, Repeat this), shown below its bubble on hover or focus.
    * No Edit or Undo: a steer has no checkpoint of its own to rewind to.
    */
   renderActions?: (message: UIMessage) => ReactNode;

@@ -15,7 +15,10 @@ export interface ComposerReviewTarget extends ReviewPick {
   excerpt?: { text: string; messageId?: string }
   /** Why the last try did not start, with what can be done about it. */
   refusal?: ComposerReviewRefusal
-  /** Set when the person chose to run it without read-only (a thread with no folder cannot hold it read-only). */
+  /**
+   * Set when the person chose to run it without read-only (a thread with no folder, or an agent this computer cannot
+   * hold read-only): it stays chosen when another model, account or level is picked.
+   */
   readOnly?: false
   /**
    * The id of a try whose answer never came, with what that try asked (`reviewRequestSignature`): a retry of the same
@@ -63,11 +66,23 @@ export function updateComposerReviewTarget(threadId: string, patch: (target: Com
   if (current) setComposerReviewTarget(threadId, patch(current))
 }
 
+/** What a target runs on: its model, account and level, without what it reviews or how its last try went. */
+export function targetPick(target: ComposerReviewTarget): ReviewPick {
+  return {
+    instanceId: target.instanceId,
+    model: target.model,
+    modelLabel: target.modelLabel,
+    ...(target.accountLabel ? { accountLabel: target.accountLabel } : {}),
+    ...(target.effort ? { effort: target.effort } : {}),
+    ...(target.isolated ? { isolated: true as const } : {})
+  }
+}
+
 /** Picks a model and account for the thread, keeping the anchor and excerpt already chosen. */
 export function pickComposerReviewTarget(threadId: string, pick: ReviewPick, anchor?: Pick<ComposerReviewTarget, 'anchor' | 'excerpt'>): void {
   const current = targets.get(threadId)
   const kept = anchor ?? { ...(current?.anchor ? { anchor: current.anchor } : {}), ...(current?.excerpt ? { excerpt: current.excerpt } : {}) }
-  setComposerReviewTarget(threadId, { ...pick, ...kept })
+  setComposerReviewTarget(threadId, { ...pick, ...kept, ...(current?.readOnly === false ? { readOnly: false as const } : {}) })
 }
 
 function subscribe(listener: () => void): () => void {
@@ -89,32 +104,56 @@ export function resetComposerReviewTargetsForTest(): void {
 // ---------------------------------------------------------------------------------------------
 // "ask <model> …"
 
-/** `ask neon to …`, `have @opus …`, `ask neon:agy2 …`: the verb, the model word, and an optional "to". */
-const ASK_DRAFT = /^\s*(ask|have)\s+@?([\p{L}\p{N}][\p{L}\p{N}._-]*(?::[\p{L}\p{N}._-]+)?)(?=\s|$)\s*(?:to\b\s*)?/iu
+/** `ask neon …`, `have @opus …`, `ask neon:agy2 …`, `ask opus:xhigh …`: the verb and the model word. */
+const ASK_DRAFT = /^\s*(ask|have)\s+@?([\p{L}\p{N}][\p{L}\p{N}._-]*(?::[\p{L}\p{N}._-]+){0,2})(?=\s|$)/iu
+/** A reasoning level written after the model (`ask opus xhigh to …`). */
+const ASK_EFFORT = /^\s+([\p{L}]+)(?=\s|$)/u
+/** The "to" that opens what the model is asked. */
+const ASK_TO = /^\s*(?:to\b\s*)?/i
 
 export interface AskDraft {
   pick: ReviewPick
   /** The model word as typed, lowercase (`neon`, `neon:agy2`): what an account picked from the hint is kept for. */
   word: string
+  /** A reasoning level the draft names (`ask opus xhigh …`, `ask opus:xhigh …`), one the model offers. */
+  effort?: string
   /** The draft without the "ask <model> to" opening: what the review is asked. */
   rest: string
 }
 
 /**
  * A draft that opens by asking a model by name, or null. Only an exact model name counts (`findReviewModel`), and only
- * on a ready account: Tab never offers a review that would be refused on send.
+ * on a ready account: Tab never offers a review that would be refused on send. A level the model offers may follow its
+ * name (`ask opus xhigh to …`); any other word there is what it is asked.
  */
 export function parseAskDraft(text: string, models: readonly ReviewModel[]): AskDraft | null {
   if (!models.length) return null
   const match = ASK_DRAFT.exec(text)
   if (!match) return null
   const found = findReviewModel(models, match[2]!)
-  if (!found || (found.account ?? found.model.defaultAccount).status !== 'ready') return null
-  return { pick: reviewPickOf(found), word: match[2]!.toLowerCase(), rest: text.slice(match[0].length) }
+  const account = found ? found.account ?? found.model.defaultAccount : null
+  if (!found || account!.status !== 'ready') return null
+  let rest = text.slice(match[0].length)
+  let effort = found.effort
+  const written = effort ? null : ASK_EFFORT.exec(rest)
+  if (written && account!.efforts.includes(written[1]!.toLowerCase())) {
+    effort = written[1]!.toLowerCase()
+    rest = rest.slice(written[0].length)
+  }
+  rest = rest.slice(ASK_TO.exec(rest)![0].length)
+  return {
+    pick: reviewPickOf({ ...found, ...(effort ? { effort } : {}) }),
+    word: match[2]!.toLowerCase(),
+    ...(effort ? { effort } : {}),
+    rest
+  }
 }
 
-/** `@neon:agy2` (or `@neon:`) just before the caret: a model on a named account, which a file `@` query never spans. */
-const MODEL_ACCOUNT_MENTION = /(^|[\s(\[{"'])@([\p{L}\p{N}._-]+:[\p{L}\p{N}._-]*)$/u
+/**
+ * `@neon:agy2`, `@opus:xhigh` or `@neon:agy2:high` (or `@neon:`) just before the caret: a model on a named account or at
+ * a named level, which a file `@` query never spans.
+ */
+const MODEL_ACCOUNT_MENTION = /(^|[\s(\[{"'])@([\p{L}\p{N}._-]+:[\p{L}\p{N}._-]*(?::[\p{L}\p{N}._-]*)?)$/u
 
 /** The `@model:account` query ending at `caret`, as `findMentionQueryAtCaret` gives a file query, or null. */
 export function findModelMentionAtCaret(text: string, caret: number): { index: number; query: string } | null {
@@ -174,7 +213,7 @@ export function hasFinishedReply(
 
 /** A refusal's remedy beyond switching account from the chip, which every refusal allows. */
 function remedyFor(code: SubagentForkRefusalCode): ComposerReviewRemedy {
-  return code === 'read_only_needs_folder' ? 'without_read_only' : null
+  return code === 'read_only_needs_folder' || code === 'shared_unsupported_for_provider' ? 'without_read_only' : null
 }
 
 /** What a request asks, without its id: two tries with the same signature are the same request. */
@@ -211,7 +250,8 @@ export async function sendComposerReview(input: {
     ...(target.effort ? { effort: target.effort } : {}),
     ...(target.anchor ? { headEntryId: target.anchor.messageId } : {}),
     ...(excerpt ? { excerpt: { text: excerpt.slice(0, SUBAGENT_FORK_EXCERPT_MAX_CHARS), ...(target.excerpt?.messageId ? { messageId: target.excerpt.messageId } : {}) } } : {}),
-    readOnly: target.readOnly ?? true
+    // An agent that cannot be held read-only reviews in a workspace of its own (`ReviewPick.isolated`).
+    readOnly: target.readOnly !== false && !target.isolated
   }
   const signature = reviewRequestSignature(asked)
   const clientRequestId = target.pendingRequestId && target.pendingSignature === signature

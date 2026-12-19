@@ -119,7 +119,9 @@ export function registerGroupMethods(
  */
 export function registerGroupCapabilities(
   domains: DomainHandlerRegistry,
-  resolve: (profileId: string) => Promise<GroupService>
+  resolve: (profileId: string) => Promise<GroupService>,
+  /** Plus-hosted Groups: a signed-in profile with no chat profile gets a hosted-only one, so it can join. */
+  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'provision'>>
 ) {
   domains.register<Record<string, never>>({
     method: 'groups.capabilities',
@@ -142,6 +144,8 @@ export function registerGroupCapabilities(
       } catch {
         throw new DomainRpcError('unavailable', 'Group profile unavailable')
       }
+      if (!groups.clientInstalled() && groups.clientShipped() && resolveHosted)
+        await (await resolveHosted(binding.profileId)).provision().catch(() => undefined)
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
       // Bot runner ops are for MMS's bot bridge: windows aren't offered them (the window bridge blocks them too).
       const offered = (await groups.capabilities(connection?.lifetime)).filter(

@@ -139,3 +139,13 @@ export function sendErrorLine(error: unknown): string {
   if (code === 'invalid_params' && OLD_IMAGE_SIZE_REFUSAL.test(error.message)) return OLD_IMAGE_SIZE_LINE
   return code && !PLAIN_CODES.has(code) ? `[${code}] ${error.message}` : error.message
 }
+
+/**
+ * Why a side chat was not made when its thread has no finished turn to fork yet, or undefined for any other failure.
+ * `turnRunning`: the thread's first turn is still going.
+ */
+export function nothingToForkLine(error: unknown, turnRunning = false): string | undefined {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+  if (code !== 'no_forkable_run') return undefined
+  return turnRunning ? 'Nothing to fork yet: wait for the first reply to finish.' : 'Nothing to fork yet: send this thread a message first.'
+}

@@ -34,6 +34,8 @@ import { fileWorkspaceScope } from '../stores/filesStore'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
+import { openSurface } from '../lib/surfaces'
+import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
@@ -98,6 +100,7 @@ import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
 import { composerReviewTargetFor, hasFinishedReply, pickComposerReviewTarget, reviewEligible, sendComposerReview, setComposerReviewTarget, updateComposerReviewTarget, useComposerReviewTarget, type ComposerReviewTarget } from '../lib/composerReview'
 import { useReviewModels } from '../lib/modelReviewTargets'
+import { stripReviewChips } from '../lib/composerReviewChips'
 import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
@@ -1801,6 +1804,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     },
     fork: async (threadId) => { await window.mousse.threads.fork(threadId) },
+    sideChat: async (threadId, question) => { if (await startSideChat(threadId, question)) openSurface('sideChats') },
+    sideChatsShown: !sidePanel,
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
     openRename: (threadId) => !window.dispatchEvent(new CustomEvent('mousse:rename-thread', { detail: { threadId }, cancelable: true })),
@@ -1817,6 +1822,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (sidePanel || !workspaceReady || !selectionRead) return
     if (pane.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
+  // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
+  // given goes as its first message, the draft it opened with.
+  useEffect(() => {
+    if (!sidePanel || !activeThreadId || !workspaceReady || !selectionRead) return
+    const start = takeSideChatStart(activeThreadId)
+    if (!start) return
+    setReplyFocusKey((count) => count + 1)
+    if (start.send) void handleSendRef.current?.()
+  }, [workspaceReady, selectionRead, activeThreadId, sidePanel])
   /**
    * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
@@ -1838,7 +1852,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     const draft = storedDraft(threadId)
-    const prompt = buildComposerMessageContent(draft, [], [])
+    // The review chip names who reviews; it is not part of what they are asked.
+    const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
     reviewSendingRef.current = true
     try {
       const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
