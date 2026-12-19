@@ -427,7 +427,8 @@ describe('a steer made while a prompt is on its way', () => {
 async function clickNewThread(project?: string): Promise<void> {
   await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="New thread"]')!.click() })
   if (project) {
-    const picker = host.querySelector('[role="dialog"][aria-label="New thread"]')!
+    // The picker opens over the whole window, outside the title bar.
+    const picker = document.querySelector('[role="dialog"][aria-label="New thread"]')!
     const choice = picker.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')!
     expect(choice.textContent).toContain(project)
     await act(async () => { choice.click() })
