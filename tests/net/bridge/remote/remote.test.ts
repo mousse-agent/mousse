@@ -270,6 +270,20 @@ describe('P3 real MMS remote Bridge', () => {
     })
     expect(p.mms.threads.listAllThreads()).toHaveLength(141)
   })
+  it('tells a phone an archived thread is archived under both names, since phone releases read only settledAt', async () => {
+    const p = await setup()
+    const open = p.mms.threads.createThread('Still open')
+    const archived = p.mms.threads.createThread('Archived by an agent')
+    p.mms.threads.setThreadArchived(archived.id, true)
+    const archivedAt = p.mms.threads.getThread(archived.id)!.archivedAt!
+    const { b } = await p.connect()
+    const listed = (await b.rpc('threads.list', {}, { id: newId('rpc'), deadlineMs: 2000 })) as { threads: Array<Record<string, unknown>> }
+    expect(listed.threads.find((thread) => thread.id === archived.id)).toMatchObject({ archivedAt, settledAt: archivedAt })
+    expect(listed.threads.find((thread) => thread.id === open.id)).not.toHaveProperty('settledAt')
+    expect(await b.rpc('threads.get', { threadId: archived.id }, { id: newId('rpc'), deadlineMs: 2000 })).toMatchObject({
+      thread: { id: archived.id, archivedAt, settledAt: archivedAt }
+    })
+  })
   it('enforces current read-only capability and closes an actual active TLS session on revoke', async () => {
     const p = await setup(['read']),
       { a, b } = await p.connect()
