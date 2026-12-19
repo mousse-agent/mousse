@@ -808,7 +808,7 @@ export class BotChatProjection {
         // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
         ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && noticeClass(chatTurn) === 'botmsg' ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
-      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && noticeClass(botMessageTurn) === 'botmsg'
         ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),

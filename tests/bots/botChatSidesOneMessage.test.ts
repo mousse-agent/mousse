@@ -89,8 +89,12 @@ it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the ow
   await start(f, wake)
   f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:rem_2', notice({ kind: 'bot_wake', reply: 'if-needed' }, ['Your background command 2 ended.']), 'act_wake_2'))
 
-  // The owner's turn is shown first; once it ends, the wake-up's, which names no thread: its words never stream.
-  expect(f.bots.service.get(botId).summary.chat?.activationId).toBe(owner.id)
+  // The owner's turn is shown first, and the wake-up beside it names no thread to stream; once the owner's turn ends,
+  // the wake-up's shows, which names none either: its words never stream.
+  const beside = f.bots.service.get(botId).summary
+  expect(beside.chat?.activationId).toBe(owner.id)
+  expect(f.store.activation(wake)!.threadId).toBeTruthy()
+  expect(beside.botMessageChat).toBeUndefined()
   await finish(f, ownerTurn, 'completed', { text: OWNER_TURN_SAYS })
   const shown = f.bots.service.get(botId).summary
   expect(shown).toMatchObject({ state: 'working', chat: { activationId: wake, fromBot: true } })
