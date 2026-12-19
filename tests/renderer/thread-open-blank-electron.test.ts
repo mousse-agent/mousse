@@ -9,7 +9,8 @@ import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
 
 type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean }
-type Evidence = { opens: Record<string, View[]>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; pageErrors: string[]; rendererErrors: string[] }
+type ShortStage = { bottom: number | null; top: number | null; width: number | null; distEnd: number; unfilled: boolean }
+type Evidence = { opens: Record<string, View[]>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
 
 it('shows the end of a running thread when it opens, never a blank view', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-thread-open-blank-'))
@@ -43,6 +44,16 @@ it('shows the end of a running thread when it opens, never a blank view', async 
         expect(sample.reserve, where).toBe(0)
       }
     }
+    // A short first page with earlier messages opens anchored to the bottom so prepended pages fill above without jumping.
+    const { initial, afterMid, afterFull, plainShort } = result.shortEarlier
+    const shortInfo = JSON.stringify(result.shortEarlier)
+    expect(initial.unfilled, shortInfo).toBe(true)
+    expect(Math.abs(afterMid.bottom! - initial.bottom!), shortInfo).toBeLessThanOrEqual(2)
+    expect(Math.abs(afterFull.bottom! - initial.bottom!), shortInfo).toBeLessThanOrEqual(2)
+    expect(afterFull.distEnd, shortInfo).toBeLessThanOrEqual(2)
+    expect(initial.width, shortInfo).toBe(plainShort.width)
+    // A short thread with no earlier messages still opens at the top.
+    expect(plainShort.top!, shortInfo).toBeLessThan(120)
     expect(result.pageErrors).toEqual([])
     expect(result.rendererErrors).toEqual([])
   } finally {
