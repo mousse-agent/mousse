@@ -67,4 +67,22 @@ describe("the rows of a thread's browser", () => {
       expect(await t.call('browser.view.get', { threadId, viewId: 'view-1' }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
     expect(host.controls.get('tab-x')).toBeUndefined()
   }, 60_000)
+
+  it('routes browser.view.resume through OwnerRoutes and maps hold_ended and stale_ask codes', async () => {
+    const { t, host, thread } = await owner()
+    const control = host.controls.observe('tab-a', 3)
+    control.claim('run-1')
+    control.ask('run-1', 'Check the box')
+    const askId = control.openAsk!.askId
+    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: askId }))
+      .toMatchObject({ ok: false, error: { code: 'hold_ended' } })
+    const taken = await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }) as { hold: { id: string } }
+    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: taken.hold.id, requestId: 'ask_wrong' }))
+      .toMatchObject({ ok: false, error: { code: 'stale_ask' } })
+    const resumed = await t.ok('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: taken.hold.id, requestId: askId }) as { browser: Record<string, unknown> }
+    expect(resumed.browser.holder).toBe('this-view')
+    expect(resumed.browser.ask).toBeUndefined()
+    await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'release', holdId: taken.hold.id } })
+    expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
+  })
 })

@@ -153,6 +153,7 @@ describe('the rows of the phone apps released before the native browser', () => 
     expect(versions['bots.browser.hold']).toBe(1)
     expect(versions['bots.browser.send']).toBe(2)
     expect(versions['bots.browser.tab']).toBe(1)
+    expect(versions['bots.browser.resume']).toBe(1)
     // The rows of today's viewer stay.
     expect(versions['bots.browser.view']).toBe(1)
     expect(versions['bots.browser.control']).toBe(1)
@@ -173,6 +174,9 @@ describe('the rows of the phone apps released before the native browser', () => 
     // Files come from the computer's own file dialog alone.
     bad('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [{ seq: 1, input: { kind: 'files', token: 'files_abcdefgh' } }] })
     expect(validateRemoteBotParams('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-a' } }).request).toEqual({ op: 'show', tabId: 'tab-a' })
+    expect(validateRemoteBotParams('bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'ask_1' })).toEqual({ botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'ask_1' })
+    bad('bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'bad', requestId: 'ask_1' })
+    bad('bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'bad id' })
     expect(validateRemoteBotParams('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-a' } }).request).toEqual({ op: 'close', tabId: 'tab-a' })
     bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'steal', tabId: 'tab-a' } })
     bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', url: 'javascript:alert(1)' } })
@@ -622,5 +626,96 @@ describe('a hold and its input', () => {
     const shown = await call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-a' } }, 'phone') as { browser: Record<string, unknown> }
     expect(shown.browser).toMatchObject({ tabId: 'tab-a', tabs: [{ id: 'tab-a' }, { id: 'tab-b' }] })
     expect(await refusal(call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-x' } }, 'phone'))).toMatchObject({ code: 'conflict' })
+  })
+
+  it('resumes an agent ask under the device’s hold, refuses stale/other/view-only callers, and keeps the ask open on hand-back without Resume', async () => {
+    const c = computer()
+    const control = c.host.controls.observe('tab-a', 3)
+    control.claim('run-1')
+    control.ask('run-1', 'Solve the captcha')
+    const askId = control.openAsk!.askId
+    const phone = c.device()
+    const other = c.device()
+
+    // Full device sees the ask and hostAsks; view-only device does not.
+    const seen = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v1' }, phone.node) as { browser: Record<string, unknown> }
+    expect(seen.browser.ask).toEqual({ tabId: 'tab-a', requestId: askId })
+    expect(seen.browser.hostAsks).toEqual([{ requestId: askId, tabId: 'tab-a', reason: 'Solve the captcha' }])
+    c.access.level = 'use'
+    const viewOnly = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v2' }, other.node) as { browser: Record<string, unknown> }
+    expect(viewOnly.browser.ask).toBeUndefined()
+    expect(viewOnly.browser.hostAsks).toBeUndefined()
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node))).toMatchObject({ code: 'forbidden' })
+    c.access.level = 'full'
+
+    // Resume without holding is refused with hold_ended.
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: askId }, phone.node)))
+      .toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
+
+    // Take control and hand back without Resume: the ask stays open.
+    const taken1 = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone.node) as { hold: { id: string } }
+    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken1.hold.id } }, phone.node)
+    expect(control.current).toMatchObject({ kind: 'asked', runId: 'run-1', askId })
+
+    // Take control again; another device or a wrong ask id is refused.
+    const taken2 = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone.node) as { hold: { id: string } }
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, other.node)))
+      .toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: 'ask_wrong' }, phone.node)))
+      .toMatchObject({ code: 'conflict', details: { reason: 'stale_ask' } })
+
+    // Valid Resume clears the ask and keeps the hold; second Resume fails stale_ask; hand-back wakes the agent.
+    const resumed = await call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, phone.node) as { browser: Record<string, unknown> }
+    expect(resumed.browser.holder).toBe('this-view')
+    expect(resumed.browser.ask).toBeUndefined()
+    expect(resumed.browser.hostAsks).toBeUndefined()
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, phone.node)))
+      .toMatchObject({ code: 'conflict', details: { reason: 'stale_ask' } })
+    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken2.hold.id } }, phone.node)
+    expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
+  })
+
+  it('applies a phone’s page size only while that phone holds control, and restores desktop layout on release, lost hold, or takeover (Option C)', async () => {
+    const c = computer()
+    const phoneA = c.device()
+    const phoneB = c.device()
+    const viewA = phoneView(phoneA.link, { viewId: 'va' })
+    const viewB = phoneView(phoneB.link, { viewId: 'vb' })
+    open.push(viewA, viewB)
+
+    // Watching alone never changes the page size.
+    viewA.watch({ page: { width: 390, height: 700, scale: 3 } })
+    await vi.waitFor(() => expect(viewA.answers()).toHaveLength(1))
+    expect(c.host.pageSizes).toEqual([])
+
+    // Phone A takes control -> clamped to maxScale 2.
+    const heldA = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node) as { hold: { id: string } }
+    expect(c.host.pageSizes).toEqual([{ threadId: 'home', tabId: 'tab-a', page: { width: 390, height: 700, scale: 2 } }])
+
+    // Phone B watching with a different size changes nothing.
+    viewB.watch({ page: { width: 412, height: 915, scale: 2 } })
+    await vi.waitFor(() => expect(viewB.answers()).toHaveLength(1))
+    expect(c.host.pageSizes).toHaveLength(1)
+
+    // Phone A rotating while holding updates the page size.
+    viewA.watch({ page: { width: 700, height: 390, scale: 2 } })
+    await vi.waitFor(() => expect(c.host.pageSizes).toHaveLength(2))
+    expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
+
+    // Phone B force-takes over -> switches to Phone B's size without flashing null.
+    const heldB = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'vb', request: { op: 'take', force: true } }, phoneB.node) as { hold: { id: string } }
+    await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 412, height: 915, scale: 2 } }))
+
+    // Phone B hands back -> desktop layout restored (null).
+    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'vb', request: { op: 'release', holdId: heldB.hold.id } }, phoneB.node)
+    expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: null })
+
+    // Lost hold (desktop takes over) -> desktop layout restored (null).
+    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node)
+    expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
+    const control = c.host.controls.get('tab-a')!
+    control.takeOver(new AbortController().signal, control.current.epoch)
+    await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: null }))
+    expect(heldA.hold.id).not.toBe(heldB.hold.id)
   })
 })

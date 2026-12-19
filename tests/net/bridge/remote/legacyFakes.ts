@@ -3,7 +3,7 @@
  * tabs (and another bot's), pictures, focus and input, with gates that hold a capture or an input on its way.
  */
 import { vi } from 'vitest'
-import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab } from '../../../../src/shared/browserHostTransport'
+import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab, type BrowserHostPageSize } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
 import type { LegacyBotBrowserSource } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
 
@@ -30,6 +30,8 @@ export function nativeHost() {
   const typing: { held?: Promise<void>; through?: () => void; inFlight: number } = { inFlight: 0 }
   /** The tab operations and address bar the host carried out, in order. */
   const done: string[] = []
+  /** Every `setPageSize` call the layer made, in order (`null` means restored desktop layout). */
+  const pageSizes: Array<{ threadId: string; tabId: string; page: BrowserHostPageSize | null }> = []
   let opened = 0
   const source: LegacyBotBrowserSource = {
     controls,
@@ -51,6 +53,9 @@ export function nativeHost() {
       done.push(`navigate ${tabId} ${'url' in to ? to.url : to.history}`)
       page.documentVersion += 1
       if ('url' in to) page.url = to.url
+    },
+    setPageSize: async (threadId, tabId, page) => {
+      pageSizes.push({ threadId, tabId, page })
     },
     list: async () => {
       const live = pages.map(({ picture: _picture, focus: _focus, ...tab }) => ({ ...tab }))
@@ -110,6 +115,6 @@ export function nativeHost() {
   }
   const hold = () => { gate.held = new Promise((resolve) => { gate.release = () => { gate.held = undefined; resolve() } }) }
   const holdInput = () => { typing.held = new Promise((resolve) => { typing.through = () => { typing.held = undefined; resolve() } }) }
-  return { pages, controls, typed, captures, source, gate, hold, holdInput, typing, done }
+  return { pages, controls, typed, captures, source, gate, hold, holdInput, typing, done, pageSizes }
 }
 

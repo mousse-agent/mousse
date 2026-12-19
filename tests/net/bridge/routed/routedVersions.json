@@ -144,6 +144,11 @@
     "digest": "c92eb16b0510865c",
     "security": "bd61f8ed269941e4"
   },
+  "browser.view.resume": {
+    "version": 1,
+    "digest": "4e196948738dba7a",
+    "security": "bd61f8ed269941e4"
+  },
   "browser.view.send": {
     "version": 2,
     "digest": "ef56c7640a09e8f8",

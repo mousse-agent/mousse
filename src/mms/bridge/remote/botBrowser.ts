@@ -64,10 +64,12 @@ export async function botBrowserView(
   check()
   const interactive = connection && !connection.aborted && control && checkAccess() &&
     control.current.epoch === epoch && source.controls.matching(page.id, frame.documentVersion) === control
+  const ask = interactive ? askOf(control) : undefined
   return { tabs, frame: {
     tabId: page.id, mimeType: frame.mimeType, width: frame.width, height: frame.height,
     documentVersion: frame.documentVersion, parts,
-    ...(interactive ? { control: status(control, connection) } : {})
+    ...(interactive ? { control: status(control, connection) } : {}),
+    ...(ask ? { ask } : {})
   } }
 }
 
@@ -76,11 +78,16 @@ function status(control: TabControl, connection: AbortSignal) {
   return { epoch: state.epoch, held: state.kind === 'human' && state.connection === connection }
 }
 
+function askOf(control: TabControl) {
+  const open = control.openAsk
+  return open ? { requestId: open.askId, reason: open.reason } : undefined
+}
+
 export async function botBrowserControl(
   source: BotBrowserSource,
   botId: string,
   action: { tabId: string; epoch: number; documentVersion: number } &
-    ({ op: 'take' | 'release' | 'close' } | { op: 'input'; input: BrowserHostInput }),
+    ({ op: 'take' | 'release' | 'close' } | { op: 'resume'; requestId: string } | { op: 'input'; input: BrowserHostInput }),
   context: RpcContext,
   checkAccess: () => void
 ) {
@@ -110,6 +117,14 @@ export async function botBrowserControl(
       await source.input(page.threadId, page.id, page.documentVersion, action.input, active)
       active.throwIfAborted()
     } else if (action.op === 'take') control.takeOver(connection, action.epoch)
+    else if (action.op === 'resume') {
+      const current = control.current
+      if (current.kind === 'asked' && current.epoch === action.epoch && current.askId === action.requestId) {
+        control.resume(action.epoch)
+      } else {
+        control.answer(connection, action.epoch, action.requestId)
+      }
+    }
     else control.handBack(connection, action.epoch)
   } catch {
     throw new NetError('conflict', 'Refresh the browser view before trying again.')

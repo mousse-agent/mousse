@@ -322,6 +322,7 @@ describe('the bot level of the calling device', () => {
     'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
     'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] },
     'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'a' } },
+    'bots.browser.resume': { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: 'ask_1' },
     'bots.transfer.prepare': { botId: BOT, transferId: 'trf_12345678' },
     'bots.transfer.read': { botId: BOT, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId: BOT, transferId: 'trf_12345678', action: 'abort' },

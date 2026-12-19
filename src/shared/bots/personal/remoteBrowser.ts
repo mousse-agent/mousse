@@ -35,6 +35,11 @@ export interface RemoteBotBrowserControl {
 
 export type RemoteBotBrowserMimeType = 'image/jpeg' | 'image/png'
 
+export interface RemoteBotBrowserAsk {
+  requestId: string
+  reason: string
+}
+
 export interface RemoteBotBrowserFrame {
   tabId: string
   mimeType: RemoteBotBrowserMimeType
@@ -43,6 +48,7 @@ export interface RemoteBotBrowserFrame {
   documentVersion: number
   data: string
   control?: RemoteBotBrowserControl
+  ask?: RemoteBotBrowserAsk
 }
 
 export interface RemoteBotBrowserViewParams {
@@ -57,6 +63,7 @@ export interface RemoteBotBrowserViewResult {
 
 export type RemoteBotBrowserControlAction =
   | { op: 'take' | 'release' | 'close' }
+  | { op: 'resume'; requestId: string }
   | { op: 'input'; input: RemoteBotBrowserInput }
 
 export type RemoteBotBrowserControlParams = {
@@ -67,6 +74,8 @@ export type RemoteBotBrowserControlParams = {
 } & RemoteBotBrowserControlAction
 
 const TAB_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const REQUEST_ID_RE = /^[A-Za-z0-9:_-]{1,160}$/
+const MAX_ASK_REASON_LENGTH = 500
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -100,6 +109,13 @@ export function isRemoteBrowserPositiveInt(value: unknown, max = Number.MAX_SAFE
 
 export const parseRemoteBrowserInput = parseBrowserHostInput
 
+export function parseRemoteBrowserAsk(value: unknown): RemoteBotBrowserAsk | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['requestId', 'reason'])) return null
+  if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) return null
+  if (typeof value.reason !== 'string' || value.reason.length === 0 || value.reason.length > MAX_ASK_REASON_LENGTH) return null
+  return { requestId: value.requestId, reason: value.reason }
+}
+
 export function parseRemoteBrowserControl(value: unknown): RemoteBotBrowserControl | null {
   if (!isPlainRecord(value) || !hasOnlyKeys(value, ['epoch', 'held'])) return null
   if (!isPositiveInt(value.epoch) || typeof value.held !== 'boolean') return null
@@ -126,10 +142,15 @@ export function parseRemoteBrowserControlAction(
   if (!isPlainRecord(value)) return null
   if (!isRemoteBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || !isPositiveInt(value.documentVersion)) return null
   if (value.op === 'take' || value.op === 'release' || value.op === 'close') {
-    if (Object.hasOwn(value, 'input')) return null
+    if (Object.hasOwn(value, 'input') || Object.hasOwn(value, 'requestId')) return null
     return { tabId: value.tabId, epoch: value.epoch, documentVersion: value.documentVersion, op: value.op }
   }
+  if (value.op === 'resume') {
+    if (Object.hasOwn(value, 'input') || typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) return null
+    return { tabId: value.tabId, epoch: value.epoch, documentVersion: value.documentVersion, op: 'resume', requestId: value.requestId }
+  }
   if (value.op === 'input') {
+    if (Object.hasOwn(value, 'requestId')) return null
     const input = parseRemoteBrowserInput(value.input)
     if (!input) return null
     return { tabId: value.tabId, epoch: value.epoch, documentVersion: value.documentVersion, op: 'input', input }
@@ -197,7 +218,7 @@ export function createRemoteBrowserFrameAssembler(): RemoteBrowserFrameAssembler
           return parts.length === 0 ? { tabs } : null
         }
         const meta = raw.frame
-        if (!isPlainRecord(meta) || !hasOnlyKeys(meta, ['tabId', 'mimeType', 'width', 'height', 'documentVersion', 'parts', 'control'])) {
+        if (!isPlainRecord(meta) || !hasOnlyKeys(meta, ['tabId', 'mimeType', 'width', 'height', 'documentVersion', 'parts', 'control', 'ask'])) {
           return null
         }
         if (!isRemoteBrowserTabId(meta.tabId)) return null
@@ -215,6 +236,12 @@ export function createRemoteBrowserFrameAssembler(): RemoteBrowserFrameAssembler
           if (!parsed) return null
           control = parsed
         }
+        let ask: RemoteBotBrowserAsk | undefined
+        if (meta.ask !== undefined) {
+          const parsed = parseRemoteBrowserAsk(meta.ask)
+          if (!parsed) return null
+          ask = parsed
+        }
         const data = parts.join('')
         if (!data || data.length > MAX_REMOTE_BROWSER_FRAME_BASE64_CHARS || !isCanonicalBase64(data)) return null
         const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
@@ -230,7 +257,8 @@ export function createRemoteBrowserFrameAssembler(): RemoteBrowserFrameAssembler
             height: meta.height,
             documentVersion: meta.documentVersion,
             data,
-            ...(control ? { control } : {})
+            ...(control ? { control } : {}),
+            ...(ask ? { ask } : {})
           }
         }
       } finally {

@@ -253,6 +253,13 @@ export class NativeBrowserHost {
       if ('url' in to) registry.navigate(tabId, to.url)
       else registry.go(tabId, to.history)
     },
+    setPageSize: ({ threadId, tabId, page }, { profileId, signal }) => {
+      signal.throwIfAborted()
+      const registry = this.registry
+      const owner = registry?.ownerOf(tabId)
+      if (!registry || !owner || !inScope(owner, { profileId, threadId })) throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
+      registry.setPageSize?.(tabId, page)
+    },
     forgetSession: async ({ session, erase }, { profileId, signal }) => {
       signal.throwIfAborted()
       return this.forget(profileId, session, erase)

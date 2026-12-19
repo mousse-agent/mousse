@@ -1439,7 +1439,8 @@ export class BotRouter implements BotRouterPort {
         epoch: action.epoch,
         documentVersion: action.documentVersion,
         op: action.op,
-        ...(action.op === 'input' ? { input: action.input } : {})
+        ...(action.op === 'input' ? { input: action.input } : {}),
+        ...(action.op === 'resume' ? { requestId: action.requestId } : {})
       },
       {
         write: false,

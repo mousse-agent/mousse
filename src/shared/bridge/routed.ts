@@ -947,6 +947,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
   // browser applies once. A device's tab operation (show a tab) is live and never kept, as a hold is.
   'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
+  'browser.view.resume': write('thread', ['threadId', 'viewId', 'holdId', 'requestId'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'requestId'] }),
   'browser.view.tab': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
   // Version 2: an input in `inputs` may carry `focus` (typing for one focus generation, refused as `focus-changed` once
   // it moved on), and each ack carries `focus` (the kind of field that has the keyboard). A caller sends `focus` only

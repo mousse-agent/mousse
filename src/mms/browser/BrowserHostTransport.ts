@@ -17,6 +17,7 @@ import {
   type BrowserHostAttachResult,
   type BrowserHostControlParams,
   type BrowserHostNavigateParams,
+  type BrowserHostPageSize,
   type BrowserHostControlResult,
   type BrowserHostDownstreamMessage,
   type BrowserHostErrorCode,
@@ -137,6 +138,8 @@ export class BrowserHostTransport {
   private active: ActiveHostSession | null = null
   private readonly pending = new Map<string, PendingRequest>()
   private readonly inFlightKeys = new Set<string>()
+  /** Sequential page-size changes per tab so captureFrame awaits restoration of desktop layout after hand-back. */
+  private readonly sizing = new Map<string, Promise<unknown>>()
   private shutDown = false
   private readonly forgetQueueFile: string | undefined
   private forgetQueue: BrowserHostForgottenSession[] | undefined
@@ -317,10 +320,11 @@ export class BrowserHostTransport {
     return { tabId: id, epoch: state.epoch, holder: state.kind }
   }
 
-  /** Current human-handoff ask text on `tabId`, if the tab is in the `asked` state. */
+  /** Current human-handoff ask text on `tabId`, if the tab has an open ask (even while a person holds it). */
   askOf(tabId: string): { epoch: number; asks: string } | undefined {
-    const state = this.controls.get(tabId)?.current
-    return state?.kind === 'asked' ? { epoch: state.epoch, asks: state.reason } : undefined
+    const control = this.controls.get(tabId)
+    const ask = control?.openAsk
+    return control && ask ? { epoch: control.current.epoch, asks: ask.reason } : undefined
   }
 
   /**
@@ -501,6 +505,8 @@ export class BrowserHostTransport {
       throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
     }
     this.authorizeLocalThread(threadId)
+    const pendingSize = this.sizing.get(tabId)
+    if (pendingSize) await pendingSize.catch(() => undefined)
     const result = await this.dispatchRequest(
       this.requireActiveSession(),
       'captureFrame',
@@ -578,6 +584,27 @@ export class BrowserHostTransport {
       exclusiveKey: `input:${tabId}`,
       busyMessage: 'Input is already in flight for this tab'
     })
+  }
+
+  /**
+   * Lays `tabId` out at a holding phone's CSS size and scale, or restores desktop layout (`page: null`).
+   * Serialized per tab so restoration always finishes after an earlier phone resize and before the next capture.
+   */
+  setPageSize(threadId: string, tabId: string, page: BrowserHostPageSize | null, options: BrowserHostRequestOptions = {}): Promise<void> {
+    if (!isValidBrowserTabId(tabId)) return Promise.reject(new BrowserHostTransportError('invalid_request', 'Invalid browser tab'))
+    this.authorizeLocalThread(threadId)
+    const session = this.requireActiveSession()
+    const previous = this.sizing.get(tabId) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(() =>
+      this.dispatchRequest(session, 'setPageSize', { threadId, tabId, page }, options, {
+        accept: (r) => 'sized' in r && r.sized.tabId === tabId
+      })
+    ).then(() => undefined)
+    this.sizing.set(tabId, run)
+    void run.finally(() => {
+      if (this.sizing.get(tabId) === run) this.sizing.delete(tabId)
+    })
+    return run
   }
 
   /**

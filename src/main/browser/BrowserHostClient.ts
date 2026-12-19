@@ -13,6 +13,7 @@ import {
   type BrowserHostCaptureFrameParams,
   type BrowserHostCloseTabParams,
   type BrowserHostNavigateParams,
+  type BrowserHostPageSize,
   type BrowserHostForgetSessionParams,
   type BrowserHostControlParams,
   type BrowserHostControlResult,
@@ -65,6 +66,8 @@ export interface BrowserHostHandler {
   /** Closes one tab of the thread (an agent's tab its ended run opened). */
   closeTab(params: BrowserHostCloseTabParams, context: BrowserHostRequestContext): Promise<void> | void
   navigate(params: BrowserHostNavigateParams, context: BrowserHostRequestContext): Promise<void> | void
+  /** Lays a tab out at a holding phone's CSS size and scale, or restores the desktop layout (`page: null`). */
+  setPageSize?(params: { threadId: string; tabId: string; page: BrowserHostPageSize | null }, context: BrowserHostRequestContext): Promise<void> | void
   /** Closes the tabs of a bot's or thread's session, and with `erase` erases its site data. Answers how many tabs closed. */
   forgetSession(params: BrowserHostForgetSessionParams, context: BrowserHostRequestContext): Promise<number> | number
 }
@@ -398,6 +401,10 @@ export class BrowserHostClient {
         case 'navigate':
           await this.opts.handler.navigate(message.params, context)
           result = { navigated: { tabId: message.params.tabId } }
+          break
+        case 'setPageSize':
+          await this.opts.handler.setPageSize?.(message.params, context)
+          result = { sized: { tabId: message.params.tabId } }
           break
         case 'forgetSession':
           result = { forgotten: { tabs: await this.opts.handler.forgetSession(message.params, context) } }

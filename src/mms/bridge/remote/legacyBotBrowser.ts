@@ -6,12 +6,14 @@ import {
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
   BROWSER_HOST_MAX_WHEEL_DELTA,
   BrowserHostTransportError,
+  clampBrowserHostPageSize,
   type BrowserHostFocus,
   type BrowserHostFrame,
   type BrowserHostInput,
   type BrowserHostInputKey,
   type BrowserHostLiveTab,
   type BrowserHostNavigateParams,
+  type BrowserHostPageSize,
   type BrowserHostViewport
 } from '../../../shared/browserHostTransport'
 import { isWebUrl } from '../../../shared/nativeBrowser'
@@ -61,6 +63,7 @@ const FRAMES_KEPT = 64
 
 export const isWatchId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value)
 export const isHoldId = (value: unknown): value is string => typeof value === 'string' && /^hold_[A-Za-z0-9-]{1,64}$/.test(value)
+export const isRequestId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
 const isTabId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
 const isCount = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
 const isSeq = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
@@ -78,6 +81,12 @@ const RELEASE_RETRY_MS = 50
 export type LegacyRefusal = 'page-changed' | 'tab-closed' | 'not-held' | 'gap' | 'too-large' | 'busy' | 'failed' | 'skipped' | 'invalid' | 'focus-changed'
 
 export interface LegacyTab { id: string; url: string; title: string }
+
+/** An agent's open ask on the page this view shows (`ask`): what Resume names. */
+export interface LegacyAskRef { tabId: string; requestId: string }
+
+/** An agent's open ask on any tab of this browser (`hostAsks`). */
+export interface LegacyHostAsk { requestId: string; tabId: string; reason: string }
 
 /** A hold as the viewer is told it. */
 export interface LegacyHold { id: string; lastSeq: number; computer: string }
@@ -97,6 +106,8 @@ export interface LegacyBrowserView {
   viewport?: BrowserHostViewport
   hold?: LegacyHold
   focus?: BrowserHostFocus
+  ask?: LegacyAskRef
+  hostAsks?: LegacyHostAsk[]
 }
 
 export type LegacyHoldRequest = { op: 'take'; force?: boolean } | { op: 'renew'; holdId: string } | { op: 'release'; holdId: string }
@@ -188,8 +199,20 @@ interface Watch {
   width: number
   fps: number
   viewId?: string
+  page?: unknown
   acks?: 1
 }
+
+function parseWatchPage(value: unknown): BrowserHostPageSize | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || !only(value, ['width', 'height', 'scale'])) throw new Error('Invalid page size')
+  if (!isCount(value.width, 1, 100_000) || !isCount(value.height, 1, 100_000)) throw new Error('page must give a width and a height in pixels')
+  if (value.scale !== undefined && !isCount(value.scale, 0.1, 16)) throw new Error('page scale must be the screen pixel ratio')
+  return clampBrowserHostPageSize(value) ?? undefined
+}
+
+const samePageSize = (a: BrowserHostPageSize | null | undefined, b: BrowserHostPageSize | null | undefined): boolean =>
+  (a ?? null) === (b ?? null) || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
 // ---------------------------------------------------------------- the browser underneath
 
@@ -206,6 +229,8 @@ export interface LegacyBotBrowserSource {
   close?(threadId: string, tabId: string, signal: AbortSignal): Promise<void>
   /** Goes to an address in a tab, or back, forward or reloads it, on the page of `version`. */
   navigate?(threadId: string, tabId: string, version: number, to: BrowserHostNavigateParams['to'], signal: AbortSignal): Promise<void>
+  /** Lays a tab out at a holding phone's CSS size and scale, or restores the desktop layout (`page: null`). */
+  setPageSize?(threadId: string, tabId: string, page: BrowserHostPageSize | null, signal: AbortSignal): Promise<void>
 }
 
 /** Who calls: a device's node, with the caller it called as where its scope checks access by caller (a thread's). */
@@ -254,6 +279,10 @@ interface Hold {
   ended?: LegacyHoldEnd | 'released'
   /** Where the left button went down and is still held (a long press), relative to the page. */
   pressed?: { x: number; y: number }
+  /** The phone viewport size requested by the view that took this hold, applied only while it holds the tab. */
+  page?: BrowserHostPageSize
+  /** Detaches the watcher that notices a lost hold (e.g. desktop takeover) immediately. */
+  stopWatching?: () => void
 }
 
 /** What a picture showed: input made on it lands on that page, at that size. */
@@ -268,6 +297,8 @@ interface Told {
   loading?: boolean
   focus?: string
   viewport?: string
+  ask?: string
+  hostAsks?: string
   open?: boolean
   stalled?: boolean
   picture?: string
@@ -279,6 +310,7 @@ interface View {
   scopeId?: string
   watchId?: string
   viewId?: string
+  page?: BrowserHostPageSize
   fps: number
   acks: boolean
   ended: boolean
@@ -346,6 +378,10 @@ export class LegacyBrowsers {
   /** Where the keyboard last was in each tab, as a capture or an input read it. */
   private readonly focused = new Map<string, { documentVersion: number; focus: BrowserHostFocus }>()
   private readonly viewports = new Map<string, BrowserHostViewport>()
+  /** Last `page` size each view sent on `watch`, keyed by `LegacyBrowsers.key(node, scopeId, viewId)`. */
+  private readonly viewPages = new Map<string, BrowserHostPageSize>()
+  /** Last page size sent via `source.setPageSize` per tab (absent means desktop default). */
+  private readonly appliedPages = new Map<string, BrowserHostPageSize>()
   private pictures = 0
   private readonly offScope?: () => void
   /** The caller each device last called or watched as, for a scope that checks access by caller. */
@@ -411,7 +447,71 @@ export class LegacyBrowsers {
     const before = LegacyBrowsers.key(hold.node, hold.scopeId, hold.viewId)
     if (this.holds.get(before) === hold) this.holds.delete(before)
     hold.viewId = viewId
-    this.holds.set(LegacyBrowsers.key(hold.node, hold.scopeId, viewId), hold)
+    const next = LegacyBrowsers.key(hold.node, hold.scopeId, viewId)
+    this.holds.set(next, hold)
+    const viewPage = this.viewPages.get(next)
+    if (viewPage && !samePageSize(viewPage, hold.page)) {
+      hold.page = viewPage
+      void this.syncTabPage(hold.tabId, hold.threadId)
+    }
+  }
+
+  /**
+   * Lays `tabId` out at its current holding phone's requested CSS size and scale (Option C), or restores the desktop
+   * layout (`null`) when no phone hold owns it or that holder sent no `page`. Watching alone never calls this.
+   */
+  private async syncTabPage(tabId: string, threadId?: string): Promise<void> {
+    const source = this.options.source()
+    if (!source?.setPageSize) return
+    let wanted: BrowserHostPageSize | null = null
+    let ownerThread = threadId
+    const control = source.controls.get(tabId)
+    const now = control?.current
+    if (now?.kind === 'human') {
+      for (const hold of this.holds.values()) {
+        if (!hold.ended && hold.tabId === tabId && hold.owner.signal === now.connection) {
+          wanted = hold.page ?? null
+          ownerThread = hold.threadId
+          break
+        }
+      }
+    }
+    const current = this.appliedPages.get(tabId) ?? null
+    if (samePageSize(wanted, current) || !ownerThread) return
+    if (wanted) this.appliedPages.set(tabId, wanted)
+    else this.appliedPages.delete(tabId)
+    try {
+      await source.setPageSize(ownerThread, tabId, wanted, new AbortController().signal)
+    } catch {
+      // Tab may have closed or host disconnected; drop stale tracking if still matching.
+      if (samePageSize(this.appliedPages.get(tabId) ?? null, wanted)) {
+        if (current) this.appliedPages.set(tabId, current)
+        else this.appliedPages.delete(tabId)
+      }
+    }
+  }
+
+  /** Notices a lost hold (desktop takeover, close, or run change) at once and restores the desktop layout. */
+  private watchControl(hold: Hold, control: TabControl): void {
+    let watched: AbortSignal | undefined
+    const check = (): void => {
+      watched?.removeEventListener('abort', check)
+      watched = undefined
+      if (hold.ended) return
+      const state = control.current
+      if (state.kind !== 'human' || state.connection !== hold.owner.signal) {
+        this.endHold(hold, state.kind === 'closed' ? 'tab-closed' : 'taken', false)
+        return
+      }
+      watched = control.changeSignal
+      watched.addEventListener('abort', check, { once: true })
+    }
+    hold.stopWatching = () => {
+      watched?.removeEventListener('abort', check)
+      watched = undefined
+    }
+    watched = control.changeSignal
+    watched.addEventListener('abort', check, { once: true })
   }
 
   /** The tab operations this browser offers, as far as the browser underneath can carry them out. */
@@ -458,7 +558,7 @@ export class LegacyBrowsers {
     signal.throwIfAborted()
     const owned = all.filter((tab) => this.owns(scopeId, tab.threadId))
     // What was known of tabs that closed goes with them.
-    for (const map of [this.focused, this.viewports]) for (const id of map.keys()) if (!all.some((tab) => tab.id === id)) map.delete(id)
+    for (const map of [this.focused, this.viewports, this.appliedPages]) for (const id of map.keys()) if (!all.some((tab) => tab.id === id)) map.delete(id)
     const hold = this.holdOf(node, scopeId, viewId)
     const choiceKey = viewId ? LegacyBrowsers.key(node, scopeId, viewId) : undefined
     let chosen = choiceKey ? this.chosen.get(choiceKey) : undefined
@@ -476,6 +576,16 @@ export class LegacyBrowsers {
     const known = page ? this.focused.get(page.id) : undefined
     const focus = holder === 'this-view' && known && known.documentVersion === page!.documentVersion ? known.focus : undefined
     const viewport = page ? this.viewports.get(page.id) : undefined
+    const canControl = this.allowed(node, scopeId, 'full')
+    const hostAsks: LegacyHostAsk[] = []
+    if (canControl) {
+      for (const tab of owned) {
+        const openAsk = source.controls.get(tab.id)?.openAsk
+        if (openAsk) hostAsks.push({ requestId: openAsk.askId, tabId: tab.id, reason: openAsk.reason })
+      }
+    }
+    const pageAsk = canControl ? control?.openAsk : undefined
+    const ask: LegacyAskRef | undefined = page && pageAsk ? { tabId: page.id, requestId: pageAsk.askId } : undefined
     return {
       page,
       ...(hold ? { hold } : {}),
@@ -491,7 +601,9 @@ export class LegacyBrowsers {
         activations: [],
         ...(viewport ? { viewport } : {}),
         ...(hold && holder === 'this-view' ? { hold: this.told(hold) } : {}),
-        ...(focus ? { focus } : {})
+        ...(focus ? { focus } : {}),
+        ...(ask ? { ask } : {}),
+        ...(hostAsks.length ? { hostAsks } : {})
       }
     }
   }
@@ -522,7 +634,10 @@ export class LegacyBrowsers {
       if (!hold) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
       if (request.op === 'renew') this.lease(hold)
       // A give-back from a view the hold has left (a restarted view's old one, sent as it closed) gives nothing back.
-      else if (hold.viewId === viewId) this.endHold(hold, 'released', true)
+      else if (hold.viewId === viewId) {
+        this.endHold(hold, 'released', true)
+        await this.syncTabPage(hold.tabId, hold.threadId)
+      }
       const { view } = await this.state(node, scopeId, viewId, within)
       return { browser: view, ...(request.op === 'renew' && !hold.ended && hold.viewId === viewId ? { hold: this.told(hold) } : {}) }
     }
@@ -531,6 +646,7 @@ export class LegacyBrowsers {
     if (mine) {
       this.moveHold(mine, viewId)
       this.lease(mine)
+      await this.syncTabPage(mine.tabId, mine.threadId)
       this.wakeViews(node, scopeId)
       const { view } = await this.state(node, scopeId, viewId, within)
       return { browser: view, hold: this.told(mine) }
@@ -545,9 +661,34 @@ export class LegacyBrowsers {
       }
     }
     this.take(node, scopeId, viewId, page, request.force === true)
-    this.wakeViews(node, scopeId)
+    await this.syncTabPage(page.id, page.threadId)
+    this.wakeScope(scopeId)
     const { view, hold } = await this.state(node, scopeId, viewId, within)
     return { browser: view, ...(hold ? { hold: this.told(hold) } : {}) }
+  }
+
+  /**
+   * `bots.browser.resume` / `browser.view.resume`: answers the agent's open ask `requestId` on the tab this device's
+   * hold `holdId` owns. Matches master's exact semantics: keeps the hold until the person hands back (giving the tab
+   * back after Resume hands it to the waiting run; giving it back without Resume leaves the ask open).
+   */
+  async resume(device: LegacyDevice, scopeId: string, viewId: string, holdId: string, requestId: string, signal?: AbortSignal): Promise<{ browser: LegacyBrowserView }> {
+    const node = this.seen(device)
+    const within = LegacyBrowsers.within(signal)
+    const hold = this.holdOfDevice(node, scopeId, holdId)
+    const control = hold && this.live(hold)
+    if (!hold || !control) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
+    if (control.openAsk?.askId !== requestId) {
+      throw new NetError('conflict', 'The agent no longer asks on this page.', { details: { reason: 'stale_ask' } })
+    }
+    try {
+      control.answer(hold.owner.signal, control.current.epoch, requestId)
+    } catch {
+      throw new NetError('conflict', 'The agent no longer asks on this page.', { details: { reason: 'stale_ask' } })
+    }
+    this.wakeScope(scopeId)
+    const { view } = await this.state(node, scopeId, viewId, within)
+    return { browser: view }
   }
 
   private take(node: string, scopeId: string, viewId: string, page: BrowserHostLiveTab, force: boolean): Hold {
@@ -564,9 +705,14 @@ export class LegacyBrowsers {
     } catch {
       throw new NetError('conflict', 'The page changed. Try again.', { details: { reason: 'browser_tab_not_ready' } })
     }
+    const holdPage = this.viewPages.get(key)
     // The hold's id is the control epoch it began at.
-    const hold: Hold = { id: `hold_${control.current.epoch}`, node, who: this.who(node), scopeId, viewId, tabId: page.id, threadId: page.threadId, owner, lastSeq: 0, queue: Promise.resolve() }
+    const hold: Hold = {
+      id: `hold_${control.current.epoch}`, node, who: this.who(node), scopeId, viewId, tabId: page.id, threadId: page.threadId,
+      owner, lastSeq: 0, queue: Promise.resolve(), ...(holdPage ? { page: holdPage } : {})
+    }
     this.holds.set(key, hold)
+    this.watchControl(hold, control)
     this.lease(hold)
     return hold
   }
@@ -584,6 +730,8 @@ export class LegacyBrowsers {
   private endHold(hold: Hold, why: LegacyHoldEnd | 'released', giveBack: boolean): void {
     if (hold.ended) return
     hold.ended = why
+    hold.stopWatching?.()
+    hold.stopWatching = undefined
     clearTimeout(hold.lease)
     const key = LegacyBrowsers.key(hold.node, hold.scopeId, hold.viewId)
     if (this.holds.get(key) === hold) this.holds.delete(key)
@@ -597,6 +745,9 @@ export class LegacyBrowsers {
       }
     }
     hold.owner.abort()
+    // Defer restore when another device took over synchronously so its size wins without flashing desktop first.
+    if (why === 'taken') queueMicrotask(() => { void this.syncTabPage(hold.tabId, hold.threadId) })
+    else void this.syncTabPage(hold.tabId, hold.threadId)
     if (why !== 'released') {
       for (const view of this.views) {
         if (view.node !== hold.node || view.scopeId !== hold.scopeId || view.viewId !== hold.viewId) continue
@@ -604,7 +755,7 @@ export class LegacyBrowsers {
         view.wake?.()
       }
     }
-    this.wakeViews(hold.node, hold.scopeId)
+    this.wakeScope(hold.scopeId)
   }
 
   /** `bots.browser.tab`: show a tab in this view. A hold moves with it, unless someone else has the tab. */
@@ -620,7 +771,10 @@ export class LegacyBrowsers {
       if (!threadId) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
       const opened = await source.open!(threadId, request.url, within)
       const held = this.holdOf(node, scopeId, viewId)
-      if (held) this.take(node, scopeId, viewId, opened, false)
+      if (held) {
+        this.take(node, scopeId, viewId, opened, false)
+        await this.syncTabPage(opened.id, opened.threadId)
+      }
       this.chosen.set(choice, opened.id)
     } else {
       const all = await source.list(within)
@@ -628,7 +782,10 @@ export class LegacyBrowsers {
       if (!page) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
       if (request.op === 'show') {
         const held = this.holdOf(node, scopeId, viewId)
-        if (held && held.tabId !== page.id) this.take(node, scopeId, viewId, page, false)
+        if (held && held.tabId !== page.id) {
+          this.take(node, scopeId, viewId, page, false)
+          await this.syncTabPage(page.id, page.threadId)
+        }
         this.chosen.set(choice, page.id)
       } else if (request.answer?.leave !== false) {
         // A tab someone else holds is theirs: closing it from here is refused as taking it would be.
@@ -891,6 +1048,10 @@ export class LegacyBrowsers {
     for (const view of this.views) if (view.node === node && view.scopeId === scopeId) view.wake?.()
   }
 
+  private wakeScope(scopeId: string): void {
+    for (const view of this.views) if (view.scopeId === scopeId) view.wake?.()
+  }
+
   // ---------------------------------------------------------------- the live view (`mousse.botview`)
 
   /** A view's stream another device opened (the engine checked its pairing; each watch checks the scope's access). */
@@ -954,10 +1115,22 @@ export class LegacyBrowsers {
         (view.scopeId !== undefined && (view.scopeId !== scopeId || view.watchId !== watch.watchId))
       )
         throw new NetError('bad_request')
+      const requestedPage = parseWatchPage(watch.page)
       this.admit(view.node, scopeId)
       view.scopeId = scopeId
       view.watchId = watch.watchId
       view.viewId = watch.viewId
+      view.page = requestedPage
+      if (watch.viewId && requestedPage) {
+        const viewKey = LegacyBrowsers.key(view.node, scopeId, watch.viewId)
+        this.viewPages.set(viewKey, requestedPage)
+        // If this view already holds a tab (e.g. phone rotated), update only the holder's size.
+        const held = this.holdOf(view.node, scopeId, watch.viewId)
+        if (held && !samePageSize(held.page, requestedPage)) {
+          held.page = requestedPage
+          void this.syncTabPage(held.tabId, held.threadId)
+        }
+      }
       view.fps = Math.min(LEGACY_VIEW_MAX_FPS, Math.max(1, Math.round(watch.fps)))
       view.acks ||= watch.acks === 1
       view.renewedAt = this.now()
@@ -974,7 +1147,9 @@ export class LegacyBrowsers {
         holder: browser.holder,
         loading: browser.loading,
         ...(browser.tabId ? { tabId: browser.tabId, tab: JSON.stringify(browser.tab) } : {}),
-        ...(browser.viewport ? { viewport: JSON.stringify(browser.viewport) } : {})
+        ...(browser.viewport ? { viewport: JSON.stringify(browser.viewport) } : {}),
+        ...(browser.ask ? { ask: JSON.stringify(browser.ask) } : {}),
+        ...(browser.hostAsks ? { hostAsks: JSON.stringify(browser.hostAsks) } : {})
       }
       view.channel.send({ t: 'view', browser, ...(view.acks ? { acks: true } : {}) })
       if (!view.running) void this.feed(view)
@@ -1019,6 +1194,16 @@ export class LegacyBrowsers {
     if (state.loading !== told.loading) {
       event.loading = state.loading
       told.loading = state.loading
+    }
+    const ask = state.ask ? JSON.stringify(state.ask) : undefined
+    if (ask !== told.ask) {
+      event.ask = state.ask ?? null
+      told.ask = ask
+    }
+    const hostAsks = state.hostAsks ? JSON.stringify(state.hostAsks) : undefined
+    if (hostAsks !== told.hostAsks) {
+      event.hostAsks = state.hostAsks ?? []
+      told.hostAsks = hostAsks
     }
     if (view.holdEnded) {
       event.holdEnded = view.holdEnded
@@ -1202,6 +1387,7 @@ export class LegacyBrowsers {
     for (const hold of [...this.holds.values()]) if (hold.node === node) this.endHold(hold, 'expired', true)
     for (const view of [...this.views]) if (view.node === node) this.finish(view, 'forbidden')
     for (const key of [...this.chosen.keys()]) if ((JSON.parse(key) as string[])[0] === node) this.chosen.delete(key)
+    for (const key of [...this.viewPages.keys()]) if ((JSON.parse(key) as string[])[0] === node) this.viewPages.delete(key)
     this.callers.delete(node)
   }
 

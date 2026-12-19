@@ -5,6 +5,7 @@ import {
   MAX_REMOTE_BROWSER_TABS,
   MAX_REMOTE_BROWSER_TITLE_LENGTH,
   isRemoteBrowserTabId,
+  type RemoteBotBrowserAsk,
   type RemoteBotBrowserControl,
   type RemoteBotBrowserControlAction,
   type RemoteBotBrowserFrame,
@@ -122,7 +123,17 @@ export class RemoteThreadBrowsers {
     const picture = view.picture
     if (!picture || !isRemoteBrowserTabId(picture.tabId)) return result
     view.given = picture.n
-    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, control: this.controlOf(view) } }
+    const ask = this.askOf(view, picture.tabId)
+    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, control: this.controlOf(view), ...(ask ? { ask } : {}) } }
+  }
+
+  private askOf(view: View, tabId: string): RemoteBotBrowserAsk | undefined {
+    const ask = isRecord(view.browser.ask) ? view.browser.ask : undefined
+    if (!ask || ask.tabId !== tabId || typeof ask.requestId !== 'string') return undefined
+    const hostAsks = Array.isArray(view.browser.hostAsks) ? view.browser.hostAsks.filter(isRecord) : []
+    const match = hostAsks.find((entry) => entry.requestId === ask.requestId && entry.tabId === tabId)
+    const reason = typeof match?.reason === 'string' && match.reason.trim() ? match.reason.trim().slice(0, 500) : 'Waiting for you in this tab'
+    return { requestId: ask.requestId, reason }
   }
 
   /** Take, hand back, or one input, on the picture of `documentVersion` and only for control as of `epoch`. */
@@ -142,6 +153,25 @@ export class RemoteThreadBrowsers {
     if (params.op === 'close') {
       const answer = await this.options.call(node, 'browser.view.tab', { threadId, viewId: view.viewId, request: { op: 'close', tabId: params.tabId } }, signal)
       this.told(view, answer)
+      return this.controlOf(view)
+    }
+    if (params.op === 'resume') {
+      // If this viewer already holds the tab, Resume keeps the hold (master semantics). Otherwise take a short hold,
+      // resume that ask, and hand it straight back to the waiting run; never steal another device's hold.
+      if (view.hold) {
+        const answer = await this.options.call(node, 'browser.view.resume', { threadId, viewId: view.viewId, holdId: view.hold.id, requestId: params.requestId }, signal)
+        this.told(view, answer)
+        return this.controlOf(view)
+      }
+      const taken = await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'take' } }, signal)
+      const tempHold = isRecord(taken) && isRecord(taken.hold) ? taken.hold : undefined
+      if (!tempHold || typeof tempHold.id !== 'string') throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
+      try {
+        const answer = await this.options.call(node, 'browser.view.resume', { threadId, viewId: view.viewId, holdId: tempHold.id, requestId: params.requestId }, signal)
+        this.told(view, answer)
+      } finally {
+        await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'release', holdId: tempHold.id } }, signal).catch(() => undefined)
+      }
       return this.controlOf(view)
     }
     const hold = view.hold

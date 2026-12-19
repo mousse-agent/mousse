@@ -80,7 +80,7 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
-import { isHoldId, isWatchId, legacyHoldRequest, legacySentInputs, legacyTabRequest, type LegacyThreadBrowsers } from '../remote/legacyBotBrowser'
+import { isHoldId, isRequestId, isWatchId, legacyHoldRequest, legacySentInputs, legacyTabRequest, type LegacyThreadBrowsers } from '../remote/legacyBotBrowser'
 import { checkSentThreadFiles, checkThreadFiles, keepSentThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles, type SentThreadFile } from './threadFiles'
 import { ROUTED_FILES_KEY, ROUTED_SENT_FILES_KEY, THREAD_FILES_MAX, THREAD_SENT_FILE_BYTES } from '../../../shared/bridge/threadFiles'
 
@@ -175,7 +175,7 @@ export interface OwnerRoutesOptions {
   terminalAwayMs?: number
   terminalSweepMs?: number
   /** The threads' browsers as other computers and phones watch and use them (`browser.view.*`); without it those rows are refused. */
-  threadBrowsers?: Pick<LegacyThreadBrowsers, 'get' | 'hold' | 'send' | 'tab'>
+  threadBrowsers?: Pick<LegacyThreadBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1218,6 +1218,11 @@ export class OwnerRoutes {
       case 'browser.view.hold':
         if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
         return browsers.hold(device, threadId, params.viewId, checked(() => legacyHoldRequest(params.request)), signal)
+      case 'browser.view.resume':
+        if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+        if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+        if (!isRequestId(params.requestId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
+        return browsers.resume(device, threadId, params.viewId, params.holdId, params.requestId, signal)
       case 'browser.view.tab':
         if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
         return browsers.tab(device, threadId, params.viewId, checked(() => legacyTabRequest(params.request)), signal)
@@ -1515,7 +1520,7 @@ function notFoundFor(
 function threadBrowserRefusal(error: unknown): unknown {
   if (!(error instanceof NetError)) return error
   const reason = (error.details as { reason?: unknown } | undefined)?.reason
-  if (reason === 'hold_ended' || reason === 'held_elsewhere') return new DomainRpcError(reason, error.message)
+  if (reason === 'hold_ended' || reason === 'held_elsewhere' || reason === 'stale_ask') return new DomainRpcError(reason, error.message)
   if (reason === 'browser_tab_not_ready') return new DomainRpcError('stale_ref', error.message)
   return error
 }

@@ -202,6 +202,51 @@ export interface BrowserHostNavigateParams {
   to: { url: string } | { history: 'back' | 'forward' | 'reload' }
 }
 
+/** Bounds for a phone's requested CSS viewport (`setPageSize`), matching master's `WATCHED_BROWSER_PAGE`. */
+export const BROWSER_HOST_PAGE_BOUNDS = {
+  min: { width: 320, height: 240 },
+  max: { width: 3840, height: 2160 },
+  maxScale: 2,
+  maxPicture: { width: 3840, height: 2160 }
+} as const
+
+/** The CSS viewport and device scale factor a phone asks the tab to lay out at while it holds control. */
+export interface BrowserHostPageSize {
+  width: number
+  height: number
+  scale: number
+}
+
+/** Clamps a phone's requested CSS viewport and scale into `BROWSER_HOST_PAGE_BOUNDS` (quarter-step scale >= 1). */
+export function clampBrowserHostPageSize(asked: { width?: unknown; height?: unknown; scale?: unknown }): BrowserHostPageSize | null {
+  const positive = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+  const width = positive(asked.width)
+  const height = positive(asked.height)
+  if (width === undefined || height === undefined) return null
+  const bounds = BROWSER_HOST_PAGE_BOUNDS
+  const w = Math.round(Math.min(bounds.max.width, Math.max(bounds.min.width, width)))
+  const h = Math.round(Math.min(bounds.max.height, Math.max(bounds.min.height, height)))
+  const ratio = Math.min(positive(asked.scale) ?? 1, bounds.maxScale, bounds.maxPicture.width / w, bounds.maxPicture.height / h)
+  return { width: w, height: h, scale: Math.max(1, Math.floor(ratio * 4) / 4) }
+}
+
+/** Parses a `BrowserHostPageSize` carried over the host transport. */
+export function parseBrowserHostPageSize(value: unknown): BrowserHostPageSize | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['width', 'height', 'scale'])) return null
+  if (typeof value.width !== 'number' || !Number.isSafeInteger(value.width) || value.width < BROWSER_HOST_PAGE_BOUNDS.min.width || value.width > BROWSER_HOST_PAGE_BOUNDS.max.width) return null
+  if (typeof value.height !== 'number' || !Number.isSafeInteger(value.height) || value.height < BROWSER_HOST_PAGE_BOUNDS.min.height || value.height > BROWSER_HOST_PAGE_BOUNDS.max.height) return null
+  if (typeof value.scale !== 'number' || !Number.isFinite(value.scale) || value.scale < 1 || value.scale > BROWSER_HOST_PAGE_BOUNDS.maxScale) return null
+  return { width: value.width, height: value.height, scale: value.scale }
+}
+
+/** Lays `tabId` out at the holding phone's CSS size and scale, or restores the desktop layout when `page` is null. */
+export interface BrowserHostSetPageSizeParams {
+  threadId: string
+  tabId: string
+  page: BrowserHostPageSize | null
+}
+
 /** A bot's browser session (shared by its threads) or a thread's own, by what names its partition. */
 export type BrowserHostForgottenSession = { kind: 'bot'; botId: string } | { kind: 'thread'; threadId: string }
 
@@ -235,6 +280,10 @@ export interface BrowserHostRequestMap {
   navigate: {
     params: BrowserHostNavigateParams
     result: { navigated: { tabId: string } }
+  }
+  setPageSize: {
+    params: BrowserHostSetPageSizeParams
+    result: { sized: { tabId: string } }
   }
   forgetSession: {
     params: BrowserHostForgetSessionParams
@@ -827,6 +876,22 @@ const OP_PARSERS: OpParsers = {
       if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['navigated']) || !isPlainRecord(raw.navigated)) return null
       if (!hasOnlyKeys(raw.navigated, ['tabId']) || !isValidBrowserTabId(raw.navigated.tabId)) return null
       return { navigated: { tabId: raw.navigated.tabId } }
+    }
+  },
+  setPageSize: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId', 'page'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId)) return null
+      if (raw.page === null) return { threadId: raw.threadId, tabId: raw.tabId, page: null }
+      const page = parseBrowserHostPageSize(raw.page)
+      return page ? { threadId: raw.threadId, tabId: raw.tabId, page } : null
+    },
+    resultKey: 'sized',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['sized']) || !isPlainRecord(raw.sized)) return null
+      if (!hasOnlyKeys(raw.sized, ['tabId']) || !isValidBrowserTabId(raw.sized.tabId)) return null
+      return { sized: { tabId: raw.sized.tabId } }
     }
   },
   forgetSession: {

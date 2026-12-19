@@ -91,3 +91,37 @@ it('drops pending input on navigation and host replacement even when the same ta
   expect(restored.current.kind).toBe('idle')
   expect(() => restored.takeOver(phone.signal, epoch)).toThrow()
 })
+
+it('carries an open ask through take-over until explicitly resumed, and never answers it on hand-back or disconnect', () => {
+  const phone = new AbortController()
+  const other = new AbortController()
+  const tab = new TabControl()
+  tab.claim('run')
+  tab.ask('run', 'Solve the captcha')
+  const ask = tab.openAsk
+  expect(ask?.reason).toBe('Solve the captcha')
+  expect(ask?.askId).toMatch(/^ask_\d+$/)
+
+  // Taking control moves the ask with the tab; handing back without answering leaves it asked.
+  tab.takeOver(phone.signal, tab.current.epoch)
+  expect(tab.openAsk).toEqual(ask)
+  tab.handBack(phone.signal, tab.current.epoch)
+  expect(tab.current).toMatchObject({ kind: 'asked', runId: 'run', reason: 'Solve the captcha', askId: ask!.askId })
+
+  // Disconnecting with an open ask also leaves it asked (never paused).
+  tab.takeOver(phone.signal, tab.current.epoch)
+  phone.abort()
+  expect(tab.current).toMatchObject({ kind: 'asked', runId: 'run', askId: ask!.askId })
+
+  // Only the holder with the matching ask id may answer; answering keeps the hold until hand-back.
+  const holder = new AbortController()
+  tab.takeOver(holder.signal, tab.current.epoch)
+  expect(() => tab.answer(other.signal, tab.current.epoch, ask!.askId)).toThrow()
+  expect(() => tab.answer(holder.signal, tab.current.epoch, 'ask_wrong')).toThrow()
+  tab.answer(holder.signal, tab.current.epoch, ask!.askId)
+  expect(tab.current.kind).toBe('human')
+  expect(tab.openAsk).toBeUndefined()
+  expect(() => tab.answer(holder.signal, tab.current.epoch, ask!.askId)).toThrow()
+  tab.handBack(holder.signal, tab.current.epoch)
+  expect(tab.current).toMatchObject({ kind: 'agent', runId: 'run' })
+})

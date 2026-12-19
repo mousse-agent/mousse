@@ -47,7 +47,8 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     mountOf: () => ({ kind: 'hidden' }),
     letGo: async (id: string) => { letGo.push(id) },
     navigate: (id: string, url: string) => { went.push(`${id} ${url}`) },
-    go: (id: string, action: string) => { went.push(`${id} ${action}`) }
+    go: (id: string, action: string) => { went.push(`${id} ${action}`) },
+    downloads: () => undefined
   }
   const window = { isDestroyed: () => false, webContents: { id: 1 } }
   const host = new NativeBrowserHost({

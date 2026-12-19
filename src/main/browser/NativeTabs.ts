@@ -9,6 +9,7 @@ import {
   type BrowserHostFocus,
   type BrowserHostInput,
   type BrowserHostInputKey,
+  type BrowserHostPageSize,
   type BrowserHostViewport
 } from '../../shared/browserHostTransport'
 import { createHash, randomUUID } from 'node:crypto'
@@ -56,6 +57,8 @@ type Tab = {
   pressed?: { x: number; y: number }
   /** Where the keyboard was at the last focus read, and how many times it moved in this document (`focus`). */
   focusRead?: { version: number; at: string; moves: number }
+  /** Phone viewport emulation while a phone holds control (`setPageSize`), absent for the desktop layout. */
+  pageSize?: BrowserHostPageSize
 }
 
 /** What the registry tells its host. Each callback names a tab that is still listed, except `closed`. */
@@ -571,10 +574,49 @@ export class NativeTabs {
     return this.tab(id).documentVersion
   }
 
-  /** The page's size in CSS pixels: the view's bounds, which a frame shows whole. */
+  /** The page's size in CSS pixels: the holding phone's emulated size, or the view's bounds. */
   viewport(id: string): BrowserHostViewport | undefined {
-    const { width, height } = this.tab(id).view.getBounds()
+    const tab = this.tab(id)
+    if (tab.pageSize) return { width: tab.pageSize.width, height: tab.pageSize.height }
+    const { width, height } = tab.view.getBounds()
     return width >= 1 && height >= 1 ? { width, height } : undefined
+  }
+
+  /** Lays `id` out at a holding phone's CSS size and scale, or restores the desktop layout when `page` is null. */
+  setPageSize(id: string, page: BrowserHostPageSize | null): void {
+    const tab = this.tab(id)
+    const next = page ? { width: page.width, height: page.height, scale: page.scale } : undefined
+    const before = tab.pageSize
+    if (before === next || (before && next && before.width === next.width && before.height === next.height && before.scale === next.scale)) return
+    tab.pageSize = next
+    this.applyPageSize(tab)
+  }
+
+  private applyPageSize(tab: Tab): void {
+    const next = tab.pageSize
+    const contents = tab.view.webContents
+    if (!contents.isDestroyed()) {
+      if (next) {
+        const scale = tab.mount.kind === 'hidden'
+          ? 1
+          : Math.min(1, Math.max(0.25, Math.min(tab.mount.bounds.width / next.width, tab.mount.bounds.height / next.height)))
+        contents.enableDeviceEmulation({
+          screenPosition: 'mobile',
+          screenSize: { width: next.width, height: next.height },
+          viewPosition: { x: 0, y: 0 },
+          deviceScaleFactor: next.scale,
+          viewSize: { width: next.width, height: next.height },
+          scale
+        })
+      } else {
+        contents.disableDeviceEmulation()
+      }
+    }
+    if (tab.mount.kind === 'hidden') {
+      tab.view.setBounds(next
+        ? { x: 0, y: 0, width: next.width, height: next.height }
+        : { ...this.host.getContentBounds(), x: 0, y: 0 })
+    }
   }
 
   /**
@@ -834,8 +876,11 @@ export class NativeTabs {
       this.inputs.get(tab)?.abort()
       destination.contentView.addChildView(tab.view)
     }
+    const wasHidden = tab.mount.kind === 'hidden'
     if (next.kind !== 'hidden') tab.view.setBounds(next.bounds)
     tab.mount = next
+    if (tab.pageSize && wasHidden !== (next.kind === 'hidden')) this.applyPageSize(tab)
+    else if (next.kind === 'hidden' && !tab.pageSize) tab.view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
     this.syncShield(tab)
   }
 

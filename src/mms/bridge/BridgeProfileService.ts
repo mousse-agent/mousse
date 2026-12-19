@@ -523,7 +523,8 @@ export class BridgeProfileService {
       // A person's tab operations and address bar from another device, under their hold's rules (`LegacyBrowsers`).
       open: (threadId, url, signal) => services.browserHost.openTab(threadId, { signal, ...(url ? { url } : {}) }),
       close: (threadId, tabId, signal) => services.browserHost.closeTab(threadId, tabId, { signal }),
-      navigate: (threadId, tabId, version, to, signal) => services.browserHost.navigate(threadId, tabId, version, to, { signal })
+      navigate: (threadId, tabId, version, to, signal) => services.browserHost.navigate(threadId, tabId, version, to, { signal }),
+      setPageSize: (threadId, tabId, page, signal) => services.browserHost.setPageSize(threadId, tabId, page, { signal })
     }
     // Its threads' browsers, watched and used from the user's other computers and its phones under the routed checks.
     this.threadViews = new LegacyThreadBrowsers({

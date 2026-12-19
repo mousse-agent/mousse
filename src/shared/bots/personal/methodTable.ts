@@ -140,7 +140,7 @@ export const BOT_METHODS = {
   'bots.personal.pause': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.personal.resume': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.delete': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
-  'bots.browser.control': { level: 'full', remote: acts(['botId', 'tabId', 'op', 'epoch', 'documentVersion'], ['input']), refs: BY_BOT },
+  'bots.browser.control': { level: 'full', remote: acts(['botId', 'tabId', 'op', 'epoch', 'documentVersion'], ['input', 'requestId']), refs: BY_BOT },
   'bots.browser.view': { level: 'use', remote: reads(['botId'], ['tabId']), refs: BY_BOT },
   // The phone apps released before the native browser (`legacyBotBrowser.ts`): the state of a bot's browser, a hold of
   // the tab a view follows, the hold's numbered input and Show of a tab. Version 2 of `send`: typed text carries the
@@ -150,6 +150,7 @@ export const BOT_METHODS = {
   'bots.browser.hold': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
   'bots.browser.send': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2), refs: BY_BOT },
   'bots.browser.tab': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
+  'bots.browser.resume': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']), refs: BY_BOT },
   'bots.chat.send': {
     level: 'use',

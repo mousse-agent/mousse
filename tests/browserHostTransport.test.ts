@@ -1185,4 +1185,42 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await host.disconnect().catch(() => {})
     }
   })
+
+  it('waits for pending setPageSize restoration before capturing a frame so observe after hand-back sees desktop layout', async () => {
+    const thread = mms.threads.createThread('Page fit', undefined, undefined, { started: true })
+    const order: string[] = []
+    const restoreGate = deferred()
+    const host = new BrowserHostClient({
+      homeDir: home,
+      endpoint,
+      ownerToken,
+      profileId: defaultProfileId,
+      handler: makeHandler({
+        listTabs: () => [makeTab('tab-fit-1', thread.id)],
+        setPageSize: async (params) => {
+          order.push(params.page ? `size:${params.page.width}x${params.page.height}@${params.page.scale}` : 'size:start-null')
+          if (params.page === null) await restoreGate.promise
+          order.push(params.page ? 'size:done-phone' : 'size:done-null')
+        },
+        captureFrame: () => {
+          order.push('capture')
+          return makeFrame('tab-fit-1', thread.id)
+        }
+      })
+    })
+    try {
+      await host.connect()
+      await mms.browserHost.whenReconciled()
+      await mms.browserHost.setPageSize(thread.id, 'tab-fit-1', { width: 390, height: 700, scale: 2 })
+      const restoring = mms.browserHost.setPageSize(thread.id, 'tab-fit-1', null)
+      const capturing = mms.browserHost.captureFrame(thread.id, 'tab-fit-1')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(order).toEqual(['size:390x700@2', 'size:done-phone', 'size:start-null'])
+      restoreGate.resolve()
+      await Promise.all([restoring, capturing])
+      expect(order).toEqual(['size:390x700@2', 'size:done-phone', 'size:start-null', 'size:done-null', 'capture'])
+    } finally {
+      await host.disconnect().catch(() => {})
+    }
+  })
 })

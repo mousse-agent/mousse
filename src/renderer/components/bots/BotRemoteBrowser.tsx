@@ -339,17 +339,23 @@ export function useBotRemoteBrowser(
   const inControl = holds(frame, taken)
   const ready = run && decoded && inControl && fresh && !sending && state.status === 'live'
 
-  const control = useCallback(async (op: 'take' | 'release' | 'input' | 'close', input?: RemoteBotBrowserInput) => {
+  const control = useCallback(async (op: 'take' | 'release' | 'input' | 'close' | 'resume', input?: RemoteBotBrowserInput, requestId?: string) => {
     const epoch = op === 'input' ? taken?.epoch : frame?.control?.epoch
     if (!frame || epoch === undefined || sendingRef.current || state.status !== 'live' || !fresh) return
     if (op === 'input' && (!ready || !input)) return
+    if (op === 'resume' && !requestId) return
     const mine = scope.current
     let pinned = false
     sendingRef.current = true
     setSending(true)
     setNotice(undefined)
     try {
-      const action: RemoteBotBrowserControlAction = op === 'input' && input ? { op: 'input', input } : { op: op === 'release' ? 'release' : op === 'close' ? 'close' : 'take' }
+      const action: RemoteBotBrowserControlAction =
+        op === 'input' && input
+          ? { op: 'input', input }
+          : op === 'resume' && requestId
+            ? { op: 'resume', requestId }
+            : { op: op === 'release' ? 'release' : op === 'close' ? 'close' : 'take' }
       const result = await exclusive(lane, async () => {
         if (scope.current !== mine) return undefined
         try {
@@ -378,6 +384,9 @@ export function useBotRemoteBrowser(
       if (op === 'close') {
         if (taken?.tabId === frame.tabId) dropControl()
         setSelected(undefined)
+      } else if (op === 'resume') {
+        if (result.held) setTaken({ tabId: frame.tabId, epoch: result.epoch })
+        else dropControl()
       } else if (op === 'take' && result.held) {
         setSelected(frame.tabId)
         setTaken({ tabId: frame.tabId, epoch: result.epoch })
@@ -610,6 +619,16 @@ function RemoteBrowser({
         )}
         {status !== 'retrying' && frame?.control && (
           <>
+            {frame.ask && (
+              <div className="remote-browser-control-row" role="status">
+                <p className="remote-browser-status">{frame.ask.reason}</p>
+                <div className="remote-browser-control-actions">
+                  <button type="button" className="remote-browser-btn is-primary" disabled={sending || status !== 'live'} onClick={() => void control('resume', undefined, frame.ask!.requestId)}>
+                    Resume
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="remote-browser-control-row">
               <p className="remote-browser-status" role="status">
                 {inControl

@@ -2,6 +2,7 @@ import { parseBrowserHostInput, type BrowserHostInput } from '../../../shared/br
 import { botBrowserControl, botBrowserView, type BotBrowserSource } from './botBrowser'
 import {
   isHoldId,
+  isRequestId,
   isWatchId,
   legacyHoldRequest,
   legacySentInputs,
@@ -282,8 +283,13 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.browser.control':
       ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
       // The pointer input is the old phone apps' alone (`bots.browser.send`); this row takes what it always took.
-      ok(p.op === 'input' ? parseBrowserHostInput(p.input) !== null && parseBrowserHostInput(p.input)!.kind !== 'pointer' :
-        (p.op === 'take' || p.op === 'release' || p.op === 'close') && !Object.hasOwn(p, 'input'))
+      if (p.op === 'input') {
+        ok(parseBrowserHostInput(p.input) !== null && parseBrowserHostInput(p.input)!.kind !== 'pointer' && !Object.hasOwn(p, 'requestId'))
+      } else if (p.op === 'resume') {
+        ok(isRequestId(p.requestId) && !Object.hasOwn(p, 'input'))
+      } else {
+        ok((p.op === 'take' || p.op === 'release' || p.op === 'close') && !Object.hasOwn(p, 'input') && !Object.hasOwn(p, 'requestId'))
+      }
       ok(whole(p.epoch, 1) && whole(p.documentVersion, 1))
       break
     case 'bots.browser.view':
@@ -304,6 +310,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.browser.tab':
       ok(isWatchId(p.viewId))
       p.request = parsedOrBad(() => legacyTabRequest(p.request))
+      break
+    case 'bots.browser.resume':
+      ok(isWatchId(p.viewId) && isHoldId(p.holdId) && isRequestId(p.requestId))
       break
     case 'bots.chat.list':
       if (p.beforeSeq !== undefined) ok(whole(p.beforeSeq, 1))
@@ -1101,7 +1110,7 @@ export function remoteBotMethods(options: {
   bots(): RemoteBotsPort | undefined
   browser?: BotBrowserSource
   /** The bots' browsers as the phone apps released before the native browser read and use them (`legacyBotBrowser.ts`). */
-  legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab'>
+  legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
   /**
    * The most this computer lets the calling device run a turn in (Settings, Devices). A message from it holds what the
    * bot starts or messages in that chat turn to it, and its Allow of "use your threads" needs Full access. The service
@@ -1525,7 +1534,11 @@ export function remoteBotMethods(options: {
       const id = botId(p)
       return botBrowserControl(options.browser, id, {
         tabId: p.tabId as string,
-        ...(p.op === 'input' ? { op: 'input' as const, input: p.input as BrowserHostInput } : { op: p.op as 'take' | 'release' | 'close' }),
+        ...(p.op === 'input'
+          ? { op: 'input' as const, input: p.input as BrowserHostInput }
+          : p.op === 'resume'
+            ? { op: 'resume' as const, requestId: p.requestId as string }
+            : { op: p.op as 'take' | 'release' | 'close' }),
         epoch: p.epoch as number, documentVersion: p.documentVersion as number
       }, context, () => {
         admit(context.caller.node, 'bots.browser.control')
@@ -1540,6 +1553,8 @@ export function remoteBotMethods(options: {
       legacy().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as LegacySent[], context.signal)),
     method('bots.browser.tab', async (p, _port, context) =>
       legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as LegacyTabRequest, context.signal)),
+    method('bots.browser.resume', async (p, _port, context) =>
+      legacy().resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string, context.signal)),
     method('bots.browser.view', async (p, _port, context) => {
       if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
       const id = botId(p)

@@ -1,12 +1,22 @@
 type Control =
   | { kind: 'idle' }
   | { kind: 'agent'; runId: string }
-  | { kind: 'asked'; runId: string; reason: string }
-  | { kind: 'human'; connection: AbortSignal; interrupted: string | null }
+  | { kind: 'asked'; runId: string; reason: string; askId: string }
+  | { kind: 'human'; connection: AbortSignal; interrupted: string | null; ask?: OpenAsk }
   | { kind: 'paused'; interrupted: string }
   | { kind: 'closed' }
 
 let nextEpoch = 0
+let nextAsk = 0
+
+/**
+ * An agent's ask for a person that is still open (`browser_request_human`): its reason and the id a Resume names. It
+ * stays open while a person holds the tab, and only a Resume answers it: giving the tab back never does.
+ */
+export interface OpenAsk {
+  reason: string
+  askId: string
+}
 
 /**
  * One per live tab in MMS. Callers resolve access first and supply the authenticated
@@ -59,7 +69,24 @@ export class TabControl {
     if (state.kind === 'closed') throw new Error('Tab closed')
     if (state.kind !== 'agent' && state.kind !== 'asked') throw new Error('Run does not control this tab')
     if (state.runId !== runId) throw new Error('Run does not control this tab')
-    this.change({ kind: 'asked', runId, reason })
+    this.change({ kind: 'asked', runId, reason, askId: `ask_${++nextAsk}` })
+  }
+
+  /** The ask still open on this tab, whoever holds it now; undefined when none is. */
+  get openAsk(): OpenAsk | undefined {
+    const state = this.state
+    if (state.kind === 'asked') return { reason: state.reason, askId: state.askId }
+    return state.kind === 'human' ? state.ask : undefined
+  }
+
+  /**
+   * The person holding the tab says the agent may go on from its ask `askId` (a Resume from the device that holds it):
+   * the ask is over, and the tab stays theirs until they give it back, which then hands it to the run.
+   */
+  answer(connection: AbortSignal, epoch: number, askId: string): void {
+    const state = this.holder(connection, epoch)
+    if (state.ask?.askId !== askId) throw new Error('The agent no longer asks on this page.')
+    this.change({ ...state, ask: undefined })
   }
 
   /** Hands an `asked` tab back to its waiting run (no prior takeover required). */
@@ -77,23 +104,28 @@ export class TabControl {
     if (state.kind === 'human' && state.connection === connection) return
     const interrupted = state.kind === 'agent' || state.kind === 'asked' ? state.runId
       : state.kind === 'paused' || state.kind === 'human' ? state.interrupted : null
-    this.change({ kind: 'human', connection, interrupted })
+    // An open ask goes with the tab to the person who took it: only their Resume answers it.
+    const ask = state.kind === 'asked' ? { reason: state.reason, askId: state.askId } : state.kind === 'human' ? state.ask : undefined
+    this.change({ kind: 'human', connection, interrupted, ...(ask ? { ask } : {}) })
   }
 
+  /** Gives the tab back: to its run, or still asking it when the person did not Resume its open ask. */
   handBack(connection: AbortSignal, epoch: number): void {
-    const { interrupted } = this.holder(connection, epoch)
-    this.change(interrupted === null ? { kind: 'idle' } : { kind: 'agent', runId: interrupted })
+    const { interrupted, ask } = this.holder(connection, epoch)
+    this.change(interrupted === null ? { kind: 'idle' } : ask ? { kind: 'asked', runId: interrupted, ...ask } : { kind: 'agent', runId: interrupted })
   }
 
   private readonly disconnected = () => {
     const state = this.state
     if (state.kind !== 'human') return
+    // Gone with its ask open: the run still waits for a person.
+    if (state.interrupted !== null && state.ask) return this.change({ kind: 'asked', runId: state.interrupted, ...state.ask })
     this.change(state.interrupted === null ? { kind: 'idle' } : { kind: 'paused', interrupted: state.interrupted })
   }
 
   endRun(runId: string): void {
     const state = this.state
-    if (state.kind === 'human' && state.interrupted === runId) this.change({ ...state, interrupted: null })
+    if (state.kind === 'human' && state.interrupted === runId) this.change({ kind: 'human', connection: state.connection, interrupted: null })
     else if ((state.kind === 'agent' && state.runId === runId) || (state.kind === 'asked' && state.runId === runId) || (state.kind === 'paused' && state.interrupted === runId)) {
       this.change({ kind: 'idle' })
     }

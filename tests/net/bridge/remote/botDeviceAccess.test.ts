@@ -109,6 +109,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
     'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] },
     'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'show', tabId: 'a' } },
+    'bots.browser.resume': { botId, viewId: 'v1', holdId: 'hold_1', requestId: 'ask_1' },
     'bots.transfer.prepare': { botId, transferId: 'trf_12345678' },
     'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },

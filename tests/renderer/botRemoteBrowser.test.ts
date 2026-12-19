@@ -222,4 +222,56 @@ describe('BotRemoteBrowser', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)) })
     expect(viewSpy.mock.calls.length).toBe(countWhenDenied)
   })
+
+  it('shows ask text and Resume only when the device may control, and sends op: resume', async () => {
+    const controlCalls: unknown[] = []
+    let hasControl = false
+    let ask: { requestId: string; reason: string } | undefined = { requestId: 'ask_42', reason: 'Complete the 2FA check' }
+    const transport: RemoteBrowserTransport = {
+      view: async () => ({
+        tabs: [{ id: 'tab-1', title: 'Login' }],
+        frame: {
+          tabId: 'tab-1',
+          mimeType: 'image/jpeg',
+          width: 200,
+          height: 100,
+          documentVersion: 2,
+          data: TINY_JPEG_B64,
+          ...(hasControl ? { control: { epoch: 5, held: false } } : {}),
+          ...(hasControl && ask ? { ask } : {})
+        }
+      }),
+      control: async (params) => {
+        controlCalls.push(params)
+        ask = undefined
+        return { epoch: 6, held: false }
+      }
+    }
+
+    // View-only: no ask bar or Resume button.
+    act(() => root.render(createElement(BotRemoteBrowser, { bot: remoteBot, visible: true, transport })))
+    await settle()
+    expect(host.textContent).not.toContain('Complete the 2FA check')
+    expect(host.textContent).not.toContain('Resume')
+
+    // Controlling device: ask text and Resume appear, and clicking Resume sends op: 'resume' with requestId.
+    hasControl = true
+    act(() => root.render(createElement(BotRemoteBrowser, { bot: remoteBot, visible: false, transport })))
+    await settle()
+    act(() => root.render(createElement(BotRemoteBrowser, { bot: remoteBot, visible: true, transport })))
+    await settle()
+    expect(host.textContent).toContain('Complete the 2FA check')
+    const resumeBtn = [...host.querySelectorAll('button')].find((btn) => btn.textContent?.trim() === 'Resume')
+    expect(resumeBtn).toBeDefined()
+    await act(async () => { resumeBtn!.click() })
+    await settle()
+    expect(controlCalls).toEqual([{
+      botId: remoteBot.id,
+      tabId: 'tab-1',
+      epoch: 5,
+      documentVersion: 2,
+      op: 'resume',
+      requestId: 'ask_42'
+    }])
+  })
 })

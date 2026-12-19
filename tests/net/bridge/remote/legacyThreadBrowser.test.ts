@@ -285,4 +285,41 @@ describe("a thread's browser on its lane", () => {
       await vi.waitFor(() => expect(view.ended).toBe('bad_request'))
     }
   })
+
+  it('carries asks to controlling callers only, resumes under the hold, and resizes only while held (Option C)', async () => {
+    const c = computer()
+    const control = c.host.controls.observe('tab-a', 3)
+    control.claim('run-1')
+    control.ask('run-1', 'Enter your code')
+    const askId = control.openAsk!.askId
+    const { link, as } = device(c.views)
+    const view = threadView(link, 'v1')
+    open.push(view)
+
+    // Watching alone with a phone page never resizes.
+    view.watch({ page: { width: 390, height: 700, scale: 3 } })
+    await vi.waitFor(() => expect(view.answers()).toHaveLength(1))
+    expect(c.host.pageSizes).toEqual([])
+    expect(view.answers()[0]!.header.browser).toMatchObject({
+      ask: { tabId: 'tab-a', requestId: askId },
+      hostAsks: [{ requestId: askId, tabId: 'tab-a', reason: 'Enter your code' }]
+    })
+
+    // View-only caller sees no ask or hostAsks.
+    c.access.use = false
+    const readonly = await c.views.get(as, THREAD, 'v1')
+    expect(readonly.browser.ask).toBeUndefined()
+    expect(readonly.browser.hostAsks).toBeUndefined()
+    c.access.use = true
+
+    // Take control applies phone page size; Resume clears ask and keeps hold; Release restores desktop layout and wakes run.
+    const taken = await c.views.hold(as, THREAD, 'v1', { op: 'take' })
+    expect(c.host.pageSizes).toEqual([{ threadId: THREAD, tabId: 'tab-a', page: { width: 390, height: 700, scale: 2 } }])
+    const resumed = await c.views.resume(as, THREAD, 'v1', taken.hold!.id, askId)
+    expect(resumed.browser.holder).toBe('this-view')
+    expect(resumed.browser.ask).toBeUndefined()
+    await c.views.hold(as, THREAD, 'v1', { op: 'release', holdId: taken.hold!.id })
+    expect(c.host.pageSizes.at(-1)).toEqual({ threadId: THREAD, tabId: 'tab-a', page: null })
+    expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
+  })
 })

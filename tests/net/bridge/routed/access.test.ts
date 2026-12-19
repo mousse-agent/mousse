@@ -180,9 +180,8 @@ describe('who may call a routed method', () => {
     const BROWSER_CONTROL_ROWS = ['browser.view.hold', 'browser.view.send']
     expect(PANEL_ROWS_BROWSER.every((row) => row in routed)).toBe(true)
     expect(BROWSER_CONTROL_ROWS.every((row) => row in routed)).toBe(true)
-    expect(routed).toMatchObject({ 'browser.view.get': 1, 'browser.view.hold': 1, 'browser.view.tab': 1, 'browser.view.send': 2 })
-    // What the native browser can't do is not offered, so the phone hides it: an agent's ask to resume, a page's files.
-    expect(routed).not.toHaveProperty('browser.view.resume')
+    expect(routed).toMatchObject({ 'browser.view.get': 1, 'browser.view.hold': 1, 'browser.view.resume': 1, 'browser.view.tab': 1, 'browser.view.send': 2 })
+    // What the native browser can't do is not offered, so the phone hides it: a page's files.
     expect(routed).not.toHaveProperty('browser.view.files')
   }, 60_000)
 

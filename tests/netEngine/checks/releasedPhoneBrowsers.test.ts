@@ -42,12 +42,12 @@ describe('the Browser panels of released phones', () => {
     // A thread's panel (mousse-client `src/connection/threadPanels.ts`): it shows only if every `PANEL_ROWS.browser` row
     // is listed (:434-437, read at :580); control needs `BROWSER_CONTROL_ROWS` (:429, :670); tabs `BROWSER_TAB_ROW`
     // (:431, :707); focus-checked typing `browser.view.send` at `BROWSER_FOCUS_CHECKS_VERSION` 2 (:426, :665).
-    for (const row of ['browser.view.get', 'browser.view.hold', 'browser.view.send', 'browser.view.tab']) expect(routed[row], row).toBeGreaterThanOrEqual(1)
+    for (const row of ['browser.view.get', 'browser.view.hold', 'browser.view.resume', 'browser.view.send', 'browser.view.tab']) expect(routed[row], row).toBeGreaterThanOrEqual(1)
     expect(routed['browser.view.send']).toBeGreaterThanOrEqual(2)
     // A bot's panel (mousse-client `src/connection/botBrowser.ts`): `BOT_BROWSER_VIEW_ROWS` (:21, read by `offered` at
     // :70); `BOT_BROWSER_CONTROL_ROWS` (:22, :85); `BOT_BROWSER_TAB_ROW` (:27); `bots.browser.send` at
     // `BOT_BROWSER_FOCUS_CHECKS_VERSION` 2 (:32, :90). Each is read from `net.info.bots`, a missing row as 0.
-    for (const row of ['bots.browser.get', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab']) expect(bots[row], row).toBeGreaterThanOrEqual(1)
+    for (const row of ['bots.browser.get', 'bots.browser.hold', 'bots.browser.resume', 'bots.browser.send', 'bots.browser.tab']) expect(bots[row], row).toBeGreaterThanOrEqual(1)
     expect(bots['bots.browser.send']).toBeGreaterThanOrEqual(2)
   }, 60_000)
 
