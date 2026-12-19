@@ -124,7 +124,10 @@ export interface ListsSnapshot {
       | 'worktreeEnabled'
       | 'expiresAt'
       | 'expiryStopsRun'
-    > &
+    > & {
+      /** `archivedAt` again, for the phone app, which reads only this name (`withLegacySettledAt`). */
+      settledAt?: string
+    } &
       /** Out of the sidebar, and the bot that started it ("a bot" for a reader that may not see that bot). */
       Partial<Pick<Thread, 'hidden' | 'startedByBot' | 'answeredAs' | 'openSecretRequests'>> &
       /**
@@ -516,6 +519,8 @@ export class MmsListsSource {
           order: thread.order,
           pinnedAt: thread.pinnedAt,
           archivedAt: thread.archivedAt,
+          // The same time for the phone app, which reads only `settledAt` (`withLegacySettledAt`).
+          ...(thread.archivedAt ? { settledAt: thread.archivedAt } : {}),
           startedAt: thread.startedAt,
           worktreeEnabled: thread.worktreeEnabled,
           // When it archives itself, for the menu's Archive after (a phone keeps "stop a running turn" when it changes the time).

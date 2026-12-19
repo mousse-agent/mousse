@@ -3340,7 +3340,7 @@ export class OrchestratorService extends EventEmitter {
       queue: this.runEngine.queue,
       // A question Mousse itself asks (`question_ask`, an approval) holds the turn as a provider's does: the call that
       // asks is not a foreground tool, and `asking` holds what waits instead.
-      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}) })),
+      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.safeToStop ? { safeToStop: true as const } : {}) })),
       // While anyone asks the person something in this thread (the provider, Mousse, a turn another computer started),
       // nothing goes in: a message never answers a card.
       asking: () => awaiting.size > 0 || this.questions.listPendingForThread(threadId).length > 0,
@@ -4373,6 +4373,9 @@ export class OrchestratorService extends EventEmitter {
       .then((result) => {
         if (result.status !== 'accepted') throw new Error(result.reason)
         recordedRunId = result.runId
+        // The thread's admission is this run's from now on: a steer sent before its turn starts joins it (`steerTarget`),
+        // not the run that ended before Claude started this turn.
+        if (reserved && session.turnAdmitted && !session.activeTurn && session.admissionRunId === undefined) this.publishTurnAdmission(session, result.runId)
         const backgroundNotice = backgroundNoticeOf(info)
         const payload: ContinuationTurnPayload = { kind: 'continuation', threadId, runId: result.runId, continuationId: info.id, note, ...(backgroundNotice.length ? { backgroundNotice } : {}) }
         engine.outbox.enqueue({ effectId: `effect:${result.runId}:turn.start:1`, threadId, runId: result.runId, kind: 'turn.start', payload })
@@ -11012,7 +11015,9 @@ export class OrchestratorService extends EventEmitter {
     })
     if (!spec.ok) return { started: false, code: spec.code, message: spec.message }
     const preflight = await this.delegationRefusal(parentThreadId, spec.fork.instanceId, readOnly)
-    if (preflight && 'started' in preflight) return { started: false, code: 'instance_unavailable', message: preflight.message }
+    // A target that cannot be held read-only says so, so the person can run it without read-only instead.
+    if (preflight && 'started' in preflight)
+      return { started: false, code: preflight.code === 'shared_unsupported_for_provider' ? preflight.code : 'instance_unavailable', message: preflight.message }
     this.requireEffectWorker()
     const named = request.title?.trim()
     const base = named || `${spec.fork.model} review`
@@ -16531,9 +16536,28 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * The run a steer sent now joins: the turn that runs, or the run that holds the thread's admission (a turn being set
+   * up, a turn Claude started itself whose run is made). Never a run that is over: a turn state left from a completed,
+   * failed or stopped run names no target, and the steer then waits first in the queue.
+   */
   private steerTarget(session: ThreadSession): string | undefined {
     if (!session.isTurnRunning()) return undefined
-    return session.activeTurn?.runId ?? session.admissionRunId ?? this.turnStates.get(session.threadId)?.turnId ?? undefined
+    const runId = session.activeTurn?.runId ?? session.admissionRunId ?? this.turnStates.get(session.threadId)?.turnId ?? undefined
+    if (!runId) return undefined
+    let run: RunRecord | null | undefined
+    try {
+      run = this.runEngine.getRun(runId)
+    } catch {
+      run = undefined
+    }
+    if (run && TERMINAL_RUN_STATUSES.has(run.status)) return undefined
+    if (!session.activeTurn && session.admissionRunId !== runId) {
+      // Only the turn state names it: it must still be a live turn.
+      const phase = this.turnStates.get(session.threadId)?.phase
+      if (!run || !phase || !holdsSteerPhase(phase)) return undefined
+    }
+    return runId
   }
 
   private async sendOwned(
@@ -18391,7 +18415,7 @@ export class OrchestratorService extends EventEmitter {
       const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
-        providerOwned: (token) => delivery.providerOwned(token),
+        providerOwned: (token, opts) => delivery.providerOwned(token, opts),
         consumed: (token) => delivery.consumed(token),
         rejected: (token, rejectOpts) => delivery.rejected(token, rejectOpts),
         uncertain: (token) => delivery.uncertain(token),

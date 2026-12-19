@@ -84,7 +84,7 @@ export function deliveryControl(
     threadId: 'thread',
     caps,
     queue,
-    foreground: () => assembler.foregroundTools(awaiting).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}) })),
+    foreground: () => assembler.foregroundTools(awaiting).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.safeToStop ? { safeToStop: true as const } : {}) })),
     asking: () => awaiting.size > 0 || options.questions?.pending() === true,
     subscribe: (wake) => {
       const questions = options.questions
@@ -124,7 +124,7 @@ export function deliveryControl(
         }
       }),
       atBoundary: () => controller.atBoundary(),
-      providerOwned: logged('providerOwned', (token) => controller.providerOwned(token)),
+      providerOwned: logged('providerOwned', (token: string, opts?: { until?: 'turn_end' }) => controller.providerOwned(token, opts)),
       consumed: logged('consumed', (token) => controller.consumed(token)),
       rejected: logged('rejected', (token, opts?: { until?: 'turn_end' }) => controller.rejected(token, opts)),
       uncertain: logged('uncertain', (token) => controller.uncertain(token)),

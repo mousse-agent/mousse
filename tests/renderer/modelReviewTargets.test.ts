@@ -4,6 +4,7 @@ import {
   defaultReviewAccount,
   findReviewModel,
   markReviewLimited,
+  noteReviewEffort,
   matchReviewModels,
   nextReviewLimitEnd,
   noteUsageReading,
@@ -26,6 +27,8 @@ import { model as snapshotModel, snapshot } from '../providerSnapshotFixture'
  * - query: full name, short name, agent name, prefix, `model:account`, account alone, a word that names nothing
  * - provider entry: signed in, signed out, sign-in expired, not installed, broken, controlling no tools
  * - usage reading: account-wide 5-hour/weekly windows, Antigravity pool windows, none used up, empty, reset passed
+ * - reasoning level: levels with a default, levels without one, none; a level picked before (still offered, not, on
+ *   another account); a level typed (`opus:xh`, `neon:agy2:high`, a word that names no level)
  */
 
 const NEON = { id: 'gemini-neon', label: 'Gemini Neon' }
@@ -133,8 +136,13 @@ describe('the account a model runs on', () => {
 })
 
 describe('matching what is typed', () => {
-  const models = collectReviewModels({ instances: instances() })
-  const found = (query: string) => matchReviewModels(models, query).map((match) => `${match.model.label}${match.account ? `:${match.account.label}` : ''}`)
+  const models = collectReviewModels({
+    instances: instances({
+      claude: { models: [{ ...OPUS, efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, SONNET] },
+      'antigravity-2': { models: [{ ...NEON, efforts: ['low', 'medium', 'high'] }, FLASH] }
+    })
+  })
+  const found = (query: string) => matchReviewModels(models, query).map((match) => `${match.model.label}${match.account ? `:${match.account.label}` : ''}${match.effort ? `@${match.effort}` : ''}`)
 
   const rows: Array<{ query: string; first: string }> = [
     { query: 'neon', first: 'Gemini Neon' },
@@ -146,7 +154,10 @@ describe('matching what is typed', () => {
     { query: 'son', first: 'Claude Sonnet 5.5' },
     { query: 'neon:agy3', first: 'Gemini Neon:agy3' },
     { query: 'neon:antigravity-2', first: 'Gemini Neon:agy2' },
-    { query: 'agy2', first: 'Gemini Neon:agy2' }
+    { query: 'agy2', first: 'Gemini Neon:agy2' },
+    { query: 'opus:xh', first: 'Claude Opus 5.5@xhigh' },
+    { query: 'opus:max', first: 'Claude Opus 5.5@max' },
+    { query: 'neon:agy2:hi', first: 'Gemini Neon:agy2@high' }
   ]
   for (const row of rows) {
     it(`"${row.query}" finds ${row.first} first`, () => {
@@ -161,6 +172,8 @@ describe('matching what is typed', () => {
   it('finds nothing for a word that names no model or account', () => {
     expect(found('zebra')).toEqual([])
     expect(found('neon:agy9')).toEqual([])
+    expect(found('sol:xh')).toEqual([])
+    expect(found('neon:agy2:turbo')).toEqual([])
   })
 
   it('takes only a whole short name or name for "ask <model>"', () => {
@@ -169,6 +182,45 @@ describe('matching what is typed', () => {
     expect(findReviewModel(models, 'ne')).toBeNull()
     expect(findReviewModel(models, 'him')).toBeNull()
     expect(findReviewModel(models, 'neon:agy9')).toBeNull()
+    expect(findReviewModel(models, 'opus:xhigh')?.effort).toBe('xhigh')
+    expect(findReviewModel(models, 'opus:xh')).toBeNull()
+  })
+})
+
+describe('the level a review runs at', () => {
+  const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']
+  const withLevels = (defaultEffort?: string): ReviewInstanceInput[] => [
+    { instanceId: 'claude', driver: 'claude', label: 'Claude Code', status: 'ready', models: [{ ...OPUS, efforts: LEVELS, ...(defaultEffort ? { defaultEffort } : {}) }] },
+    { instanceId: 'claude-2', driver: 'claude', label: 'Claude work', status: 'ready', models: [{ ...OPUS, efforts: ['low', 'medium', 'high'] }] },
+    { instanceId: 'codex', driver: 'codex', label: 'Codex', status: 'ready', models: [SOL] }
+  ]
+  const pickOn = (instanceId: string, defaultEffort?: string, typed?: string) => {
+    const model = collectReviewModels({ instances: withLevels(defaultEffort) }).find((entry) => entry.accounts.some((account) => account.instanceId === instanceId))!
+    const account = model.accounts.find((entry) => entry.instanceId === instanceId)!
+    return reviewPickOf({ model, account, ...(typed ? { effort: typed } : {}) }).effort
+  }
+  const rows: Array<{ name: string; picked?: [string, string]; on?: string; defaultEffort?: string; typed?: string; effort: string | undefined }> = [
+    { name: 'its default, with nothing picked before', defaultEffort: 'high', effort: 'high' },
+    { name: 'none, with no default and nothing picked before (the agent runs its own)', effort: undefined },
+    { name: 'the level picked before for this model and account', picked: ['claude', 'max'], defaultEffort: 'high', effort: 'max' },
+    { name: 'its default, when the level picked before is one this account does not offer', picked: ['claude-2', 'max'], on: 'claude-2', effort: undefined },
+    { name: 'its default, when the level was picked on another account', picked: ['claude-2', 'low'], defaultEffort: 'high', effort: 'high' },
+    { name: 'a level typed, over one picked before', picked: ['claude', 'max'], typed: 'xhigh', effort: 'xhigh' },
+    { name: 'none, on a model with no levels', on: 'codex', typed: 'high', effort: undefined }
+  ]
+  for (const row of rows) {
+    it(`is ${row.name}`, () => {
+      if (row.picked) noteReviewEffort(row.picked[0], OPUS.id, row.picked[1])
+      expect(pickOn(row.on ?? 'claude', row.defaultEffort, row.typed)).toBe(row.effort)
+    })
+  }
+
+  it('comes from what each entry reports for the model: its levels in order and its default', () => {
+    const [instance] = reviewInstancesFromSnapshots([snapshot({ instanceId: 'claude', models: { entries: [snapshotModel(OPUS.id, { label: OPUS.label, capabilities: { efforts: LEVELS, defaultEffort: 'high', images: true } })], source: 'live' } })])
+    const [model] = collectReviewModels({ instances: [instance!] })
+    expect(model!.defaultAccount.efforts).toEqual(LEVELS)
+    expect(model!.defaultAccount.defaultEffort).toBe('high')
+    expect(reviewPickOf({ model: model! }).effort).toBe('high')
   })
 })
 
@@ -191,6 +243,16 @@ describe('provider entries as accounts', () => {
       expect(statusOf(overrides)).toBe(expected)
     })
   }
+
+  it('reviews on an entry that cannot hold a subagent read-only run isolated; on one that can, read-only', () => {
+    const entries = { entries: [snapshotModel(OPUS.id, { label: OPUS.label })], source: 'live' as const }
+    const pickOn = (childPolicy: 'enforced' | 'isolated_only') => {
+      const [model] = collectReviewModels({ instances: reviewInstancesFromSnapshots([snapshot({ caps: { childPolicy }, models: entries })]) })
+      return reviewPickOf({ model: model! }).isolated ?? false
+    }
+    expect(pickOn('isolated_only')).toBe(true)
+    expect(pickOn('enforced')).toBe(false)
+  })
 
   it('never picks an expired or not-installed account while a ready one offers the model', () => {
     const entries = { entries: [snapshotModel(NEON.id, { label: NEON.label })], source: 'live' as const }

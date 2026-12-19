@@ -52,7 +52,7 @@ function provision(home: string) {
 }
 
 describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
-  it('keeps invitation and join actions off hosted-only profiles until desktop supports them', async () => {
+  it('offers invitation and join actions to hosted-only profiles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spaces-hosted-'))
     const groups = new GroupService('hosted', root, vi.fn())
     try {
@@ -61,8 +61,9 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
       expect(provisionHostedProfile(root, [issuer.getPublicKey('hex')])).toBe(true)
       expect(await groups.listed()).toContain('groups.join.preview')
       const caps = await groups.capabilities()
-      expect(caps.filter((op) => op.startsWith('groups.join') || op === 'groups.invite')).toEqual([])
-      await expect(groups.call('groups.join.preview', { locator: 'L' })).rejects.toMatchObject({ code: 'unsupported' })
+      expect(caps).toEqual(
+        expect.arrayContaining(['groups.invite', 'groups.join.preview', 'groups.join', 'groups.join.status', 'groups.join.cancel'])
+      )
       expect(caps).toContain('groups.open')
       expect(await groups.listed()).toContain('groups.pass.supply')
     } finally {

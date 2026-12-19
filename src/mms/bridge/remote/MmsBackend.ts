@@ -37,6 +37,7 @@ import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities
 import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
+import { withLegacySettledAtIn } from './legacySettledAt'
 import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
 import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, SubagentWorkspaceBinding, Thread, ThreadStartedFrom } from '../../../shared/types'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
@@ -200,10 +201,11 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async execute(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     const result = await this.executeFor(method, params, caller)
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
+    // The phone app reads a thread's archive time only as `settledAt` (`withLegacySettledAt`).
     const reach = this.services.botReach
     // A mutation's result can be replayed from the ledger after a bot's Reach changes.
     const omitAnsweredAs = !reach || !caller || BRIDGE_REMOTE_METHODS[method].mutating
-    const shown = withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs)
+    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs))
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**

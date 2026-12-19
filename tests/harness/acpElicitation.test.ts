@@ -466,9 +466,10 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     expect(questions.settle(pending!.requestId, { [question.id]: blue.id }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
     expect((await result).text).toBe(`then ${STEER}`)
 
-    // Offered only after the answer, and read once.
+    // Offered only after the answer, and read once. This agent (1.4) takes nothing into a running prompt, so once the
+    // call ends the steer goes in by Interrupt & send's path: one cancel, after the answer, never before.
     expect(hold.read).toEqual([STEER])
     expect(asked).toMatchObject({ action: 'accept' })
-    expect(cancels).toEqual([])
+    expect(cancels).toEqual(['cancel'])
   })
 })

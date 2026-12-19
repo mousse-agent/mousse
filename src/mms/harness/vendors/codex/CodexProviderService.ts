@@ -4609,6 +4609,9 @@ export class CodexProviderService {
         for (const entry of unread) input.delivery?.providerOwned(entry.token)
         // The server turn is over and none of its commands runs: what waits for the turn's end goes in as the next turn.
         if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) await Promise.race([input.delivery?.atBoundary(), aborted])
+        // The run ends with this turn: a batch offered while its failure is read is refused, never carried into a turn
+        // that will not start.
+        if (lastTurn.status === 'failed' || (current.retryAbort && lastTurn.status !== 'completed')) loopDone = true
         if (current.retryAbort && lastTurn.status !== 'completed') throw await this.retryAbortFailure(current.retryAbort, current, conn, signal)
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
@@ -4669,6 +4672,9 @@ export class CodexProviderService {
         ...(thread.resumeLost ? { resumeLost: true as const } : {})
       }
     } catch (error) {
+      // The run is over: what the hand-back and the closed calls below wake is refused, never carried into a turn that
+      // will not start.
+      loopDone = true
       handBack()
       // What the model used before the chat failed or was stopped is still spent: reported once, here.
       try {

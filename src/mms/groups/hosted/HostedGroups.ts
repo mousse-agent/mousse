@@ -90,6 +90,15 @@ export class HostedGroups {
       : { state: 'failed', errorCode: availability }
   }
 
+  /**
+   * Gives a profile signed in to Plus a hosted-only chat profile (Plus's public issuer keys), so it can join a hosted
+   * Group before it ever created one. An existing chat profile is never changed. Nothing happens when signed out.
+   */
+  async provision(): Promise<void> {
+    if (!this.transport.linked() || !(await this.transport.available().catch(() => false))) return
+    await this.availability()
+  }
+
   async create(request: GroupCreateRequest): Promise<CreationResult> {
     if (request.target !== 'hosted') return { state: 'failed', errorCode: 'unsupported' }
     // An opId the client already holds stays there (Rule 4); a new one needs the path to be available.
