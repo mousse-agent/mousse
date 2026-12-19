@@ -199,7 +199,7 @@ import { RunTimeLimits } from './RunTimeLimits'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import { isRunningSubagent, isWorkingSubagent, SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type BackgroundTaskNoticeItem, type RunStanding, type SubagentForkRefusalCode, type SubagentForkRequest, type SubagentForkResult, type SubagentHoldReason, type SubagentNoticeItem, type SubagentSummary, type SubagentTakeawayCancelRequest, type SubagentTakeawayCancelResult, type SubagentTakeawayRequest, type SubagentTakeawayResult } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
-import type { DelegationFork, DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
+import type { DelegationFork, DelegationRequest, ForkPointSeed, SubagentRunsOn, ThreadCreation } from '../run/RunEngine'
 import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
 import { buildSubagentForkPrompt, resolveForkPoint, takeawayBlock } from './subagentFork'
 import { forkOriginOf, isDirectForkDelegation, isDirectReviewWork, isTakeawayTransfer, subagentForkOf, takeawayOf } from '../run/delegation/forkedSubagent'
@@ -9876,7 +9876,7 @@ export class OrchestratorService extends EventEmitter {
    * Engine host callback (before the delegation transaction; synchronous): the child thread gets the
    * parent's project and model selection, or the requested provider/model.
    */
-  private createChildThread(request: DelegationRequest): { threadId: string } {
+  private createChildThread(request: DelegationRequest): { threadId: string; runsOn?: SubagentRunsOn } {
     if (!this.threadStore) throw new Error('Delegation requires the thread store')
     const parentThread = this.threadStore.getThread(request.parentThreadId)
     if (!parentThread) throw new Error(`Thread not found: ${request.parentThreadId}`)
@@ -9937,7 +9937,7 @@ export class OrchestratorService extends EventEmitter {
     const session = this.getOrCreateSession(child.id)
     session.modelOverride = model ? structuredClone(model) : undefined
     if (shared) session.sharedWorkspace = shared
-    return { threadId: child.id }
+    return { threadId: child.id, ...(model ? { runsOn: { instanceId: model.instanceId, model: model.model, ...(model.effort ? { effort: model.effort } : {}) } } : {}) }
   }
 
   /**

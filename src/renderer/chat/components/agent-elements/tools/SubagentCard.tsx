@@ -65,7 +65,7 @@ function SubagentRowBody({ card, result, label, inheritedProvider, unread }: { c
   const line = unread ? { note: { text: RESULT_UNREAD, tone: "attention" as const }, text: null } : cardLine(card, result);
   return (
     <>
-      <SubagentAvatar providerId={subagentIconId(card.provider, inheritedProvider)} tone={subagentBadgeTone(card)} size={ROW_ICON_SIZE} chip />
+      <SubagentAvatar providerId={subagentIconId(card, inheritedProvider)} tone={subagentBadgeTone(card)} size={ROW_ICON_SIZE} chip />
       <span className="subagent-card-body">
         <span className="subagent-card-head">
           <span className="subagent-card-title">{cardTitle(card)}</span>
@@ -415,7 +415,7 @@ export function SubagentCardGroup({ toolCallIds, children }: { toolCallIds: read
       <button type="button" className="subagent-group-head" aria-expanded={open} onClick={() => setChosenOpen(!open)}>
         <span className="subagent-group-stack" aria-hidden="true">
           {stack.shown.map((card) => (
-            <SubagentAvatar key={card.toolCallId} providerId={subagentIconId(card.provider, inheritedProvider)} size={ROW_ICON_SIZE} chip />
+            <SubagentAvatar key={card.toolCallId} providerId={subagentIconId(card, inheritedProvider)} size={ROW_ICON_SIZE} chip />
           ))}
           {stack.extra > 0 && <span className="subagent-group-more">+{stack.extra}</span>}
         </span>
