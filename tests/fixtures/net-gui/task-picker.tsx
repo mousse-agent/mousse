@@ -16,7 +16,7 @@ window.mousse={platformRequest:{request:async(method:string,params:any)=>{
   calls.push({method,params:structuredClone(params)})
   // The picker lists the devices of the window's one store of computers, which reads them as every view does: here v1
   // Bridge with routed threads off, and no new networking.
-  if(method==='net.status')return{enabled:true,self:{node:'nod_self',name:'This computer'},keystore:'unlocked',features:{netBridge:true,netSpaces:false,netBridgeThreads:false}}
+  if(method==='net.status')return{enabled:true,self:{node:'nod_self',name:'This computer'},keystore:'unlocked'}
   if(method==='bridge.nodes')return{nodes:[{node,name:'Fixture device',self:false,revoked:false,caps:['read','write'],state:'open'}]}
   if(method==='chats.tasks'){
     const tasks=[...saved.values()].filter(task=>!params.after||task.taskId>params.after).sort((a,b)=>a.taskId.localeCompare(b.taskId))

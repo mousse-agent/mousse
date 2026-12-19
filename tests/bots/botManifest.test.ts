@@ -152,7 +152,7 @@ describe('round-1 review fixes', () => {
   it('only web, skill and the bot\'s own app tools can be granted: delegation, thread and queue tools are refused at publish', () => {
     expect(manifestProblem(valid({ appTools: ['web_search', 'web_fetch'] }))).toBeUndefined()
     expect(manifestProblem(valid({ appTools: [...BOT_DEFAULT_APP_TOOLS] }))).toBeUndefined()
-    for (const tool of ['delegate_task', 'continue_subagent', 'create_subagents', 'thread_fork', 'thread_merge_back', 'queue_enqueue', 'thread_read', 'question_ask', 'read'])
+    for (const tool of ['delegate_task', 'continue_subagent', 'thread_fork', 'thread_merge_back', 'queue_enqueue', 'thread_read', 'question_ask', 'read'])
       expect(manifestProblem(valid({ appTools: [tool] })), tool).toContain(`the Mousse tool ${tool}`)
   })
 

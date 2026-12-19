@@ -99,7 +99,7 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
       connection: { id: 'gui-1', clientType: 'gui', capabilities: new Set() }
     }
     const { thread } = (await dispatchMethod(guiCtx, 'threads.create', { name: 'Voice check' })) as { thread: Thread }
-    mms.orchestrator.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'scripted-model' })
+    mms.orchestrator.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'scripted-model' })
     return { adapter, guiCtx, thread }
   }
 

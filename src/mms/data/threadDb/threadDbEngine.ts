@@ -10,15 +10,13 @@ import { closeSync, existsSync, fsyncSync, linkSync, openSync, rmSync, statSync 
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { sqliteFilePath } from '../sqliteFilePath'
-import { compose, decompose, normalizedForCompare, rowFields, type StoredThreadData } from './collections'
-import { legacyFingerprint, readLegacyThreadData, sameFingerprint, type FileStamp } from '../legacyThreadData'
-import { skeletonOf } from './jsonSkeleton'
+import { compose, rowFields, type StoredThreadData } from './collections'
 import { formatCursor, parseCursor } from '../../../shared/pageCursor'
 import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
 import { estimateMessage, withoutMissingImages, type MessageEstimate } from '../../orchestrator/contextEstimate'
 import type { Message } from '../../../shared/transcript'
-import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { collectBlobs, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
 
 export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
@@ -43,14 +41,8 @@ export interface SaveRequest {
   collectBlobs?: boolean
   deletes: Array<{ rid: number; coll: string }>
   state: Array<{ key: string; payload: string | null }>
-  info?: Record<string, string>
 }
 export type SaveResult = { ok: true; info: DbInfo; rids: number[] } | { ok: false; conflict: true; info: DbInfo }
-
-export interface BuildRequest { tmpName: string; fingerprint: FileStamp[] }
-export type BuildResult =
-  | { ok: true; tmpName: string; messages: number; rows: number }
-  | { ok: false; stale: true }
 
 export interface ThreadDbSummary { seq: number; messages: number }
 /** See `ThreadDbEngine.gauge`. */
@@ -141,26 +133,9 @@ function createSchema(db: DatabaseSync): void {
   db.exec(`PRAGMA user_version=${THREAD_DB_FORMAT}`)
 }
 
-function insertAll(db: DatabaseSync, dir: string, data: StoredThreadData, info: Record<string, string>): number {
-  const { collections, state } = decompose(data)
-  const insertRow = db.prepare('INSERT INTO items(coll, ord, msg_id, role, kind, ts, hidden, changed_seq, payload, blob_paths) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)')
-  let rows = 0
-  for (const [coll, items] of collections) {
-    items.forEach((item, index) => {
-      const fields = rowFields(coll, item)
-      const encoded = encodeRow(skeletonOf(item) ?? null)
-      for (const blob of encoded.blobs) writeBlob(dir, blob)
-      insertRow.run(coll, (index + 1) * ORD_STEP, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
-      rows += 1
-    })
-  }
-  const insertState = db.prepare('INSERT INTO state(key, changed_seq, payload) VALUES (?, 1, ?)')
-  for (const [key, value] of state) insertState.run(key, JSON.stringify(value))
-  const insertInfo = db.prepare('INSERT INTO info(key, value) VALUES (?, ?)')
-  for (const [key, value] of Object.entries({ seq: '1', epoch: '1', horizon: '0', dbId: randomUUID(), formatVersion: String(THREAD_DB_FORMAT), ...info })) {
-    insertInfo.run(key, value)
-  }
-  return rows
+function assertThreadDbFormat(db: DatabaseSync, path: string): void {
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
 }
 
 function readInfo(db: DatabaseSync): DbInfo {
@@ -247,23 +222,9 @@ export class ThreadDbEngine {
     if (!connection) {
       const db = new DatabaseSync(sqliteFilePath(path))
       try {
-        db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
-        let version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-        if (version === 1) {
-          // Format 2: a hidden flag for paging, and the message id of removed rows for changesSince.
-          db.exec('BEGIN IMMEDIATE')
-          try {
-            // Another connection may have migrated while this one waited for the write lock.
-            version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-            if (version === 1) db.exec("ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0; UPDATE items SET hidden = 1 WHERE coll = 'm' AND json_extract(payload, '$.hidden') = 1; ALTER TABLE removed ADD COLUMN msg_id TEXT; PRAGMA user_version=2;")
-            db.exec('COMMIT')
-          } catch (error) {
-            if (db.isTransaction) db.exec('ROLLBACK')
-            throw error
-          }
-          version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-        }
-        if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
+        db.exec('PRAGMA busy_timeout=5000')
+        assertThreadDbFormat(db, path)
+        db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
       } catch (error) {
         db.close()
         throw error
@@ -446,7 +407,6 @@ export class ThreadDbEngine {
         }
       }
       const setInfo = this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-      for (const [key, value] of Object.entries(request.info ?? {})) setInfo.run(key, value)
       setInfo.run('seq', String(seq))
       const epoch = request.epochBump ? info.epoch + 1 : info.epoch
       if (request.epochBump) setInfo.run('epoch', String(epoch))
@@ -562,12 +522,6 @@ export class ThreadDbEngine {
     return hydrateRows(dir, [row], { images: true })[0]!.payload
   }
 
-  /** A value kept in `info`, such as the source fingerprint of an import. */
-  getInfoValue(dir: string, key: string): string | undefined {
-    const row = this.statement(this.open(dir), 'SELECT value FROM info WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value
-  }
-
   /**
    * Transcript messages whose text contains `needle` with JavaScript's case-insensitive comparison
    * (`toLowerCase().includes`), oldest first, as the JSON search read them. Every row is checked: SQLite's own case
@@ -591,7 +545,7 @@ export class ThreadDbEngine {
   /**
    * Opens an unopened thread database read-only for a one-shot lifecycle read, so scanning hundreds of idle threads
    * neither acquires write locks nor checkpoints their WALs on close. Falls back to `open()` when the database is
-   * already open, still on format 1 (needs migration), or SQLite cannot open a WAL database read-only.
+   * already open, or SQLite cannot open a WAL database read-only.
    */
   private withRecordDb<T>(dir: string, fn: (db: DatabaseSync) => T): T {
     if (this.connections.has(dir)) return fn(this.open(dir).db)
@@ -601,10 +555,11 @@ export class ThreadDbEngine {
     try {
       ro = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
       ro.exec('PRAGMA busy_timeout=5000; PRAGMA cache_size=64;')
-      const version = Number((ro.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
-      if (version === THREAD_DB_FORMAT) return fn(ro)
-    } catch {
-      // Fall back to the normal connection path (handles v1 migration, WAL without -shm, or format errors).
+      assertThreadDbFormat(ro, path)
+      return fn(ro)
+    } catch (error) {
+      if (error instanceof ThreadDbError) throw error
+      // A WAL database may need a writable connection to create its shared memory file.
     } finally {
       try { ro?.close() } catch { /* Already closed or failed to open. */ }
     }
@@ -682,7 +637,10 @@ export class ThreadDbEngine {
       configureStagedDatabase(db)
       db.exec('BEGIN')
       createSchema(db)
-      insertAll(db, dir, { messages: [], agents: [], tasks: [], llmContext: undefined, mousseAgentSessions: [] }, { createdAt: new Date().toISOString() })
+      db.exec(`INSERT INTO state(key, changed_seq, payload) VALUES ('agents', 1, '[]'), ('tasks', 1, '[]')`)
+      const insert = db.prepare('INSERT INTO info(key, value) VALUES (?, ?)')
+      const info = { seq: '1', epoch: '1', horizon: '0', dbId: randomUUID(), formatVersion: String(THREAD_DB_FORMAT), createdAt: new Date().toISOString() }
+      for (const [key, value] of Object.entries(info)) insert.run(key, value)
       db.exec('COMMIT')
     } finally {
       db.close()
@@ -697,58 +655,6 @@ export class ThreadDbEngine {
       rmSync(tmp, { force: true })
     }
     return this.info(dir)
-  }
-
-  /**
-   * Builds `<tmpName>` from the thread's JSON files and checks every row against them. The caller publishes it
-   * under the thread's lock, after checking the fingerprint again. A source that changed while it was read
-   * comes back as `stale`.
-   */
-  build(dir: string, request: BuildRequest): BuildResult {
-    if (!/^thread\.db\.import-[\w.-]+$/.test(request.tmpName)) throw new Error('Invalid import file name')
-    const tmp = join(dir, request.tmpName)
-    rmSync(tmp, { force: true })
-    // The import's blobs go to a staging folder of its own (`<tmpName>.stage/blobs`), moved into the thread's
-    // `blobs/` only when the database is published, under the thread's lock (`publishStagedBlobs`). A failed or stale
-    // import removes just its staging folder, so it never touches a blob another import or save has published.
-    const stage = join(dir, `${request.tmpName}.stage`)
-    rmSync(stage, { recursive: true, force: true })
-    const discard = (): void => {
-      rmSync(tmp, { force: true })
-      rmSync(stage, { recursive: true, force: true })
-    }
-    try {
-      const source = readLegacyThreadData(dir)
-      const db = new DatabaseSync(sqliteFilePath(tmp))
-      let rows: number
-      try {
-        configureStagedDatabase(db)
-        createSchema(db)
-        db.exec('BEGIN')
-        rows = insertAll(db, stage, source, {
-          importedFrom: JSON.stringify(request.fingerprint),
-          importedAt: new Date().toISOString(),
-          jsonFingerprint: JSON.stringify(request.fingerprint)
-        })
-        db.exec('COMMIT')
-        const back = dataFromLoad(loadFrom(db, stage))
-        if (back.messages.length !== source.messages.length) throw new Error(`Import kept ${back.messages.length} of ${source.messages.length} messages`)
-        if (normalizedForCompare(back) !== normalizedForCompare(source)) throw new Error('Imported rows differ from the JSON files')
-        const check = db.prepare('PRAGMA quick_check').get() as Record<string, unknown>
-        if (Object.values(check)[0] !== 'ok') throw new Error('Imported database failed its integrity check')
-      } finally {
-        db.close()
-      }
-      fsyncFile(tmp)
-      if (!sameFingerprint(legacyFingerprint(dir), request.fingerprint)) {
-        discard()
-        return { ok: false, stale: true }
-      }
-      return { ok: true, tmpName: request.tmpName, messages: source.messages.length, rows }
-    } catch (error) {
-      discard()
-      throw error
-    }
   }
 
   /**

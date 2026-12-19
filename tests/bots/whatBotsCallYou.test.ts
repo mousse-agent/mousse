@@ -25,8 +25,7 @@ let tools: Map<string, MousseTool>
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bots-call-you-')))
-  owner = new OwnerAddress(MousseConfigStore.load(home))
-  owner.migrate()
+  owner = new OwnerAddress(MousseConfigStore.loadProfile(home))
   f = botFixture({ ownerAddress: { asking: (id) => owner.asking(id), spend: (id) => owner.spend(id), setName: (name) => owner.setName(name) } })
   // As the profile service binds them: whether the turn that holds it can still post is the engine's, and each chat pack
   // asks for it (the profile's own wiring is tested in tests/ownerAddress.test.ts).

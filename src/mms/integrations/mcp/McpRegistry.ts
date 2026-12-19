@@ -14,10 +14,7 @@ import type {
 import { getMcpConfigPaths, type McpConfigPathDescriptor } from '../../data/paths'
 import { atomicWriteFile } from '../atomicWrite'
 import { getNativeMcpConfigPaths, getProjectIdentity } from '../nativePaths'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { extractSecretReferences } from '../secrets'
 import { inferMcpAuthMode } from './authMode'
 import { mcpConfigRevision, mcpInstallationId } from './connectionKey'
@@ -44,12 +41,9 @@ export interface ExtensionMcpServerProvider {
 }
 
 export class McpRegistry {
-  private readonly context: IntegrationRuntimeContext
   private extensionServers?: ExtensionMcpServerProvider
 
-  constructor(context?: IntegrationRuntimeContext) {
-    this.context = context ?? createLegacySingleProfileContext()
-  }
+  constructor(readonly context: IntegrationRuntimeContext) {}
 
   setExtensionServerProvider(provider: ExtensionMcpServerProvider | undefined): void {
     this.extensionServers = provider

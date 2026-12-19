@@ -2,6 +2,21 @@ import type { ExecutionBinding } from '../../shared/harness/types'
 import type { AgentAccessLevel } from '../../shared/settings'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
+import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
+
+export interface SteerTurnPayload {
+  runId: string
+  threadId: string
+  text: string
+  inboxIds?: string[]
+  origin?: AgentOrigin
+  permissionMode?: PermissionMode
+  deviceLimit?: PermissionMode
+  sentFrom?: ThreadSentFrom
+  localSender?: true
+  spoken?: true
+}
+
 export type RunStatus =
   | 'queued'
   | 'starting'
@@ -59,8 +74,6 @@ export interface RunPause {
 
 export interface RunOutcome {
   error?: string
-  /** The typed reason of `error`, when it has one (`binding_stale` for a run on the retired bare pi route). */
-  errorCode?: string
   /**
    * A scheduled run that failed on a provider usage limit (it is never paused): when the limit resets. The
    * scheduler records the occurrence as waiting and runs the job again then.
@@ -145,9 +158,7 @@ export interface ProviderRef {
   /** `llmProvider` name of the turn (derived from the instance; see `TurnInput.llmProvider`). */
   provider: string
   /**
-   * Provider instance that owns the session (SPEC §13.8). A session is only resumed, interrupted
-   * or forked through this instance; refs recorded before instances existed lack it and are mapped
-   * from `provider`.
+   * The provider instance that owns the session. Refs used only to describe handoff history may omit it.
    */
   instanceId?: string
   model?: string
@@ -201,7 +212,7 @@ export const LOCAL_ACTION_SOURCES: ReadonlySet<string> = new Set(['undo', 'rever
 /**
  * A Stop ended the run, whether a person pressed it, another thread's agent asked for it, or it reached the thread
  * from the thread that launched it (`interruptedBy` `user`, `agent` or `launcher`). Everything that treats "the user
- * stopped it" specially (no wake, no integration notice, no redelivery) asks this, so such a Stop is never taken for a
+ * stopped it" specially (no wake or redelivery) asks this, so such a Stop is never taken for a
  * failure. Who stopped it is `interruptedBy` itself: only `user` means a person stopped this thread.
  */
 export function stoppedByPerson(outcome: { interruptedBy?: string } | null | undefined): boolean {
@@ -422,6 +433,7 @@ export interface DelegationRecord {
    */
   provider: string | null
   model: string | null
+  effort?: string
   promptDigest: string
   wake: DelegationWake
   status: DelegationStatus
@@ -492,17 +504,8 @@ export interface AgentActor {
   }
 }
 
-/** `pr_update` is no longer written (see `isRetiredInboxRow`). */
-export type InboxKind = 'child_result' | 'restart_note' | 'reconcile_notice' | 'pr_update'
-
-/**
- * A row of a kind no longer written: `pr_update`, which an earlier pull request watch used to wake the agent to change
- * code and push. One an earlier version left is never delivered; it is acknowledged before the run engine's workers
- * start, and the wake and steer paths acknowledge any they still meet.
- */
-export function isRetiredInboxRow(row: Pick<InboxRecord, 'kind'>): boolean {
-  return row.kind === 'pr_update'
-}
+export const INBOX_KINDS = ['child_result', 'restart_note', 'reconcile_notice'] as const
+export type InboxKind = (typeof INBOX_KINDS)[number]
 
 export type InboxStatus = 'pending' | 'delivered' | 'acknowledged'
 
@@ -720,7 +723,7 @@ export function hasUnknownTurnPayloadKind(payload: unknown, known: readonly stri
 
 /**
  * A `turn.start` payload that carries an ordinary send (its `input`), so a queued run whose effect
- * died can be started again from it (reconciler rule 5). Wake and integration payloads carry no
+ * died can be started again from it (reconciler rule 5). Wake payloads carry no
  * `input`; a queue item's payload (`queueItemId`) is restarted by the message queue's own recovery.
  */
 export interface SendTurnPayload {

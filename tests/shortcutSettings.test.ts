@@ -25,7 +25,7 @@ describe('shortcut settings', () => {
     rmSync(tempHome, { recursive: true, force: true })
   })
 
-  const open = () => new SettingsStore(MousseConfigStore.load(tempHome))
+  const open = () => new SettingsStore(MousseConfigStore.loadProfile(tempHome))
 
   it('adds to the overrides already saved', () => {
     const settings = open()

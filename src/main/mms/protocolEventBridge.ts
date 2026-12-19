@@ -248,10 +248,6 @@ export function bridgeProtocolEvent(
       // optional — UI may refresh list
       return true
     }
-    case 'ui.quick-action-created': {
-      broadcast('quickActions:created', event.data)
-      return true
-    }
     // The profile's quick actions for every project changed: every window reads them again.
     case 'quickActions.updated': {
       broadcast('quickActions:updated', event.data)

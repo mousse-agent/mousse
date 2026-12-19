@@ -22,7 +22,7 @@ import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 const MINUTE = 60_000
 
 /** A provider whose turns take steers while they run, and hold until released or interrupted. */
@@ -108,15 +108,13 @@ class HoldingAdapter implements ProviderAdapter {
 
 describe('idle threads are released from memory and reload exactly as they were', () => {
   let home: string | undefined
-  const previous = { home: process.env.MOUSSE_HOME, sqlite: process.env.MOUSSE_SQLITE_THREAD_STORE }
+  const previous = { home: process.env.MOUSSE_HOME }
   const daemons: Phase6Daemon[] = []
 
   afterEach(async () => {
     for (const daemon of daemons.splice(0)) await daemon.stop().catch(() => undefined)
     if (previous.home === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previous.home
-    if (previous.sqlite === undefined) delete process.env.MOUSSE_SQLITE_THREAD_STORE
-    else process.env.MOUSSE_SQLITE_THREAD_STORE = previous.sqlite
     if (home) {
       try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* the OS cleans up */ }
     }
@@ -127,7 +125,6 @@ describe('idle threads are released from memory and reload exactly as they were'
   const daemonAt = (dir: string, adapter: HoldingAdapter): Phase6Daemon => {
     const d = phase6Daemon(dir, [adapter])
     daemons.push(d)
-    d.store.setSqliteStoreEnabled(true)
     d.orch.setPersistCallback((threadId) => {
       if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
       d.store.mutateThreadData(threadId, () => ({
@@ -141,14 +138,12 @@ describe('idle threads are released from memory and reload exactly as they were'
   const world = () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-idle-release-'))
     process.env.MOUSSE_HOME = home
-    process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
     mkdirSync(join(home, 'project'))
     const adapter = new HoldingAdapter()
     const d = daemonAt(home, adapter)
     const project = d.projects.openProject(join(home, 'project'))
     const thread = d.store.createThread('Idle', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
-    expect(d.store.usesThreadDb(thread.id)).toBe(true)
     let clock = Date.parse('2026-11-10T12:00:00.000Z')
     d.orch.residency.now = () => clock
     const advance = (ms: number): void => {

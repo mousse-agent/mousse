@@ -10,6 +10,7 @@ import { readStartupAppearanceArgument } from '../shared/startupAppearance'
 import { readHomeFolderArgument } from '../shared/homeFolderArgument'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
+import type { BrowserBounds } from '../shared/browser/types'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
@@ -60,7 +61,6 @@ import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   ThreadFreshness,
-  BrowserBounds,
   BrowserState,
   ChatMessage,
   ThreadMessagesSnapshot,
@@ -659,12 +659,6 @@ const api = {
     }
   },
   quickActions: {
-    onCreated: (cb: (action: unknown) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, action: unknown) => cb(action)
-      ipcRenderer.on('quickActions:created', handler)
-      return () => ipcRenderer.removeListener('quickActions:created', handler)
-    },
-    /** The profile's quick actions for every project changed in this computer's service (`{ version }`). */
     onUpdated: (cb: (update: unknown) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, update: unknown) => cb(update)
       ipcRenderer.on('quickActions:updated', handler)
@@ -1158,7 +1152,7 @@ const api = {
       ipcRenderer.on('bots:changed', handler)
       return () => ipcRenderer.removeListener('bots:changed', handler)
     },
-    /** A new or changed chat row (`bots.message`): chat push and notifications. */
+    /** A new or changed chat row (`bots.message`). */
     onMessage: (cb: (event: BotsPersonalV2EventData['bots.message']) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: BotsPersonalV2EventData['bots.message']) => cb(event)
       ipcRenderer.on('bots:message', handler)

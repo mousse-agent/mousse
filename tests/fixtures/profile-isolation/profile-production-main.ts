@@ -65,7 +65,7 @@ async function main(): Promise<void> {
 
   const windows = new WindowRoles()
   const browserView = new BrowserViewManager()
-  const chromeSettings = new SettingsStore(MousseConfigStore.load(home, { persist: false }))
+  const chromeSettings = new SettingsStore(MousseConfigStore.windowSettings(home))
   const presentation = new PresentationState()
   presentation.setActiveThreadId('same-thread')
   registerGuiIpc({

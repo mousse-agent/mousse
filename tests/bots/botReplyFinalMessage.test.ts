@@ -25,7 +25,7 @@ beforeAll(async () => {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   await main.start()
-  main.settings.set({ provider: { llmProvider: 'claude-subscription', model: 'opus' } })
+  main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
 })
 
 afterAll(async () => {

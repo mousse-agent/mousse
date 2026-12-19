@@ -12,7 +12,7 @@ describe('General settings through the daemon protocol', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-general-settings-'))
     try {
       const emitEvent = vi.fn()
-      let settings = new SettingsStore(MousseConfigStore.load(home))
+      let settings = new SettingsStore(MousseConfigStore.loadProfile(home))
       const patches: MousseSettingsUpdate[] = [
         { permissions: { defaultMode: 'full' } },
         { runs: { resumeAfterUsageLimit: false } },
@@ -23,7 +23,7 @@ describe('General settings through the daemon protocol', () => {
         const result = await dispatchMethod(ctx, 'settings.set', { partial })
         expect(result).toEqual({ settings: settings.get() })
         expect(emitEvent).toHaveBeenLastCalledWith('settings.changed', { settings: settings.get() })
-        settings = new SettingsStore(MousseConfigStore.load(home))
+        settings = new SettingsStore(MousseConfigStore.loadProfile(home))
         expect(settings.get()).toMatchObject(partial)
       }
       expect(settings.get()).toMatchObject({
@@ -37,18 +37,18 @@ describe('General settings through the daemon protocol', () => {
   })
 })
 
-it('saves the Threads group as its rows send it, the New thread picker switch included', async () => {
+it('saves the Threads group as its rows send it, keeping changes made in the other rows', async () => {
   const home = mkdtempSync(join(tmpdir(), 'mousse-general-settings-'))
   try {
-    const settings = new SettingsStore(MousseConfigStore.load(home))
+    const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     const ctx = { mms: { settings }, globalSequence: () => 1, emitEvent: vi.fn() } as unknown as HandlerContext
-    // Each row sends the whole group; a profile opened on this build has newThreadPicker saved.
+    // Each row sends the whole group.
     const save = (runs: Record<string, unknown>) => dispatchMethod(ctx, 'settings.set', { partial: { runs: { ...settings.get().runs, ...runs } } })
-    await save({ newThreadPicker: false })
+    await save({ resumeAfterUsageLimit: true })
     await save({ keepAwake: false })
-    await save({ newThreadPicker: true })
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().runs).toMatchObject({ newThreadPicker: true, keepAwake: false })
-    await expect(save({ newThreadPicker: 'yes' })).rejects.toThrow('newThreadPicker must be a boolean')
+    await save({ usageLimitPauseCap: 5 })
+    expect(new SettingsStore(MousseConfigStore.loadProfile(home)).get().runs).toMatchObject({ resumeAfterUsageLimit: true, usageLimitPauseCap: 5, keepAwake: false })
+    await expect(save({ keepAwake: 'yes' })).rejects.toThrow('keepAwake must be a boolean')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -58,11 +58,11 @@ it('saves the Threads group as its rows send it, the New thread picker switch in
 it('ignores bot quiet hours an older version stored or an older window sends', () => {
   const home = mkdtempSync(join(tmpdir(), 'mousse-quiet-settings-'))
   try {
-    MousseConfigStore.load(home).applySettingsPatch({ notifications: { quietHours: { from: '22:00', to: '08:00' } } } as never)
-    let settings = new SettingsStore(MousseConfigStore.load(home))
+    MousseConfigStore.loadProfile(home).applySettingsPatch({ notifications: { quietHours: { from: '22:00', to: '08:00' } } } as never)
+    let settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     expect(settings.get().notifications).not.toHaveProperty('quietHours')
     settings.set({ notifications: { quietHours: { from: '25:00', to: '08:00' }, memoryNotices: false } } as never)
-    settings = new SettingsStore(MousseConfigStore.load(home))
+    settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     expect(settings.get().notifications.memoryNotices).toBe(false)
     expect(settings.get().notifications).not.toHaveProperty('quietHours')
   } finally { rmSync(home, { recursive: true, force: true }) }

@@ -19,7 +19,7 @@ function fixture(onConfigured?: () => void) {
 }
 const valid = (worktrees: Partial<StoragePolicy['worktrees']> = {}, captureDays: number | null = 30): StoragePolicy => ({
   schemaVersion: 1,
-  worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: true, ...worktrees },
+  worktrees: { inactiveDays: 30, removeMerged: true, ...worktrees },
   browser: { captureDays }
 })
 
@@ -38,7 +38,7 @@ describe('StoragePolicyStore', () => {
     ['a string', valid({ inactiveDays: '30' as never })],
     ['negative capture days', valid({}, -1)],
     ['capture days over the bound', valid({}, 4000)],
-    ['a missing flag', { ...valid(), worktrees: { inactiveDays: 30, removeMerged: true } } as never],
+    ['a missing flag', { ...valid(), worktrees: { inactiveDays: 30 } } as never],
     ['an unknown schema', { ...valid(), schemaVersion: 2 } as never],
     ['nothing', undefined as never]
   ])('refuses %s', (_name, input) => {
@@ -55,7 +55,7 @@ describe('StoragePolicyStore', () => {
 
   it('refuses an unreadable stored policy instead of guessing', () => {
     const f = fixture(); mkdirSync(f.store.root, { recursive: true })
-    writeFileSync(join(f.store.root, 'storage-policy.json'), JSON.stringify({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: 'yes' } }))
+    writeFileSync(join(f.store.root, 'storage-policy.json'), JSON.stringify({ schemaVersion: 1, worktrees: { inactiveDays: 'yes' } }))
     expect(() => f.policy.policy()).toThrow('Unknown storage policy')
   })
 
@@ -125,7 +125,7 @@ describe('first start after the recommended rules arrive', () => {
     expect(f.policy.initialize(() => true)).toBe('existing')
     expect(f.policy.policy()).toEqual(STORAGE_POLICY_EXISTING_INSTALL)
     expect(JSON.parse(readFileSync(join(f.store.root, 'storage-policy.json'), 'utf8'))).toEqual(STORAGE_POLICY_EXISTING_INSTALL)
-    expect(STORAGE_POLICY_EXISTING_INSTALL.worktrees).toEqual({ removeWithDeletedThreads: true, inactiveDays: null, removeMerged: false })
+    expect(STORAGE_POLICY_EXISTING_INSTALL.worktrees).toEqual({ inactiveDays: null, removeMerged: false })
     expect(STORAGE_POLICY_EXISTING_INSTALL.browser.captureDays).toBeNull()
     expect(f.policy.reviewPending()).toBe(true)
   })

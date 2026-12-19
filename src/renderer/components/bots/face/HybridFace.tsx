@@ -1,35 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { botEyeColourOf, botEyesOf, botKindOf, type BotEyes, type KnownBotLook } from '../../../../shared/bots/personal/look'
-import type { BotFaceState } from './BotFace'
-import { BotFaceSleepMark } from './BotFaceSleepMark'
 import { EYELESS, FEATURES_ONLY, FRONT_ONLY, hop } from './facePoses'
 import { sharedFaceRenderer, type FaceSpec } from './faceRenderer'
 import { EYE_BOX, eyeColour, eyeGeometry, eyeShapeOf, lidClip, mouseArcPath, mouseEyePath, pointerLook, type EyeGeometry } from './hybridEyes'
 import './hybridFace.css'
 
 /**
- * A hybrid face, used by the mascot (`Mascot.tsx`): the clay body is drawn by the shader once per state,
- * with no eyes, and kept as a picture; the eyes are flat shapes over it, moved with CSS transforms.
- * Nothing is ray-marched while it moves, and between moves (a blink, a glance, a hop) nothing is
- * animating at all: each move is one short transition started by a timer.
- *
- * The states read as they do live: idle glances about and blinks; working reads across its laptop;
- * needs you has wide eyes and hops twice; stuck has worried lids, looks side to side and shudders;
- * paused sleeps; happy shuts its eyes into arcs and hops.
+ * The Chats mascot's eyes follow the pointer over a still body drawn by the shared face renderer.
  */
 
-export interface HybridFaceProps {
+interface MascotFaceProps {
   look: KnownBotLook
-  state: BotFaceState
+  state: 'idle' | 'happy'
   size: number
-  view: 'head' | 'full'
-  className?: string
-  label?: string
-  resting?: boolean
-  /** The bot's computer is away: its moon instead of the z (`BotFaceSleepMark`). */
-  away?: boolean
-  /** The eyes glance towards the pointer, anywhere in the window, instead of wandering while idle. */
-  followPointer?: boolean
 }
 
 /** The eyes go back to the middle this long after the pointer last moved. */
@@ -59,22 +42,22 @@ const LAYER_DROP_MS = 420
 
 let nextLayer = 1
 
-function layerOf(key: string, look: KnownBotLook, state: BotFaceState, size: number, view: 'head' | 'full'): Layer {
+function layerOf(key: string, look: KnownBotLook, state: MascotFaceProps['state'], size: number): Layer {
   // One eyeless body serves every eye shape.
-  const body = { ...look, eyes: EYELESS as unknown as BotEyes }
-  const front = coversEyes(look) ? { look: { ...look, eyes: FRONT_ONLY as unknown as BotEyes }, state, size, view, still: true } : undefined
-  const features = botKindOf(look) === 'mousse' ? undefined : { look: { ...look, eyes: FEATURES_ONLY as unknown as BotEyes }, state, size, view, still: true }
-  return { id: nextLayer++, key, spec: { look: body, state, size, view, still: true }, ...(front ? { front } : {}), ...(features ? { features } : {}) }
+  const pose = { state, size, view: 'full' as const, still: true }
+  const front = coversEyes(look) ? { ...pose, look: { ...look, eyes: FRONT_ONLY as unknown as BotEyes } } : undefined
+  const features = botKindOf(look) === 'mousse' ? undefined : { ...pose, look: { ...look, eyes: FEATURES_ONLY as unknown as BotEyes } }
+  return { id: nextLayer++, key, spec: { ...pose, look: { ...look, eyes: EYELESS as unknown as BotEyes } }, front, features }
 }
 
-export function HybridFace({ look, state, size, view, className, label, resting, away, followPointer }: HybridFaceProps) {
-  const key = `${look.colour}|${look.accessory}|${botKindOf(look)}|${state}|${view}|${size}`
-  const [layers, setLayers] = useState<Layer[]>(() => [layerOf(key, look, state, size, view)])
+export function MascotFace({ look, state, size }: MascotFaceProps) {
+  const key = `${look.colour}|${look.accessory}|${botKindOf(look)}|${state}|${size}`
+  const [layers, setLayers] = useState<Layer[]>(() => [layerOf(key, look, state, size)])
   /** The newest layer whose picture is on its canvas. */
   const [drawn, setDrawn] = useState(0)
   let current = layers[layers.length - 1]!
   if (current.key !== key) {
-    current = layerOf(key, look, state, size, view)
+    current = layerOf(key, look, state, size)
     setLayers([...layers, current])
   }
   const ready = drawn === current.id
@@ -86,7 +69,7 @@ export function HybridFace({ look, state, size, view, className, label, resting,
     return () => clearTimeout(timer)
   }, [ready, drawn, layers.length])
 
-  const geometry = useMemo(() => eyeGeometry(look, state, view, size), [look.colour, look.accessory, look.kind, look.eyes, state, view, size]) // eslint-disable-line react-hooks/exhaustive-deps
+  const geometry = useMemo(() => eyeGeometry(look, state, 'full', size), [look, state, size])
   const shape = eyeShapeOf(look)
   const colour = eyeColour(look)
   const closed = geometry.closed > 0.5
@@ -97,12 +80,11 @@ export function HybridFace({ look, state, size, view, className, label, resting,
   const live = useRef(geometry)
   live.current = geometry
 
-  useEffect(() => direct(state, () => live.current, stage, looks, blinks, halves, followPointer === true), [state, followPointer])
+  useEffect(() => animateMascot(state, () => live.current, stage, looks, blinks, halves), [state])
 
   // Following the pointer: one listener, read once a frame, moving only the eyes' transforms. The eyes ease
   // towards it and drift back to the middle when it stops or leaves the window.
   useEffect(() => {
-    if (!followPointer) return
     let frame = 0
     let rest: ReturnType<typeof setTimeout> | undefined
     let at: { x: number; y: number } | null = null
@@ -143,7 +125,7 @@ export function HybridFace({ look, state, size, view, className, label, resting,
       if (frame) cancelAnimationFrame(frame)
       clearTimeout(rest)
     }
-  }, [followPointer])
+  }, [])
 
   const mouse = botKindOf(look) !== 'mousse'
   // A soft shadow under each of the Mousse's eyes where there are pixels to show it. The mouse's 3D eyes have none.
@@ -151,16 +133,15 @@ export function HybridFace({ look, state, size, view, className, label, resting,
 
   return (
     <span
-      className={`bot-face bot-face-live bot-face-hybrid${className ? ` ${className}` : ''}`}
+      className="bot-face bot-face-live bot-face-hybrid"
       style={{ width: size, height: size }}
       data-state={state}
-      data-view={view}
+      data-view="full"
       data-colour={look.colour}
       data-accessory={look.accessory}
       data-kind={botKindOf(look)}
       data-eyes={botEyesOf(look)}
-      data-resting={resting ? 'true' : undefined}
-      {...(label ? ({ role: 'img', 'aria-label': label } as const) : ({ 'aria-hidden': true } as const))}
+      aria-hidden
     >
       <span className="hf-stage" ref={stage}>
         {layers.map((layer) => (
@@ -251,7 +232,6 @@ export function HybridFace({ look, state, size, view, className, label, resting,
           ) : null
         )}
       </span>
-      {state === 'paused' && <BotFaceSleepMark size={size} away={away} />}
     </span>
   )
 }
@@ -337,7 +317,7 @@ function turnFeatures(halves: (HTMLElement | null)[], g: EyeGeometry, x: number,
  * Plays a state's moves until the state changes: each is one short transition or animation started by a
  * timer, so nothing runs between them. Returns the stop function.
  */
-function direct(state: BotFaceState, geometry: () => EyeGeometry, stage: { current: HTMLSpanElement | null }, looks: Elements, blinks: Elements, halves: Elements, follows = false): () => void {
+function animateMascot(state: MascotFaceProps['state'], geometry: () => EyeGeometry, stage: { current: HTMLSpanElement | null }, looks: Elements, blinks: Elements, halves: Elements): () => void {
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let stopped = false
   const later = (ms: number, run: () => void): void => {
@@ -354,14 +334,14 @@ function direct(state: BotFaceState, geometry: () => EyeGeometry, stage: { curre
     if (!element || typeof element.animate !== 'function' || unseen()) return
     element.animate(frames, { duration, easing: 'linear' })
   }
-  const glance = (x: number, y: number, ms: number): void => {
+  const centre = (): void => {
     const g = geometry()
     looks.current.forEach((element, index) => {
       if (!element) return
-      element.style.transition = `transform ${ms}ms cubic-bezier(0.3, 0.7, 0.3, 1)`
-      element.style.transform = g.move(index, x, y)
+      element.style.transition = 'transform 200ms cubic-bezier(0.3, 0.7, 0.3, 1)'
+      element.style.transform = g.move(index, 0, 0)
     })
-    turnFeatures(halves.current, g, x, y, `${ms}ms cubic-bezier(0.3, 0.7, 0.3, 1)`)
+    turnFeatures(halves.current, g, 0, 0, '200ms cubic-bezier(0.3, 0.7, 0.3, 1)')
   }
   const blink = (): void => {
     for (const element of blinks.current) play(element, [{ transform: 'scaleY(1)' }, { transform: 'scaleY(0.06)', offset: 0.45 }, { transform: 'scaleY(1)' }], 170)
@@ -385,53 +365,9 @@ function direct(state: BotFaceState, geometry: () => EyeGeometry, stage: { curre
   }
 
   if (state === 'idle') {
-    // Eyes that follow the pointer keep where they look; the rest wander.
-    if (!follows) glance(0, 0, 240)
-    const wander = (): void =>
-      later(between(1600, 3600), () => {
-        if (!unseen()) glance(Math.random() < 0.3 ? 0 : between(-0.7, 0.7), between(-0.1, 0.12), 260)
-        wander()
-      })
-    if (!follows) wander()
     blinking()
-  } else if (state === 'working') {
-    // Reading: five short glances across, then back to the start of the line.
-    let step = 0
-    const read = (): void => {
-      if (!unseen()) glance(-0.55 + (1.1 * step) / 4, -0.045, step === 0 ? 180 : 110)
-      step = (step + 1) % 5
-      later(step === 0 ? 420 : 340, read)
-    }
-    read()
-    blinking()
-  } else if (state === 'needs_you') {
-    glance(0, 0.02, 240)
-    const call = (): void => {
-      jump(0.32, 0.42)
-      later(600, () => jump(0.32, 0.42))
-      later(3000, call)
-    }
-    later(200, call)
-    blinking()
-  } else if (state === 'stuck') {
-    let way = 1
-    const dart = (): void => {
-      if (!unseen()) glance(0.3 * way, 0, 300)
-      way = -way
-      later(between(3400, 4400), dart)
-    }
-    dart()
-    const shudder = (): void =>
-      later(4500, () => {
-        play(stage.current, [0, 2, -2, 1.6, -1.6, 1, -1, 0].map((turn) => ({ transform: `rotate(${turn}deg)` })), 450)
-        shudder()
-      })
-    shudder()
-    blinking()
-  } else if (state === 'paused') {
-    glance(0, -0.03, 300)
   } else {
-    glance(0, 0, 200)
+    centre()
     const cheer = (): void => {
       jump(0.2, 0.4, 4)
       later(1500, cheer)

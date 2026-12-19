@@ -78,7 +78,9 @@ describe('execution bindings', () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-binding-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
     orch = new OrchestratorService(
+      engine,
       new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
       { get: () => getDefaultSettings() } as never, {} as never
     )
@@ -113,8 +115,6 @@ describe('execution bindings', () => {
       now: () => clock
     })
     orch.setHarness(harness)
-    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    orch.setRunEngine(engine)
     orch.recoverRunEngineOnBoot()
     worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
     worker.start()
@@ -125,7 +125,7 @@ describe('execution bindings', () => {
     adapter.release()
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()
     rmSync(home, { recursive: true, force: true })
@@ -166,7 +166,9 @@ describe('execution bindings', () => {
 
   it('a message for a hidden model or a turned-off provider is refused before it is a run or a transcript entry', async () => {
     const thread = store.createThread('refused')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku:low' })
+    expect(() => harness.resolveStored({ instanceId: 'claude', model: 'haiku:low' }, { purpose: 'composer', scope: { kind: 'device' } }))
+      .toThrow('pass its reasoning effort separately')
+    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku', effort: 'low' })
     await harness.instances.setModelPrefs('claude', { hide: ['haiku'] })
     await expect(orch.send('hi', false, { threadId: thread.id, clientRequestId: 'send-hidden' })).rejects.toMatchObject({ code: 'model_hidden' })
     await harness.instances.setEnabled('claude', false)

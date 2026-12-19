@@ -17,7 +17,7 @@ function services(profileId: string): AgentDefinitionDomainServices {
   const registry = new AgentDefinitionRegistry({ profileId, profileRoot })
   const integrationLookup = new StaticAgentIntegrationLookup()
   const modelLookup = new StaticAgentModelLookup([{
-    ref: { providerId: 'fixture', modelId: 'fixture-model' }, available: true,
+    ref: { instanceId: 'pi:fixture', providerId: 'fixture', modelId: 'fixture-model' }, available: true,
     efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: []
   }])
   return { registry, resolver: new AgentResolver({ registry, integrationLookup, modelLookup }), integrationLookup }
@@ -35,7 +35,7 @@ function fixture() {
 }
 function input(profileId = 'profile-a') {
   const settings = defaultAgentSettings({ name: 'Fixture', slug: 'fixture', purpose: 'Fixture task' })
-  settings.primaryModel.ref = { providerId: 'fixture', modelId: 'fixture-model' }
+  settings.primaryModel.ref = { instanceId: 'pi:fixture', providerId: 'fixture', modelId: 'fixture-model' }
   return { profileId, settings, systemPrompt: '# Fixture agent\nHelp with the task.' }
 }
 afterEach(() => {
@@ -119,7 +119,7 @@ describe('Agent Editor domain bridge', () => {
       skills: [{ id: 'review', available: true, revision: 'skill-rev', hash: 'validated-hash' }]
     })
     const modelLookup = new StaticAgentModelLookup([{
-      ref: { providerId: 'fixture', modelId: 'fixture-model' }, available: true,
+      ref: { instanceId: 'pi:fixture', providerId: 'fixture', modelId: 'fixture-model' }, available: true,
       efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: []
     }])
     const service: AgentDefinitionDomainServices = {

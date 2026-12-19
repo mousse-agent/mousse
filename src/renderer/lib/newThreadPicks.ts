@@ -46,11 +46,11 @@ export function newThreadPickFor(picks: NewThreadPicks, node: string | undefined
 function readModel(value: unknown): ModelOverride | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const { llmProvider, model, instanceId, effort, name } = value as Record<string, unknown>
-  if (typeof llmProvider !== 'string' || typeof model !== 'string' || !model) return undefined
+  if (typeof instanceId !== 'string' || !instanceId.trim() || typeof llmProvider !== 'string' || typeof model !== 'string' || !model) return undefined
   return {
     llmProvider,
     model,
-    ...(typeof instanceId === 'string' ? { instanceId } : {}),
+    instanceId,
     ...(typeof effort === 'string' ? { effort } : {}),
     ...(typeof name === 'string' ? { name } : {})
   }

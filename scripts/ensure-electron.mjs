@@ -3,17 +3,17 @@
  * npm can skip the postinstall download (cache, ELECTRON_SKIP_BINARY_DOWNLOAD,
  * interrupted install). Re-run Electron's official installer if needed.
  */
-import { spawnSync } from 'child_process'
-import { existsSync, readFileSync } from 'fs'
-import { dirname, join, resolve } from 'path'
-import { fileURLToPath } from 'url'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const electronDir = join(root, 'node_modules', 'electron')
 const pathFile = join(electronDir, 'path.txt')
 const installJs = join(electronDir, 'install.js')
 
-function installedBinary() {
+export function installedElectronBinary() {
   if (!existsSync(pathFile)) return null
   const name = readFileSync(pathFile, 'utf8').trim()
   if (!name) return null
@@ -22,9 +22,9 @@ function installedBinary() {
 }
 
 export function ensureElectron() {
-  if (installedBinary()) return
+  if (installedElectronBinary()) return
   if (!existsSync(installJs)) {
-    throw new Error('node_modules/electron is missing — run npm install')
+    throw new Error('node_modules/electron is missing — run npm ci')
   }
   console.log('[electron] binary missing — downloading Electron…')
   // GitHub release downloads sometimes fail with a 5xx; retry before giving up.
@@ -46,10 +46,10 @@ export function ensureElectron() {
   if (result.status !== 0) {
     throw new Error(
       `Electron install failed (exit ${result.status ?? 'unknown'}). ` +
-        'Delete node_modules/electron and run npm install.'
+        'Delete node_modules/electron and run npm ci.'
     )
   }
-  if (!installedBinary()) {
+  if (!installedElectronBinary()) {
     throw new Error('Electron install finished but dist/ is still missing')
   }
 }

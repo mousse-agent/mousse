@@ -3,7 +3,10 @@ import { str, type Row } from './db/rows'
 import { fail } from './db/RunStoreError'
 import { stableStringify } from './json'
 import type { RunStore } from './RunStore'
-import type { InboxKind, InboxRecord, InboxStatus } from './types'
+import { INBOX_KINDS, type InboxKind, type InboxRecord, type InboxStatus } from './types'
+
+// The inbox table also holds history written by other builds. Only current kinds enter delivery or recovery.
+const CURRENT_INBOX = `(SELECT rowid, * FROM inbox WHERE kind IN (${INBOX_KINDS.map((kind) => `'${kind}'`).join(', ')}))`
 
 /** Allowed status moves. `delivered -> pending` returns a row whose delivery failed or was cut off. */
 const TRANSITIONS: Record<InboxStatus, ReadonlySet<InboxStatus>> = {
@@ -28,6 +31,7 @@ export class Inbox {
     payload: unknown
     inboxId?: string
   }): InboxRecord {
+    if (!INBOX_KINDS.includes(input.kind)) fail('bad_request', `Unsupported inbox kind ${input.kind}.`)
     return this.db.transaction(() => {
       const record: InboxRecord = {
         inboxId: input.inboxId ?? `inbox:${randomUUID()}`,
@@ -59,7 +63,7 @@ export class Inbox {
   }
 
   get(inboxId: string): InboxRecord | null {
-    const row = this.db.statement('SELECT * FROM inbox WHERE inbox_id = ?').get(inboxId)
+    const row = this.db.statement(`SELECT * FROM ${CURRENT_INBOX} WHERE inbox_id = ?`).get(inboxId)
     return row ? toInbox(row) : null
   }
 
@@ -76,7 +80,7 @@ export class Inbox {
   listByStatus(threadId: string, status: InboxStatus): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM inbox WHERE thread_id = ? AND status = ? ORDER BY created_at, rowid`
+        `SELECT * FROM ${CURRENT_INBOX} WHERE thread_id = ? AND status = ? ORDER BY created_at, rowid`
       )
       .all(threadId, status)
       .map(toInbox)
@@ -85,7 +89,7 @@ export class Inbox {
   /** Oldest first. */
   listForThread(threadId: string): InboxRecord[] {
     return this.db
-      .statement('SELECT * FROM inbox WHERE thread_id = ? ORDER BY created_at, rowid')
+      .statement(`SELECT * FROM ${CURRENT_INBOX} WHERE thread_id = ? ORDER BY created_at, rowid`)
       .all(threadId)
       .map(toInbox)
   }
@@ -94,7 +98,7 @@ export class Inbox {
   listThreadsWithPending(): string[] {
     return this.db
       .statement(
-        `SELECT thread_id, MIN(rowid) AS first FROM inbox WHERE status = 'pending'
+        `SELECT thread_id, MIN(rowid) AS first FROM ${CURRENT_INBOX} WHERE status = 'pending'
          GROUP BY thread_id ORDER BY first`
       )
       .all()
@@ -105,7 +109,7 @@ export class Inbox {
   listForDelegation(delegationId: string): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM inbox WHERE kind = 'child_result' AND json_valid(payload)
+        `SELECT * FROM ${CURRENT_INBOX} WHERE kind = 'child_result' AND json_valid(payload)
            AND json_extract(payload, '$.delegationId') = ? ORDER BY created_at, rowid`
       )
       .all(delegationId)
@@ -122,7 +126,7 @@ export class Inbox {
     const filter = kind === 'child_result' ? results : kind === 'child_question' ? questions : `(${results} OR ${questions})`
     return this.db
       .statement(
-        `SELECT * FROM inbox WHERE json_extract(payload, '$.childThreadId') = ? AND ${filter}
+        `SELECT * FROM ${CURRENT_INBOX} WHERE json_extract(payload, '$.childThreadId') = ? AND ${filter}
          ORDER BY created_at, rowid`
       )
       .all(childThreadId)
@@ -133,7 +137,7 @@ export class Inbox {
   listOpenChildQuestions(): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM inbox WHERE kind = 'reconcile_notice' AND json_extract(payload, '$.kind') = 'child_question'
+        `SELECT * FROM ${CURRENT_INBOX} WHERE kind = 'reconcile_notice' AND json_extract(payload, '$.kind') = 'child_question'
            AND status <> 'acknowledged' ORDER BY created_at, rowid`
       )
       .all()
@@ -149,7 +153,7 @@ export class Inbox {
   listDeliveredByRun(runId: string): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT i.* FROM inbox i JOIN effects e ON e.effect_id = i.delivered_by
+        `SELECT i.* FROM ${CURRENT_INBOX} i JOIN effects e ON e.effect_id = i.delivered_by
          WHERE i.status = 'delivered' AND e.run_id = ?
            AND (e.kind <> 'turn.steer' OR json_extract(i.payload, '$.steerTakenBy') = i.delivered_by)
          ORDER BY i.created_at, i.rowid`
@@ -170,7 +174,7 @@ export class Inbox {
   /** Delivered rows that a queue item carries (`queue:<itemId>`), oldest first. */
   listDeliveredByQueue(): InboxRecord[] {
     return this.db
-      .statement(`SELECT * FROM inbox WHERE status = 'delivered' AND delivered_by LIKE 'queue:%' ORDER BY created_at, rowid`)
+      .statement(`SELECT * FROM ${CURRENT_INBOX} WHERE status = 'delivered' AND delivered_by LIKE 'queue:%' ORDER BY created_at, rowid`)
       .all()
       .map(toInbox)
   }
@@ -317,7 +321,7 @@ export class Inbox {
   listDeliveredWithEffect(): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM inbox WHERE status = 'delivered' AND delivered_by IS NOT NULL ORDER BY created_at, rowid`
+        `SELECT * FROM ${CURRENT_INBOX} WHERE status = 'delivered' AND delivered_by IS NOT NULL ORDER BY created_at, rowid`
       )
       .all()
       .map(toInbox)
@@ -340,15 +344,6 @@ export class Inbox {
     return Number(row?.n ?? 0) - Number((this.get(inboxId)?.payload as { releases?: unknown } | null)?.releases ?? 0)
   }
 
-  /** Every row of a retired kind (`isRetiredInboxRow`) not yet acknowledged, whatever its thread: acknowledged, never delivered. */
-  withdrawRetiredRows(): InboxRecord[] {
-    const ids = (this.db
-      .statement(`SELECT inbox_id FROM inbox WHERE kind = 'pr_update' AND status != 'acknowledged' ORDER BY created_at, rowid`)
-      .all() as Array<{ inbox_id: string }>)
-      .map((row) => row.inbox_id)
-    return ids.length ? this.markAcknowledged(ids) : []
-  }
-
   /** pending|delivered -> acknowledged. */
   markAcknowledged(ids: readonly string[]): InboxRecord[] {
     return this.move(ids, 'acknowledged', ['pending', 'delivered'])
@@ -365,7 +360,11 @@ export class Inbox {
       const moved: InboxRecord[] = []
       for (const id of ids) {
         const current = this.get(id)
-        if (!current) fail('bad_request', `Unknown inbox row ${id}.`)
+        if (!current) {
+          // An old effect or queue item can still reference a stored row this build does not deliver.
+          if (this.db.statement('SELECT 1 FROM inbox WHERE inbox_id = ?').get(id)) continue
+          fail('bad_request', `Unknown inbox row ${id}.`)
+        }
         if (!from.includes(current.status) || !TRANSITIONS[current.status].has(to)) continue
         const by = deliveredBy === undefined ? current.deliveredBy : deliveredBy
         const result = this.db

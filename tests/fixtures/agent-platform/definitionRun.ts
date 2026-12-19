@@ -16,6 +16,7 @@ import type { AgentExecutionRequest, AgentExecutionResult } from '../../../src/s
 import type { ResolvedAgentDefinition } from '../../../src/shared/agents/types'
 import type { BrowserRuntimePort } from '../../../src/shared/browser/runtime'
 import { getDefaultSettings } from '../../../src/shared/settings'
+import { startOrchestratorWorker } from '../../run/testOrchestrator'
 import { installExactDefinitionRuntime, type ExactRuntime } from './exactDefinitionRuntime'
 
 /** The thread id the callers name; the run's real thread takes its place. */
@@ -23,11 +24,11 @@ const NAMED_THREAD = 'thread-1'
 /** A running Mousse MCP server, as far as the gateway sees it: every turn gets a bearer. */
 const mcpServer = { bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} }
 
-const cleanups: Array<() => void> = []
+const cleanups: Array<() => Promise<void>> = []
 
 /** Undoes every `runDefinition` fixture (call from `afterEach`). */
-export function disposeDefinitionRuns(): void {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+export async function disposeDefinitionRuns(): Promise<void> {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 }
 
 /**
@@ -50,10 +51,9 @@ export function runDefinition(
   const store = new ThreadDataStore(new ProjectManager())
   const settings = getDefaultSettings()
   settings.integrations.skills.enabled = false
-  const orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, {} as never)
-  orch.setThreadStore(store)
   const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-  orch.setRunEngine(engine)
+  const orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, {} as never)
+  orch.setThreadStore(store)
   orch.setMcpAttachment(mcpServer)
   if (request.profileBrowser) orch.setBrowserRuntime(request.profileBrowser)
   const ref = snapshot.settings.primaryModel.ref
@@ -62,8 +62,10 @@ export function runDefinition(
   snapshot.model.primary.ref = { ...snapshot.model.primary.ref, instanceId }
   const captured = request.captured ?? []
   const runtime = installExactDefinitionRuntime({ orchestrator: orch, providerId: ref.providerId, profileHome: home, captured, outputs })
-  cleanups.push(() => {
-    orch.setRunEngine(null)
+  startOrchestratorWorker(orch, engine)
+  cleanups.push(async () => {
+    await orch.shutdown()
+    orch.detachRunEngine()
     engine.store.db.close()
     runtime.harness.stop()
     rmSync(home, { recursive: true, force: true })

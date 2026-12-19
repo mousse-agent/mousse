@@ -29,7 +29,7 @@ async function profile(options: { native?: boolean; paused?: boolean; stubborn?:
   const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
-    MousseConfigStore.load(home),
+    MousseConfigStore.loadProfile(home),
     { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
     null,
     home,
@@ -38,7 +38,6 @@ async function profile(options: { native?: boolean; paused?: boolean; stubborn?:
       domains: new DomainHandlerRegistry(),
       installationHome: home,
       profileId: randomUUID(),
-      allowLegacyProjectData: false
     }
   )
   cleanup.push(() => services.stop())

@@ -138,12 +138,13 @@ describe('remote composer methods', () => {
     bad('orchestrator.send', { threadId: 't', content: 'hi', images: [] })
     ok('threads.setModel', {
       threadId: 't',
-      model: { instanceId: 'pi:anthropic', model: 'm:high' }
+      model: { instanceId: 'pi:anthropic', model: 'm', effort: 'high' }
     })
-    bad('threads.setModel', { threadId: 't', model: { model: 'm' } })
+    bad('threads.setModel', { threadId: 't', model: { llmProvider: 'anthropic', model: 'm' } })
+    ok('threads.setModel', { threadId: 't', model: { instanceId: 'acp:work', llmProvider: '', model: 'm' } })
     bad('threads.setModel', {
       threadId: 't',
-      model: { llmProvider: 'x', model: 'm', global: true }
+      model: { instanceId: 'pi:x', llmProvider: 'x', model: 'm', global: true }
     })
     const chunk = {
       upload: 'upload-0001',

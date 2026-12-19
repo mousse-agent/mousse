@@ -525,15 +525,6 @@ describe("a background command the sandbox can't start waits on the owner's card
     await expect(answer(launch.id, 'allow_once')).rejects.toMatchObject({ code: 'launch_gone' })
   })
 
-  // The real runner can't start on Windows: there an allowance for it would let commands out.
-  it.runIf(process.platform === 'win32')('with the runner turned off (MOUSSE_BOT_RUNNER=legacy) no allowance applies: nothing tracks what it would start', async () => {
-    await f.bots.setSandbox(botId, { addAllowance: { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } })
-    expect(await f.bots.sandboxForRunner(botId, 'watcher')).toMatchObject({ kind: 'open', allowance: 'sa-1' })
-    vi.stubEnv('MOUSSE_BOT_RUNNER', 'legacy')
-    expect(await f.bots.sandboxForRunner(botId, 'watcher')).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
-    vi.unstubAllEnvs()
-  })
-
   // Windows has no sandbox to start it held in.
   it.skipIf(process.platform === 'win32')("a network the runner can't give is kept allowing as Direct only: the command starts held, with this computer's network", async () => {
     const network = { kind: 'unavailable', revision: 1, reason: 'network_mode', provider: 'Mousse', network: 'public', repair: 'none' } as const

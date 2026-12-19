@@ -3,7 +3,7 @@ import { normalizeBotLook, type BotLook } from '../../../../shared/bots/personal
 import { useMotionScale } from '../../../lib/motion'
 import { BotFace } from '../../bots/face/BotFace'
 import { sharedFaceRendererStatus, subscribeSharedFaceRenderer } from '../../bots/face/faceRenderer'
-import { HybridFace } from '../../bots/face/HybridFace'
+import { MascotFace } from '../../bots/face/HybridFace'
 import './mascot.css'
 
 const MASCOT_LOOK: BotLook = { colour: 'coral', accessory: 'bow_tie', kind: 'mousse' }
@@ -19,7 +19,7 @@ const HOP_FRAMES: Keyframe[] = [
 
 /**
  * The Mousse mascot: the clay Mousse on an accent glow. Its body is one picture and its eyes are
- * flat shapes over it (`HybridFace`), which blink and follow the pointer anywhere in the window. A
+ * flat shapes over it (`MascotFace`), which blink and follow the pointer anywhere in the window. A
  * click makes it hop and cheer for a moment. The float never stops or restarts: the hop runs on its
  * own layer inside it and ends where it began, so the mascot lands back in the float. Clicks during
  * a hop keep the cheer going and let the hop finish. Reduced motion, and a window with no face
@@ -45,7 +45,7 @@ export function Mascot({ size = 96, look = MASCOT_LOOK, className }: { size?: nu
     <span className="mascot-body">
       <span ref={hopper} className="mascot-hopper">
         {renderer === 'ready' && moving
-          ? <HybridFace look={normalizeBotLook(look)} state={state} size={size} view="full" followPointer />
+          ? <MascotFace look={normalizeBotLook(look)} state={state} size={size} />
           : <BotFace look={look} state={state} size={size} view="full" />}
       </span>
     </span>

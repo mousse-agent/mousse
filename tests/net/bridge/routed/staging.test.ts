@@ -1,6 +1,5 @@
 /**
- * Large values are sent ahead of the call that uses them: uploaded as a request artifact of
- * `routed.stage`, held in the blob store within limits, and named in `stagedValues`.
+ * Large values arrive in resumable parts and are named by id in the call’s `stagedValues`.
  */
 import { createHash } from 'node:crypto'
 import { linkSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -24,7 +23,7 @@ const stageId = (reply: Awaited<ReturnType<Awaited<ReturnType<typeof routedOwner
   return (reply.result as { stage: string }).stage
 }
 
-describe('routed.stage', () => {
+describe('using staged values', () => {
   it('holds an uploaded value for the call that names it, which puts it back before it checks the call', async () => {
     const { f, ok, thread, stage, staging } = await routedOwner({ staging: {} })
     const path = repo()
@@ -48,7 +47,7 @@ describe('routed.stage', () => {
     expect(saved).toMatchObject({ path: 'big.txt', receiptId: expect.any(String) })
     // The thread's own folder holds it (a thread with a worktree has its own copy of the project).
     expect((await ok('files.read', { threadId: t.id, path: 'big.txt' })).content).toBe(content)
-    // A successful call uses the value up, and the bytes it came in are no longer referenced.
+    // A successful call uses the value up, and releases its storage.
     expect(staging!.count()).toBe(0)
     const again = await f
       .caller()
@@ -163,10 +162,15 @@ describe('routed.stage.part', () => {
     expect(staging!.count(f.callerNode)).toBe(1)
 
     const small = Buffer.from('not what the digest says')
-    const damaged = await part(f, { offset: 0, dataB64: small.toString('base64'), size: small.length, blob: digest(Buffer.from('other')) })
+    const open = (size: number, blob: string) => {
+      const id = newId('rpc')
+      return f.caller().rpc('routed.stage.open', { size, blob }, { id, idem: id, deadlineMs: 20_000 }) as Promise<{ result: { stage: string } }>
+    }
+    const wrongDigest = await open(small.length, digest(Buffer.from('other')))
+    const damaged = await part(f, { stage: wrongDigest.result.stage, offset: 0, dataB64: small.toString('base64') })
     expect(damaged).toMatchObject({ ok: false, error: { code: 'stage_corrupt' } })
     expect(staging!.count(f.callerNode)).toBe(1)
-    expect(await part(f, { offset: 0, dataB64: small.toString('base64'), size: 401 * KIB, blob: digest(small) })).toMatchObject({
+    expect(await open(401 * KIB, digest(small))).toMatchObject({
       ok: false,
       error: { code: 'stage_too_large' }
     })
@@ -191,7 +195,6 @@ describe('routed.stage.part', () => {
       blobs: f.targetBlobs,
       store: f.targetStore,
       clock: { now: () => Date.now() },
-      readInput: () => new Uint8Array(),
       folder: stagingFolder!
     })
     // The caller restarted too: it has only the value, and opens it again.
@@ -209,7 +212,7 @@ describe('routed.stage.part', () => {
     const lost = (restarted.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode) as { result: { stage: string } }).result.stage
     await restarted.stagePart({ stage: lost, offset: 0, data: other.subarray(0, P) }, f.callerNode)
     rmSync(join(stagingFolder!, lost))
-    const again = new RoutedStaging({ ...{ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore }, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
+    const again = new RoutedStaging({ ...{ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore }, clock: { now: () => Date.now() }, folder: stagingFolder! })
     expect(again.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode)).toMatchObject({ ok: true, result: { received: 0 } })
   }, 120_000)
 
@@ -226,7 +229,7 @@ describe('routed.stage.part', () => {
     const before = readFileSync(linked)
     expect(before.length).toBe(3 * P)
 
-    const restarted = new RoutedStaging({ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
+    const restarted = new RoutedStaging({ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore, clock: { now: () => Date.now() }, folder: stagingFolder! })
     expect(restarted.openParts(value, f.callerNode)).toMatchObject({ ok: true, result: { received: 0 } })
     expect(readFileSync(linked).equals(before)).toBe(true)
     expect(statSync(linked).nlink).toBe(1)

@@ -1,4 +1,3 @@
-import { engineControl } from '../../netEngine/limits'
 import type { NodeId } from '../../../shared/net'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RoutedTerminalsPort } from '../../protocol/routedTerminalsPort'
@@ -291,7 +290,7 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     const line = this.inputs.get(key) ?? { lastSeq: 0, waiting: new Map<number, () => void>(), line: Promise.resolve() }
     this.inputs.set(key, line)
     // The once-or-unknown check's control applies a repeated number again.
-    if (seq <= line.lastSeq && !engineControl('no-host-dedupe')) return { duplicate: true, lastSeq: line.lastSeq }
+    if (seq <= line.lastSeq) return { duplicate: true, lastSeq: line.lastSeq }
     if (seq > line.lastSeq + 1) {
       // Calls sent one after the other arrive in order, but nothing promises it: the one before this waits its turn.
       await new Promise<void>((resolve) => {

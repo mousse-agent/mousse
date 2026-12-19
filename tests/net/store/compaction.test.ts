@@ -2,8 +2,7 @@
  * net.db gives the space it frees back to the file system: a new database from its start, an older one once it has
  * been rewritten. Real SQLite files on disk; sizes are what the file system reports.
  */
-import { mkdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
 import { NetDatabase } from '../../../src/mms/net/store/database'
@@ -14,19 +13,19 @@ afterEach(() => {
   for (const clean of cleanups.splice(0).reverse()) clean()
 })
 
-/** A profile folder, and with `older` a net.db made as builds before this one made it (no page reuse set). */
-function database(older = false): NetDatabase {
+/** The current schema with the page reuse setting an earlier build used. */
+function database(): NetDatabase {
   const dir = profile()
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-  if (older) {
-    mkdirSync(join(dir, 'net'), { recursive: true, mode: 0o700 })
-    const made = new DatabaseSync(join(dir, 'net', 'net.db'))
-    made.exec('PRAGMA journal_mode=WAL; CREATE TABLE made_before(x INTEGER)')
-    made.close()
+  const created = new NetDatabase({ profileDir: dir })
+  try {
+    created.database.exec('PRAGMA journal_mode=DELETE; PRAGMA auto_vacuum=NONE; VACUUM')
+  } finally {
+    created.close()
   }
   const db = new NetDatabase({ profileDir: dir })
   cleanups.push(() => db.close())
-  db.database.exec('CREATE TABLE IF NOT EXISTS filler(n INTEGER PRIMARY KEY, data BLOB NOT NULL)')
+  db.database.exec('CREATE TABLE filler(n INTEGER PRIMARY KEY, data BLOB NOT NULL)')
   return db
 }
 const pragma = (db: NetDatabase, name: string): number =>
@@ -44,7 +43,7 @@ const rows = (db: NetDatabase): number =>
   Number(db.database.prepare('SELECT count(*) AS n FROM filler').get()!.n)
 
 it('a rewrite while a copy is being read does not wait on the reader, and leaves its view and writes intact', () => {
-  const db = database(true)
+  const db = database()
   fillAndFree(db, 2)
   // A snapshot reader holds the file open mid-read, as a copy being displayed does.
   const reader = new DatabaseSync(db.path, { readOnly: true })
@@ -63,7 +62,7 @@ it('a rewrite while a copy is being read does not wait on the reader, and leaves
 })
 
 it('a rewrite that runs out of room is rolled back: the database keeps what it holds and takes writes', () => {
-  const db = database(true)
+  const db = database()
   // 10 MiB in use and no page free, so the rewrite's copy (with the page maps its new setting adds) needs more pages.
   const insert = db.database.prepare('INSERT INTO filler(data) VALUES(randomblob(65536))')
   db.database.exec('BEGIN')

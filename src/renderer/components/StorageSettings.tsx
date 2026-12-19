@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorDiagnostic, knownAppError, normalizeAppError, parseErrorInfo, type AppErrorShape } from '../../shared/errors'
-import { storagePolicyHasRule, type StoragePolicy, type WorktreeFolderStatus } from '../../shared/storage'
+import { STORAGE_POLICY_DEFAULTS, storagePolicyHasRule, type StoragePolicy, type WorktreeFolderStatus } from '../../shared/storage'
 import { parseStoragePolicy, parseStoragePolicyReply } from '../../shared/storageReply'
 import { setStorageReviewPending } from '../lib/storageReview'
-import { RecommendedRulesNotice, recommendedPolicy } from './storage/RecommendedRules'
+import { RecommendedRulesNotice } from './storage/RecommendedRules'
 import { StorageCleanupSection } from './storage/StorageCleanupSection'
 import { StoragePolicyRows } from './storage/StoragePolicyRows'
 import { StorageUsageSection } from './storage/StorageUsageSection'
@@ -113,11 +113,11 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
   // Dismissing leaves every rule as it is; turning the recommended rules on is an ordinary save.
   const dismissReview = () => void run(async () => { await window.mousse.storage.reviewDismiss() })
   // Only the rules this page shows count: threads no longer wait in a trash, and a deleted thread's worktree always goes with it.
-  const hasRule = Boolean(policy && storagePolicyHasRule({ ...policy, worktrees: { ...policy.worktrees, removeWithDeletedThreads: false } }, { schemaVersion: 1, graceDays: 30, automaticPurge: false }))
+  const hasRule = Boolean(policy && storagePolicyHasRule(policy, { schemaVersion: 1, graceDays: 30, automaticPurge: false }))
 
   // Space first, then the cleanup that frees it; the rules that clean up on their own follow.
   return <section className="settings-section storage-settings">
-    {reviewRecommended && policy && <RecommendedRulesNotice busy={busy} onTurnOn={() => savePolicy(recommendedPolicy(policy))} onDismiss={dismissReview} />}
+    {reviewRecommended && policy && <RecommendedRulesNotice busy={busy} onTurnOn={() => savePolicy(STORAGE_POLICY_DEFAULTS)} onDismiss={dismissReview} />}
     <StorageUsageSection refreshKey={usageKey} />
     <StorageCleanupSection hasRule={hasRule} onDone={() => { setUsageKey((key) => key + 1); void reload().catch(showRefreshError) }} />
 

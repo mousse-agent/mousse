@@ -31,33 +31,30 @@ describe('explicit profile store roots', () => {
     const installationHome = home('installation'), a = home('a'), b = home('b')
     const installation = MousseConfigStore.loadInstallation(installationHome)
     const configA = MousseConfigStore.loadProfile(a, installation), configB = MousseConfigStore.loadProfile(b, installation)
-    configA.set('settings.profile.username', 'Alice')
+    configA.set('settings.appearance.renderMath', false)
     configA.save()
-    configB.set('settings.profile.username', 'Bob')
+    configB.set('settings.appearance.renderMath', true)
     configB.save()
     configA.updateMmsSection({ logLevel: 'debug' })
-    configA.set('features.subagentLifecycleV2', true)
-    expect(configA.get('settings.profile.username')).toBe('Alice')
-    expect(configB.get('settings.profile.username')).toBe('Bob')
+    expect(configA.get('settings.appearance.renderMath')).toBe(false)
+    expect(configB.get('settings.appearance.renderMath')).toBe(true)
     expect(configB.get('mms.logLevel')).toBe('debug')
-    expect(configB.get('features.subagentLifecycleV2')).toBe(true)
     expect(configA.get('settings.toString')).toBeUndefined()
     const disk = JSON.parse(readFileSync(join(installationHome, 'mousse.conf'), 'utf8'))
     expect(disk.settings).toBeUndefined()
     expect(disk.providers).toBeUndefined()
     expect(disk.mms.logLevel).toBe('debug')
-    expect(disk.features.subagentLifecycleV2).toBe(true)
     expect(JSON.parse(readFileSync(join(a, 'mousse.conf'), 'utf8')).mms).toBeUndefined()
-    expect(() => installation.set('settings.profile.username', 'Wrong')).toThrow('bound profile')
+    expect(() => installation.set('settings.appearance.renderMath', false)).toThrow('bound profile')
     expect(() => configA.set('settings.__proto__.polluted', true)).toThrow('Unsafe')
-    expect(() => MousseConfigStore.loadProfile(installationHome, installation)).toThrow('must be distinct')
+    expect(() => MousseConfigStore.loadProfile(installationHome, installation)).toThrow('distinct installation config root')
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
   })
 
   it('keeps trash inside the profile even after switching ambient home', async () => {
     const a = home('a'), b = home('b')
-    const threadsA = new ThreadDataStore(new ProjectManager(a), a, { allowLegacyProjectData: false })
-    const threadsB = new ThreadDataStore(new ProjectManager(b), b, { allowLegacyProjectData: false })
+    const threadsA = new ThreadDataStore(new ProjectManager(a), a, { })
+    const threadsB = new ThreadDataStore(new ProjectManager(b), b, { })
     const thread = threadsA.createThread('Private A')
     vi.stubEnv('MOUSSE_HOME', b)
     const coordinator = (threads: ThreadDataStore) => new ResourceLifecycleCoordinator(threads.lifecycleStore, {
@@ -71,35 +68,22 @@ describe('explicit profile store roots', () => {
     expect(threadsA.getThread(thread.id)?.id).toBe(thread.id)
   })
 
-  it('loads/migrates config from its explicit root without mutating ambient home', () => {
+  it('loads config from its explicit root without mutating ambient home', () => {
     const a = home('a'), b = home('b')
     vi.stubEnv('MOUSSE_HOME', a)
-    const config = MousseConfigStore.load(b)
+    const config = MousseConfigStore.loadProfile(b)
     expect(config.getHomeDir()).toBe(b)
     expect(process.env.MOUSSE_HOME).toBe(a)
     expect(existsSync(join(b, 'mousse.conf'))).toBe(true)
     expect(existsSync(join(a, 'mousse.conf'))).toBe(false)
   })
 
-  it('loads a config an older build wrote with a channels section and writes that section back unchanged', () => {
-    const a = home('a')
-    const channels = { platforms: { telegram: { enabled: true, token: 'fixture-token' } }, filterSilenceNarration: true }
-    writeFileSync(join(a, 'mousse.conf'), JSON.stringify({ version: 1, scheduled: { enabled: false, jobs: [] }, channels }))
-    const config = MousseConfigStore.load(a)
-    expect(config.getScheduledSection().enabled).toBe(false)
-    config.set('settings.profile.username', 'Changed')
-    config.save()
-    const disk = JSON.parse(readFileSync(join(a, 'mousse.conf'), 'utf8'))
-    expect(disk.settings.profile.username).toBe('Changed')
-    expect(disk.channels).toEqual(channels)
-  })
-
   it('keeps projects, standalone threads and active selection in their captured home', () => {
     const a = home('a'), b = home('b'), repo = home('repository')
     vi.stubEnv('MOUSSE_HOME', a)
     const projectsA = new ProjectManager(a), projectsB = new ProjectManager(b)
-    const threadsA = new ThreadDataStore(projectsA, a, { allowLegacyProjectData: false })
-    const threadsB = new ThreadDataStore(projectsB, b, { allowLegacyProjectData: false })
+    const threadsA = new ThreadDataStore(projectsA, a, { })
+    const threadsB = new ThreadDataStore(projectsB, b, { })
     vi.stubEnv('MOUSSE_HOME', b)
     const project = projectsA.openProject(repo)
     const threadA = threadsA.createThread('Private A')
@@ -122,7 +106,7 @@ describe('explicit profile store roots', () => {
     const legacy = join(repo, '.mousse', '.data', 'legacy-thread')
     mkdirSync(legacy, { recursive: true })
     writeFileSync(join(legacy, 'meta.json'), JSON.stringify({ id: 'legacy-thread', name: 'Private legacy', createdAt: '2026-01-01', order: 0 }))
-    const threads = new ThreadDataStore(projects, b, { allowLegacyProjectData: false })
+    const threads = new ThreadDataStore(projects, b, { })
     expect(threads.listThreads(project.id)).toEqual([])
     expect(threads.getThread('legacy-thread')).toBeUndefined()
     expect(existsSync(join(legacy, 'meta.json'))).toBe(true)
@@ -131,7 +115,7 @@ describe('explicit profile store roots', () => {
 
   it('keeps job runtime, ticker state and usage history isolated after an ambient switch', () => {
     const a = home('a'), b = home('b')
-    const configA = MousseConfigStore.load(a), configB = MousseConfigStore.load(b)
+    const configA = MousseConfigStore.loadProfile(a), configB = MousseConfigStore.loadProfile(b)
     const jobsA = new ScheduledJobStore(configA), jobsB = new ScheduledJobStore(configB)
     const statsA = new LineEditStatsStore(a), statsB = new LineEditStatsStore(b)
     vi.stubEnv('MOUSSE_HOME', b)
@@ -223,13 +207,12 @@ describe('profile start order (H4)', () => {
       threadWakes: { start: () => undefined },
       startMcpServer: async () => undefined,
       threadRuntimes: { restoreOnStartup: () => undefined },
-      questions: { markInterruptedByDaemonRestart: () => undefined },
       platform: { workflowRuns: { startRecovery: async () => undefined } },
       undoRetention: { start: () => undefined },
       lifecycle: { cleanup: { start: () => undefined } },
       events: { emit: () => undefined },
       projects: { listProjects: () => [], watchFolders: () => () => undefined },
-      threads: { listAllThreads: () => [], startSearchIndexSweep: () => undefined, startBackgroundImport: () => undefined },
+      threads: { listAllThreads: () => [], startSearchIndexSweep: () => undefined },
       settings: { get: () => ({ appearance: { userThemes: [] } }) },
       wallpapers: { collect: async () => 0 }
     })

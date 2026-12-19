@@ -17,7 +17,6 @@ export function ApiSetupRow({
   guidedKey,
   ambientInstructions,
   status,
-  retired,
   local,
   onReplaceKey,
   onSignIn
@@ -30,8 +29,6 @@ export function ApiSetupRow({
   /** Where the environment's cloud credentials come from (`ambient`). */
   ambientInstructions?: readonly string[]
   status: StatusDescription
-  /** Its sign-in is going away (the entry has a Move banner): no sign-in or key to set here. */
-  retired?: boolean
   /** A local model server: it is reached at its address, with no account to sign in to here. */
   local?: boolean
   /** Blank runs the guided key sign-in. */
@@ -49,11 +46,6 @@ export function ApiSetupRow({
 
   if (local) {
     return <SettingsRow title="Server" description={status.tone === 'ready' ? 'Connected' : statusLine} />
-  }
-
-  // A retired entry: its sign-in stays until it moves, nothing runs on it, and there is no signing in to it again.
-  if (retired) {
-    return <SettingsRow title="Account" description={statusLine} />
   }
 
   if (method === 'oauth') {

@@ -219,7 +219,6 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
   return {
     schemaVersion: 1,
     worktrees: {
-      removeWithDeletedThreads: bool(worktrees.removeWithDeletedThreads, 'removeWithDeletedThreads'),
       inactiveDays: days(worktrees.inactiveDays, 'inactiveDays'),
       removeMerged: bool(worktrees.removeMerged, 'removeMerged')
     },

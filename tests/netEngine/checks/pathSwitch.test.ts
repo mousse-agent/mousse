@@ -7,10 +7,8 @@
  * on the new path; the terminal reads on without a reset.
  *
  * It needs the real helper (`MOUSSE_NET_HELPER`, a debug build: the manual clock is debug-only); without it, a
- * check run fails with `no_helper` and a plain test run skips it. Its control
- * (`MOUSSE_NET_ENGINE_CONTROL=abort-on-path-replaced`) aborts the handlers still running on the old path when it
- * closes, and fails it with `false_outcome`. `scripts/net-engine-check.mjs phase1a.path-switch` runs it and prints
- * the marker.
+ * check run fails with `no_helper` and a plain test run skips it.
+ * `scripts/net-engine-check.mjs phase1a.path-switch` runs it and prints the marker.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'

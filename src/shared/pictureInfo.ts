@@ -74,20 +74,20 @@ const ascii = (bytes: Uint8Array, at: number, length: number) => String.fromChar
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
-function png(bytes: Uint8Array): PictureHead | undefined {
-  if (bytes.length < 24 || ascii(bytes, 12, 4) !== 'IHDR') return undefined
+function png(bytes: Uint8Array, displayMetadata: boolean): PictureHead | undefined {
+  if (bytes.length < 24 || u32be(bytes, 8) !== 13 || ascii(bytes, 12, 4) !== 'IHDR') return undefined
   const width = u32be(bytes, 16)
   const height = u32be(bytes, 20)
+  if (!displayMetadata) return { mimeType: 'image/png', width, height }
   // An animated PNG says so (`acTL`) before its first frame's data.
-  let animated = false
-  for (let at = 8; at + 8 <= bytes.length;) {
+  for (let at = 33; at + 8 <= bytes.length;) {
     const length = u32be(bytes, at)
     const type = ascii(bytes, at + 4, 4)
-    if (type === 'acTL') animated = true
+    if (type === 'acTL') return { mimeType: 'image/png', width, height, animated: true }
     if (type === 'IDAT' || type === 'IEND') break
     at += 12 + length
   }
-  return { mimeType: 'image/png', width, height, ...(animated ? { animated: true as const } : {}) }
+  return { mimeType: 'image/png', width, height }
 }
 
 /** The EXIF orientation in an APP1 segment's bytes (`Exif\0\0` then TIFF), 1 when none. */
@@ -112,7 +112,7 @@ function exifOrientation(bytes: Uint8Array, start: number, end: number): number 
   return 1
 }
 
-function jpeg(bytes: Uint8Array): PictureHead | undefined {
+function jpeg(bytes: Uint8Array, displayMetadata: boolean): PictureHead | undefined {
   let orientation = 1
   let at = 2
   while (at + 4 <= bytes.length) {
@@ -131,10 +131,10 @@ function jpeg(bytes: Uint8Array): PictureHead | undefined {
     const length = u16be(bytes, at + 2)
     if (length < 2) return undefined
     const body = at + 4
-    if (marker === 0xe1) orientation = exifOrientation(bytes, body, Math.min(bytes.length, at + 2 + length))
+    if (displayMetadata && marker === 0xe1) orientation = exifOrientation(bytes, body, Math.min(bytes.length, at + 2 + length))
     const frame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
     if (frame) {
-      if (body + 5 > bytes.length) return undefined
+      if (body + 5 > bytes.length || length < 7) return undefined
       const height = u16be(bytes, body + 1)
       const width = u16be(bytes, body + 3)
       // Turned a quarter (orientations 5 to 8): the window draws it the other way round.
@@ -146,10 +146,11 @@ function jpeg(bytes: Uint8Array): PictureHead | undefined {
   return undefined
 }
 
-function gif(bytes: Uint8Array): PictureHead | undefined {
+function gif(bytes: Uint8Array, displayMetadata: boolean): PictureHead | undefined {
   if (bytes.length < 13) return undefined
   const width = u16le(bytes, 6)
   const height = u16le(bytes, 8)
+  if (!displayMetadata) return { mimeType: 'image/gif', width, height }
   // It moves when it loops (the NETSCAPE2.0 extension) or a second frame is in what was read.
   let frames = 0
   let animated = false
@@ -194,16 +195,18 @@ function webp(bytes: Uint8Array): PictureHead | undefined {
   return undefined
 }
 
-/**
- * A PNG, JPEG, GIF or WebP's type, shown size and motion, from its first bytes (`PICTURE_HEAD_BYTES` is enough for
- * nearly every file); undefined for anything else, or when the size is not in the bytes given or not believable.
- */
+/** Read the header dimensions. Chat previews also read orientation and animation metadata. */
+export function readPictureHeader(bytes: Uint8Array, displayMetadata = false): PictureHead | undefined {
+  if (bytes.length >= 8 && PNG.every((value, index) => bytes[index] === value)) return png(bytes, displayMetadata)
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return jpeg(bytes, displayMetadata)
+  if (bytes.length >= 6 && /^GIF8[79]a$/.test(ascii(bytes, 0, 6))) return gif(bytes, displayMetadata)
+  if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP') return webp(bytes)
+  return undefined
+}
+
+/** A PNG, JPEG, GIF or WebP's type, displayed size and motion, with a limit on the size it can claim. */
 export function pictureInfoOfBytes(bytes: Uint8Array): PictureHead | undefined {
-  let head: PictureHead | undefined
-  if (bytes.length >= 8 && PNG.every((value, index) => bytes[index] === value)) head = png(bytes)
-  else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) head = jpeg(bytes)
-  else if (bytes.length >= 6 && /^GIF8[79]a$/.test(ascii(bytes, 0, 6))) head = gif(bytes)
-  else if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP') head = webp(bytes)
+  const head = readPictureHeader(bytes, true)
   return head && side(head.width) && side(head.height) ? head : undefined
 }
 

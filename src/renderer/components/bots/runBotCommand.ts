@@ -205,9 +205,9 @@ export function slotModels(info: ModelInfo | undefined): Record<string, string> 
   if (!info) return {}
   const shown: Record<string, string> = {}
   const rows = info.slots
-  const label = (key: 'talk' | 'light' | 'medium' | 'hard') => pickLabel(rows?.[key], info.providers) ?? info.named?.[key] ?? (rows ? 'Same as another row' : info.model ?? 'Mousse chooses')
+  const label = (key: 'talk' | 'light' | 'medium' | 'hard') => pickLabel(rows[key], info.providers) ?? info.named?.[key] ?? 'Same as another row'
   for (const key of ['talk', 'light', 'medium', 'hard'] as const) shown[key] = label(key)
-  if (rows && sameModel(rows.light, rows.medium) && sameModel(rows.medium, rows.hard)) shown.work = shown.medium!
+  if (sameModel(rows.light, rows.medium) && sameModel(rows.medium, rows.hard)) shown.work = shown.medium!
   if (info.image !== undefined) shown.images = pickLabel(info.image, info.imageProviders) ?? 'None'
   for (const slot of info.custom ?? []) shown[slot.name] = pickLabel(slot.pick, info.providers) ?? slot.pick.model
   return shown

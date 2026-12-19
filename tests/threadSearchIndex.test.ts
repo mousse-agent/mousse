@@ -17,8 +17,7 @@ afterEach(async () => {
 })
 
 function open(home: string): ThreadDataStore {
-  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'index-test', allowLegacyProjectData: false })
-  threads.setSqliteStoreEnabled(true)
+  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'index-test' })
   stores.push(threads)
   return threads
 }
@@ -100,7 +99,6 @@ describe('thread search index', () => {
       // Every thread first, so the searches that hide one run right after one that listed it.
       const all = await store.searchThreadsAsync(query, 100)
       expect(messageIds(all)).toEqual([...fromMany, 'b1', 'c1'])
-      expect(messageIds(all)).toEqual(messageIds(store.searchThreads(query, 100)))
       expect(messageIds(await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== hidden }))).toEqual([...fromMany, 'c1'])
       const perThread = (await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== many, perThread: true })).filter((hit) => hit.matchType === 'message')
       expect(perThread.map((hit) => [hit.threadId, hit.messageId])).toEqual([[hidden, 'b1'], [last, 'c1']])

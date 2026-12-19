@@ -17,7 +17,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...actual, default: { ...actual, lstat }, lstat }
 })
 
-const { removeRebuildableFoldersAsync } = await import('../src/mms/worktree/ignoredContent')
+const { parseIgnoredListing, rebuildableFolders, removeRebuildableFoldersAsync } = await import('../src/mms/worktree/ignoredContent')
 
 const roots: string[] = []
 afterEach(() => { otherDevice.clear(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -76,5 +76,20 @@ describe('deleting a rebuildable folder', () => {
     mkdirSync(join(root, 'out', 'tool', '.git'), { recursive: true })
     await expect(removeRebuildableFoldersAsync(root, ['node_modules', 'out'])).rejects.toThrow('out/tool/.git is another repository')
     expect(existsSync(join(root, 'node_modules', 'pkg', 'lib', 'index.js'))).toBe(true)
+  })
+})
+
+describe('normalizing Git ignored listings', () => {
+  it.each([
+    ['drops a parent directory entry when a file child is also listed (.env only inside build/)', 'build/\0build/.env\0', ['build/.env'], []],
+    ['drops a parent directory entry when a glob child is listed (build/*)', 'build/\0build/a\0build/b\0', ['build/a', 'build/b'], []],
+    ['drops a parent directory entry when a rebuildable subdirectory is listed (node_modules/ only inside build/)', 'build/\0build/node_modules/\0', ['build/node_modules/'], ['build/node_modules']],
+    ['drops nested ancestor directory entries when a deeper child is listed', 'a/\0a/build/\0a/build/.env\0', ['a/build/.env'], []],
+    ['keeps an explicitly ignored rebuildable directory with no descendant entries', 'build/\0', ['build/'], ['build']],
+    ['keeps a directory entry when a sibling only shares the same string prefix', 'build/\0build-2/file.txt\0', ['build/', 'build-2/file.txt'], ['build']]
+  ])('%s', (_name, stdout, expectedEntries, expectedRebuildable) => {
+    const entries = parseIgnoredListing(stdout)
+    expect(entries).toEqual(expectedEntries)
+    expect(rebuildableFolders(entries)).toEqual(expectedRebuildable)
   })
 })

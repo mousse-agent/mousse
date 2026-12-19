@@ -4,10 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beginFixturePhase } from './phaseTiming'
 
-/** One private, closed base per file. Only independent copies ever leave this closure. */
-export function committedGitTemplate(initialize: (repo: string) => void): (destination: string) => string {
+/**
+ * One private, closed base per file. Only independent copies ever leave this closure. The base is removed when the
+ * process exits; a Vitest worker can be stopped without an exit event, so a file may call `remove()` in `afterAll`.
+ */
+export function committedGitTemplate(initialize: (repo: string) => void): ((destination: string) => string) & { remove(): void } {
   let base: { repo: string; sha: string } | undefined
-  return (destination) => {
+  const remove = (): void => {
+    if (!base) return
+    process.off('exit', remove)
+    rmSync(base.repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    base = undefined
+  }
+  return Object.assign((destination: string): string => {
     if (existsSync(destination) && readdirSync(destination).length) throw new Error('Git fixture destination must be empty')
     if (!base) {
       const repo = mkdtempSync(join(tmpdir(), 'mousse-git-base-'))
@@ -20,7 +29,7 @@ export function committedGitTemplate(initialize: (repo: string) => void): (desti
         }
         const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
         base = { repo, sha }
-        process.once('exit', () => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+        process.once('exit', remove)
       } catch (error) {
         rmSync(repo, { recursive: true, force: true })
         throw error
@@ -36,5 +45,5 @@ export function committedGitTemplate(initialize: (repo: string) => void): (desti
       }
       return base.sha
     } finally { finish() }
-  }
+  }, { remove })
 }

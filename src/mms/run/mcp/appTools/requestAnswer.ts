@@ -12,8 +12,7 @@ export const REQUEST_ANSWER_TOOL = 'request_answer'
 export type RequestKind = 'subagent' | 'approval' | 'relay'
 
 /**
- * Each kind of request, the old tool that answers it (whose whole authority it keeps), and who may answer. A grant
- * of an old name holds its kind only (`MOUSSE_TOOL_ALIAS_ARGUMENTS`).
+ * Each request kind has its own handler and authority.
  */
 export const REQUEST_ANSWER_KINDS: Readonly<Record<RequestKind, { tool: string; is: string; who: string }>> = Object.freeze({
   subagent: {
@@ -63,17 +62,12 @@ export function noSuchRequest(requestId: string): ToolOutcome {
  * is the kind its receipt says; a request a thread here waits on is the caller's subagent's when the caller is its
  * direct parent, else another thread's; a question a bot's work asked its owner is that bot's to relay. A request
  * found nowhere is no such request, unless the call names its thread (one on another computer, or a plain question a
- * bot answered), which the approval tool refuses or replays in its own words, or it is a bot's relay (a bot turn that
- * holds the relay, or a call under its old name): the relay's own checks then come first, as they did for
- * `question_answer` (a turn that never relays is told so, one its owner did not start is told only theirs is passed
- * on), and its handler is itself the lookup of the bot's questions. No thread is involved, so none is named.
+ * bot answered), which the approval tool refuses or replays, or it is a bot's relay. The relay checks the
+ * owner and looks up the bot's question.
  */
 export function requestKindOf(args: Record<string, unknown>, site: VariantSite, kinds: RequestKindSite): { kind: RequestKind; request?: ApprovalRequestInfo } | { refused: ToolOutcome } {
-  const requestId = text(args.requestId)
-  const questionId = text(args.questionId)
-  if (requestId && questionId && requestId !== questionId)
-    return { refused: refused('invalid_arguments', `requestId ${requestId} and questionId ${questionId} name different requests; give only requestId.`) }
-  const id = requestId ?? questionId
+  if (args.questionId !== undefined) return { refused: refused('invalid_arguments', 'Use requestId to name the request.') }
+  const id = text(args.requestId)
   if (!id) return { refused: refused('invalid_arguments', 'request_answer needs the requestId of the request it answers.') }
   const request = kinds.request(id)
   const keys = [text(args.clientRequestId), site.toolCallId].filter((key): key is string => Boolean(key))
@@ -89,8 +83,7 @@ export function requestKindOf(args: Record<string, unknown>, site: VariantSite, 
 }
 
 /**
- * The arguments the kind's tool takes, from `request_answer`'s or its old name's, and the thread it read from the
- * request rather than the call (`conceals`: the caller may not see it, so no refusal names it).
+ * Build the handler's arguments. A thread inferred from the request must stay private on refusal.
  */
 function variantArgs(kind: RequestKind, args: Record<string, unknown>, request: ApprovalRequestInfo | undefined): { args: Record<string, unknown>; inferred?: string } {
   const thread = text(args.thread)
@@ -104,7 +97,7 @@ function variantArgs(kind: RequestKind, args: Record<string, unknown>, request: 
     case 'approval':
       return named('threadId', text(args.threadId) ?? thread)
     case 'relay':
-      return { args: { ...args, questionId: text(args.questionId) ?? text(args.requestId), kind } }
+      return { args: { ...args, questionId: text(args.requestId), kind } }
   }
 }
 
@@ -155,7 +148,7 @@ export function requestAnswerTool(variants: Partial<Record<RequestKind, MousseTo
       const resolved = requestKindOf(args, at, site)
       if ('refused' in resolved) return resolved
       const { kind, request } = resolved
-      // A call under an old name (or one naming its kind) is that kind and no other: its grant holds nothing else.
+      // An asserted kind must match the kind derived from the request.
       if (isRequestKind(args.kind) && args.kind !== kind)
         return { refused: refused('not_granted', `That request is ${REQUEST_ANSWER_KINDS[kind].is}; ${REQUEST_ANSWER_KINDS[args.kind].tool} answers only ${REQUEST_ANSWER_KINDS[args.kind].is}.`, { variant: kind }) }
       const tool = variants[kind]
@@ -164,7 +157,7 @@ export function requestAnswerTool(variants: Partial<Record<RequestKind, MousseTo
       const ownerReply = at.turn.bot && !text(args.threadId) && !text(args.thread) ? text(args.ownerReply) : undefined
       const bound = ownerReply ? site.ownerReplyThread?.(at.threadId, ownerReply) : undefined
       const { args: taken, inferred } = variantArgs(kind, bound ? { ...args, threadId: bound } : args, request)
-      const id = text(args.requestId) ?? text(args.questionId) ?? ''
+      const id = text(args.requestId) ?? ''
       return { tool, args: taken, ...(inferred ? { conceals: { threadId: inferred, refusal: noSuchRequest(id) } } : {}) }
     },
     handler: () => {

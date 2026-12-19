@@ -6,9 +6,10 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
-import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import type { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from '../run/testOrchestrator'
 import { TaskQueue } from '../../src/mms/tasks/TaskQueue'
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
@@ -25,8 +26,9 @@ describe('the orchestrator binds bot threads as bot', () => {
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-bot-origin-'))
-    orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
-    ;(orch as unknown as { runEngine: unknown }).runEngine = { delegations: { getLineage: (threadId: string) => (lineage.has(threadId) ? { relationship: lineage.get(threadId) } : null) } }
+    const { orchestrator, engine } = testOrchestrator(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
+    orch = orchestrator
+    vi.spyOn(engine.delegations, 'getLineage').mockImplementation((threadId) => lineage.has(threadId) ? { relationship: 'subagent' } as never : null)
     lineage.clear()
     roles.clear()
   })

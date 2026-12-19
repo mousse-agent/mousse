@@ -22,7 +22,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   home = mkdtempSync(join(tmpdir(), 'mousse-agent-access-screen-'))
-  store = new SettingsStore(MousseConfigStore.load(home))
+  store = new SettingsStore(MousseConfigStore.loadProfile(home))
 })
 
 afterEach(() => {
@@ -42,7 +42,7 @@ function show(initial?: Partial<AccessSetting>) {
 }
 
 /** What the daemon reads when it grants a new turn: the saved setting, reloaded from disk. */
-const savedByDaemon = (): AccessSetting => normalizeAgentAccessSettings(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess)
+const savedByDaemon = (): AccessSetting => normalizeAgentAccessSettings(new SettingsStore(MousseConfigStore.loadProfile(home)).get().agentAccess)
 
 const text = () => host.textContent ?? ''
 

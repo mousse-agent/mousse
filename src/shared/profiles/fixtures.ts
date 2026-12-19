@@ -1,15 +1,12 @@
 import {
   DEFAULT_PROFILE_DISPLAY_NAME,
-  DEFAULT_PROFILE_SLUG,
-  PROFILE_ID_PATTERN
+  DEFAULT_PROFILE_SLUG
 } from './ids'
-import { classifyMousseConfKey, MOUSSE_CONF_INSTALLATION_KEYS, MOUSSE_CONF_PROFILE_KEYS } from './settingsClassification'
 import type { ProfileId } from './ids'
 import {
   INSTALLATION_SCHEMA_VERSION,
   PROFILE_CONTRACT_ID,
   PROFILE_CONTRACT_VERSION,
-  type ControlCredentialsPlaintext,
   type InstallationManifest,
   type ProfileRecord
 } from './types'
@@ -83,7 +80,6 @@ export const FIXTURE_INSTALLATION_MANIFEST: InstallationManifest = {
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
   defaultProfileId: FIXTURE_DEFAULT_PROFILE_ID,
-  compatibility: { singleProfileLegacyClients: true },
   profiles: [
     {
       id: FIXTURE_DEFAULT_PROFILE_ID,
@@ -97,38 +93,7 @@ export const FIXTURE_INSTALLATION_MANIFEST: InstallationManifest = {
       status: 'active',
       rootRelativePath: `profiles/${FIXTURE_PROFILE_A_ID}`
     }
-  ],
-  migration: {
-    status: 'committed',
-    journalRelativePath: 'migration/journal.json',
-    lastCompletedStep: 'commit-manifest',
-    committedAt: '2026-01-01T00:00:02.000Z',
-    defaultProfileId: FIXTURE_DEFAULT_PROFILE_ID
-  }
-}
-
-export const FIXTURE_LEGACY_MOUSSE_CONF = {
-  version: 1,
-  mms: { autostart: false, logLevel: 'info' },
-  features: { subagentLifecycleV2: false },
-  settings: {
-    profile: { username: 'legacy-user' },
-    appearance: { theme: 'dark', accentColor: '#3b82f6', acrylic: false, acrylicIntensity: 50 },
-    notifications: { threadCompletionSound: true, allRemoteThreads: false }
-  },
-  providers: { llmProvider: 'openrouter', model: 'openai/gpt-4.1' },
-  agents: { enabled: { mousse: true } },
-  scheduled: { enabled: true, jobs: [{ id: 'job-1', name: 'Morning', prompt: 'status' }] },
-  channels: { platforms: { webhook: { enabled: false } } },
-  experimentalUnknown: { keep: true }
-} as const
-
-export const FIXTURE_CONTROL_CREDENTIALS: ControlCredentialsPlaintext = {
-  accountId: 'usr-fixture-1',
-  accountEmail: 'fixture@example.test',
-  accessToken: 'access-fixture',
-  refreshToken: 'refresh-fixture',
-  updatedAt: '2026-01-01T00:00:00.000Z'
+  ]
 }
 
 export const FIXTURE_REVISION_CONFLICT = {
@@ -136,24 +101,3 @@ export const FIXTURE_REVISION_CONFLICT = {
   expectedRevision: 1,
   actualRevision: 2
 } as const
-
-export function assertFrozenContractInvariants(): void {
-  if (!PROFILE_ID_PATTERN.test(FIXTURE_PROFILE_A_ID)) {
-    throw new Error('Fixture profile A id is not a canonical UUID v4')
-  }
-  if (classifyMousseConfKey('mms') !== 'installation') {
-    throw new Error('mms must remain installation-scoped')
-  }
-  if (classifyMousseConfKey('providers') !== 'profile') {
-    throw new Error('providers.llmProvider/model selection is profile-scoped')
-  }
-  if (classifyMousseConfKey('experimentalUnknown') !== 'unknown') {
-    throw new Error('unknown conf keys must be reported, not silently classified')
-  }
-  if (MOUSSE_CONF_INSTALLATION_KEYS.includes('auth' as never)) {
-    throw new Error('auth.json is a path, not a mousse.conf key')
-  }
-  if (!MOUSSE_CONF_PROFILE_KEYS.includes('channels')) {
-    throw new Error('channels must be profile-scoped')
-  }
-}

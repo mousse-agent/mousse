@@ -2,7 +2,7 @@ import type { AgentRuntimePolicy, AgentRuntimeToolApprovalCallback } from '../..
 import type { EffectiveAgentGrants } from '../../shared/agents/types'
 import type { McpToolDescriptor } from '../../shared/integrations'
 import { canonicalJson, sha256Hex } from '../../shared/agents/hashes'
-import { canonicalToolCall, grantHoldsCall, isVariantAlias } from '../../shared/toolAliases'
+import { grantHoldsCall, isToolAlias, isVariantAlias } from '../../shared/toolAliases'
 import { authorizeTrustedToolDispatch, canonicalizeBuiltinToolName, digestToolArguments, prepareTrustedToolDispatch } from './runtimePolicy'
 
 /**
@@ -39,6 +39,7 @@ export function definitionToolGranted(toolName: string, grants: EffectiveAgentGr
   const mcp = mcpTools.find((tool) => tool.providerName === toolName)
   if (mcp)
     return grants.mcpTools.some((grant) => (grant.serverId === mcp.serverId || grant.serverId === mcp.installationId) && grant.toolName === mcp.toolName)
+  if (isToolAlias(toolName)) return false
   const canonical = canonicalizeBuiltinToolName(toolName)
   // A grant under an old name that became one variant of its tool holds that variant only, judged by the call's arguments.
   return grants.builtinTools.some((grant) => isVariantAlias(grant.id)
@@ -98,8 +99,7 @@ const AUTHORIZED = new WeakMap<DefinitionAuthority, Map<string, string>>()
 
 function authorizedKey(authority: DefinitionAuthority, call: AuthorizedCall): string {
   const mcp = (authority.mcpTools ?? []).find((tool) => tool.providerName === call.toolName)
-  // An old tool name is its new one (`canonicalizeBuiltinToolName`): the gate may see either, the registry the new one.
-  const tool = mcp ? `mcp:${mcp.installationId ?? mcp.serverId}:${mcp.toolName}` : `tool:${canonicalizeBuiltinToolName(call.toolName)}`
+  const tool = mcp ? `mcp:${mcp.installationId ?? mcp.serverId}:${mcp.toolName}` : `tool:${call.toolName}`
   return JSON.stringify([call.turnToken, tool, call.callId])
 }
 
@@ -110,9 +110,8 @@ export function recordAuthorizedCall(authority: DefinitionAuthority, call: Autho
   calls.set(authorizedKey(authority, call), authorizedDigest(call))
 }
 
-/** The digest of a call's arguments as its canonical tool takes them: the gate may see an old variant name without the `op` it adds. */
 function authorizedDigest(call: AuthorizedCall): string {
-  return digestToolArguments(withoutTransportFields(canonicalToolCall(call.toolName, call.args).args))
+  return digestToolArguments(withoutTransportFields(call.args))
 }
 
 /**

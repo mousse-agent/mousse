@@ -31,7 +31,7 @@ afterEach(() => {
 })
 
 const grokModel = {
-  ref: { providerId: 'xai', modelId: 'grok-4' },
+  ref: { instanceId: 'pi:xai', providerId: 'xai', modelId: 'grok-4' },
   available: true,
   label: 'Grok 4',
   efforts: ['low', 'high'],
@@ -45,7 +45,7 @@ function nativeSettings(slug: string, extra: Partial<AgentDefinitionSettings> = 
   return {
     ...defaultAgentSettings({ name: slug, slug, purpose: 'test agent' }),
     primaryModel: {
-      ref: { providerId: 'xai', modelId: 'grok-4', effort: 'high' },
+      ref: { instanceId: 'pi:xai', providerId: 'xai', modelId: 'grok-4', effort: 'high' },
       capabilityOverrides: {}
     },
     ...extra

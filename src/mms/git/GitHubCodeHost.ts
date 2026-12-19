@@ -27,7 +27,7 @@ import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl } from '../../shared
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import {
   classifyGhFailure,
-  defaultRunner,
+  gitHubRunner,
   isMissingExecutable,
   processMessage,
   type ExecutableRunner,
@@ -817,7 +817,7 @@ export class GitHubCodeHost implements CodeHost {
   private readonly linkSubjects: ReadCache<LinkSubject | null>
 
   constructor(
-    private readonly runExecutable: ExecutableRunner = defaultRunner,
+    private readonly runExecutable: ExecutableRunner = gitHubRunner,
     private readonly clock: () => number = Date.now
   ) {
     this.identities = new ReadCache(IDENTITY_TTL_MS, clock)

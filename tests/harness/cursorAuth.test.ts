@@ -14,6 +14,7 @@ import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import { FakeCursorHost, hostFailure } from './fakeCursorHost'
+import { pasteCursorKey } from './fixtures/cursorSignIn'
 
 const dirs: string[] = []
 const runtimes: DriverRuntime[] = []
@@ -107,11 +108,7 @@ describe('Cursor keys', () => {
       }
     })
     await runtime.signIn!(session, '/tmp', 'account')
-    const pasting = new LoginSession('login-2')
-    pasting.on('event', (event: ProviderLoginEvent) => {
-      if (event.type === 'prompt') pasting.respond({ sessionId: 'login-2', kind: 'prompt', value: 'user-key' })
-    })
-    expect(await runtime.signIn!(pasting, '/tmp', 'api_key')).toMatchObject({ success: true })
+    expect(await pasteCursorKey(runtime, '/tmp', 'user-key')).toMatchObject({ success: true })
     expect(await runtime.identity!(new AbortController().signal)).toBe('cursor-user:7')
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_in', methodLabel: 'API key' })
     await runtime.adapter.startTurn(
@@ -130,10 +127,10 @@ describe('Cursor keys', () => {
         throw refuse ? hostFailure('invalid key', { auth: true, name: 'AuthenticationError' }) : hostFailure('offline', { name: 'NetworkError' })
       }
     })
-    await runtime.adoptApiKey!('team-key')
+    expect(await pasteCursorKey(runtime, '/tmp', 'team-key')).toMatchObject({ success: true })
     expect(await runtime.identity!(new AbortController().signal)).toBe(cursorKeySubject('team-key'))
     refuse = true
-    await expect(runtime.adoptApiKey!('bad-key')).rejects.toThrow('Grok Build refused this key.')
+    expect(await pasteCursorKey(runtime, '/tmp', 'bad-key')).toMatchObject({ success: false, error: expect.stringContaining('refused this key') })
     expect(await runtime.identity!(new AbortController().signal)).toBe(cursorKeySubject('team-key'))
   })
 
@@ -160,7 +157,7 @@ describe('Cursor keys', () => {
       },
       close: () => ({})
     })
-    await runtime.adoptApiKey!('user-key')
+    expect(await pasteCursorKey(runtime, '/tmp', 'user-key')).toMatchObject({ success: true })
     await expect(runtime.adapter.startTurn(
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,

@@ -99,7 +99,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'providers.operation': KEYS,
   'providers.usage': KEYS,
   'quickActions.updated': KEYS,
-  'ui.quick-action-created': KEYS,
   'ui.open-path': KEYS,
   'ui.notify': KEYS,
   'diagnostics.memory.collect': KEYS,

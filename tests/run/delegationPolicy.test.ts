@@ -126,34 +126,4 @@ describe('delegation policy fixes', () => {
     expect(adapter.turns.at(-1)!.threadId).toBe(accepted.childThreadId)
     expect(tools(adapter.turns.at(-1))).toEqual({ cwd: projectDir, child, write: writes, bash: writes, read: true })
   })
-
-  it('an integration run an older version queued merges nothing: it ends cancelled with an integration_failed notice, even while another run holds the thread', async () => {
-    const { d } = setup()
-    const parent = d.store.createThread('Parent')
-    d.orch.setThreadModelOverride(parent.id, PI)
-    // Another run holds the thread; the integration run never starts a turn, so that does not matter.
-    const holder = await d.engine.dispatch({ kind: 'send', threadId: parent.id, clientRequestId: 'holder', source: 'gui' })
-    if (holder.status !== 'accepted') throw new Error('send rejected')
-    d.engine.markStarting(holder.runId)
-    d.engine.markRunning(holder.runId)
-    const integration = await d.engine.dispatch({ kind: 'send', threadId: parent.id, clientRequestId: 'integration-1', source: 'integration' })
-    if (integration.status !== 'accepted') throw new Error('send rejected')
-    const effect = d.engine.outbox.enqueue({
-      threadId: parent.id,
-      runId: integration.runId,
-      kind: 'turn.start',
-      payload: { kind: 'integration', threadId: parent.id, runId: integration.runId, delegationId: 'delegation:missing' }
-    })
-    await waitFor(() => d.engine.outbox.get(effect.effectId)!.status !== 'pending' && d.engine.outbox.get(effect.effectId)!.status !== 'running', 'the integration effect')
-    expect(d.engine.outbox.get(effect.effectId)!.status).toBe('succeeded')
-    expect(d.engine.getRun(integration.runId)).toMatchObject({ status: 'cancelled', outcome: { error: 'Mousse no longer merges subagent results.' } })
-    const notices = d.engine.inbox.listPending(parent.id)
-    expect(notices).toHaveLength(1)
-    expect(notices[0]).toMatchObject({
-      kind: 'reconcile_notice',
-      runId: integration.runId,
-      payload: { type: 'integration_failed', delegationId: 'delegation:missing' }
-    })
-    expect(String((notices[0].payload as { text: string }).text)).toMatch(/was not run: Mousse no longer merges subagent results\. Nothing in your files changed/)
-  })
 })

@@ -69,15 +69,6 @@ export function readFileLockOwner(lockPath: string): FileLockOwner | null {
     if (!existsSync(lockPath)) return null
     const raw = readFileSync(lockPath, 'utf-8').trim()
     if (!raw) return null
-    // Legacy: plain pid only
-    if (/^\d+$/.test(raw)) {
-      return {
-        pid: Number(raw),
-        processInstanceId: '',
-        token: `legacy-pid-${raw}`,
-        acquiredAt: new Date(0).toISOString()
-      }
-    }
     const parsed = JSON.parse(raw) as Partial<FileLockOwner>
     if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid)) return null
     if (typeof parsed.token !== 'string' || !parsed.token) return null
