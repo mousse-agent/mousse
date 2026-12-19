@@ -28,6 +28,7 @@ import type { StorageCleanupPlanToken } from '../../shared/storage'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
+import { nativeContextFromTranscript } from '../orchestrator/nativeContext'
 import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
 import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
 import { clearCleanupMarker, DELETED_CHAT_CLEANUP_KEY_PREFIX, readCleanupMarker } from '../lifecycle/StorageCleanupService'
@@ -839,7 +840,7 @@ export function promptVersionsOf(
 ): Array<{ turnId: string; versions: string[]; current: number }> {
   const edits = branches.filter((branch) => branch.at === 'start' && branch.parentTurnId && branch.lifecycle !== 'tombstoned')
   // Turns a prompt started: not the records of the person's own changes made between turns (`actor: user`).
-  const prompts = actions.filter((action) => action.actor?.kind !== 'user' && action.nativeContextStartBoundary)
+  const prompts = actions.filter((action) => action.actor?.kind !== 'user' && action.conversationStartBoundary)
   const firstTurnOf = (branchId: string) => prompts.find((action) => action.conversationBranchId === branchId)?.turnId
   const branchOfTurn = (turnId: string) => prompts.find((action) => action.turnId === turnId)?.conversationBranchId
   // The first version's turn of the prompt `turnId` is a version of: up through the edits whose first turn it is.
@@ -889,33 +890,18 @@ function saveConversationState(
   threadId: string,
   threadDirectory: string,
   branchId: string,
-  options: { presentationEnd?: number; nativeEnd?: number; boundary?: import('../../shared/threadActions').NativeContextBoundary } = {}
+  options: { presentationEnd?: number; boundary?: import('../../shared/threadActions').ConversationBoundary } = {}
 ): void {
   const messages = ctx.mms.orchestrator.getMessagesForPersistence(threadId)
-  const nativeContext = ctx.mms.orchestrator.getNativeContext(threadId)
-  const nativeEnd = Math.max(0, Math.min(options.nativeEnd ?? nativeContext.messages.length, nativeContext.messages.length))
-  const boundary = options.boundary
+  const sliced = structuredClone(messages.slice(0, options.presentationEnd ?? messages.length))
+  const currentContext = ctx.mms.orchestrator.getNativeContext(threadId)
+  const nativeContext = options.presentationEnd === undefined && !options.boundary
+    ? { ...structuredClone(currentContext), lastTurnUsage: undefined, promptCache: undefined }
+    : nativeContextFromTranscript(sliced, (currentContext.revision ?? 0) + 1)
   const snapshot: ConversationStateSnapshot = {
     schemaVersion: 1,
-    messages: structuredClone(messages.slice(0, options.presentationEnd ?? messages.length)),
-    nativeContext: {
-      ...nativeContext,
-      messages: structuredClone(nativeContext.messages.slice(0, nativeEnd)),
-      activeStartIndex: Math.max(0, Math.min(boundary?.activeStartIndex ?? nativeContext.activeStartIndex, nativeEnd)),
-      // A boundary owns its compaction: one from before the first compaction has none, and the summary made later
-      // (of the turns cut off) must not come along. Without a boundary the conversation is saved as it is.
-      compaction: boundary ? (boundary.compaction ? structuredClone(boundary.compaction) : undefined) : nativeContext.compaction,
-      acceptedQueueItemIds: boundary?.acceptedQueueItemIds
-        ? structuredClone(boundary.acceptedQueueItemIds)
-        : nativeContext.acceptedQueueItemIds,
-      acceptedSteerItemIds: boundary?.acceptedSteerItemIds
-        ? structuredClone(boundary.acceptedSteerItemIds)
-        : nativeContext.acceptedSteerItemIds,
-      lastTurnUsage: undefined,
-      // The provider's cache held the history as it was when saved, by then possibly cut here; a runtime resumes a
-      // branch with a fresh session anyway, so nothing of it is cached when the branch is active again.
-      promptCache: undefined
-    }
+    messages: sliced,
+    nativeContext
   }
   const directory = join(threadDirectory, 'conversation-contexts')
   mkdirSync(directory, { recursive: true })
@@ -1654,7 +1640,7 @@ async function runUserThreadGitAction<T>(
     const { result, action } = await new ThreadActionService(directory).runCheckpointedAction({
       threadId: workspace.threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
       workspacePath: root, actor: { kind: 'user' }, allowDirtyInput: true, presentationMessageStart: 0, presentationMessageEnd: 0,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }, ...extra
+      conversationBoundary: { headEntryId: null }, ...extra
     }, mutate)
     announce(action)
     return result
@@ -4454,7 +4440,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           const actions = new ThreadActionService(directory)
           const actionOptions = { threadId, turnId: `terminal:${randomUUID()}`, conversationBranchId: metadata.conversationBranchId, workspacePath: metadata.worktreePath,
             actor: { kind: 'user' as const }, heldThreadLease: lease, presentationMessageStart: 0, presentationMessageEnd: 0,
-            nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const },
+            conversationBoundary: { headEntryId: null },
             externalEffects: [{ kind: 'unknown' as const, reversible: false as const, description: 'Interactive terminal commands may affect external services or ignored files.' }] }
           // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
           const startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
@@ -5585,8 +5571,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         () => ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId),
         (action, kind) => {
           ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, action, kind)
-          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.nativeContextBoundary)
-          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, action.presentationMessageStart, action.nativeContextStartBoundary!)
+          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.conversationBoundary)
+          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, action.presentationMessageStart, action.conversationStartBoundary!)
         }
       )
       operation.currentGeneration = new ThreadActionService(operation.threadDirectory).currentRevision()
@@ -5603,7 +5589,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         try { ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, latest, latest.state === 'undone' ? 'redo' : 'undo') } catch { contextMatches = false }
       }
       const workspaceReady = latest?.scope === 'conversation' || (await new ThreadWorkspaceManager(operation.threadDirectory).loadOrSnapshotAsync())?.lifecycle === 'ready'
-      const eligible = !busy && contextMatches && workspaceReady && latest?.nativeContextStartBoundary && latest?.reversible && retained
+      const eligible = !busy && contextMatches && workspaceReady && latest?.conversationStartBoundary !== undefined && latest?.reversible && retained
       const matches = latest && prompt && messages.indexOf(prompt) >= latest.presentationMessageStart && messages.indexOf(prompt) < latest.presentationMessageEnd && prompt.turnId === latest.turnId
       const undoTarget = eligible && matches && latest.state === 'completed'
         ? { actionId: latest.id, turnId: latest.turnId, messageId: prompt.id, journalGeneration: operation.currentGeneration } : undefined
@@ -5614,7 +5600,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         && action.compensationActionId === latest.id && action.state === 'undone')
       const workspaceRedo = latest?.scope !== 'conversation' && latest?.state === 'completed'
         && receipts.some(receipt => receipt.id === latest.receiptId && receipt.kind === 'undo')
-        && undoneOriginal?.reversible && undoneOriginal.nativeContextStartBoundary
+        && undoneOriginal?.reversible && undoneOriginal.conversationStartBoundary !== undefined
         && (undoneOriginal.retention?.state === 'available' || undoneOriginal.retention?.state === 'pinned')
       const redoTarget = eligible && ((latest.scope === 'conversation' && latest.state === 'undone') || workspaceRedo)
         ? { actionId: latest.id, turnId: latest.turnId, journalGeneration: operation.currentGeneration } : undefined
@@ -5733,7 +5719,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // Generic workspace Undo also serves editor and workflow receipts with no prompt.
         // Prompt-targeted requests and conversation-only receipts require exact provenance.
         if (target.scope !== 'conversation' && expectedTurnId === undefined) return
-        if (!target.nativeContextStartBoundary || target.nativeContextStartBoundary.fidelity === 'legacy') throw new DomainRpcError('undo_boundary_unavailable', 'This turn has no exact recorded conversation Undo boundary.')
+        if (!target.conversationStartBoundary) throw new DomainRpcError('undo_boundary_unavailable', 'This turn has no exact recorded conversation Undo boundary.')
         if (target.scope === 'conversation') ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, target, 'undo')
         const messages = ctx.mms.orchestrator.getMessagesForPersistence(operation.threadId)
         const prompt = messages.filter(isTurnPrompt).at(-1)
@@ -5741,9 +5727,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const restore = (target: import('../../shared/threadActions').ThreadAction, kind: 'undo' | 'redo'): void => {
         if (target.scope === 'conversation') ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, target, kind)
-        if (!target.nativeContextStartBoundary) return
-        if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.nativeContextBoundary)
-        else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.nativeContextStartBoundary!)
+        if (!target.conversationStartBoundary) return
+        if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.conversationBoundary)
+        else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.conversationStartBoundary)
       }
       const latest = new ThreadActionService(operation.threadDirectory).latest(branchId)
       const reviewedDiffSha = asReviewedDiffSha(p)
@@ -5794,8 +5780,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
         }, (target, kind) => {
           ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, target, kind)
-          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.nativeContextBoundary)
-          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.nativeContextStartBoundary!)
+          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.conversationBoundary)
+          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.conversationStartBoundary!)
         })
         ctx.emitEvent?.('actions.updated', { threadId: operation.threadId, action }, operation.threadId)
         return { action }
@@ -5803,7 +5789,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath ?? undefined)
       if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
       const action = await new RedoService(operation.threadDirectory).redoLatest(branchId, workspace.worktreePath, operation.currentGeneration, (original) => {
-        if (original.nativeContextStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, original.presentationMessageStart, original.presentationMessageEnd, original.nativeContextBoundary)
+        if (original.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, original.presentationMessageStart, original.presentationMessageEnd, original.conversationBoundary)
       })
       return { action }
     }
@@ -5829,8 +5815,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Refused at once while a turn runs (the locks would wait for it), and again under the locks.
       assertIdle()
       const savedFor = (branch: import('../../shared/threadActions').ConversationBranch) => saveConversationState(ctx, operation.threadId, operation.threadDirectory, branch.id, at === 'start'
-        ? { presentationEnd: action.presentationMessageStart, nativeEnd: branch.contextBoundary.messageIndex, boundary: branch.contextBoundary }
-        : { presentationEnd: action.presentationMessageEnd, nativeEnd: action.nativeContextBoundary.messageIndex, boundary: action.nativeContextBoundary })
+        ? { presentationEnd: action.presentationMessageStart, boundary: branch.contextBoundary }
+        : { presentationEnd: action.presentationMessageEnd, boundary: action.conversationBoundary })
       if (activate) {
         await recoverBranchSwitch(ctx, operation.threadId, operation.threadDirectory, workspace.worktreePath)
         operation.currentGeneration = new ThreadActionService(operation.threadDirectory).currentRevision()
@@ -5916,8 +5902,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         await new ThreadActionService(operation.threadDirectory).recoverPending(workspace.worktreePath)
         await new CodeRevertService(operation.threadDirectory).recoverPending(workspace.worktreePath)
         await new UndoService(operation.threadDirectory).recoverPending(workspace.worktreePath, (target, kind) => {
-          if (kind === 'redo' && target.nativeContextStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.nativeContextBoundary)
-          else if (target.nativeContextStartBoundary) ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.nativeContextStartBoundary)
+          if (kind === 'redo' && target.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.conversationBoundary)
+          else if (target.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.conversationStartBoundary)
         })
         await new ConversationBranchService(operation.threadDirectory).recoverPending(workspace.worktreePath, (branch) => {
           const target = loadConversationState(operation.threadDirectory, branch.id)
@@ -6121,7 +6107,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
               threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
               workspacePath: root, heldThreadLease: lease, actor: { kind: 'user' }, expectedJournalRevision: operation.currentGeneration,
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              nativeContextBoundary: latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
             }, () => ctx.mms.fileService.writeFile(root, path, content, guard, guarded)).catch(refusalOfAction)
             // Covers daemon-side writers only: desktop saves and agent edits never reach this method
             // (the search index refreshes on its own 15 s stale rule).

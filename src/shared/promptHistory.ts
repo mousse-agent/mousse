@@ -49,8 +49,7 @@ export function editablePromptAction(actions: readonly ThreadAction[], activeBra
 }
 
 function editable(action: ThreadAction): boolean {
-  const start = action.nativeContextStartBoundary
-  return action.scope !== 'conversation' && action.state !== 'running' && Boolean(start?.safeBoundaryProof) && start?.fidelity !== 'legacy'
+  return action.scope !== 'conversation' && action.state !== 'running' && action.conversationStartBoundary !== undefined
 }
 
 /** The prompts' part of a whole history. A history from a service that does not answer the view is summarized here. */

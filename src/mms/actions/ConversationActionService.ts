@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
-import type { NativeContextBoundary, ThreadAction } from '../../shared/threadActions'
+import { isConversationBoundary, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { acquireExecutionLease, tryAcquireExecutionLease, releaseExecutionLeaseHandle, type ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import { assertHeldThreadLease } from './GitOperationCoordinator'
@@ -9,11 +9,11 @@ import { UndoRetentionService } from './UndoRetentionService'
 import { ChangeReceiptService } from './ChangeReceiptService'
 
 export function assertConversationBoundary(action: ThreadAction): void {
-  const start = action.nativeContextStartBoundary, end = action.nativeContextBoundary
-  for (const boundary of [start, end]) {
-    if (!boundary || !['exact', 'compacted'].includes(boundary.fidelity) || !Number.isSafeInteger(boundary.compactionGeneration) || boundary.compactionGeneration < 0 || !Number.isSafeInteger(boundary.activeStartIndex ?? 0) || (boundary.activeStartIndex ?? 0) < 0 || (boundary.activeStartIndex ?? 0) > boundary.messageIndex) throw new Error('Conversation boundary metadata is invalid.')
+  const start = action.conversationStartBoundary, end = action.conversationBoundary
+  if (!isConversationBoundary(start) || !isConversationBoundary(end)) {
+    throw new Error('Conversation boundary metadata is invalid.')
   }
-  if (action.scope !== 'conversation' || !start || ![start.messageIndex, end.messageIndex, action.presentationMessageStart, action.presentationMessageEnd].every((value) => Number.isSafeInteger(value) && value >= 0) || start.messageIndex > end.messageIndex || action.presentationMessageStart >= action.presentationMessageEnd || start.fidelity === 'legacy' || end.fidelity === 'legacy' || !start.safeBoundaryProof || !end.safeBoundaryProof || start.compactionGeneration !== end.compactionGeneration || action.externalEffects.length || action.commits.length || action.changedPaths.length || action.startSha || action.endSha) throw new Error('Conversation boundary is unavailable or incomplete.')
+  if (action.scope !== 'conversation' || ![action.presentationMessageStart, action.presentationMessageEnd].every((value) => Number.isSafeInteger(value) && value >= 0) || action.presentationMessageStart >= action.presentationMessageEnd || action.externalEffects.length || action.commits.length || action.changedPaths.length || action.startSha || action.endSha) throw new Error('Conversation boundary is unavailable or incomplete.')
 }
 
 type Restore = (action: ThreadAction, kind: 'undo' | 'redo') => void
@@ -34,14 +34,14 @@ export class ConversationActionService {
     this.actions.replace(index < 0 ? [...actions, action] : actions.map((item, at) => at === index ? action : item))
   }
 
-  begin(turnId: string, branchId: string, start: number, boundary: NativeContextBoundary, lease: ThreadLeaseHandle): ThreadAction {
+  begin(turnId: string, branchId: string, start: number, boundary: ConversationBoundary, lease: ThreadLeaseHandle): ThreadAction {
     assertHeldThreadLease(this.directory, lease)
     new ChangeReceiptService(this.directory).assertNoPendingOperation()
     if (this.actions.view().some((item) => item.turnId === turnId)) throw new Error('Turn already has a recorded conversation boundary.')
     const action: ThreadAction = {
       scope: 'conversation', id: randomUUID(), turnId, conversationBranchId: branchId,
       presentationMessageStart: start, presentationMessageEnd: start,
-      nativeContextStartBoundary: structuredClone(boundary), nativeContextBoundary: structuredClone(boundary),
+      conversationStartBoundary: structuredClone(boundary), conversationBoundary: structuredClone(boundary),
       startSha: '', endSha: '', commits: [], changedPaths: [], childIntegrations: [], externalEffects: [],
       reversible: false, state: 'running', createdAt: new Date().toISOString()
     }
@@ -51,15 +51,15 @@ export class ConversationActionService {
   }
 
   /** `notice`: a line Undo shows with its result, when the turn's files could not be recorded and Undo takes back the conversation only. */
-  settle(turnId: string, end: number, boundary: NativeContextBoundary, state: 'completed' | 'stopped' | 'failed', toolsUsed: boolean, lease: ThreadLeaseHandle, notice?: string, notCovered?: string): ThreadAction {
+  settle(turnId: string, end: number, boundary: ConversationBoundary, state: 'completed' | 'stopped' | 'failed', toolsUsed: boolean, lease: ThreadLeaseHandle, notice?: string, notCovered?: string): ThreadAction {
     assertHeldThreadLease(this.directory, lease)
     const found = this.actions.view().find((item) => item.turnId === turnId)
     if (!found || found.scope !== 'conversation' || found.state !== 'running') throw new Error('Conversation turn has no open boundary.')
     const previous = structuredClone(found)
-    const action: ThreadAction = { ...previous, presentationMessageEnd: end, nativeContextBoundary: structuredClone(boundary), state,
+    const action: ThreadAction = { ...previous, presentationMessageEnd: end, conversationBoundary: structuredClone(boundary), state,
       ...(notice ? { notice: `${notice} Only the conversation is taken back.` } : {}),
       ...(notCovered ? { notCovered } : {}),
-      completedAt: new Date().toISOString(), reversible: state === 'completed' && !toolsUsed && previous.nativeContextStartBoundary?.fidelity !== 'legacy' && boundary.fidelity !== 'legacy' && previous.nativeContextStartBoundary?.compactionGeneration === boundary.compactionGeneration,
+      completedAt: new Date().toISOString(), reversible: state === 'completed' && !toolsUsed && previous.conversationStartBoundary !== undefined,
       externalEffects: toolsUsed ? [{ kind: 'unknown', description: 'This turn dispatched tools without a workspace checkpoint; conversation undo is unavailable.', reversible: false }] : [] }
     this.journal.append({ operationId: action.id, operationType: 'conversation-checkpoint', state: 'prepared', details: { action } })
     this.save(action)

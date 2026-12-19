@@ -112,11 +112,11 @@ describe('a conversion turned off after a snapshot', () => {
 })
 
 describe('the start a turn begins from', () => {
-  const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' } })
+  const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, conversationBoundary: { headEntryId: null } })
   const turn = (repo: string, turnId: string) => ({
     threadId: 'thread', turnId, conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, presentationMessageEnd: 1,
-    nativeContextStartBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' },
-    nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
+    conversationStartBoundary: { headEntryId: null },
+    conversationBoundary: { headEntryId: null }
   })
 
   it.each([

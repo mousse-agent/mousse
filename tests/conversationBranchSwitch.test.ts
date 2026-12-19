@@ -73,7 +73,7 @@ describe('switching conversation branches', { timeout: 60_000 }, () => {
     // The first fork writes a real record for the branch the thread started on.
     const first = service.list().find((branch) => branch.id === 'main')
     expect(first).toMatchObject({ id: 'main', name: 'Main', retainedRef: 'refs/mousse/threads/task/main', creationReason: 'initial', lifecycle: 'active' })
-    expect(first!.contextBoundary).toEqual(actions.latest('main')!.nativeContextBoundary)
+    expect(first!.contextBoundary).toEqual(actions.latest('main')!.conversationBoundary)
 
     const switched = await pressed('Switch conversation branch', () => service.activate(cwd, older.id))
     expect(switched.branch.id).toBe(older.id)
