@@ -33,7 +33,7 @@ const digest = (bytes: Uint8Array) => `blb_${createHash('sha256').update(bytes).
 /** A caller and an owner over an in-memory link; the owner's sends are held by a real `RoutedStaging`. */
 function pair(
   wrap?: (write: StagedWrite) => StagedWrite,
-  options: { stagedWrite?: boolean; unread?: boolean; slowMs?: number; refuse?: () => boolean; limits?: { item?: number; caller?: number; total?: number; saveBytes?: number } } = {}
+  options: { stagedWrite?: boolean; unread?: boolean; slowMs?: number; refuse?: () => boolean; now?: () => number; limits?: { item?: number; caller?: number; total?: number; saveBytes?: number } } = {}
 ) {
   // One chunk a part, so the saves fall where the test says.
   engineLimits().blobChunkBytes = P
@@ -48,7 +48,7 @@ function pair(
     db,
     blobs: {} as never,
     store: {} as never,
-    clock: { now: () => Date.now() },
+    clock: { now: options.now ?? Date.now },
     folder: join(dir, 'staging'),
     limits: { saveBytes: 2 * P, ...options.limits }
   })
@@ -107,26 +107,72 @@ function pair(
 }
 
 describe('a value sent with a message, on the bulk lane', () => {
+  it('saves the first part at once, batches fast writes and reports slow progress before the next batch fills', async () => {
+    let now = 1000
+    const { staging, caller, open, restart } = pair(undefined, { now: () => now, limits: { saveBytes: undefined } })
+    const bytes = Buffer.alloc(3 * 1024 * 1024, 8)
+    const { stage } = open(bytes)
+    const held: number[] = []
+    const write = staging.beginWrite(caller, stage, 0, bytes.length, undefined, { held: (n) => held.push(n) })
+    write.write(bytes.subarray(0, P))
+    await write.drained!()
+    expect(held).toEqual([P])
+    for (let at = P; at < 2 * 1024 * 1024; at += P) write.write(bytes.subarray(at, at + P))
+    await write.drained!()
+    expect(held).toEqual([P, 2 * 1024 * 1024])
+    now += 1000
+    const resumed = 2 * 1024 * 1024 + P
+    write.write(bytes.subarray(resumed - P, resumed))
+    await write.drained!()
+    expect(held.at(-1)).toBe(resumed)
+    write.abort()
+    const after = restart()
+    expect(open(bytes).received).toBe(resumed)
+    const rest = after.beginWrite(caller, stage, resumed, bytes.length - resumed)
+    rest.write(bytes.subarray(resumed))
+    expect(await rest.commit()).toBe(bytes.length)
+  })
+
   it('arrives whole on mousse.put, saved as it goes, and is complete at the end', async () => {
-    const { client, staging, caller, open, crossed } = pair()
+    const { client, staging, caller, open, crossed } = pair(undefined, { now: () => 1000 })
     const bytes = Buffer.from(Array.from({ length: 7 * P + 300 }, (_, i) => (i * 13) % 251))
     const { stage } = open(bytes)
     const held: number[] = []
     await expect(client.putStaged(stage, 0, bytes, { onHeld: (received) => held.push(received) })).resolves.toBe(bytes.length)
-    expect(held).toEqual([2 * P, 4 * P, 6 * P, bytes.length])
+    expect(held).toEqual([P, 2 * P, 4 * P, 6 * P, bytes.length])
     expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
     // It rode the bulk lane alone: no routed call carried any of it.
     expect(new Set(crossed.filter((message) => message.label !== 'mousse.hello').map((message) => message.label))).toEqual(new Set(['mousse.put']))
   })
 
+  it('resumes from a whole part without hashing the abandoned tail of a 48 KiB frame', async () => {
+    const { staging, caller, open } = pair(undefined, { now: () => 1000, limits: { saveBytes: 8 * P } })
+    const bytes = Buffer.alloc(5 * P + 17, 4)
+    const { stage } = open(bytes)
+    const write = staging.beginWrite(caller, stage, 0, bytes.length)
+    const frame = 48 * 1024
+    const first = Buffer.from(bytes.subarray(0, frame))
+    first.fill(9, P)
+    write.write(first)
+    write.write(Buffer.alloc(frame, 7))
+    await write.drained!()
+    write.abort()
+    expect(open(bytes).received).toBe(P)
+    const resumed = staging.beginWrite(caller, stage, P, bytes.length - P)
+    for (let at = P; at < bytes.length; at += frame) resumed.write(bytes.subarray(at, at + frame))
+    expect(await resumed.commit()).toBe(bytes.length)
+    expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
+  })
+
   it('goes on from what the owner holds, and is refused from another offset', async () => {
-    const { client, staging, caller, open } = pair()
+    const { client, staging, caller, open } = pair(undefined, { now: () => 1000 })
     const bytes = Buffer.alloc(5 * P, 3)
     const { stage } = open(bytes)
     const held: number[] = []
     const write = staging.beginWrite(caller, stage, 0, bytes.length, undefined, { held: (received) => held.push(received) })
     for (const at of [0, P, 2 * P]) write.write(bytes.subarray(at, at + P))
-    await vi.waitFor(() => expect(held).toEqual([2 * P]))
+    await write.drained!()
+    expect(held).toEqual([P, 2 * P])
     write.abort()
     const error = await client.putStaged(stage, 0, bytes).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(NetError)
