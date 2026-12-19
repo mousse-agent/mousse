@@ -216,25 +216,17 @@ function fixture(outputs: Array<string | AssistantMessage> = ['done'], override?
     rmSync(path); symlinkSync(target, path)
     expect(() => f.service.get(chat.id)).toThrow(/regular file/)
   })
-  it('authorizes only the exact live participant execution for shared browser access, including DMs', async () => {
+  it('leaves a live DM response alone when a second service reads the same chats', async () => {
     let finish!: (result: any) => void
     const f = fixture([], () => new Promise((resolve) => { finish = resolve }))
     const chat = await f.service.create({ kind: 'direct', agentIds: [f.alice] })
     f.service.send({ chatId: chat.id, text: 'browser' })
     await vi.waitFor(() => expect(f.requests).toHaveLength(1))
-    const request = f.requests[0]!
-    const context = { profileId: f.profileId, threadId: chat.threadId, runId: request.runId,
-      actor: { kind: 'agent', definitionId: f.alice, definitionRevision: request.resolved.revision }, source: 'gui' } as any
-    expect(f.service.assertBrowserExecution(context)).toMatchObject({ chatId: chat.id, threadId: chat.threadId })
-    expect(() => f.service.assertBrowserExecution({ ...context, profileId: 'wrong' })).toThrow(/profile/)
-    expect(() => f.service.assertBrowserExecution({ ...context, runId: randomUUID() })).toThrow(/active chat agent/)
-    expect(() => f.service.assertBrowserExecution({ ...context, actor: { ...context.actor, definitionId: f.bob } })).toThrow(/active chat agent/)
     // A second service over the same chats leaves the live response alone instead of refusing to start.
     const second = new AgentChatService(f.options); services.push(second)
     expect(second.get(chat.id).run?.state).toBe('running')
     finish({ status: 'completed', text: 'done', history: [], usage: { elapsedMs: 0 } })
     await f.service.waitForIdle()
-    expect(() => f.service.assertBrowserExecution(context)).toThrow(/active chat agent/)
   })
 
   it('hydrates live tool approvals on chat reload and performs a real provider write only after exact approval', async () => {

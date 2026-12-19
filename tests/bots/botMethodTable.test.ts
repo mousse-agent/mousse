@@ -54,6 +54,7 @@ describe('the bot method table', () => {
       'bots.browser.view': 'use',
       'bots.browser.get': 'use',
       'bots.browser.hold': 'full',
+      'bots.browser.resume': 'full',
       'bots.browser.send': 'full',
       'bots.browser.tab': 'full',
       'bots.chat.list': 'use',

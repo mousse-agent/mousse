@@ -38,22 +38,6 @@
   opacity: 0.4;
 }
 
-.native-browser-btn.is-loading svg {
-  animation: native-browser-spin 0.9s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .native-browser-btn.is-loading svg {
-    animation: none;
-  }
-}
-
-@keyframes native-browser-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* A soft filled field, as the settings search: no border; focus deepens the fill. */
 .native-browser-address {
   position: relative;
