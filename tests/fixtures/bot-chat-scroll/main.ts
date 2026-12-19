@@ -1,0 +1,150 @@
+import { app, BrowserWindow } from 'electron'
+import { runWithoutGpu } from '../electronWithoutGpu.mjs'
+import { createServer } from 'node:http'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const directory = process.env.MOUSSE_BOT_CHAT_SCROLL_DIRECTORY!
+app.setPath('userData', join(directory, 'electron-user-data'))
+runWithoutGpu({ app, BrowserWindow })
+app.on('window-all-closed', () => {})
+setTimeout(() => app.exit(1), 70000).unref()
+const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
+
+type View = { top: number; fromEnd: number; jump: string | null; rows: number; lit: string[] }
+type Spot = { top: number | null }
+
+async function main() {
+  await app.whenReady()
+  app.dock?.hide()
+  const server = createServer((request, response) => {
+    const assets: Record<string, string> = { '/entry.js': 'entry.js', '/entry.css': 'entry.css', '/styles.css': 'css/styles.css' }
+    const asset = assets[request.url ?? '']
+    response.setHeader('Content-Type', asset?.endsWith('.js') ? 'application/javascript' : asset?.endsWith('.css') ? 'text/css' : 'text/html')
+    response.end(asset ? readFileSync(join(directory, asset)) : '<!doctype html><html data-theme="dark"><meta charset="utf-8"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/entry.css"><style>body{margin:0}</style><div id="root"></div><script src="/entry.js"></script></html>')
+  })
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  const window = new BrowserWindow({ show: false, width: 1000, height: 760, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  const rendererErrors: string[] = []
+  window.webContents.on('console-message', event => { if (event.level === 'error') rendererErrors.push(event.message) })
+  const execute = async <T,>(code: string): Promise<T> => {
+    try { return await window.webContents.executeJavaScript(code) }
+    catch (error) { throw new Error(`Renderer script failed: ${code}; ${String(error)}; ${rendererErrors.join(';')}`, { cause: error }) }
+  }
+  const until = async (code: string, what: string) => {
+    for (let index = 0; index < 400; index++) {
+      if (await execute<boolean>(code)) return
+      await execute('qa.frames(1)')
+    }
+    throw new Error(`Never: ${what}`)
+  }
+  const settle = async () => { await execute('qa.frames(6)'); await delay(150); await execute('qa.frames(2)') }
+  const view = () => execute<View>('qa.view()')
+  // Real input, as the reader's: a click and a wheel turn.
+  const input = window.webContents.debugger
+  const click = async (selector: string) => {
+    const { x, y } = await execute<{ x: number; y: number }>(`qa.point(${JSON.stringify(selector)})`)
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'] as const) await input.sendCommand('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+  }
+  const wheel = async (deltaY: number) => {
+    const { x, y } = await execute<{ x: number; y: number }>('qa.middle()')
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY })
+  }
+  try {
+    // Motion on, against the test app's reduced motion, so Go to latest and a landing scroll smoothly over frames.
+    await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
+    input.attach('1.3')
+    await input.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    for (let index = 0; index < 150 && !(await execute<boolean>('Boolean(window.qa)')); index++) await delay(20)
+    await execute('qa.load()')
+    await until('qa.ready()', 'the chat drew its newest message')
+    await settle()
+    const opened = await view()
+
+    // A reply streams until it is far taller than the chat: the chat stops at its first line and stays there.
+    await execute('qa.stream()')
+    await until('qa.live().height > 1600', 'the reply grew taller than the chat')
+    const tall: Spot[] = []
+    for (let index = 0; index < 20; index++) {
+      tall.push(await execute<Spot>('qa.live()'))
+      await execute('qa.frames(1)')
+    }
+    const stopped = await view()
+    // Posted, the reply is the live bubble's own element, and it keeps its place.
+    await execute('qa.post()')
+    await until('Boolean(document.querySelector(\'[data-message-id="m161"]\'))', 'the reply was posted')
+    await settle()
+    const posted = await execute<{ same: boolean; top: number | null }>('qa.posted()')
+    const postedView = await view()
+
+    // Read down into the long reply and fold it from below: it comes back into view with its first line.
+    await execute('qa.toToggle("m161")')
+    await settle()
+    const readInto = await execute<{ same: boolean; top: number | null }>('qa.posted()')
+    await click('[data-turn-key="m161"] .bot-message-fold-toggle')
+    await settle()
+    const folded = await execute<{ same: boolean; top: number | null }>('qa.posted()')
+    // The fold eases shut; the chat holds the reply's first line the whole way.
+    await delay(1200)
+    await settle()
+    const foldedLater = await execute<{ same: boolean; top: number | null }>('qa.posted()')
+
+    // Go to latest scrolls smoothly; a wheel turn on the way stops it where the reader is, and it stays there.
+await execute('qa.scroll(1500)')
+    await settle()
+        await click('.bot-jump')
+    await execute('qa.frames(2)')
+    const heading = await view()
+    await wheel(-200)
+    await settle()
+    await delay(400)
+    const stoppedEnd = await view()
+    await execute('qa.frames(20)')
+    const stayedEnd = await view()
+
+    // Near the top, the older page and a new reply arrive together: the row the reader looks at stays where it was.
+    await execute('qa.holdOlder()')
+    await execute('qa.scroll(30)')
+    await settle()
+    const before = await execute<{ id: string; top: number } | null>('qa.anchor()')
+    await execute('qa.appendAndRelease()')
+    await until('Boolean(document.querySelector(\'[data-turn-key="m110"]\'))', 'the older page was drawn')
+    await settle()
+    const after = await execute<number | null>(`qa.topOf(${JSON.stringify(before?.id ?? '')})`)
+    const both = await view()
+
+    // A landing on a message far below: a wheel turn while it scrolls there stops it, and the message is not lit.
+    await execute('qa.open("m158")')
+    const startTop = both.top
+    for (let index = 0; index < 60 && (await view()).top === startTop; index++) await execute('qa.frames(1)')
+    const jumping = await view()
+    await wheel(-200)
+    // Whether it lit at any moment after the wheel.
+    let lit = false
+    for (let index = 0; index < 90; index++) {
+      if ((await view()).lit.length) lit = true
+      await execute('qa.frames(1)')
+    }
+    await delay(300)
+    const landed = await view()
+    await execute('qa.frames(20)')
+    const stayedLanding = await view()
+
+    // With motion off, Go to latest is at the end at once; there only the newest rows are drawn again.
+    await execute('qa.speed("off")')
+    await click('.bot-jump')
+    await execute('qa.frames(2)')
+    const reduced = await view()
+    await settle()
+    const windowed = await view()
+
+    const pageErrors = await execute<string[]>('qa.errors()')
+    const landing = { jumping, lit }
+    await execute('qa.unmount()')
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, pageErrors, rendererErrors }))
+  } finally {
+    window.destroy()
+    server.close()
+  }
+}
+main().then(() => app.exit(0), error => { console.error(error); app.exit(1) })

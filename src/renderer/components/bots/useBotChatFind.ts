@@ -10,6 +10,7 @@ import { botGroupTime } from './messageGroups'
 import { useBotsStore } from '../../stores/botsStore'
 import type { BotChatRow } from './botChatShape'
 import { beginBotNavigation, cancelBotNavigation, type BotNavigation } from './botMessageNavigation'
+import { botTranscriptScroll } from './useBotTranscriptScroll'
 
 /** The field's name in a bot's chat. */
 export const BOT_FIND_LABEL = 'Find in chat'
@@ -163,6 +164,8 @@ async function showRow(transcript: RefObject<HTMLDivElement | null>, botId: stri
   const container = transcript.current
   const element = row()
   if (!container || !element || !navigation.isCurrent()) return false
-  container.scrollTop += element.getBoundingClientRect().top - container.getBoundingClientRect().top - ROW_MARGIN
+  const scroll = botTranscriptScroll(container)
+  if (scroll) scroll.place(element, ROW_MARGIN)
+  else container.scrollTop += element.getBoundingClientRect().top - container.getBoundingClientRect().top - ROW_MARGIN
   return true
 }
