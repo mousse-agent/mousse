@@ -9,10 +9,11 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const electronDir = join(root, 'node_modules', 'electron')
+const pathFile = join(electronDir, 'path.txt')
+const installJs = join(electronDir, 'install.js')
 
-export function installedElectronBinary(projectRoot = root) {
-  const electronDir = join(projectRoot, 'node_modules', 'electron')
-  const pathFile = join(electronDir, 'path.txt')
+export function installedElectronBinary() {
   if (!existsSync(pathFile)) return null
   const name = readFileSync(pathFile, 'utf8').trim()
   if (!name) return null
@@ -20,10 +21,8 @@ export function installedElectronBinary(projectRoot = root) {
   return existsSync(exe) ? exe : null
 }
 
-export function ensureElectron(projectRoot = root) {
-  if (installedElectronBinary(projectRoot)) return
-  const electronDir = join(projectRoot, 'node_modules', 'electron')
-  const installJs = join(electronDir, 'install.js')
+export function ensureElectron() {
+  if (installedElectronBinary()) return
   if (!existsSync(installJs)) {
     throw new Error('node_modules/electron is missing — run npm ci')
   }
@@ -50,7 +49,7 @@ export function ensureElectron(projectRoot = root) {
         'Delete node_modules/electron and run npm ci.'
     )
   }
-  if (!installedElectronBinary(projectRoot)) {
+  if (!installedElectronBinary()) {
     throw new Error('Electron install finished but dist/ is still missing')
   }
 }

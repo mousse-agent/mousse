@@ -442,7 +442,7 @@ if (runtime.sharedGlobalHome) {
   )
 }
 try {
-  ensureNodePty(root)
+  ensureNodePty()
 } catch (err) {
   logErr(err instanceof Error ? err.message : String(err))
   process.exit(1)
