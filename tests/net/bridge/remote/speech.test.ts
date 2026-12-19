@@ -89,7 +89,8 @@ describe('phone speech methods', () => {
       'speech.configure',
       'speech.upload',
       'speech.transcribe',
-      'speech.speak'
+      'speech.speak',
+      'speech.warm'
     ] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: true })
     expect(
@@ -163,6 +164,22 @@ describe('phone speech methods', () => {
     ok('speech.speak', { text: 'Hello there' })
     bad('speech.speak', { text: '   ' })
     bad('speech.speak', { text: 'é'.repeat(PHONE_SPEECH_MAX_TEXT_BYTES) })
+    ok('speech.warm', { kind: 'dictation' })
+    ok('speech.warm', { kind: 'readAloud' })
+    bad('speech.warm', {})
+    bad('speech.warm', { kind: 'music' })
+    bad('speech.warm', { kind: 'readAloud', modelId: 'kokoro-82m' })
+  })
+
+  it('hands a warm-up to a window as a job of its kind and answers with what the window said', async () => {
+    const relay = new SpeechRelay(new ManualClock())
+    const waiting = nextJobs(relay)
+    const answer = call(relay, 'speech.warm', { kind: 'dictation' })
+    const { jobs } = await waiting
+    expect(jobs).toEqual([{ id: expect.stringMatching(/^sj_/), op: 'warm', kind: 'dictation' }])
+    expect(relay.take('window-a', jobs[0].id)).toMatchObject({ op: 'warm', kind: 'dictation', params: {} })
+    relay.finish('window-a', jobs[0].id, { ok: true })
+    expect(await answer).toEqual({ ok: true })
   })
 
   it('hands a request to a waiting window and carries its progress and answer back', async () => {

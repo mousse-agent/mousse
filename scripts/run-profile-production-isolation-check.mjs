@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { mkdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
@@ -21,15 +22,17 @@ await build({
   outfile: resolve(buildDir, 'main.mjs'),
   external: ['electron', 'node-pty']
 })
+// Keep the daemon socket within the Unix path limit even in deep worktrees.
+const runtime = await mkdtemp(resolve(tmpdir(), 'mms-profile-'))
 const env = {
   ...process.env,
+  MOUSSE_PROFILE_PRODUCTION_RUNTIME: runtime,
   MOUSSE_PROFILE_PRODUCTION_EVIDENCE: evidence,
   MOUSSE_PROFILE_PRODUCTION_PRELOAD: resolve(buildDir, 'preload.cjs')
 }
 delete env.ELECTRON_RUN_AS_NODE
-const code = await new Promise((resolveExit, reject) => {
+process.exitCode = await new Promise((resolveExit, reject) => {
   const child = spawn(electron, [resolve(buildDir, 'main.mjs')], { cwd: root, env, windowsHide: true, stdio: 'inherit' })
   child.once('error', reject)
   child.once('exit', (exitCode) => resolveExit(exitCode ?? 1))
-})
-process.exitCode = code
+}).finally(() => rm(runtime, { recursive: true, force: true, maxRetries: 3 }))

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FileText, Globe, MousePointer2, Plus, TerminalSquare } from '../../lib/icons'
+import { FileText, MousePointer2, Plus, TerminalSquare } from '../../lib/icons'
 import Editor, { type OnMount } from '@monaco-editor/react'
 import type * as Monaco from 'monaco-editor'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { LocalChatConversation as ChatConversation } from '../../../shared/chats'
 import type { ChatResourceCursor, ChatResourceMethod, ChatResourcePresence, ChatResourceSnapshot, ChatResourceTarget, ChatSharedFile, ChatSharedFileWriteResult, ChatSharedTerminal, ChatTerminalOutput } from '../../../shared/chatResources'
-import type { BrowserArtifactReadResult } from '../../../shared/browser/host'
-import type { BrowserViewerSnapshot } from '../../../shared/browser/viewer'
-import { viewerPointToCss } from '../../../shared/browser/viewer'
 import { registerNavigationGuard } from '../../services/navigationGuards'
 import { useDiffThemeType } from '../../lib/diffTheme'
 import { useMonacoCodeFont } from '../../lib/monacoCodeFont'
@@ -21,7 +18,7 @@ const message = (error: unknown) => String((error as { message?: string })?.mess
 
 export function ChatResourcesPanel({ chat }: { chat: ChatConversation }) {
   const [snapshot, setSnapshot] = useState<ChatResourceSnapshot>()
-  const [view, setView] = useState<'browser' | 'terminal' | 'files'>('browser')
+  const [view, setView] = useState<'terminal' | 'files'>('terminal')
   const [error, setError] = useState('')
   const scope = useRef(true)
   const refreshing = useRef(false)
@@ -56,10 +53,9 @@ export function ChatResourcesPanel({ chat }: { chat: ChatConversation }) {
   const activePresence = snapshot?.presence.filter((entry) => entry.clientId !== snapshot.viewerClientId) || []
   return <aside className="chat-resources" aria-label="Shared group resources">
     <div className="chat-resource-header"><span>Shared workspace</span><span>{chat.projectId ? 'Project group' : 'Group'}</span></div>
-    <div className="chat-resource-tabs" role="tablist" aria-label="Shared tools">{([{ id: 'browser', label: 'Browser', icon: Globe }, { id: 'terminal', label: 'Terminal', icon: TerminalSquare }, { id: 'files', label: 'Files', icon: FileText }] as const).map(({ id, label, icon: Icon }) => <button key={id} role="tab" aria-selected={view === id} onClick={() => { currentPresence.current = undefined; setView(id) }}><Icon size={14} />{label}</button>)}</div>
+    <div className="chat-resource-tabs" role="tablist" aria-label="Shared tools">{([{ id: 'terminal', label: 'Terminal', icon: TerminalSquare }, { id: 'files', label: 'Files', icon: FileText }] as const).map(({ id, label, icon: Icon }) => <button key={id} role="tab" aria-selected={view === id} onClick={() => { currentPresence.current = undefined; setView(id) }}><Icon size={14} />{label}</button>)}</div>
     {error && <p className="chat-error" role="alert">{error}</p>}
     {snapshot && <div className="chat-resource-panel" role="tabpanel">
-      <div hidden={view !== 'browser'} className="chat-tool-surface"><SharedBrowser chat={chat} snapshot={snapshot} presence={presence} request={request} operate={operate} otherPresence={activePresence} /></div>
       <div hidden={view !== 'terminal'} className="chat-shared-terminals chat-tool-surface"><div className="chat-resource-actions"><span>Group terminals</span><button aria-label="New shared terminal" onClick={() => void operate(() => request('chatResources.terminal.create', { columns: 80, rows: 24 }))}><Plus size={14} /></button></div>{snapshot.terminals.length ? snapshot.terminals.map((terminal) => <SharedTerminal key={terminal.id} terminal={terminal} snapshot={snapshot} request={request} presence={presence} operate={operate} />) : <p className="chat-empty-hint">Open a terminal to share its shell and output with this group.</p>}</div>
       <div hidden={view !== 'files'} className="chat-tool-surface"><SharedFileEditor snapshot={snapshot} request={request} presence={presence} operate={operate} otherPresence={activePresence} /></div>
     </div>}
@@ -68,51 +64,6 @@ export function ChatResourcesPanel({ chat }: { chat: ChatConversation }) {
 }
 
 interface Common { snapshot: ChatResourceSnapshot; request: Request; presence: Presence; operate(action: () => Promise<unknown>): Promise<void> }
-function SharedBrowser({ chat, snapshot, request, presence, operate, otherPresence }: Common & { chat: ChatConversation; otherPresence: ChatResourcePresence[] }) {
-  const [url, setUrl] = useState('')
-  const [selected, setSelected] = useState('')
-  const browser = snapshot.browsers.find((item) => item.session?.id === selected) || snapshot.browsers.find((item) => item.session?.lifecycle !== 'closed')
-  const observation = browser?.observation
-  const session = browser?.session
-  useEffect(() => { setUrl(observation?.url || '') }, [session?.id, observation?.url])
-  const sessionId = session?.id
-  const artifactId = observation?.screenshot?.artifactId
-  const [imageUrl, setImageUrl] = useState('')
-  const control = session ? snapshot.browserControls[session.id] : undefined
-  const hasControl = control?.clientId === snapshot.viewerClientId
-  const [key, setKey] = useState('')
-  useEffect(() => {
-    let active = true
-    let blobUrl = ''
-    setImageUrl('')
-    if (artifactId && sessionId) void window.mousse.platformRequest.request<BrowserArtifactReadResult>('browser.artifacts.read', { threadId: chat.threadId, sessionId, artifactId }).then((result) => {
-      if (!active || result.mediaType !== 'image/png' || result.byteLength > 1_500_000 || result.bytesBase64.length > 2_000_000) return
-      const bytes = Uint8Array.from(atob(result.bytesBase64), (character) => character.charCodeAt(0))
-      blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
-      setImageUrl(blobUrl)
-    }).catch(() => {})
-    return () => { active = false; if (blobUrl) URL.revokeObjectURL(blobUrl) }
-  }, [artifactId, sessionId, chat.threadId])
-  const action = (value: Record<string, unknown>) => {
-    if (!session || !observation) return
-    void operate(() => request<BrowserViewerSnapshot>('chatResources.browser.action', { sessionId: session.id, tabId: observation.tabId, generation: observation.generation, observationId: observation.observationId, action: value }))
-  }
-  const imagePoint = (event: React.MouseEvent<HTMLImageElement>) => {
-    const image = event.currentTarget
-    const rect = image.getBoundingClientRect()
-    return { x: (event.clientX - rect.left) * (image.naturalWidth / rect.width), y: (event.clientY - rect.top) * (image.naturalHeight / rect.height) }
-  }
-  const cursors = otherPresence.filter((entry) => entry.target.kind === 'browser' && entry.target.id === session?.id && entry.cursor?.kind === 'browser' && entry.cursor.generation === observation?.generation)
-  return <div className="chat-shared-browser">
-    <form className="chat-resource-url" onSubmit={(event) => { event.preventDefault(); if (session && hasControl) action({ type: 'navigate', url }); else if (!session) void operate(() => request('chatResources.browser.open', { url })) }}><Globe size={14} /><input aria-label="Shared browser URL" value={url} onChange={(event) => setUrl(event.target.value)} /><button disabled={!url.trim() || (!!session && !hasControl)}>{session ? 'Go' : 'Open'}</button></form>
-    {session ? <>
-      <div className="chat-resource-actions"><select aria-label="Shared browser session" value={session.id} onChange={(event) => setSelected(event.target.value)}>{snapshot.browsers.filter((item) => item.session && item.session.lifecycle !== 'closed').map((item) => <option key={item.session!.id} value={item.session!.id}>{item.observation?.title || item.session!.id.slice(0, 8)}</option>)}</select><button onClick={() => void operate(() => request('chatResources.browser.control', { sessionId: session.id, acquire: !hasControl }))}>{hasControl ? 'Resume agents' : control ? 'Following another viewer' : 'Take control'}</button><button onClick={() => void operate(() => request('chatResources.browser.observe', { sessionId: session.id }))}>Refresh</button><button onClick={() => void operate(() => request('chatResources.browser.close', { sessionId: session.id }))}>Close</button></div>
-      <div className="chat-browser-follow" role="status">{hasControl ? 'You control this browser' : control ? 'Following another viewer' : 'Following the agents'} · {observation?.title || browser?.connection}</div>
-      {hasControl && <form className="chat-resource-url" onSubmit={(event) => { event.preventDefault(); action({ type: 'key', key }); setKey('') }}><input aria-label="Shared browser key" placeholder="Key (Enter, Tab, Control+L)" value={key} onChange={(event) => setKey(event.target.value)} /><button disabled={!key}>Send key</button></form>}
-      <div className="chat-shared-browser-viewport">{imageUrl && observation?.screenshot ? <><img src={imageUrl} alt={observation.title || 'Shared group browser'} onMouseMove={(event) => { const css = viewerPointToCss(imagePoint(event), observation.screenshot!, observation.viewport); presence({ kind: 'browser', id: session.id }, { kind: 'browser', tabId: observation.tabId, generation: observation.generation, x: css.x, y: css.y }) }} onClick={(event) => { if (hasControl) action({ type: 'click', target: { kind: 'image-point', point: imagePoint(event) } }) }} />{cursors.map((entry) => { const cursor = entry.cursor; if (cursor?.kind !== 'browser') return null; return <span key={entry.clientId} className="chat-shared-cursor" style={{ left: `${(cursor.x - (observation.screenshot?.cropOriginCss?.x || 0)) * (observation.screenshot?.cssToImageScaleX || 1) / (observation.screenshot?.pixelWidth || observation.viewport.cssWidth) * 100}%`, top: `${(cursor.y - (observation.screenshot?.cropOriginCss?.y || 0)) * (observation.screenshot?.cssToImageScaleY || 1) / (observation.screenshot?.pixelHeight || observation.viewport.cssHeight) * 100}%`, color: entry.participant.color || '#bc96ed' }}><MousePointer2 size={15} fill="currentColor" /><span>{entry.participant.name}</span></span> })}</> : <p className="chat-empty-hint">{browser?.message || 'Waiting for a browser observation.'}</p>}</div>
-    </> : <p className="chat-empty-hint">Open a browser to share the same page and see group cursors.</p>}
-  </div>
-}
 
 function SharedTerminal({ terminal, snapshot, request, presence, operate }: Common & { terminal: ChatSharedTerminal }) {
   const container = useRef<HTMLDivElement>(null)

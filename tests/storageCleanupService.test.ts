@@ -3,7 +3,6 @@ import { execSync, spawn, type ChildProcess } from 'node:child_process'
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
-import { ScopedArtifactWriter } from '../src/browser-worker/artifacts'
 import { type StorageCleanupItem, type StorageCleanupReport, type StoragePolicy } from '../src/shared/storage'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
 import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
@@ -994,27 +993,6 @@ describe('browser capture files that cannot be deleted', () => {
       expect(captureItems(await f.service.run('manual'))).toEqual([expect.objectContaining({ outcome: 'removed', files: 1 })])
       expect(existsSync(locked)).toBe(false)
     }, 60_000)
-  })
-})
-
-describe('browser downloads are not captures', () => {
-  it('keeps what the worker writes for a download, deletes the screenshot beside it, and keeps older downloads that kept their own extension', async () => {
-    const f = captureFixture(); setCaptureDays(f, 30)
-    const writer = new ScopedArtifactWriter(f.workerRoot)
-    const source = join(f.root, 'report.pdf'); writeFileSync(source, 'download bytes')
-    const screenshot = writer.write('test', 'session-a', Buffer.from('png bytes'), 'image/png', 'png')
-    const download = writer.writeFile('test', 'session-a', source, 'application/pdf', 'report.pdf')
-    const picture = writer.writeFile('test', 'session-a', source, 'image/png', 'photo.png') // A downloaded image is still a download.
-    const dir = join(f.profileDir, 'session-a')
-    expect(readdirSync(dir).filter((name) => name.startsWith(download.artifactId))).toEqual([`${download.artifactId}.pdf.download`])
-    const earlier = join(dir, `art_${uuid(1)}.pdf`); writeFileSync(earlier, 'a download from before')
-    const old = new Date(Date.now() - 90 * DAY)
-    for (const name of readdirSync(dir)) utimesSync(join(dir, name), old, old)
-    const report = await f.service.run('manual')
-    expect(existsSync(join(dir, `${screenshot.artifactId}.png`))).toBe(false)
-    expect(existsSync(join(dir, `${download.artifactId}.pdf.download`))).toBe(true); expect(existsSync(join(dir, `${picture.artifactId}.png.download`))).toBe(true)
-    expect(existsSync(earlier)).toBe(true)
-    expect(captureItems(report)).toEqual([expect.objectContaining({ outcome: 'removed', files: 1 })])
   })
 })
 

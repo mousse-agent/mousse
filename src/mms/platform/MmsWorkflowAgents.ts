@@ -15,7 +15,6 @@ import type {
   EffectiveAgentGrants,
   ResolvedAgentDefinition
 } from '../../shared/agents/types'
-import type { BrowserRuntimePort } from '../../shared/browser/runtime'
 import type { EffectClass, ExecutionContext, ExecutionPolicySnapshot, ExecutionSource, ExecutionWorkspaceRevision } from '../../shared/execution/types'
 import type { IntegrationActor } from '../../shared/integrations/actor'
 import { MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
@@ -47,7 +46,6 @@ import {
 import { atomicWriteJsonSync, durableExclusiveWriteSync } from '../data/AtomicFs'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { assertOwnedPath } from '../profiles/pathSafety'
-import { browserToolCapability, isBrowserAutomationTool } from '../orchestrator/browser'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { WorkflowRecordSnapshot } from '../workflows/registry/WorkflowRegistry'
 import { collectTransitiveWorkflowRecords } from '../workflows/engine/childAdmission'
@@ -113,13 +111,11 @@ function effectForTool(toolId: string, isMcp: boolean): EffectClass {
   const classification = classifyTrustedTool(toolId, isMcp)
   if (classification === 'write' || classification === 'script') return 'write'
   if (classification === 'mcp') return 'external'
-  if (isBrowserAutomationTool(toolId) && classification !== 'read') return 'external'
   return 'read'
 }
 
 function capabilityForTool(toolId: string, isMcp: boolean): string | undefined {
   if (isMcp) return 'mcp.invoke'
-  if (isBrowserAutomationTool(toolId)) return browserToolCapability(toolId)
   const classification = classifyTrustedTool(toolId, false)
   if (classification === 'script') return 'script.trusted-local'
   if (classification === 'ask') return 'human.input'
@@ -210,7 +206,6 @@ function parseOutput(text: string, expectSchema: boolean): unknown {
 export class MmsWorkflowAgents {
   readonly agent: AgentExecutorAdapter = { kind: 'agent', invoke: (request) => this.invoke(request) }
   private stopped = false
-  private browserRuntime?: BrowserRuntimePort
   private readonly root: string
   private readonly canonicalRoot: string
 
@@ -234,11 +229,6 @@ export class MmsWorkflowAgents {
   private originIsLocalOnly(threadId: string): boolean {
     const thread = this.services.threads.getThread(threadId)
     return Boolean(thread && isLocalOnlyThread(thread, this.services.threads.listAllThreads()))
-  }
-
-  /** Root injects the same BrowserRuntimePort bound to OrchestratorService. */
-  setBrowserRuntime(port: BrowserRuntimePort | undefined): void {
-    this.browserRuntime = port
   }
 
   /**
@@ -500,8 +490,7 @@ export class MmsWorkflowAgents {
     }
     const host: AgentRuntimeHostBindings = {
       workspaceRoots: projectPath ? [projectPath] : [],
-      approveToolRequest: () => Promise.resolve({ status: 'denied' }),
-      ...(this.browserRuntime ? { browserRuntime: this.browserRuntime } : {})
+      approveToolRequest: () => Promise.resolve({ status: 'denied' })
     }
     const unsupported = collectUnsupportedRuntimeSettings(resolved, host).filter((item) => {
       return !(item.pointer === '/settings/workspace/mode' && resolved.settings.workspace.mode === 'dedicated_child_worktree')
@@ -567,11 +556,10 @@ export class MmsWorkflowAgents {
     resolved.grants = this.narrowGrants(resolved.grants, policy)
     const workspace = await this.workspace(context, request.idempotencyKey, resolved, signal, request.workspaceMode !== 'shared')
     if (signal.aborted) throw new DomainRpcError('cancelled', 'Workflow agent call cancelled')
-    const host: AgentRuntimeHostBindings & { browserRuntime?: BrowserRuntimePort } = {
+    const host: AgentRuntimeHostBindings = {
       workspaceRoots: [workspace.cwd],
       ...(workspace.kind === 'git-worktree' ? { dedicatedWorktreeRoot: workspace.cwd } : {}),
-      approveToolRequest: (approval) => this.approve(approval, signal),
-      ...(this.browserRuntime ? { browserRuntime: this.browserRuntime } : {})
+      approveToolRequest: (approval) => this.approve(approval, signal)
     }
     try {
       this.writeInvocation({

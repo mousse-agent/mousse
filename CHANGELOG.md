@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
+- Reading aloud with another computer's voice starts the next sentence sooner and keeps natural pauses.
+- Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
 - Selecting text shows only Read aloud and Reply, Review with… in a message footer is now an icon button, and message timestamps and actions always sit below their message.
 - A message you send while Claude starts a turn by itself, after a background task, now goes into that turn instead of waiting until it ends.
 - A device paired with IP now connects right away instead of showing offline until Mousse restarts.
@@ -212,6 +214,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
+- The in-app browser is a real browser tab now: Google sign-in works and stays signed in, and agents, your phone and your other computers share the same tab.
+- One toggle button in the browser toolbar takes a tab over from the agent and hands it back.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

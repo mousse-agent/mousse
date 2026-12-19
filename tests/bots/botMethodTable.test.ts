@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { registerBotDeviceMethods } from '../../src/mms/bots/deviceMethods'
-import { registerBotBrowserMethods } from '../../src/mms/bots/browser/registerBotBrowserMethods'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_METHODS, REMOTE_BOT_METHOD_NAMES, localBotMethods, type BotMethod } from '../../src/shared/bots/personal/methodTable'
 import { ACCESS_CLASSES, METHOD_ACCESS } from '../../src/shared/net/accessClasses'
@@ -23,15 +22,14 @@ function registered(register: (domains: DomainHandlerRegistry) => void): string[
 
 const local = {
   chat: registered((domains) => registerPersonalBotMethods(domains, () => undefined)),
-  devices: registered((domains) => registerBotDeviceMethods(domains, () => undefined)),
-  browser: registered((domains) => registerBotBrowserMethods(domains, () => undefined))
+  devices: registered((domains) => registerBotDeviceMethods(domains, () => undefined))
 }
 const remote = remoteBotMethods({ bots: () => undefined }).map((method) => method.method)
 
 describe('the bot method table', () => {
   it('has one row for every bot method registered here, under the registration the row names', () => {
-    const all = [...local.chat, ...local.devices, ...local.browser]
-    // One registry would refuse a second registration; across the three, no method is registered twice either.
+    const all = [...local.chat, ...local.devices]
+    // One registry would refuse a second registration; across the two, no method is registered twice either.
     expect(new Set(all).size).toBe(all.length)
     for (const [by, methods] of Object.entries(local)) expect([...methods].sort(), by).toEqual([...localBotMethods(by as 'chat')].sort())
     for (const name of Object.keys(rows) as BotMethod[]) expect(all.includes(name) || remote.includes(name), name).toBe(true)
@@ -52,6 +50,12 @@ describe('the bot method table', () => {
   it('lets a Use device chat, answer, stop and read, and keeps every other remote action for Full', () => {
     expect(Object.fromEntries(REMOTE_BOT_METHOD_NAMES.map((name) => [name, rows[name].level]))).toEqual({
       'bots.get': 'use',
+      'bots.browser.control': 'full',
+      'bots.browser.view': 'use',
+      'bots.browser.get': 'use',
+      'bots.browser.hold': 'full',
+      'bots.browser.send': 'full',
+      'bots.browser.tab': 'full',
       'bots.chat.list': 'use',
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
@@ -128,18 +132,11 @@ describe('the bot method table', () => {
       'bots.memory.forget': 'full',
       'bots.memory.edit': 'full',
       'bots.memory.export': 'full',
-      // A bot's browser: watched (and its state read) at Use; taken over, used, opened and its tabs moved at Full.
-      'bots.browser.get': 'use',
-      'bots.browser.open': 'full',
-      'bots.browser.hold': 'full',
-      'bots.browser.send': 'full',
       // Moving a bot between computers: Full only on both source and destination.
       'bots.transfer.prepare': 'full',
       'bots.transfer.read': 'full',
       'bots.transfer.finalize': 'full',
-      'bots.transfer.import': 'full',
-      'bots.browser.tab': 'full',
-      'bots.browser.resume': 'full'
+      'bots.transfer.import': 'full'
     })
   })
 })

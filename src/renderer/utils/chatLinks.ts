@@ -8,7 +8,7 @@ import { parseBotLink } from '../../shared/botLink'
 import { parseBotMessageLink } from '../../shared/ownerRelay'
 import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
-import { UNKNOWN_COMPUTER_NAME, UNPLACED_THREAD_TEXT, linkedThreadIdHere, refreshComputers, threadIdOfHere, unplacedNode, useComputersStore } from '../lib/computers'
+import { UNPLACED_THREAD_TEXT, linkedThreadIdHere, refreshComputers, threadIdOfHere, unplacedNode, useComputersStore } from '../lib/computers'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
@@ -147,38 +147,17 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
   }
   if (route.kind === 'web') {
     const store = useAppStore.getState()
-    // A thread of another computer names a server of that computer by `localhost`. A tab of that thread reaches it
-    // (its loopback goes to that computer); any other way of opening it here would reach this computer's own.
     const linkThreadId = context?.threadId ?? (store.sidebarMode === 'chats' ? null : store.activeThreadId)
     const node = linkThreadId ? store.threads.find((thread) => thread.id === linkThreadId)?.node : undefined
-    if (node && linkThreadId && isLoopbackUrl(route.url)) {
-      if (store.sidebarMode === 'chats') {
-        const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
-        showToast({ key: 'remote-loopback-link', message: `This server runs on ${computer}. Open it from its thread.`, detail: route.url })
+    if (store.sidebarMode !== 'chats') {
+      const pullRequest = parseGitHubPullRequestUrl(route.url)
+      if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
+        // A link in a thread of another computer is read there first, with that computer's GitHub login.
+        openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
         return true
       }
-      const tabId = store.addBrowserTab(linkThreadId)
-      store.updateBrowserTab(tabId, { url: route.url, title: route.url })
-      store.setActiveBrowserTab(linkThreadId, tabId)
-      store.openSurfaceKind('browser')
-      return true
     }
-    // In Chats (a bot's or an agent chat) the Browser or Pull Request panel would swap the chat for the Projects
-    // workspace, so a web link opens in the person's own browser and the chat stays on screen.
-    if (store.sidebarMode === 'chats') {
-      window.open(route.url, '_blank', 'noopener,noreferrer')
-      return true
-    }
-    const pullRequest = parseGitHubPullRequestUrl(route.url)
-    if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
-      // A link in a thread of another computer is read there first, with that computer's GitHub login.
-      openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
-      return true
-    }
-    const tabId = store.addBrowserTab(store.activeThreadId)
-    store.updateBrowserTab(tabId, { url: route.url, title: route.url })
-    store.setActiveBrowserTab(store.activeThreadId, tabId)
-    store.openSurfaceKind('browser')
+    window.open(route.url, '_blank', 'noopener,noreferrer')
     return true
   }
   openFileInPanel({

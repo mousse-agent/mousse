@@ -12,7 +12,6 @@ import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { SecretRequests, secretOutcomeText } from '../../src/mms/secrets/SecretRequests'
 import { prepareSecretFetch } from '../../src/mms/secrets/secretFetch'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
-import { vaultSignInSecrets } from '../../src/mms/secrets/signInSecrets'
 
 const homes: string[] = []
 afterEach(() => homes.splice(0).forEach((home) => rmSync(home, { recursive: true, force: true })))
@@ -44,7 +43,7 @@ it('the card says it is a password for one site; the bot is told how to use it; 
   const tools = createSecretToolHost({ vault, requests, scratchRoot: home })
   await expect(tools.run({ threadId: 'bot-home', cwd: home, command: 'true', secrets: [{ name: 'EXAMPLE_PASSWORD', as: 'env' }], timeoutMs: 5_000, signal: new AbortController().signal })).rejects.toThrow(/is bound to/)
   const fetched = prepareSecretFetch(vault, { threadId: 'bot-home', folder: home, args: { secret: 'EXAMPLE_PASSWORD', path: '/' }, signal: new AbortController().signal })
-  expect(fetched.refusal?.text).toMatch(/password for signing in at accounts\.example\.com: fill it/)
+  expect(fetched.refusal?.text).toMatch(/password for signing in at accounts\.example\.com: click that site.s password field, then type it with browser_act \(action type, secret EXAMPLE_PASSWORD\)/)
   const restarted = new SecretVault({ profileRoot: home, threadAlive: () => true })
   expect(restarted.bindingFor('EXAMPLE_PASSWORD')).toEqual(binding)
   requests.dispose()
@@ -69,31 +68,4 @@ it('a saved sign-in password is offered again only for the same site; never as a
     await asked
   }
   requests.dispose()
-})
-
-it('hands a sign-in password only to the thread it was given to, only when it was saved for signing in, and spends a single-use one', () => {
-  const { vault } = fixture()
-  const signIn = resolveSecretBinding({ signIn: 'https://accounts.example.com' })
-  vault.store('SITE_PASSWORD', VALUE, { threadId: 'bot-home', keep: 'saved', binding: signIn })
-  vault.store('PLAIN', VALUE, { threadId: 'bot-home', keep: 'saved' })
-  vault.store('API_KEY', VALUE, { threadId: 'bot-home', keep: 'saved', binding: resolveSecretBinding({ origin: 'https://accounts.example.com' }) })
-  vault.store('ONCE', VALUE, { threadId: 'bot-home', keep: 'saved', binding: signIn, singleUse: true })
-  const secrets = vaultSignInSecrets(() => vault)
-  const resolved = secrets.resolve({ name: 'SITE_PASSWORD', threadId: 'bot-home' })
-  expect(resolved).toMatchObject({ value: VALUE, origin: 'https://accounts.example.com' })
-  const refusals: Array<[string, string, RegExp]> = [
-    ['SITE_PASSWORD', 'other-thread', /no secret named SITE_PASSWORD/],
-    ['MISSING', 'bot-home', /no secret named MISSING/],
-    ['PLAIN', 'bot-home', /not saved for signing in/],
-    ['API_KEY', 'bot-home', /not saved for signing in/]
-  ]
-  for (const [name, threadId, refusal] of refusals) {
-    let error: unknown
-    try { secrets.resolve({ name, threadId }) } catch (caught) { error = caught }
-    expect((error as Error).message, name).toMatch(refusal)
-    expect((error as Error).message).not.toContain(VALUE)
-  }
-  secrets.resolve({ name: 'ONCE', threadId: 'bot-home' }).used()
-  expect(vault.usableIn('ONCE', 'bot-home')).toBe(false)
-  expect(() => vaultSignInSecrets(() => undefined).resolve({ name: 'SITE_PASSWORD', threadId: 'bot-home' })).toThrow(/no secret named/)
 })

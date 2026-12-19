@@ -111,6 +111,14 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
    easing to 78% on a wide one, and never wider than 1200px. Both gutters are kept so the column stays centred under
    the composer. */
 .bot-conversation { --bot-column: min(calc(100% - 32px), 1200px, max(78%, calc(44% + 510px))); }
+/* The transcript fills the chat column above the composer, and scrolls inside it. */
+.bot-transcript-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 /* The thread's type scale: messages at the chat body size (1rem, 14px), the owner's with a thread prompt's line
    height and the bot's with a reply's; names, times, labels and day lines at the thread's small meta size
    ("Worked for"). */
