@@ -272,6 +272,23 @@
       ],
       "claimedAt": "2026-12-19T09:05:51.666Z",
       "expiresAt": "2026-12-19T11:05:51.666Z"
+    },
+    {
+      "task": "suspend-covered-motion",
+      "session": "animatrix-k-574840",
+      "machine": "animatrix-k",
+      "branch": "suspend-covered-motion",
+      "paths": [
+        "src/main/index.ts",
+        "src/main/registerGuiIpc.ts",
+        "src/renderer/lib/offscreenMotion.ts",
+        "src/renderer/components/ui/Modal.tsx",
+        "src/renderer/components/bots/face",
+        "src/renderer/styles/global.css",
+        "src/renderer/styles/linux-window.css"
+      ],
+      "claimedAt": "2026-12-19T09:10:09.046Z",
+      "expiresAt": "2026-12-19T11:10:09.046Z"
     }
   ]
 }
