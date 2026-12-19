@@ -7,9 +7,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
+- A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
+- A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
+- Creating a Group no longer warns you to check its status when setup just takes a little longer.
+- Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
+- The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
+- A long message sent into a running reply no longer leaves the chat on blank space when it folds.
 - Typing in a bot chat no longer lags in long chats.
 - Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
 - Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
+- A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
 - A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.

@@ -1,12 +1,9 @@
-import { runWithToast } from '../lib/actionToast'
-import { useEffect, useState } from 'react'
-import { Edit, FolderPlus, Info, PanelLeft, PanelRightClose, PanelRightOpen } from '../lib/icons'
+import { useEffect } from 'react'
+import { Info, PanelLeft, PanelRightClose, PanelRightOpen } from '../lib/icons'
 import { useShortcutTitle } from '../commands/commandRegistry'
-import { createAndSelectThread } from '../lib/threadActions'
-import { useChatsStore } from '../stores/chatsStore'
 import { WindowCaptionButtons } from './WindowCaptionButtons'
 import { TitleBarNav } from './TitleBarNav'
-import { NewThreadPicker } from './NewThreadPicker'
+import { TitleBarNewMenu } from './TitleBarNewMenu'
 import { IconButton } from './IconButton'
 import {
   applySideCardToggle,
@@ -45,16 +42,8 @@ export function TitleBar() {
   useEffect(() => {
     void window.mousse?.app?.setAttentionCount?.(needsMeCount)?.catch(() => undefined)
   }, [needsMeCount])
-  // New follows the sidebar tab on screen, not the workspace behind it: the Chats tab starts an agent chat, Threads and
-  // Projects start a thread. Search is in the navigation rail.
-  const chatsTab = useAppStore((s) => s.threadsSidebarView === 'chats')
-  // New thread asks which project first. With no projects to pick from, it starts a thread at once.
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false)
-  const hasProjects = useAppStore((s) => s.projects.length > 0)
   const sidebarLabel = threadsSidebarOpen ? 'Hide sidebar' : showBadge ? `Show sidebar · ${needsMeLabel(needsMe.threads, needsMe.bots)}` : 'Show sidebar'
   const sidebarTitle = useShortcutTitle(sidebarLabel, 'sidebar.toggle')
-  const newThreadTitle = useShortcutTitle('New thread', 'thread.new')
-  const addProjectTitle = useShortcutTitle('Add project', 'project.open')
   const detailsTitle = useShortcutTitle('Thread details', 'sideCard.toggle')
   // A disabled button explains why instead of offering its key.
   const sideCardTitle = sideCardUnavailable ? sideCardButtonTitle(sideCardUnavailable) : detailsTitle
@@ -69,7 +58,6 @@ export function TitleBar() {
   }
 
   return (
-    <>
     <header data-mousse="titlebar" className="titlebar">
       {/* Double-click maximize is handled natively by -webkit-app-region: drag.
           Do not also call maximize() here — that toggles and undoes the OS maximize. */}
@@ -107,24 +95,8 @@ export function TitleBar() {
                 </span>
               )}
             </IconButton>
-            <IconButton
-              icon={FolderPlus}
-              label="Add project"
-              title={addProjectTitle}
-              variant="titlebar"
-              onClick={() => useAppStore.getState().setNewProjectOpen(true)}
-            />
-            <IconButton
-              icon={Edit}
-              label={chatsTab ? 'New chat' : 'New thread'}
-              title={chatsTab ? 'New chat' : newThreadTitle}
-              variant="titlebar"
-              onClick={() => {
-                if (chatsTab) useChatsStore.setState({ newChatOpen: true, newChatKind: 'direct' })
-                else if (hasProjects) setProjectPickerOpen(true)
-                else void runWithToast('start a thread', createAndSelectThread, { retry: true })
-              }}
-            />
+            {/* One way to start anything, the same on every sidebar tab. Search is in the navigation rail. */}
+            <TitleBarNewMenu />
           </div>
         </div>
         <TitleBarNav />
@@ -153,7 +125,5 @@ export function TitleBar() {
         <WindowCaptionButtons />
       </div>
     </header>
-    <NewThreadPicker open={projectPickerOpen} onClose={() => setProjectPickerOpen(false)} />
-    </>
   )
 }

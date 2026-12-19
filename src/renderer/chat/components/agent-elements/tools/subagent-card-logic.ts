@@ -230,6 +230,23 @@ export function lastResultText(
   return null;
 }
 
+/**
+ * The whole of a subagent's latest finished assistant reply, as the Markdown it wrote: what a review card opens on and
+ * a takeaway starts from. Null while it has said nothing.
+ */
+export function lastReplyMarkdown(
+  messages: ReadonlyArray<{ role: string; kind?: string; content?: string; hidden?: boolean; streaming?: boolean }>,
+): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role !== "assistant" || message.hidden || message.streaming) continue;
+    if (message.kind !== undefined && message.kind !== "message") continue;
+    const text = (message.content ?? "").trim();
+    if (text) return text;
+  }
+  return null;
+}
+
 /** A map that keeps at most `limit` entries, dropping the one used longest ago. */
 export class LruCache<V> {
   private readonly entries = new Map<string, V>();

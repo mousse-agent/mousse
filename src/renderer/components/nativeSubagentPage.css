@@ -17,6 +17,23 @@
   outline: none;
 }
 
+/* Beside its thread's chat in the side panel: it fills the panel instead of covering the chat. */
+.native-subagent-page.is-panel {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+.native-subagent-page.is-panel .native-subagent-header {
+  padding: 10px 8px 10px 16px;
+}
+
+.native-subagent-page.is-panel .native-subagent-column {
+  padding: 16px 16px 88px;
+}
+
 /* With the title bar's path off: project / thread / subagent, above the header. */
 .native-subagent-breadcrumb {
   flex: 0 0 auto;
@@ -141,6 +158,24 @@
 .native-subagent-count {
   color: var(--ui-faint);
   font-variant-numeric: tabular-nums;
+}
+
+/* The page may be behind what the subagent has done since: the last moment it saw. */
+.native-subagent-asof {
+  margin-left: auto;
+  color: var(--ui-faint);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* What it wrote between its calls, in their order. */
+.native-subagent-note {
+  margin: 6px 0;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .native-subagent-task {

@@ -83,6 +83,11 @@ export type AgentActivityItem = ActivityBase &
         nativeId?: string
         background?: boolean
         durationMs?: number
+        /**
+         * Where the runtime writes a background agent's transcript as it works (Claude Code's task output file), read
+         * on this computer for its page while the turn that started it is over.
+         */
+        outputFile?: string
       }
     | {
         /**
