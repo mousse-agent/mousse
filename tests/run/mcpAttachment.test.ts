@@ -466,7 +466,7 @@ describe('Antigravity attachment', () => {
     // one; the guidance is not repeated.
     antigravity.commitConversation('t', 'history-1')
     sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
+    await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
     const resumed = sent.find((frame) => frame.method === 'session/resume')!
     expect(resumed.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-2' }] }])
     expect(prompts(sent)).toEqual(['second'])

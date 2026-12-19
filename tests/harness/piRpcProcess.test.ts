@@ -151,7 +151,7 @@ describe('Pi RPC engine with the real Pi child', () => {
     const first = harness(project, { permissionMode: 'full' })
     expect((await engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('written')
     expect(existsSync(join(project, 'ok.txt'))).toBe(true)
-    const second = harness(project, { permissionMode: 'full', nativeHistory: 'user: Say hello\nassistant: written', runId: 'r2' })
+    const second = harness(project, { permissionMode: 'full', headEntryId: 'user: Say hello\nassistant: written', runId: 'r2' })
     expect((await engine.startTurn(second.input, second.sink, second.ctl, second.host)).text).toBe('again')
     // The same process served both turns.
     expect(spawned).toHaveLength(1)
@@ -206,7 +206,7 @@ describe('Pi RPC engine with the real Pi child', () => {
     const first = harness(project)
     expect((await engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('first')
     catalogRevision.value = 2
-    const second = harness(project, { runId: 'r2', nativeHistory: 'user: Say hello\nassistant: first' })
+    const second = harness(project, { runId: 'r2', headEntryId: 'user: Say hello\nassistant: first' })
     await expect(engine.startTurn(second.input, second.sink, second.ctl, second.host)).rejects.toMatchObject({ code: 'protocol' })
     expect(recorder.requests).toHaveLength(1)
   }, 60_000)
