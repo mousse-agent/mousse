@@ -24,6 +24,7 @@ import { providerRetryText, type ProviderRetryState } from "../../../../shared/p
 import { agentOriginOfMessage, UserMessage } from "./user-message";
 import { CopyButton } from "./copy-button";
 import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
+import { FoldLayoutProvider } from "./message-fold";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
@@ -1911,6 +1912,8 @@ export const MessageList = memo(function MessageList({
   });
   const follower = followerRef.current;
   useEffect(() => () => followerRef.current?.dispose(), []);
+  // The queued messages after the turns, and a message in the turns that folds (`FoldLayoutProvider`), tell the end
+  // follower when they change size by themselves.
   const afterTurnsLayout = useMemo<AfterTurnsLayout>(() => ({
     resized: () => followerRef.current?.follow(),
     closing: () => followerRef.current?.closeNext(),
@@ -2831,6 +2834,7 @@ export const MessageList = memo(function MessageList({
       )}
     >
       <div ref={contentWrapperRef} className="mx-auto px-6 py-6 max-w-an">
+        <FoldLayoutProvider value={afterTurnsLayout}>
         {beforeTurns != null && rowItems.length > 0 && <div data-before-turns>{beforeTurns}</div>}
         <div ref={rowsRef} className="flex flex-col gap-6">
           {rowItems.map((item) => {
@@ -2923,6 +2927,7 @@ export const MessageList = memo(function MessageList({
         {showReplyGap && (
           <div aria-hidden="true" data-reply-gap className={cn(REPLY_GAP_CLASS, "w-full")} />
         )}
+        </FoldLayoutProvider>
       </div>
       {/* The space that holds the end while something near it is replaced; sized by the follower, 0 otherwise. */}
       <div ref={follower.reserveRef} aria-hidden="true" data-end-reserve />
