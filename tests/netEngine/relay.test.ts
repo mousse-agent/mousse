@@ -4,7 +4,7 @@
  * Allow and taken back, its stale relay info, the 256-caller limit, the "Through relay" route, and a ticket's relay
  * hint approved at Connect. A helper without relays shows none.
  */
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FakeRelays } from './fakeHelper'
@@ -427,5 +427,93 @@ describe('relays trusted without asking', () => {
     )
     expect(JSON.stringify(device(g, hOnG))).not.toContain('relay-us1')
     expect(g.fake!.requests.slice(before).filter((request) => request.op === 'peer.relay.allow')).toEqual([])
+  }, 120_000)
+})
+
+/**
+ * Remove on a Mousse relay's row: the window holds only the relay's key; the service resolves it against the same
+ * pairing, the helper is asked to remove the real route, and the owner's no stays saved here, so an offer of that relay
+ * neither allows it nor asks about it again, after a restart too.
+ */
+describe('removing a relay route', () => {
+  const fabric = new Fabric()
+  const MOUSSE = 'relay://relay-eu1.mousse.work:443'
+  const HOSTED_ID = '33'.repeat(32)
+  const LINKED = { configured: true, linked: true, url: 'https://plus.test', account: { plan: 'active', plan_id: 'free' } }
+  let h: Computer, g: Computer
+  const gRelays = relays()
+  beforeAll(async () => {
+    fabric.network.minor = 1
+    for (const name of ['h', 'g']) {
+      fabric.network.routes.set(identity(name), [`tcp://192.168.63.${name === 'h' ? 1 : 2}:47100`])
+      fabric.network.ports.set(identity(name), 47100)
+      fabric.network.plus.set(identity(name), { answers: { 'plus.status': LINKED, 'removal.list': {} } })
+    }
+    fabric.network.relayed.set(identity('h'), MOUSSE)
+    fabric.network.relays.set(identity('h'), relays())
+    fabric.network.relays.set(identity('g'), gRelays)
+    h = await fabric.computer('h')
+    g = await fabric.computer('g')
+  }, 120_000)
+  afterAll(() => fabric.close(), 120_000)
+
+  it('sends the helper the real destination for the window’s key, and keeps the no across a restart', async () => {
+    const { ownerOnCaller: hOnG } = await fabric.pair(h, g)
+    const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
+    g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: { state: 'funded', bytes_left: 5000, lasts_secs: 7200 } })
+    const manifest = { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false }
+    gRelays.peers.set(h.endpoint, {
+      routes: [{ destination: MOUSSE, relay: HOSTED_ID, from: 'manifest', approved: false, source: null }],
+      manifest,
+      keys: true,
+      caller: null
+    })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: MOUSSE })
+    let key = ''
+    await eventually(() => {
+      key = device()?.relay?.allowed?.[0] ?? ''
+      expect(key).toMatch(/^mousse-relay:[0-9a-f]{24}$/)
+    })
+    await g.dispatch('netEngine.route.remove', { node: hOnG, destination: key }, true)
+    expect(g.fake!.requests.filter((request) => request.op === 'peer.route.remove')).toEqual([
+      expect.objectContaining({ identity: h.endpoint, destination: MOUSSE })
+    ])
+    await fabric.restartEngine(g)
+    const before = g.fake!.requests.length
+    g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: { state: 'funded', bytes_left: 5000, lasts_secs: 7200 } })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: MOUSSE })
+    await eventually(() => expect(g.fake!.requests.some((request) => request.op === 'peers.list')).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(g.fake!.requests.slice(before).filter((request) => request.op === 'peer.relay.allow')).toEqual([])
+    expect(device()?.relay?.offered).toBeUndefined()
+  }, 120_000)
+
+  it('finishes the removal and keeps the no for this run when it can’t be saved', async () => {
+    const OTHER = 'relay://relay-us1.mousse.work:443'
+    const hOnG = g.mms.netEngine.status().devices[0]!.node
+    const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
+    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER, relay: HOSTED_ID, from: 'manifest', approved: false, source: null })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER })
+    let key = ''
+    await eventually(() => {
+      key = device()?.relay?.allowed?.[0] ?? ''
+      expect(key).toMatch(/^mousse-relay:[0-9a-f]{24}$/)
+    })
+    // The answers file can't be written: a folder stands where it goes.
+    const folder = (g.mms.netEngine as unknown as { directory: string }).directory
+    rmSync(join(folder, 'relay-dismissed.json'), { force: true })
+    mkdirSync(join(folder, 'relay-dismissed.json'))
+    writeFileSync(join(folder, 'relay-dismissed.json', 'keep'), '')
+    await expect(g.dispatch('netEngine.route.remove', { node: hOnG, destination: key }, true)).rejects.toMatchObject({
+      details: { reason: 'store_failed' }
+    })
+    expect(g.fake!.requests.filter((request) => request.op === 'peer.route.remove').at(-1)).toEqual(
+      expect.objectContaining({ identity: h.endpoint, destination: OTHER })
+    )
+    // Cleaned up anyway: the relay is no longer allowed here, and its offer does not ask this run.
+    expect(device()?.relay?.allowed ?? []).not.toContain(key)
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(device()?.relay?.offered ?? []).not.toContain(OTHER)
   }, 120_000)
 })

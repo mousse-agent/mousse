@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
+- Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
+- Worktree cleanup can now remove large ignored dependency and build folders while preserving other ignored files.
+- Computers can reconnect when their clocks differ by up to 30 seconds.
 - Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
 - In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.
 - Read Aloud starts playing right away, pauses smoothly, and reads markdown, links, dates, numbers, and nested brackets naturally without speaking punctuation or paths.
@@ -16,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Finished background helpers no longer show as working again when a new turn starts.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
+- On Linux, the window uses less GPU while a thread works or a reply streams, with the same rounded corners.
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Add one of your bots to a chat Group, and choose who can mention it there.

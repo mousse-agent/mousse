@@ -7,15 +7,16 @@ import { SettingsRow } from '../settings/SettingsRow'
 import { classOf, deviceDirectNote, deviceRoutes, ROUTE_KIND } from './engineRows'
 import { SshAddSteps } from './SshAddSteps'
 
-type Adding = 'tailnet' | 'ssh' | 'address'
+type Adding = 'tailnet' | 'ssh' | 'address' | 'quic'
 
 const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not confirmed': 'Not confirmed', failed: 'Failed' } as const
 
 /**
- * A device's routes in its open row: each with its kind, address and state, the one in use first with how it carries
- * its bytes and its round trip, and a route that did not take over from a relay with why, in plain words. Add route gives
- * it a fallback (Tailscale, SSH, or a port forward or tunnel); adding one allows it, and it is tried when the
- * route in use drops. A route the owner added can be removed from its menu.
+ * A device's routes in its open row, in the route selector's cost order (same network, Tailscale, internet and Direct
+ * QUIC, tunnel and SSH, relay): each with its kind, address and state, and a route that failed with why, in plain
+ * words. The cheapest route that works is the one in use. Add route adds a kind (Tailscale, SSH, a port forward or
+ * tunnel, Direct QUIC); the helper's refusal (Direct QUIC needs a relay route) shows as the section's error. Remove
+ * removes a route for good.
  */
 export function RoutesPanel({
   device,
@@ -141,7 +142,7 @@ export function RoutesPanel({
               type="button"
               className="settings-btn"
               disabled={busy}
-              title="A fallback is tried when the route in use drops."
+              title="The cheapest route that works is used; a cheaper one takes over as soon as it works."
               onClick={() => setAdding('tailnet')}
             >
               Add route
@@ -155,7 +156,8 @@ export function RoutesPanel({
               [
                 ['tailnet', 'Tailscale'],
                 ['ssh', 'SSH'],
-                ['address', 'Port forward or tunnel']
+                ['address', 'Port forward or tunnel'],
+                ['quic', 'Direct QUIC']
               ] as const
             ).map(([kind, label]) => (
               <button
@@ -176,7 +178,24 @@ export function RoutesPanel({
               Cancel
             </button>
           </div>
-          {adding === 'ssh' ? (
+          {adding === 'quic' ? (
+            <div className="engine-paste">
+              <span className="engine-row-line">Punched through a relay route; it needs one.</span>
+              <button
+                type="button"
+                className="settings-btn primary"
+                disabled={busy}
+                onClick={() =>
+                  void action('netEngine.address.add', { node: device.node, address: 'quic' }).then((done) => {
+                    // Only this form closes: another kind picked meanwhile stays open.
+                    if (done) setAdding((current) => (current === 'quic' ? undefined : current))
+                  })
+                }
+              >
+                Add
+              </button>
+            </div>
+          ) : adding === 'ssh' ? (
             <SshAddSteps
               onDone={() => {
                 setAdding(undefined)

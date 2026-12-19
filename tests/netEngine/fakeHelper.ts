@@ -41,6 +41,8 @@ interface Known {
   owner: string[]
   /** Destinations approved for this peer (`join {approved}` and the owner's addresses). */
   approved: Set<string>
+  /** Destinations the owner removed (`peer.route.remove`): tombstones, listed by `approvals.list` as `removed`. */
+  removed: Set<string>
   /** The owner's SSH routes (`{route_id, selector, shell}`). */
   ssh: Array<Record<string, unknown>>
 }
@@ -284,7 +286,7 @@ export class FakeNetwork {
     let mine = this.known.get(self)
     if (!mine) this.known.set(self, (mine = new Map()))
     let entry = mine.get(peer)
-    if (!entry) mine.set(peer, (entry = { hints: [], owner: [], approved: new Set(), ssh: [] }))
+    if (!entry) mine.set(peer, (entry = { hints: [], owner: [], approved: new Set(), removed: new Set(), ssh: [] }))
     return entry
   }
 
@@ -1776,6 +1778,8 @@ export class FakeHelper {
                 destination,
                 source: known.owner.includes(destination) ? 'owner' : 'ticket'
               })
+          for (const [peer, known] of this.network.knownPeers(this.identity))
+            for (const destination of known.removed) entries.push({ identity: peer, destination, source: 'removed' })
           return reply({ approvals: entries })
         }
         case 'invite.create': {
@@ -2185,6 +2189,8 @@ export class FakeHelper {
             known.owner = routes
             known.ssh = ssh
             for (const route of routes) known.approved.add(route)
+            // Setting a route again lifts its tombstone.
+            for (const route of routes) known.removed.delete(route)
             this.addresses.set(identity, routes)
             return reply({ routes })
           }
@@ -2195,6 +2201,26 @@ export class FakeHelper {
             return reply({ error: 'bad_route', reason: `${bad} is not a private-range address` })
           this.addresses.set(String(message.identity), routes)
           return reply({ routes })
+        }
+        case 'peer.route.remove': {
+          // As the helper: the route goes, with its approvals, and stays gone (a tombstone).
+          const identity = String(message.identity)
+          const destination = String(message.destination)
+          const known = this.network.knownFor(this.identity, identity)
+          known.owner = known.owner.filter((route) => route !== destination)
+          known.approved.delete(destination)
+          known.removed.add(destination)
+          // A relay route removed is no longer approved either.
+          for (const route of this.network.relays.get(this.identity)?.peers.get(identity)?.routes ?? [])
+            if (route.destination === destination) {
+              route.approved = false
+              route.source = null
+            }
+          this.addresses.set(
+            identity,
+            (this.addresses.get(identity) ?? []).filter((route) => route !== destination)
+          )
+          return reply({ removed: destination })
         }
         case 'stream.open': {
           const conn = this.conns.get(Number(message.conn))

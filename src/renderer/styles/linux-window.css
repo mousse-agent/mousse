@@ -1,5 +1,8 @@
-/* Clip the complete Linux surface, including overlays portaled to body. The
-   native backing stays clear; solid mode is painted by the renderer inside it. */
+/* A floating Linux window has round corners and a clear native backing; solid mode is painted by the renderer
+   inside it. The surfaces that meet the corners draw the round shape themselves: the app's frame, the title bar
+   and the navigation rail. A clip-path over the whole page would round the same edge, but with round panes inside
+   it Chromium draws the whole window a second time on every frame something moves (a spinner, a stream). So the
+   page is clipped only while a full-window layer (Settings, a dialog, the crash screen) is open, as before. */
 html.platform-linux {
   --linux-window-radius: 12px;
   background: transparent;
@@ -9,9 +12,27 @@ html.platform-linux[data-window-maximized='true'] {
   --linux-window-radius: 0px;
 }
 
-html.platform-linux body {
+html.platform-linux body,
+html.platform-linux #root {
   background: transparent;
+}
+
+/* Visible, not clip: a round overflow clip here costs the same second pass. The frame still cannot scroll. */
+html.platform-linux .app {
   border-radius: var(--linux-window-radius);
+  overflow: visible;
+}
+
+html.platform-linux .titlebar {
+  border-top-left-radius: var(--linux-window-radius);
+  border-top-right-radius: var(--linux-window-radius);
+}
+
+html.platform-linux .navigation-rail {
+  border-bottom-left-radius: var(--linux-window-radius);
+}
+
+html.platform-linux body:has(.overlay-page:not([hidden]), .ui-modal-overlay, .root-render-failed, .usage-rail-page, .image-preview-overlay) {
   clip-path: inset(0 round var(--linux-window-radius));
 }
 

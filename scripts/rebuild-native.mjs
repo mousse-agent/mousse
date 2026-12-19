@@ -1,10 +1,12 @@
-import { execSync, spawnSync } from 'child_process'
-import { readFileSync } from 'fs'
-import { join, dirname } from 'path'
-import { fileURLToPath } from 'url'
-import { ensureNodePtyHelperExecutable } from './ensure-native-executables.mjs'
+import { execSync, spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ensureDeps } from './ensure-deps.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+ensureDeps(root)
+
 const electronVersion = JSON.parse(
   readFileSync(join(root, 'node_modules/electron/package.json'), 'utf8')
 ).version
@@ -16,12 +18,10 @@ const msbuild =
 const nodePtyDir = join(root, 'node_modules/node-pty')
 
 if (process.platform !== 'win32') {
-  const helpers = ensureNodePtyHelperExecutable()
   console.log(
     `Using node-pty prebuild for ${process.platform}-${process.arch}; ` +
       'Windows MSBuild rebuild skipped.'
   )
-  for (const helper of helpers) console.log(`Ensured executable node-pty helper: ${helper}`)
   process.exit(0)
 }
 
