@@ -187,7 +187,8 @@ export function RoutesPanel({
                 disabled={busy}
                 onClick={() =>
                   void action('netEngine.address.add', { node: device.node, address: 'quic' }).then((done) => {
-                    if (done) setAdding(undefined)
+                    // Only this form closes: another kind picked meanwhile stays open.
+                    if (done) setAdding((current) => (current === 'quic' ? undefined : current))
                   })
                 }
               >

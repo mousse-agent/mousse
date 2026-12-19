@@ -742,7 +742,10 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       const state = miss.why === 'busy' ? 'not confirmed' : 'failed'
       const reason = miss.reason ? { reason: miss.reason } : {}
       if (miss.kind === 'quic') {
-        if (!routes.some((route) => route.key === 'quic')) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
+        // An owner-added Direct QUIC row takes the attempt's result and keeps its Remove.
+        const quic = routes.find((route) => route.key === 'quic')
+        if (!quic) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
+        else if (quic.state !== 'in use') Object.assign(quic, { state, why, ...reason })
         continue
       }
       if (triedNothing(miss)) continue

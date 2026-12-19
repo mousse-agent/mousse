@@ -1931,6 +1931,29 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain('no UDP reply')
   })
 
+  it('puts a QUIC attempt’s result on the owner-added Direct QUIC row and keeps its Remove', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          addresses: ['quic'],
+          directMisses: [{ kind: 'quic', why: 'no_answer', reason: 'no direct path: Deadline', at: 1 }]
+        })
+      ]
+    })
+    await mount()
+    const quic = routeRows().filter((row) => row.startsWith('Direct QUIC'))
+    expect(quic).toHaveLength(1)
+    expect(quic[0]).not.toMatch(/Available/)
+    expect(host.querySelector('[data-route-key="quic"]')?.getAttribute('data-route-state')).toBe('failed')
+    expect(button('Actions for Direct QUIC')).toBeDefined()
+  })
+
   it('marks in use only the relay of the exact destination, never another relay of the device', async () => {
     const OTHER = 'relay://relay-b.example.net:443'
     // Each route row's state and the address its tooltip names: rows name relays, never by address.
