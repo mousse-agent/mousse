@@ -1812,6 +1812,94 @@ it.each(['member', 'permission', 'profile', 'session'])(
   }
 )
 
+it('shows Invite people in the Group header for owners, admins, and members only when allowed', async () => {
+  enableInvites()
+  await mount()
+  await click('Expand Atlas')
+  await click('Open #general')
+  const headerInvite = () => host.querySelector('.chat-conversation-header button[aria-label="Invite people"]')
+  expect(headerInvite()).toBeTruthy()
+  await act(async () => {
+    api.group.role = api.group.members[0].role = 'admin'
+    api.group.membersCanInvite = false
+    await useGroupsStore.getState().refresh()
+  })
+  expect(headerInvite()).toBeTruthy()
+  await act(async () => {
+    api.group.role = api.group.members[0].role = 'member'
+    api.group.membersCanInvite = false
+    await useGroupsStore.getState().refresh()
+  })
+  expect(headerInvite()).toBeNull()
+  await act(async () => {
+    api.group.membersCanInvite = true
+    await useGroupsStore.getState().refresh()
+  })
+  expect(headerInvite()).toBeTruthy()
+})
+
+it('creates another invite link, lists earlier session invites as pending, and revokes a pending invite', async () => {
+  const invite = enableInvites()
+  await mount()
+  await openInvitations()
+  const firstOp = invite.mock.calls[0][0].opId
+  const firstLink = inviteLink()!.value
+  await click('New invite link')
+  expect(invite).toHaveBeenCalledTimes(2)
+  expect(invite.mock.calls[1][0].opId).not.toBe(firstOp)
+  expect(document.body.textContent).toContain('Pending invites · 1')
+  const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const writeText = vi.fn(async () => undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  try {
+    await click('Copy pending link')
+    expect(writeText).toHaveBeenCalledWith(firstLink)
+  } finally {
+    if (before) Object.defineProperty(navigator, 'clipboard', before)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+  await click('Revoke')
+  expect(invite.mock.calls[2][0]).toMatchObject({
+    action: 'invite.revoke',
+    groupId: 'atlas',
+    inviteId: 'example-' + firstOp
+  })
+  expect(document.body.textContent).not.toContain('Pending invites')
+})
+
+it.each([
+  ['limit', 'too many active invites'],
+  ['access_denied', "don't have permission"],
+  ['timeout', 'timed out']
+])('explains invite %s failures in plain words', async (code, expected) => {
+  const invite = enableInvites().mockRejectedValueOnce({ code, canRetry: code === 'timeout' })
+  await mount()
+  await openInvitations()
+  expect(invite).toHaveBeenCalledTimes(1)
+  expect(document.body.textContent).toContain(expected)
+})
+
+it.each([
+  ['existing', "already a member"],
+  ['closed', 'cancelled or denied'],
+  ['hosted_not_ready', 'still getting ready'],
+  ['not_plus', 'Mousse Plus plan'],
+  ['trust_failed', 'Could not verify this server']
+])('explains join %s failures in plain words', async (code, expected) => {
+  const join = enableJoin(api, 'join-private')
+  join['groups.join'] = async () => {
+    throw { code }
+  }
+  await mount()
+  await click('Join Group')
+  await type('Group invitation', exampleInvite)
+  await click('Review invitation')
+  await click('Continue')
+  await type('Display name', 'Jo')
+  await click('Join')
+  expect(document.body.textContent).toContain(expected)
+})
+
 it('does not invite into another Group selected during agent consent', async () => {
   const invite = enableInvites()
   await startCreation()
@@ -2665,7 +2753,7 @@ it('resends an edit the journal never saw under its original opId and revision',
   expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
 })
 
-it('offers a hosted Group only the hosted provider’s edits in a profile that has both', async () => {
+it('offers a hosted Group invitations and non-advertised hosted edits stay off in a profile that has both', async () => {
   profileClient([...GROUP_CHAT_METHODS, 'groups.channels.create', 'groups.channels.update', 'groups.permissions', 'groups.invite'], ['second'])
   await mount('profile')
   await click('Expand Atlas')
@@ -2676,7 +2764,7 @@ it('offers a hosted Group only the hosted provider’s edits in a profile that h
   expect([...hosted.querySelectorAll('button')].some((b) => b.textContent?.includes('Add channel'))).toBe(false)
   await act(async () => hosted.querySelector<HTMLButtonElement>('button[aria-label^="Group info for"]')!.click())
   expect(useGroupsStore.getState().target?.groupId).toBe('second')
-  expect(find('Invite people')).toBeUndefined()
+  expect(find('Invite people')).toBeTruthy()
   expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0)
   await act(async () => useGroupsStore.getState().show('create'))
   expect(useGroupsStore.getState().panel).toBe('group')
@@ -2793,11 +2881,11 @@ it('says when a decision did not land, and offers no approvals to members or wit
   expect(member.pending).not.toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas' }))
 })
 
-it('never reads join requests of a hosted Group through the chat client', async () => {
+it('reads join requests of a hosted Group when the client advertises approvals', async () => {
   const { pending } = profileClient(approvals, ['second'])
   await mount('profile')
   expect(pending).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas' }))
-  expect(pending).not.toHaveBeenCalledWith(expect.objectContaining({ groupId: 'second' }))
+  expect(pending).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'second' }))
 })
 
 it('offers no approvals when the client does not advertise them', async () => {
