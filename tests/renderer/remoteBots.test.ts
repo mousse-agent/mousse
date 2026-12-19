@@ -954,6 +954,23 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(asked()).toEqual(['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)])
   })
 
+  it('keeps the copy of the newest read of a picture when an older, slower read answers after it', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    let answerFirst: () => void = () => {}
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, hash) => {
+      const copy = { path: `/home/me/.mousse/bots/remote-files/${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'chart.png', size: 4 }
+      if (hash === 'a'.repeat(64)) await new Promise<void>((resolve) => { answerFirst = resolve })
+      return copy
+    })
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => answerFirst())
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBe('/home/me/.mousse/bots/remote-files/b-chart.png')
+  })
+
   it('reads no file here for a full path or a file link its reply names, and offers none to open', async () => {
     const readAsset = vi.fn(async () => { throw new Error('not here') })
     const assetStamp = vi.fn(async () => { throw new Error('not here') })
@@ -1596,7 +1613,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 
-  it('keeps each picture’s box as it first drew when the same message is described later, and reads it no again', async () => {
+  it('keeps each picture’s box as it first drew when the same message is described later, reading it once by the bytes named', async () => {
     const address = 'https://example.com/ferry.jpg'
     const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
     const ferryText = `The ferry:\n\n![Ferry](${address})`
@@ -1614,7 +1631,11 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     // The same boxes, the same size: nothing moves.
     expect(frame()).toEqual(before)
-    expect([vi.mocked(fake.client.remoteFile).mock.calls.length, vi.mocked(fake.client.remoteWebPicture).mock.calls.length]).toEqual(reads)
+    // The file is read once more, by the bytes now named (a copy read before may be older than them); the picture from
+    // the web is not read again.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.length).toBe(reads[0] + 1)
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.at(-1)?.slice(1, 3)).toEqual(['mocks/panel.png', 'c'.repeat(64)])
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls.length).toBe(reads[1])
     // The picture it kept still opens from its menu.
     await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
     await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))

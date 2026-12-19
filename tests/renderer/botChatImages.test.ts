@@ -110,6 +110,32 @@ describe('images in the bot’s replies', () => {
   })
 })
 
+describe('image files read again', () => {
+  it('reads a file again once for each new hash its messages give, though its size and write time look the same, and never takes turns', async () => {
+    const { loadFileImage } = await import('../../src/renderer/components/bots/fileImageCache')
+    const assetStamp = vi.fn(async () => ({ size: 3, mtimeMs: 1 }))
+    const stamped = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3, mtimeMs: 1 }))
+    installPreload(fake, { fs: { readAsset: stamped, assetStamp } })
+    const path = '/home/me/shots/panel.png'
+    await loadFileImage(path, 'a')
+    await loadFileImage(path, 'a')
+    expect(stamped).toHaveBeenCalledTimes(1)
+    // Written again within the same write time: the newer message's hash reads it again.
+    await loadFileImage(path, 'b')
+    expect(stamped).toHaveBeenCalledTimes(2)
+    // Both messages shown, looking again in turn: each hash was read for, so neither reads it again.
+    await loadFileImage(path, 'a')
+    await loadFileImage(path, 'b')
+    expect(stamped).toHaveBeenCalledTimes(2)
+    // A hash asked for while a read is under way gets one read after it.
+    const under = loadFileImage(path, 'c')
+    const after = loadFileImage(path, 'd')
+    await under
+    await after
+    expect(stamped).toHaveBeenCalledTimes(4)
+  })
+})
+
 describe('image sources', () => {
   it('allows only raster data: images and local image files', () => {
     expect(botImageSource(PNG)).toEqual({ kind: 'data', url: PNG })

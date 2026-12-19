@@ -146,9 +146,11 @@ export function onRemoteFileCopied(listener: (botId: string) => void): () => voi
   return () => { listeners.delete(listener) }
 }
 
-/** Whether the newest message that shows the file at `key` names other bytes than its copy here was read for. */
-function copyOutdated(key: string): boolean {
-  const hash = hashes.get(key)
+/**
+ * Whether the bytes asked for (`hash`; by default those the newest message that shows the file at `key` names) are
+ * other than those its copy here was read for.
+ */
+function copyOutdated(key: string, hash = hashes.get(key)): boolean {
   return hash !== undefined && copiedAs.get(key) !== hash
 }
 
@@ -157,15 +159,17 @@ function copyOutdated(key: string): boolean {
  * computer keeps its copies within limits and may have let this one go (it is read again then); the known copy shows
  * meanwhile. `messageId`: the message the file is opened from, for this computer to check the copy against; only a read
  * under way for the same message is joined. The copy and the message it was read for (`readFor`) change together: a
- * read for no message leaves the copy read for none.
+ * read for no message leaves the copy read for none. `requestedHash`: the bytes asked for, by default those the newest
+ * message that shows it names. Only the newest read for a file keeps what it answers: an older one that answers later
+ * puts nothing back.
  */
-function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false, messageId?: string): Promise<string> {
+function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false, messageId?: string, requestedHash?: string): Promise<string> {
   const key = keyOf(botId, ref)
   const known = copies.get(key)
-  // The bytes the newest message that shows it names: a copy read for other bytes is of the file before it was written
-  // again at the same place, and is read again.
-  const hash = hashes.get(key)
-  if (known && !again && !copyOutdated(key)) return Promise.resolve(known)
+  // The bytes asked for: a copy read for other bytes is of the file before (or after) it was written again at the same
+  // place, and is read again.
+  const hash = requestedHash ?? hashes.get(key)
+  if (known && !again && !copyOutdated(key, hash)) return Promise.resolve(known)
   const pending = loading.get(key)
   if (pending && (messageId === undefined || loadingFor.get(key) === messageId) && (hash === undefined || loadingAs.get(key) === hash)) return pending
   const owner = generation
@@ -173,6 +177,8 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false,
   const asked = messageId === undefined ? read(botId, ref, hash) : read(botId, ref, hash, undefined, messageId)
   const work = asked.then((copy) => {
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
+    // A newer read of the file was asked for since: its answer is the one kept.
+    if (loading.get(key) !== work) return copy.path
     const was = copies.get(key)
     copies.set(key, copy.path)
     // A copy answered while that computer could not be asked may be older than the bytes asked for: the next look asks
@@ -233,10 +239,10 @@ export async function remoteBotPicture(botId: string, ref: string, read: RemoteF
     return readCopy((await drawn()).path).catch(async () => readCopy((await drawn()).path))
   }
   const known = copies.has(keyOf(botId, ref))
-  const path = await copyOf(botId, ref, read)
+  const path = await copyOf(botId, ref, read, false, undefined, hash)
   if (!known) return readCopy(path)
   // This computer keeps its copies within limits and may have let this one go: it is read from there again.
-  return readCopy(path).catch(async () => readCopy(await copyOf(botId, ref, read, true)))
+  return readCopy(path).catch(async () => readCopy(await copyOf(botId, ref, read, true, undefined, hash)))
 }
 
 /**

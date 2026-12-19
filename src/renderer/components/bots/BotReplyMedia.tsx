@@ -98,7 +98,8 @@ function Picture({ image, images, single, infoOf, onMenu }: { image: ReplyImage;
   const [box, setBox] = useState<HTMLElement | null>(null)
   // The reply's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
   const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
-  const file = useFileImage(image.path, near)
+  // A copy of a file of a bot of another computer is read again by its message's bytes where it is copied, not here.
+  const file = useFileImage(image.path, near, image.place ? undefined : info?.hash)
   // A file a bot of another computer sent whose copy here could not be read: why, with Retry.
   const host = useBotFiles()
   const copyFailed = useRemoteCopyFailure(host?.botId, !image.path ? image.place : undefined)
