@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Bot, Search, X } from '../../lib/icons'
+import type { BotLook } from '../../../shared/bots/personal/look'
+import { Search, X } from '../../lib/icons'
 import {
   canRemove,
   canRemoveBot,
@@ -10,10 +11,15 @@ import {
   validName,
   type GroupView
 } from '../../stores/groupsStore'
+import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
+import { parseWireBotLook } from './groupBotLooks'
 
-export function RosterAvatar({ name, bot = false }: { name: string; bot?: boolean }) {
+export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
+  if (bot && look) {
+    return <BotFace look={look} state="idle" size={28} view="head" still />
+  }
   const hue = [...name].reduce((value, letter) => (value * 31 + letter.codePointAt(0)!) % 360, 0)
   return (
     <span
@@ -22,12 +28,12 @@ export function RosterAvatar({ name, bot = false }: { name: string; bot?: boolea
         backgroundColor: 'color-mix(in srgb, hsl(' + hue + ' 72% 60%) 35%, var(--surface-base))'
       }}
     >
-      {bot ? <Bot size={17} /> : [...name][0]}
+      {[...name][0]}
     </span>
   )
 }
 
-type Choice = { id: string; name: string; detail: string }
+type Choice = { id: string; name: string; detail: string; look?: BotLook }
 
 function Picker({
   title,
@@ -77,11 +83,11 @@ function Picker({
           )}
         </div>
       )}
-      {filtered.map(({ id, name, detail }) => (
+      {filtered.map(({ id, name, detail, look }) => (
         <SettingsRow
           key={id}
           title={name + (id === locked ? ' (you)' : '')}
-          leading={<RosterAvatar name={name} bot={title === 'Bots'} />}
+          leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
           description={detail}
           control={
             <Switch
@@ -100,7 +106,15 @@ function Picker({
   )
 }
 
-export function ChannelEditor({ view, creating }: { view: GroupView; creating: boolean }) {
+export function ChannelEditor({
+  view,
+  creating,
+  botLooks
+}: {
+  view: GroupView
+  creating: boolean
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { group, channel } = view
   const { save, show, busy, online, error } = useGroupsStore()
   const [name, setName] = useState(creating ? '' : channel.name)
@@ -111,7 +125,8 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
   const agents = group.bots.map((b) => ({
     id: b.botId,
     name: b.name,
-    detail: b.online ? 'Online' : 'Offline'
+    detail: b.online ? 'Online' : 'Offline',
+    look: botLooks?.get(b.botId) ?? parseWireBotLook(b.look)
   }))
   const removed = creating
     ? []
@@ -213,7 +228,13 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
   )
 }
 
-export function ManageGroup({ view }: { view: GroupView }) {
+export function ManageGroup({
+  view,
+  botLooks
+}: {
+  view: GroupView
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { group } = view
   const state = useGroupsStore()
   const { busy, online, show, save, error } = state
@@ -357,7 +378,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
                 <SettingsRow
                   key={b.botId}
                   title={b.name}
-                  leading={<RosterAvatar name={b.name} bot />}
+                  leading={<RosterAvatar name={b.name} bot look={botLooks?.get(b.botId) ?? parseWireBotLook(b.look)} />}
                   description={b.online ? 'Online' : 'Offline'}
                   control={
                     <Switch

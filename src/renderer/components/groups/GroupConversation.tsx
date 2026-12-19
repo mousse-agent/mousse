@@ -1,10 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useStore } from 'zustand'
+import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isGroupMessageText, groupMessageTooLong, type GroupPage } from '../../../shared/groups'
 import { ArrowUp, RefreshCw } from '../../lib/icons'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { BotFace } from '../bots/face/BotFace'
 import { ChatAvatar } from '../chats/ChatsSidebar'
+import { parseWireBotLook } from './groupBotLooks'
+import '../../styles/botTag.css'
 
 const TRANSFER_CONTROL_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 /** Only a well-formed control envelope (prefix + JSON object with a transferId) is hidden; other text shows. */
@@ -43,7 +47,15 @@ function isTransferControlMessage(text: string): boolean {
         /^(?:[0-9a-f]{2})+$/.test(body.acceptance)
 }
 
-export function GroupConversation({ chat, view }: { chat: ProfileChat; view: GroupView }) {
+export function GroupConversation({
+  chat,
+  view,
+  botLooks
+}: {
+  chat: ProfileChat
+  view: GroupView
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
   const { channel, group } = view
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
@@ -121,14 +133,26 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
           <p className="chat-start-hint">No messages yet.</p>
         )}
         {visibleMessages.map((message) => {
-          const sender =
-            group.members.find((m) => m.memberId === message.memberId)?.name ?? 'Former member'
+          const senderBot = message.botId
+            ? group.bots.find((b) => b.botId === message.botId)
+            : undefined
+          const sender = message.botId
+            ? (senderBot?.name ?? 'Former bot')
+            : (group.members.find((m) => m.memberId === message.memberId)?.name ?? 'Former member')
+          const senderLook = message.botId
+            ? (botLooks?.get(message.botId) ?? parseWireBotLook(senderBot?.look))
+            : undefined
           // Only the message the mentions were verified against: a sequence alone may name another message.
           const marked = liveMentions?.get(message.sequence)
-          const mentions = marked?.messageId === message.messageId ? marked.mentions : undefined
+          const mentions =
+            message.mentions ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
           return (
             <article key={message.messageId} className="chat-participant-message">
-              <ChatAvatar name={sender} />
+              {senderLook ? (
+                <BotFace look={senderLook} state="idle" size={34} view="head" still />
+              ) : (
+                <ChatAvatar name={sender} />
+              )}
               <div className="chat-participant-message-body">
                 <div className="chat-message-meta">
                   <strong>{sender}</strong>
@@ -138,14 +162,37 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
                 </div>
                 {!!mentions?.length && (
                   <span className="chat-network-mentions">
-                    {mentions
-                      .map(
-                        (id) =>
-                          group.bots.find((b) => b.botId === id)?.name ??
-                          group.members.find((m) => m.memberId === id)?.name ??
-                          id
+                    {mentions.map((id) => {
+                      const bot = group.bots.find((b) => b.botId === id)
+                      if (bot) {
+                        const look = botLooks?.get(bot.botId) ?? parseWireBotLook(bot.look)
+                        if (look) {
+                          return (
+                            <span
+                              key={id}
+                              className="bot-tag is-group"
+                              style={{ '--tag-colour': BOT_COLOUR_HEX[normalizeBotLook(look).colour] } as CSSProperties}
+                            >
+                              <span className="bot-tag-face" aria-hidden>
+                                <BotFace look={look} state="idle" size={16} view="head" still />
+                              </span>
+                              <span className="bot-tag-name">{bot.name}</span>
+                            </span>
+                          )
+                        }
+                        return (
+                          <span key={id} className="bot-tag is-gone">
+                            {bot.name}
+                          </span>
+                        )
+                      }
+                      const member = group.members.find((m) => m.memberId === id)
+                      return (
+                        <span key={id} className="bot-tag is-gone">
+                          {member?.name ?? id}
+                        </span>
                       )
-                      .join(', ')}
+                    })}
                   </span>
                 )}
               </div>

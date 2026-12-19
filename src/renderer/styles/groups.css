@@ -428,3 +428,4 @@
   font-size: var(--settings-fs-small, 12.5px);
   color: var(--text-secondary);
 }
+.group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
