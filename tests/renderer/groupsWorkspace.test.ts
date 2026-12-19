@@ -3048,6 +3048,30 @@ it('sets retention, admins-only posting and a mute, each frozen under its own op
   expect(request).toHaveBeenCalledWith('groups.channels.mute', { groupId: 'atlas', channelId: 'design', muted: true, opId: expect.stringMatching(opIdOf) })
 })
 
+it('shows 0-day retention as Forever and allows saving 0 while refusing blank input', async () => {
+  api.group.retentionDays = 0
+  const { request } = profileClient(management)
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(document.body.textContent).toContain('Forever')
+  expect(document.body.textContent).not.toContain('0 days')
+  await click('Manage Group')
+  await type('Retention days', '')
+  expect(find('Change retention')?.disabled).toBe(true)
+  await type('Retention days', '1')
+  await click('Change retention')
+  expect(document.body.textContent).toContain('1 day may be deleted')
+  await click('Confirm retention')
+  expect(document.body.textContent).toContain('1 day')
+  await click('Manage Group')
+  await type('Retention days', '0')
+  await click('Change retention')
+  expect(document.body.textContent).toContain('kept forever')
+  await click('Confirm retention')
+  expect(request).toHaveBeenCalledWith('groups.retention', expect.objectContaining({ groupId: 'atlas', retentionDays: 0, opId: expect.stringMatching(opIdOf) }))
+  expect(document.body.textContent).toContain('Forever')
+})
+
 it('leaves a Group after a confirm, and the Group is gone', async () => {
   api.group.role = api.group.members[0].role = 'member'
   api.group.members[1].role = 'owner'
