@@ -154,6 +154,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
 - Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
+- Opening a thread that is starting or working no longer says "Run interrupted" unless its run was really cut off.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
