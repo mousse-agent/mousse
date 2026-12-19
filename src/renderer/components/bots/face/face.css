@@ -9,6 +9,8 @@
 /* The flat drawing over a live face until its first frame: the live face shows the z. */
 .bot-face-cover .bot-face-z-still { display: none; }
 
+.bot-face-canvas[data-offscreen] ~ :is(.bot-face-z, .bot-face-moon) { animation-play-state: paused; }
+
 /* Paused: a floating "z". It floats up three times when the bot pauses, then rests visible, as reduced motion shows
    it: a bot stays paused for hours, and a loop on every paused face kept the window drawing several frames a second. */
 .bot-face-z {
