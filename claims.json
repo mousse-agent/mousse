@@ -151,6 +151,29 @@
       "expiresAt": "2026-12-19T06:28:08.003Z"
     },
     {
+      "task": "mousse/animatrix-k-event-loop-freeze-fix",
+      "session": "animatrix-k-6a400f",
+      "machine": "animatrix-k",
+      "branch": "mousse/animatrix-k-event-loop-freeze-fix",
+      "paths": [
+        "src/mms/data/AtomicFs.ts",
+        "src/mms/run/db/ProfileDatabase.ts",
+        "src/mms/net/store/database.ts",
+        "src/mms/data/threadDb/threadDbEngine.ts",
+        "src/mms/data/threadDb/threadDbWorkerMain.ts",
+        "src/mms/data/threadDb/threadDbClient.ts",
+        "src/mms/data/threadDb/threadBlobs.ts",
+        "src/mms/net/store/blobs.ts",
+        "src/mms/bridge/hub/inputs.ts",
+        "src/mms/scheduled/ScheduledJobStore.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/actions/actionsFile.ts",
+        "src/mms/MmsProfileServices.ts"
+      ],
+      "claimedAt": "2026-12-19T07:22:14.222Z",
+      "expiresAt": "2026-12-19T09:22:14.222Z"
+    },
+    {
       "task": "mousse/fix-plus-relay-computer-pairing",
       "session": "agibook-821ad1",
       "machine": "agibook",
