@@ -1223,9 +1223,33 @@ html[data-chat-width='full'] .chat {
   font-size: 12.5px;
 }
 
-/* Add project under an empty thread's composer; Create agent in the empty Chats tab (chats.css). */
+/* Open folder / Clone repo under an empty thread's composer; Create agent in the empty Chats tab (chats.css). */
 .chat-empty-add-project {
-  margin: 16px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 14px auto 0;
+}
+
+.chat-empty-project-action {
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.chat-empty-project-action:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.chat-empty-project-action:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
 }
 
 /* The notice above the composer (ComposerNoticeSlot): one quiet line in the transcript's metadata type,
