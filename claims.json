@@ -137,6 +137,17 @@
       "expiresAt": "2026-12-19T08:25:08.768Z"
     },
     {
+      "task": "fix/active-run-ids-index",
+      "session": "animatrix-k-3e806e",
+      "machine": "animatrix-k",
+      "branch": "fix/active-run-ids-index",
+      "paths": [
+        "src/mms/run/RunStore.ts"
+      ],
+      "claimedAt": "2026-12-19T10:31:05.241Z",
+      "expiresAt": "2026-12-19T12:31:05.241Z"
+    },
+    {
       "task": "fix/thread-open-loading-cue",
       "session": "animatrix-k-3e806e",
       "machine": "animatrix-k",
