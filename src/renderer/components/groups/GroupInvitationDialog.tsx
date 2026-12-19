@@ -206,9 +206,15 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
         (error as { code?: string; canRetry?: boolean; retryAfterMs?: number } | null) ?? {}
       if (code === 'access_denied' || code === 'forbidden') {
         if (replace(op) && visible()) {
+          const message = inviteUnavailableMessage(code)
           setNotice('unavailable')
           setNoticeCode(code)
-          void groups().refresh()
+          void groups()
+            .refresh()
+            .then(() => {
+              if (groups().target?.groupId === groupId && !groups().error)
+                useGroupsStore.setState({ error: message })
+            })
         }
         return
       }
@@ -380,18 +386,6 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
               >
                 {qr ? 'Hide QR' : 'Show QR'}
               </button>
-              <label className="invite-copy">
-                Copy link
-                <CopyButton
-                  label="Copy link"
-                  announce
-                  text={async () => (current() && Date.now() < link.expires ? link.locator : '')}
-                  onFailed={() => {
-                    if (current() && Date.now() < link.expires) field.current?.select()
-                    else close()
-                  }}
-                />
-              </label>
             </>
           )}
           {phase === 'retry' && (
@@ -420,13 +414,24 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
         <>
           <label>
             Invite link
-            <input
-              ref={field}
-              readOnly
-              aria-label="Invite link"
-              value={link.locator}
-              onFocus={(e) => e.target.select()}
-            />
+            <span className="group-invite-field">
+              <input
+                ref={field}
+                readOnly
+                aria-label="Invite link"
+                value={link.locator}
+                onFocus={(e) => e.target.select()}
+              />
+              <CopyButton
+                label="Copy link"
+                announce
+                text={async () => (current() && Date.now() < link.expires ? link.locator : '')}
+                onFailed={() => {
+                  if (current() && Date.now() < link.expires) field.current?.select()
+                  else close()
+                }}
+              />
+            </span>
           </label>
           <p>One use · Expires {new Date(link.expires).toLocaleString()}</p>
           <p>An admin must approve the request to join.</p>

@@ -24,7 +24,6 @@ const failure = (code?: string) => {
   if (code === 'hosted_not_ready')
     return 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
   if (code === 'not_plus') return 'A Mousse Plus plan is needed to join this Group.'
-  if (code === 'rate_limited') return 'Too many requests. Wait a moment and try again.'
   if (code === 'trust_failed') return 'Could not verify this server. Check the invitation and try again.'
   if (code === 'unauthorized') return 'Sign in to Mousse Plus to join this Group.'
   if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
@@ -126,9 +125,11 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
           return
         }
         setError(
-          (saved.retryAt ?? 0) > Date.now()
-            ? 'Could not check your request yet.'
-            : 'Could not confirm your request. Check status before trying again.'
+          code === 'rate_limited'
+            ? 'Too many requests. Wait a moment and try again.'
+            : (saved.retryAt ?? 0) > Date.now()
+              ? 'Could not check your request yet.'
+              : 'Could not confirm your request. Check status before trying again.'
         )
       } else if (step === 'paste' || failure(code)) {
         back(failure(code) ?? 'Enter a valid Group invitation.')
