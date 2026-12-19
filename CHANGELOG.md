@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
 - A long message sent into a running reply no longer leaves the chat on blank space when it folds.
 - Typing in a bot chat no longer lags in long chats.
 - Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.

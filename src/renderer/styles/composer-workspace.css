@@ -97,6 +97,8 @@ button.new-thread-chip:hover:not(:disabled),
 .composer-workspace-menu-item > span.turning:first-child:not(:last-child) { flex: 0 0 16px; display: inline-flex; justify-content: center; overflow: visible; }
 .composer-workspace-menu-item > span:first-child:not(:last-child) { flex: 1 1 auto; }
 .composer-workspace-menu-separator { height: 1px; background: var(--border); margin: 5px; }
+/* A short menu (the title bar's New) is as wide as its rows, not the composer menus' 280px. */
+.composer-workspace-menu.composer-workspace-menu-fit { width: max-content; min-width: 180px; }
 .composer-workspace-menu-label { padding: 6px 10px 3px; color: var(--text-secondary); font-size: 11px; font-weight: 500; }
 /* Projects of one name: the folder follows the name, dim, and gives way first when the row is short. */
 .composer-workspace-menu.composer-workspace-project-menu-wide { width: min(360px, calc(100vw - 16px)); }
