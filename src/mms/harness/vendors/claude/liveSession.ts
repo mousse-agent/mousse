@@ -1573,7 +1573,7 @@ export class LiveSession<Turn = unknown> {
   }
 
   setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
-    return this.query ? this.query.setPermissionMode(mode) : Promise.resolve()
+    return this.query ? this.query.setPermissionMode(mode).then(() => undefined) : Promise.resolve()
   }
   /**
    * Switches the running process's model and effort (issue #359). Rejects when there is no process to switch, so the

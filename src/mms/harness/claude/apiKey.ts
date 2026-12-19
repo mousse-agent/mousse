@@ -29,9 +29,10 @@ const USE_NOT_A_ROUTE: ReadonlySet<string> = new Set(['CLAUDE_CODE_USE_POWERSHEL
  * Names of the shipped Claude Code's credential and route inputs (read from its binary,
  * `claudeEnv` test): tokens, keys, secrets, file-descriptor credentials, OAuth and workload
  * identity, profiles and config dirs, every base URL, a Unix socket, custom headers, host-managed
- * auth, and account and organization ids.
+ * auth, and account and organization ids; sign-in switches, delegated sessions and their owner, the
+ * sockets and services model requests can go through, and every route switch (not a tool's route).
  */
-const CREDENTIAL_OR_ROUTE = /TOKEN(?!S)|SECRET|PASSPHRASE|_KEY(?:_|$)|CREDS|CREDENTIAL|IDENTITY|FEDERATION|OAUTH|_PROFILE$|CONFIG_DIR|BASE_URL|UNIX_SOCKET|CUSTOM_HEADERS|HOST_AUTH|ORGANIZATION_ID|ORGANIZATION_UUID|ACCOUNT_UUID|ACCOUNT_TAGGED_ID|SERVICE_ACCOUNT|WORKSPACE_ID|_SCOPE$|PROVIDER_MANAGED|PIN_STORED_LOGIN|REMOTE_SDK_URL|_API_HOST$|FILE_DESCRIPTOR|SKIP_\w*AUTH$/
+const CREDENTIAL_OR_ROUTE = /TOKEN(?!S)|SECRET|PASSPHRASE|_KEY(?:_|$)|CREDS|CREDENTIAL|IDENTITY|FEDERATION|OAUTH|_PROFILE$|CONFIG_DIR|BASE_URL|UNIX_SOCKET|CUSTOM_HEADERS|HOST_AUTH|ORGANIZATION_ID|ORGANIZATION_UUID|ACCOUNT_UUID|ACCOUNT_TAGGED_ID|SERVICE_ACCOUNT|WORKSPACE_ID|_SCOPE$|PROVIDER_MANAGED|PIN_STORED_LOGIN|REMOTE_SDK_URL|_API_HOST$|FILE_DESCRIPTOR|SKIP_\w*AUTH$|SIGN_IN|USER_DELEGATED_SESSION|SESSION_OWNER|MODEL_SOCKET|WORKER_SOCKET|_VIA_SESSION|ROUTES_TO_PROVIDER|(?<!_TOOL)_ROUTE$|CLOUD_PLATFORM/
 
 /** Names the pattern matches that only tune Claude Code (token counts, a shape): kept. */
 const NOT_A_CREDENTIAL: ReadonlySet<string> = new Set([
