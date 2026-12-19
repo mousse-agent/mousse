@@ -177,6 +177,21 @@
       "expiresAt": "2026-12-19T13:00:46.513Z"
     },
     {
+      "task": "issue-3456-forked-subagent-core",
+      "session": "animatrix-k-d2d6d7",
+      "machine": "animatrix-k",
+      "branch": "issue-3456-forked-subagent-core",
+      "paths": [
+        "src/mms/run/RunEngine.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/shared/subagents.ts"
+      ],
+      "claimedAt": "2026-12-19T13:16:35.719Z",
+      "expiresAt": "2026-12-19T15:16:35.719Z"
+    },
+    {
       "task": "mousse/animatrix-k-event-loop-freeze-fix",
       "session": "animatrix-k-6a400f",
       "machine": "animatrix-k",
