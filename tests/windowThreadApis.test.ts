@@ -123,7 +123,11 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
 }
 
 /** Gaps this check found that are not fixed yet: each is a follow-up of #2202. Remove an entry once its API routes. */
-const KNOWN_GAPS: Readonly<Record<string, string>> = {}
+const KNOWN_GAPS: Readonly<Record<string, string>> = {
+  'subagents.fork': 'Forked subagent reviews are local-only in Slice 1 (#3457); remote routing is tracked under #3456.',
+  'subagents.attachTakeaway': 'Subagent takeaways are local-only in Slice 1 (#3457); remote routing is tracked under #3456.',
+  'subagents.cancelTakeaway': 'Subagent takeaways are local-only in Slice 1 (#3457); remote routing is tracked under #3456.'
+}
 
 /** A file in the attachment folder of `thread-1` on the thread's computer. */
 const ATTACHED = '/tmp/mousse-attachments/thread-1/1a2b3c4d-notes.txt'
@@ -139,7 +143,9 @@ const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   // Only a video streams.
   'threads.attachedFileMedia': (thread) => [thread, '/tmp/mousse-attachments/thread-1/1a2b3c4d-clip.mp4'],
   'threads.handedFileMedia': (thread) => [thread, 'message-1', 'file-1', '/work/clip.mp4'],
-  'threads.saveAttachedFile': (thread) => [thread, ATTACHED, 'notes.txt']
+  'threads.saveAttachedFile': (thread) => [thread, ATTACHED, 'notes.txt'],
+  // Both parent and child live on the same computer.
+  'subagents.attachTakeaway': (thread) => [{ threadId: thread, childThreadId: qualifyId(NODE, 'child-1'), text: 'takeaway' }]
 }
 
 // ---------------------------------------------------------------------------------------------------------
