@@ -19,6 +19,7 @@ import { ThreadDbClient, closeSharedThreadDbClient } from '../src/mms/data/threa
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import type { ChatMessage, Task } from '../src/shared/types'
+import { createNativeContext, userMessage } from '../src/mms/orchestrator/nativeContext'
 import { piAdapter } from './run/phase6Fixture'
 
 let out: string
@@ -70,10 +71,12 @@ const window = (method: string, params: Record<string, unknown>) =>
 const message = (id: string): ChatMessage => ({ id, role: 'user', content: id, createdAt: '2026-12-01T00:00:00.000Z' }) as ChatMessage
 const task: Task = { id: 't1', description: 'saved task', status: 'completed', createdAt: '2026-12-01T00:00:00.000Z' }
 
-/** A started thread kept in thread.db with saved messages and a task, and no loaded session. */
+/** A started thread kept in thread.db with saved messages, their model history and a task, and no loaded session. */
 function savedThread(name: string, messages: string[]): string {
   const id = mms.threads.createThread(name, undefined, undefined, { started: true }).id
-  mms.threads.mutateThreadData(id, () => ({ messages: messages.map(message), tasks: [task] }))
+  mms.threads.mutateThreadData(id, () => ({
+    messages: messages.map(message), tasks: [task], llmContext: createNativeContext(messages.map((text) => userMessage(text)))
+  }))
   return id
 }
 
@@ -114,7 +117,9 @@ const runningCommand = (status: 'running' | 'interrupted'): ChatMessage => ({
 
 it('takes the command as another process closed it while the thread was read, and writes nothing over it', async () => {
   const b = mms.threads.createThread('Restarted', undefined, undefined, { started: true }).id
-  mms.threads.mutateThreadData(b, () => ({ messages: [message('b0'), runningCommand('running')] }))
+  mms.threads.mutateThreadData(b, () => ({
+    messages: [message('b0'), runningCommand('running')], llmContext: createNativeContext([userMessage('b0')])
+  }))
   mms.threads.forgetThreadData(b)
   const dir = mms.threads.getThreadDir(b)
   whileRead(async () => {
