@@ -2,8 +2,8 @@
 /**
  * Copy link and a click on a reference link in the window (`docs/plans/computer-ids.md`, slice 6): the copied link is
  * the service's `cmp_` reference, and a click opens what `resolve` says, or shows its sentence, never "not connected".
- * Old plain and `nod_` links open as before. A thread opened from a link or a bot's step shows the Projects tab for now
- * and keeps the list view the person picked (`lastThreadListView`).
+ * Old plain and `nod_` links open as before. A thread opened from a link or a bot's step keeps the list the person picked
+ * (Projects or Threads); from Chats, the sidebar goes back to the list used last (`lastThreadListView`).
  */
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -72,18 +72,25 @@ describe.each([
   ['a thread link', (threadId: string) => openLinkedThread(threadId)],
   ["a bot step's Open", openFromBotStep]
 ])('Opening a thread from %s', (_, open) => {
-  // A bot's chat is open and the person picked the Threads list before.
-  beforeEach(() => useAppStore.setState({ sidebarMode: 'chats', threadsSidebarView: 'chats', lastThreadListView: 'threads' }))
-
-  it.each([['another thread', 't2'], ['the thread already open', 't1']])('shows Projects for now and keeps the picked list view (%s)', async (_, threadId) => {
+  it.each([
+    // Where the person is: the workspace, the sidebar's tab and the list they picked last; the list it shows after.
+    ['from a thread, on the Threads list', 'projects', 'threads', 'threads', 't2', 'threads'],
+    ['from a thread, on the Projects list', 'projects', 'projects', 'projects', 't2', 'projects'],
+    ['from a bot chat, Threads picked last', 'chats', 'chats', 'threads', 't2', 'threads'],
+    ['from a bot chat, Projects picked last', 'chats', 'chats', 'projects', 't2', 'projects'],
+    ['the thread already open, on the Threads list', 'projects', 'threads', 'threads', 't1', 'threads']
+  ] as const)('keeps the list the person picked (%s)', async (_, sidebarMode, threadsSidebarView, lastThreadListView, threadId, shown) => {
+    useAppStore.setState({ sidebarMode, threadsSidebarView, lastThreadListView })
     open(threadId)
     await settle()
-    expect(sidebar()).toEqual({ sidebarMode: 'projects', threadsSidebarView: 'projects', lastThreadListView: 'threads' })
+    expect(useAppStore.getState().activeThreadId).toBe(threadId)
+    expect(sidebar()).toEqual({ sidebarMode: 'projects', threadsSidebarView: shown, lastThreadListView })
     useAppStore.setState({ threadActivity: {} })
-    expect(useAppStore.getState().lastThreadListView).toBe('threads')
+    expect(sidebar()).toEqual({ sidebarMode: 'projects', threadsSidebarView: shown, lastThreadListView })
   })
 
   it('changes nothing when the navigation guard says no', async () => {
+    useAppStore.setState({ sidebarMode: 'chats', threadsSidebarView: 'chats', lastThreadListView: 'threads' })
     vi.mocked(confirmNavigation).mockResolvedValueOnce(false)
     open('t2')
     await settle()

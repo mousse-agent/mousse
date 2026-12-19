@@ -176,20 +176,25 @@ export class EffectOutbox {
    * claimer or a fibre group, SPEC §12.3); without it any kind may be claimed.
    */
   /**
-   * Claims the next due effect. With `interactiveSince`, a person's new message (`INTERACTIVE_TURN_SQL`, enqueued at or
-   * after that time) is claimed ahead of every other due effect; with `interactiveOnly` too, only such a one is.
+   * Claims the next due effect. With `interactiveSince`, a person's new message (`INTERACTIVE_TURN_SQL`, its run
+   * requested at or after that time) is claimed ahead of every other due effect. With `enqueuedSince` too, only such a
+   * message or an effect enqueued at or after `enqueuedSince` is claimed (the worker's turn limit holds the rest).
    */
   claimNext(
     owner: string,
     now: string,
-    options: { lanes?: readonly EffectLaneClass[]; interactiveSince?: string; interactiveOnly?: boolean } = {}
+    options: { lanes?: readonly EffectLaneClass[]; interactiveSince?: string; enqueuedSince?: string } = {}
   ): EffectRecord | null {
     const since = options.interactiveSince
-    const order = since === undefined ? 'fifo' : options.interactiveOnly ? 'interactiveOnly' : 'interactiveFirst'
+    const enqueuedSince = since === undefined ? undefined : options.enqueuedSince
+    const order = since === undefined ? 'fifo' : enqueuedSince !== undefined ? 'interactiveOrNew' : 'interactiveFirst'
     const sql = options.lanes || order !== 'fifo' ? this.claimSqlFor(options.lanes, order) : this.claimSql
     if (sql === null) return null
+    const params: Record<string, string> = { owner, now }
+    if (since !== undefined) params.since = since
+    if (enqueuedSince !== undefined) params.enqueuedSince = enqueuedSince
     return this.db.transaction(() => {
-      const row = this.db.statement(sql).get(since === undefined ? { owner, now } : { owner, now, since })
+      const row = this.db.statement(sql).get(params)
       return row ? this.recorded(toEffect(row), false) : null
     })
   }
@@ -197,7 +202,7 @@ export class EffectOutbox {
   /** The claim statement limited to the kinds of `lanes` and ordered by `order`; null when no kind belongs to them. */
   private claimSqlFor(
     lanes: readonly EffectLaneClass[] | undefined,
-    order: 'fifo' | 'interactiveFirst' | 'interactiveOnly'
+    order: 'fifo' | 'interactiveFirst' | 'interactiveOrNew'
   ): string | null {
     const key = `${lanes ? [...new Set(lanes)].sort().join(',') : '*'}|${order}`
     const cached = this.claimSqlByLanes.get(key)
@@ -210,8 +215,9 @@ export class EffectOutbox {
       if (!kinds.length) return null
       sql = sql.replace('/*lanes*/', `AND c.kind IN (${kinds.map((kind) => `'${kind}'`).join(',')})`)
     }
-    if (order === 'interactiveOnly') sql = sql.replace('ORDER BY c.available_at', `AND ${INTERACTIVE_TURN_SQL} ORDER BY c.available_at`)
-    if (order === 'interactiveFirst')
+    if (order === 'interactiveOrNew')
+      sql = sql.replace('ORDER BY c.available_at', `AND (c.created_at >= :enqueuedSince OR ${INTERACTIVE_TURN_SQL}) ORDER BY c.available_at`)
+    if (order !== 'fifo')
       sql = sql.replace('ORDER BY c.available_at', `ORDER BY CASE WHEN ${INTERACTIVE_TURN_SQL} THEN 0 ELSE 1 END, c.available_at`)
     this.claimSqlByLanes.set(key, sql)
     return sql
@@ -577,10 +583,11 @@ export class EffectOutbox {
 }
 
 /**
- * A `turn.start` for a person's new message (SQL over the claim's row `c`, `:since` bound): its run was requested since
+ * A `turn.start` for a person's new or queued message (SQL over the claim's row `c`, `:since` bound): its run was requested since
  * the worker started (a send recovered at boot gets a new effect for its old run, so it is not new) and not a turn Mousse or an agent started
  * on its own: no payload `kind` (a bot, wake, continuation or integration turn), no sending agent, no schedule, an
- * interactive origin and none of the sources of a delegated, scheduled, resumed or definition turn.
+ * interactive origin and none of the sources of a delegated, scheduled, resumed, definition, settle-notice or goal turn.
+ * Such a turn is never held by the worker's turn limit, so anything Mousse starts by itself must stay out of it.
  */
 export const INTERACTIVE_TURN_SQL = `(c.kind = 'turn.start'
   AND EXISTS (SELECT 1 FROM runs r WHERE r.run_id = c.run_id AND r.requested_at >= :since) AND json_valid(c.payload)
@@ -588,7 +595,8 @@ export const INTERACTIVE_TURN_SQL = `(c.kind = 'turn.start'
   AND json_extract(c.payload, '$.schedule') IS NULL
   AND COALESCE(json_extract(c.payload, '$.origin'), 'interactive') = 'interactive'
   AND COALESCE(json_extract(c.payload, '$.source'), '') NOT IN
-    ('delegation', 'schedule', 'resume', 'definition', 'provider-continuation', 'wake', 'bot', 'integration'))`
+    ('delegation', 'schedule', 'resume', 'definition', 'provider-continuation', 'wake', 'bot', 'integration',
+     'thread-notice', 'goal'))`
 
 /**
  * The fields of an effect's payload a forgotten one keeps (`EffectOutbox.forgetThread`): ids that say which run, task,

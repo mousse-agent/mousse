@@ -35,6 +35,7 @@ import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
 import { sentMessageWords } from "../../../lib/composerReply";
+import { ReviewWithMenu } from "../../../components/ReviewModelMenu";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
 import { ArrowShrink, CircleCheck, Clock, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
@@ -648,6 +649,53 @@ function ForkFromTurnButton({ turnId }: { turnId: string }) {
 /** What Reply on a message quotes: the message to show again and its words. */
 type ReplyTarget = { messageId: string; text: string };
 
+/**
+ * Review with… on a finished reply (issue #3456): a model list opens; the model and account picked become the
+ * composer's review target, anchored at this reply. Shown only where the thread offers direct reviews.
+ */
+function ReviewWithButton({ target, onOpenChange }: { target: ReplyTarget; onOpenChange?: (open: boolean) => void }) {
+  const turnActions = useTurnActions();
+  const [open, setOpen] = useState(false);
+  // The toolbar stays shown while the menu is open, as it does for the metadata popup.
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => {
+    onOpenChangeRef.current?.(open);
+    return () => {
+      if (open) onOpenChangeRef.current?.(false);
+    };
+  }, [open]);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const reviewWith = turnActions?.reviewWith;
+  if (!reviewWith) return null;
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="review-with-btn"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        Review with…
+      </button>
+      {open && (
+        <ReviewWithMenu
+          anchorRef={buttonRef}
+          onClose={() => setOpen(false)}
+          onPick={(pick) => {
+            setOpen(false);
+            reviewWith(target, pick);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 /** Reply: this message becomes the composer's reply (`lib/composerReply.ts`), and the composer takes focus. */
 function ReplyToMessageButton({ target }: { target: ReplyTarget }) {
   const turnActions = useTurnActions();
@@ -823,7 +871,7 @@ function MetadataButton({
   );
 }
 
-function MessageToolbar({
+export function MessageToolbar({
   text,
   timestamp,
   heightClass,
@@ -840,6 +888,7 @@ function MessageToolbar({
   speechText,
   repeatText,
   replyTarget,
+  reviewTarget,
 }: {
   text?: string;
   timestamp?: string;
@@ -863,12 +912,16 @@ function MessageToolbar({
   repeatText?: string;
   /** The message Reply answers; without it, or where nothing can be sent, there is no Reply. */
   replyTarget?: ReplyTarget;
+  /** A finished reply Review with… anchors a direct review at; absent where the thread offers none. */
+  reviewTarget?: ReplyTarget;
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
-  // Keep the toolbar interactive while the popup is open — otherwise the
-  // hover-gated opacity hides the popup the moment the cursor leaves.
-  const visible = isVisible || metadataOpen || reading;
+  // Keep the toolbar interactive while a popup is open — otherwise the
+  // hover-gated opacity hides the popup the moment the cursor leaves (or
+  // focus moves into the Review with… menu, which is portaled outside it).
+  const visible = isVisible || metadataOpen || reviewOpen || reading;
   return (
     <div
       data-find-ignore
@@ -895,6 +948,7 @@ function MessageToolbar({
       {replyTarget && <ReplyToMessageButton target={replyTarget} />}
       {forkTurnId && <ForkFromTurnButton turnId={forkTurnId} />}
       {repeatText && <RepeatThisMenu text={repeatText} />}
+      {reviewTarget && <ReviewWithButton target={reviewTarget} onOpenChange={setReviewOpen} />}
       {metadata && (
         <span onPointerDown={(event) => event.stopPropagation()}>
           <MetadataButton metadata={metadata} onOpenChange={setMetadataOpen} />
@@ -3745,7 +3799,8 @@ const TurnRow = memo(function TurnRow({
                 foldedReplies={partFolds[0]!.replies}
                 foldedSubagents={partFolds[0]!.subagents}
               />
-              <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
+              {/* `data-live`: the turn still runs, so text selected in it offers no Review with… yet. */}
+              <div data-mousse="assistant-message" data-live={isTurnStreaming || liveBeforeOutput || undefined} className="turn-answer flex flex-col gap-3">
                 <TurnIdContext.Provider value={(turn.userMsg as { turnId?: string } | undefined)?.turnId}>
                   {drawn}
                 </TurnIdContext.Provider>
@@ -3778,6 +3833,7 @@ const TurnRow = memo(function TurnRow({
                   speechText={speechText}
                   forkTurnId={forkTurnId}
                   replyTarget={replyTarget}
+                  reviewTarget={replyTarget}
                 />
               ) : copyActive === copyKey ? (
                 <MessageToolbar
@@ -3793,6 +3849,7 @@ const TurnRow = memo(function TurnRow({
                   speechText={speechText}
                   forkTurnId={forkTurnId}
                   replyTarget={replyTarget}
+                  reviewTarget={replyTarget}
                 />
               ) : null}
             </div>

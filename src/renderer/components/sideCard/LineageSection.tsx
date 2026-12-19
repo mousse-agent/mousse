@@ -98,7 +98,7 @@ function LineageRow({ subagent, now, inheritedProvider, onOpen, onReveal, onStop
         // A remote subagent opens on its computer, where its turns run and its questions are answered.
         onClick={() => (subagent.native ? onReveal?.(subagent.childThreadId) : onOpen(subagent.computer?.ref ?? subagent.childThreadId))}
       >
-        <SubagentAvatar providerId={subagentIconId(subagent.provider, inheritedProvider)} tone={subagentBadgeTone(subagent)} />
+        <SubagentAvatar providerId={subagentIconId(subagent, inheritedProvider)} tone={subagentBadgeTone(subagent)} />
         <span className="lineage-text">
           <span className="lineage-name">{name}</span>
           {model && <span className="lineage-model">{model}</span>}

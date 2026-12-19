@@ -492,6 +492,16 @@ export const FORKABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(
 ])
 
 /**
+ * The agent, model and level a new subagent's thread is pinned to, whether named in the request or inherited from its
+ * parent at launch. The delegation row records it, so the subagent shows what it runs on whatever its parent runs on later.
+ */
+export interface SubagentRunsOn {
+  instanceId: string
+  model: string
+  effort?: string
+}
+
+/**
  * What the engine needs from the thread owner to create threads and child turns (it does not own
  * thread storage, transcripts or turn payloads). `createThread`
  * runs before the engine's transaction (thread storage is not the run database); when that
@@ -502,7 +512,7 @@ export interface DelegationHost {
    * Creates a thread: a delegated child (project and model selection copied from the parent or the
    * request) or a fork (project and model selection copied from the source).
    */
-  createThread(input: ThreadCreation): { threadId: string }
+  createThread(input: ThreadCreation): { threadId: string; runsOn?: SubagentRunsOn }
   /** Removes a thread `createThread` made whose engine rows never committed. Best effort. */
   deleteThread(threadId: string): void
   /** The `turn.start` payload that runs `prompt` as the child run's turn (inside the transaction). */
@@ -1744,11 +1754,11 @@ un_time_limits). */
       if (reserved) reject('reserved_title', `A subagent can't be titled "${input.title!.trim()}": ${reserved} is how threads are addressed. Choose another title.`)
       const taken = input.title ? host.titleConflicts?.(input.parentThreadId, input.title) ?? [] : []
       if (taken.length) throw new TitleTakenRejection(input.title!, taken)
-      const { threadId: childThreadId } = host.createThread({ kind: 'delegation', request: input })
+      const { threadId: childThreadId, runsOn } = host.createThread({ kind: 'delegation', request: input })
       return this.withCreatedThread(host, childThreadId, () =>
         this.store.db.transaction(() =>
           this.commitDelegation(input, childThreadId, ({ childRunId }) =>
-            host.buildChildTurnPayload({ childThreadId, childRunId, prompt: input.prompt, request: input }))))
+            host.buildChildTurnPayload({ childThreadId, childRunId, prompt: input.prompt, request: input }), runsOn)))
     })
   }
 
@@ -1874,7 +1884,8 @@ un_time_limits). */
   private commitDelegation(
     input: Omit<DelegationRequest, 'readOnly' | 'title'> & { bot?: BotDelegation; newChild?: boolean },
     childThreadId: string,
-    turnPayload: (child: { childRunId: string; delegationId: string }) => unknown
+    turnPayload: (child: { childRunId: string; delegationId: string }) => unknown,
+    runsOn?: SubagentRunsOn
   ): DelegationAccepted {
     if (input.newChild !== false)
       this.delegations.createLineage({
@@ -1896,9 +1907,10 @@ un_time_limits). */
       parentThreadId: input.parentThreadId,
       childThreadId,
       childRunId: child.runId,
-      provider: input.instanceId,
-      model: input.model,
-      effort: input.effort,
+      // What the child's thread was pinned to, named or inherited; the request's own when the host did not say.
+      provider: runsOn?.instanceId ?? input.instanceId,
+      model: runsOn?.model ?? input.model,
+      effort: runsOn ? runsOn.effort : input.effort,
       prompt: input.prompt,
       wake: input.wake,
       accessLevel: input.accessLevel,
