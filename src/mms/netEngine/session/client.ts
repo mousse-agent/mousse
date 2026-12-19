@@ -253,7 +253,10 @@ export class EngineClient implements BridgeClient {
       }
     }
     // A plain answer: the row as it is now, since another connection may have pinned it while this hello was out.
-    else if (port?.row(peer)?.pinned) refuse('proof_required')
+    else {
+      const current = port?.row(peer)
+      if (current?.pinned || current?.required) refuse('proof_required')
+    }
     const features = Array.isArray(reply.header.features)
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []

@@ -608,6 +608,31 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.retry')).toEqual([])
   })
 
+  it('identifies an automatic computer and shows its own mode and bot controls', async () => {
+    const d = daemon({
+      devices: [device({ node: 'n1', fromAccount: true, automaticComputer: true, route: 'relay' })],
+      plus: { configured: true, linked: true, plan: 'active' },
+      automaticComputers: true
+    }, {
+      'bridge.nodes': () => ({
+        nodes: [{
+          node: 'n1', name: 'Studio', self: false, revoked: false, caps: ['read', 'chat', 'write'],
+          kind: 'computer', state: 'open', source: 'engine', routes: [],
+          policy: { blocked: false, ...accessPreset('work').fields, bots: 'off' }
+        }]
+      })
+    })
+    await mount()
+    expect(host.textContent).toContain('Your computer (Mousse ID)')
+    expect(detailText()).toContain('Auto-accept edits')
+    const bots = host.querySelector('[aria-label="Bots on this computer for Studio"]')
+    expect(bots?.querySelector('[aria-checked="true"]')?.textContent).toBe('Off')
+    await click(button('Use'))
+    expect(d.called('bridge.policy')).toEqual([{ node: 'n1', bots: 'use' }])
+    await click(button('Limits…'))
+    expect(document.body.textContent).toContain('Limits for Studio on this computer')
+  })
+
   it('closes the Limits dialog of a device when it is found cut off for its version', async () => {
     const d = daemon({ devices: [device({ node: 'n1' })] })
     await mount()
