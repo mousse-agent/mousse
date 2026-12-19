@@ -193,6 +193,17 @@
       "expiresAt": "2026-12-19T06:28:08.003Z"
     },
     {
+      "task": "issue-3439-fast-restart-note-check",
+      "session": "animatrix-k-19a562",
+      "machine": "animatrix-k",
+      "branch": "mousse/mousse-linux-lag-fsync-verdict",
+      "paths": [
+        "src/mms/run/RunEngine.ts"
+      ],
+      "claimedAt": "2026-12-19T11:00:52.842Z",
+      "expiresAt": "2026-12-19T13:00:52.842Z"
+    },
+    {
       "task": "issue-3439-offloop-lifecycle-reads",
       "session": "animatrix-k-19a562",
       "machine": "animatrix-k",
