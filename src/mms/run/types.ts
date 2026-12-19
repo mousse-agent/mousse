@@ -164,7 +164,34 @@ export interface ProviderRef {
   model?: string
   sessionId?: string
   nativeTurnId?: string
+  /** Immutable `ChatMessage.id` of the last model-delivered entry held by this session (`null` = empty/cleared). */
+  headEntryId?: string | null
+  /** Adapter-owned runtime compatibility key (credential/account, workspace/sandbox, runtime config). */
+  runtimeKey?: string
+  /** Provider-native fork/undo cut point (Claude message UUID, Pi leaf entry ID). */
+  nativeCutId?: string
+  /** Hash of the last dynamic preamble delivered to this session (suppresses unchanged Running now / Mousse tools). */
+  preambleHash?: string
 }
+
+/** Explicit provider checkpoint published atomically by `RunEngine` for a turn or compaction attempt. */
+export interface ProviderCheckpoint {
+  provider: string
+  instanceId: string
+  sessionId: string
+  model?: string
+  /** `null` means cleared/empty; `undefined` preserves the prior head (e.g. compaction of unchanged head). */
+  headEntryId?: string | null
+  runtimeKey?: string
+  nativeCutId?: string
+  preambleHash?: string
+}
+
+/** Truth returned when opening a provider session before prompt assembly. */
+export type SessionOpenResult =
+  | { state: 'resumed'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
+  | { state: 'interrupted'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
+  | { state: 'fresh'; reason: 'no_session' | 'runtime_changed' | 'session_missing' | 'cleared' | 'head_diverged' }
 
 export interface AttemptRecord {
   attemptId: string
