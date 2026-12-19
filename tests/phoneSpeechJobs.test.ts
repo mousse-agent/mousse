@@ -47,6 +47,7 @@ function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string
     transcribe: async () => 'hello',
     synthesizeLocal: async () => undefined,
     synthesizeProvider: async () => ({ audio: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg' }),
+    warmLocal: () => undefined,
     ...overrides
   }
   return {
@@ -284,6 +285,19 @@ describe('phone speech jobs', () => {
       expect(signal?.aborted).toBe(true)
     })
 
+    it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {
+      const warmLocal = vi.fn()
+      const fake = routed({ 'speech.warm': { ok: false, code: 'no_host', error: 'Mousse is not open.' } })
+      fake.deps.warmLocal = warmLocal
+      expect(await runPhoneSpeechJob(fromPhone(job('warm', 'readAloud')), fake.deps, io().io)).toMatchObject({
+        ok: false,
+        code: 'no_host',
+        error: expect.stringContaining('Studio Mac')
+      })
+      expect(fake.calls).toEqual([{ node: MAC, method: 'speech.warm', params: { kind: 'readAloud' } }])
+      expect(warmLocal).not.toHaveBeenCalled()
+    })
+
     it('serves another computer, the chosen computer itself, and an older daemon with the models here, so nothing loops', async () => {
       const fake = routed()
       const otherComputer: SpeechJobInput = { ...job('speak', 'readAloud', { text: 'Hi' }), from: { node: 'nod_laptop', computer: true } }
@@ -293,6 +307,56 @@ describe('phone speech jobs', () => {
       expect(await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hi' }), fake.deps, io().io)).toMatchObject({ ok: true, clips: 1 })
       expect(fake.synthesizeProvider).toHaveBeenCalledTimes(3)
       expect(fake.route.call).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('warming up the chosen model when a phone starts voice mode', () => {
+    // Inputs: kind (dictation, read aloud); choice (none, provider, local downloaded, local missing); serving on/off.
+    const DICTATION_LOCAL: DictationSelection = { source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' }
+    const READ_LOCAL: ReadAloudSelection = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' }
+
+    function warmFake(states: Record<string, LocalModelStatus['state']> = { 'moonshine-base': { status: 'downloaded' }, 'kokoro-82m': { status: 'downloaded' } }) {
+      const warmLocal = vi.fn<PhoneSpeechDeps['warmLocal']>()
+      const download = vi.fn<PhoneSpeechDeps['download']>()
+      const fake = fakeDeps({ warmLocal, download, states })
+      return { ...fake, warmLocal, download }
+    }
+
+    it('starts loading the local model of that kind, with the read aloud voice, and answers at once', async () => {
+      const fake = warmFake()
+      fake.deps.setDictationSelection(DICTATION_LOCAL)
+      fake.deps.setReadAloudSelection(READ_LOCAL)
+      fake.setPreferences({ voices: { 'kokoro-82m': 'bm_george' } })
+      expect(await runPhoneSpeechJob(job('warm', 'dictation'), fake.deps, io().io)).toEqual({ ok: true })
+      expect(await runPhoneSpeechJob(job('warm', 'readAloud'), fake.deps, io().io)).toEqual({ ok: true })
+      expect(fake.warmLocal.mock.calls).toEqual([
+        ['dictation', 'moonshine-base', undefined],
+        ['readAloud', 'kokoro-82m', 'bm_george']
+      ])
+    })
+
+    it('has nothing to load for a provider model', async () => {
+      const fake = warmFake()
+      fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS 1' })
+      expect(await runPhoneSpeechJob(job('warm', 'readAloud'), fake.deps, io().io)).toEqual({ ok: true })
+      expect(fake.warmLocal).not.toHaveBeenCalled()
+    })
+
+    it('refuses without a choice, without the model on disk (never downloading it), or with serving off', async () => {
+      const none = warmFake()
+      expect(await runPhoneSpeechJob(job('warm', 'dictation'), none.deps, io().io)).toMatchObject({ ok: false, code: 'no_model' })
+
+      const missing = warmFake({ 'kokoro-82m': { status: 'not-downloaded' } })
+      missing.deps.setReadAloudSelection(READ_LOCAL)
+      expect(await runPhoneSpeechJob(job('warm', 'readAloud'), missing.deps, io().io)).toMatchObject({ ok: false, code: 'no_model' })
+      expect(missing.download).not.toHaveBeenCalled()
+
+      const off = warmFake()
+      off.deps.setDictationSelection(DICTATION_LOCAL)
+      off.setPreferences({ serveRemoteSpeech: false })
+      expect(await runPhoneSpeechJob(job('warm', 'dictation'), off.deps, io().io)).toMatchObject({ ok: false, code: 'unavailable' })
+
+      expect([none, missing, off].some((fake) => fake.warmLocal.mock.calls.length > 0)).toBe(false)
     })
   })
 
