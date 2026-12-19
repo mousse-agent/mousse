@@ -203,12 +203,14 @@ export async function launchManagedChrome(options: LaunchChromeOptions): Promise
     fail('cancelled', 'Chromium launch cancelled')
   }
   if (options.signal?.aborted) await abortLaunch()
+  // Each timer below is cleared however its race ends: a pending one keeps the worker process alive after its last browser.
+  let handshakeTimer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
       probeBrowser(cdp, options.signal),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Chromium CDP handshake timed out')), 20_000)),
+      new Promise<never>((_, reject) => { handshakeTimer = setTimeout(() => reject(new Error('Chromium CDP handshake timed out')), 20_000) }),
       exitPromise.then(() => { throw exitError ?? new Error('Chromium exited during handshake') })
-    ])
+    ]).finally(() => clearTimeout(handshakeTimer))
   } catch (error) {
     try { await stopChildTree(child, tree) } catch { /* retain original launch error */ }
     if (alias) dropProfileAlias(alias)
@@ -242,14 +244,16 @@ export async function launchManagedChrome(options: LaunchChromeOptions): Promise
         // Ended by a signal (killed), a process has no exit code but is gone all the same.
         const exited = () => child.exitCode !== null || child.signalCode !== null
         // A browser asked to close writes what it holds (its newest cookies among it) as it goes: it has a moment to.
-        if (!exited()) await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, GRACEFUL_EXIT_MS))])
+        let graceTimer: ReturnType<typeof setTimeout> | undefined
+        if (!exited()) await Promise.race([exitPromise, new Promise((resolve) => { graceTimer = setTimeout(resolve, GRACEFUL_EXIT_MS) })]).finally(() => clearTimeout(graceTimer))
         if (!exited()) {
           await stopOwnedProcessTree(await ownedTreeToStop(pid, true, options.executablePath))
         }
+        let exitTimer: ReturnType<typeof setTimeout> | undefined
         await Promise.race([
           Promise.all([exitPromise, closePromise]),
-          new Promise((_, reject) => setTimeout(() => reject(new Error(`Chromium child handle did not exit (pid ${pid}; exit=${child.exitCode}; signal=${child.signalCode})`)), 8_000))
-        ])
+          new Promise((_, reject) => { exitTimer = setTimeout(() => reject(new Error(`Chromium child handle did not exit (pid ${pid}; exit=${child.exitCode}; signal=${child.signalCode})`)), 8_000) })
+        ]).finally(() => clearTimeout(exitTimer))
         if (!exited() || exitCode === undefined) {
           throw new Error(`Chromium child handle did not publish exit (pid ${pid})`)
         }

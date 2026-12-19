@@ -520,18 +520,18 @@ const markdownComponents: Components = {
       {children}
     </p>
   ),
-  ul: ({ children, ...props }) => (
-    <ul className="an-md-ul list-outside" {...props}>
+  ul: ({ children, className, ...props }) => (
+    <ul {...props} className={cn("an-md-ul list-outside", className)}>
       {children}
     </ul>
   ),
-  ol: ({ children, ...props }) => (
-    <ol className="an-md-ol list-decimal list-outside" {...props}>
+  ol: ({ children, className, ...props }) => (
+    <ol {...props} className={cn("an-md-ol list-decimal list-outside", className)}>
       {children}
     </ol>
   ),
-  li: ({ children, ...props }) => (
-    <li className="an-md-li" {...props}>
+  li: ({ children, className, ...props }) => (
+    <li {...props} className={cn("an-md-li", className)}>
       {withoutBreaksBetweenBlocks(children)}
     </li>
   ),
