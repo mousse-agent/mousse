@@ -206,7 +206,8 @@ describe('background agents, plans and stopped turns', () => {
     stream('bg', 'Agent'),
     assistant('bg', 'Agent', { description: 'Background', subagent_type: 'general', run_in_background: true, prompt: 'p' }),
     started,
-    answer('bg', 'Async agent launched', { status: 'async_launched', agentId: 't9', description: 'Background', prompt: 'p', outputFile: '/tmp/x' })
+    // Claude Code 2.1.353's launch result names the task output file it links to the agent's transcript.
+    answer('bg', 'Async agent launched', { status: 'async_launched', agentId: 't9', description: 'Background', prompt: 'p', outputFile: '/tmp/claude-1000/-p/s1/tasks/t9.output' })
   ]
 
   it('a backgrounded agent stays open through its launch placeholder and a notification in the same turn closes it with the summary', () => {
@@ -231,7 +232,8 @@ describe('background agents, plans and stopped turns', () => {
     // The notification arrives after the turn settled: it belongs to the continuation, and nothing throws.
     expect(() => frames.observe(notify('completed') as unknown as SDKMessage)).not.toThrow()
     expect(reader).toHaveLength(settledCount)
-    expect(saved(reader).byCall('bg')).toMatchObject({ kind: 'subagent', status: 'done', background: true, summary: 'Running in the background' })
+    // Its row keeps where the agent writes its transcript, for its page to follow it after the turn.
+    expect(saved(reader).byCall('bg')).toMatchObject({ kind: 'subagent', status: 'done', background: true, summary: 'Running in the background', outputFile: '/tmp/claude-1000/-p/s1/tasks/t9.output' })
   })
 
   it('stopping the turn interrupts a backgrounded agent, and a running child with its parent', () => {

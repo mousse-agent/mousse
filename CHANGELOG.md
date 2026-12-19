@@ -7,13 +7,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
+- A device paired with IP now connects right away instead of showing offline until Mousse restarts.
+- A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
+- Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
+- The phone app lists archived threads under Archived again, not with the open ones.
+- A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
+- A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
 - Creating a Group no longer warns you to check its status when setup just takes a little longer.
 - Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
+- Computers linked through your Mousse ID now show their real name instead of a generic label like "Linux x64".
 - The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
 - A long message sent into a running reply no longer leaves the chat on blank space when it folds.
 - Typing in a bot chat no longer lags in long chats.
 - Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
 - Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
+- The model you ask for a review now sits in your message where you typed it, so Backspace removes it, and you can pick how hard it thinks.
+- Reviews by Antigravity now start read-only instead of failing, and an agent that cannot be kept read-only reviews in a copy of its own.
 - A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
