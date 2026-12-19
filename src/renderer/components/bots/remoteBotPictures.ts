@@ -2,7 +2,7 @@ import { useRef, useSyncExternalStore } from 'react'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, botFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { PictureFailure, PictureLoad } from '../../lib/pictureLoad'
-import { isPictureUnsure, originalUrl, pictureState, pictureUrl, usePicture } from '../../lib/remotePictures'
+import { originalUrl, pictureUrl, usePicture } from '../../lib/remotePictures'
 import { readBotWebPicture, readRemoteFile } from '../../stores/botsStore'
 import { webPictureKey } from '../../lib/webPictures'
 import { remoteBotPicture, remoteBotPictureKey, remoteCopyFailure, remoteCopyFailuresVersion, retryRemoteCopy, subscribeRemoteCopyFailures } from '../../stores/remoteBotFiles'
@@ -32,28 +32,15 @@ export function remoteBotPictureRef(botId: string, path: string, messageId?: str
  */
 export function useRemoteBotPicture(botId: string, ref: string, near = true, width?: number, hash?: string): PictureLoad {
   const drawn = width ? pictureRequestWidth(width) : undefined
-  // A box that drew before its message was described keeps its picture when the description comes; one whose message
-  // names other bytes than it was read for is read again.
-  // `read`: the hash it was read under; `named`: the hash its message names now.
-  const readAs = useRef({ read: hash, named: hash })
-  if (hash !== readAs.current.named) {
-    const was = readAs.current
-    // Not one shown from a copy that may be older than asked for (`isPictureUnsure`): that one is read by the bytes named.
-    const before = remoteBotPictureKey(botId, ref)
-    const kept = !!hash && was.read === undefined && was.named === undefined && pictureState(before).step === 'ready' && !isPictureUnsure(before)
-    // The preview finds it by the bytes its message now names (`remoteBotPictureUrl`).
-    if (kept) adopted.set(remoteBotPictureKey(botId, ref, hash), before)
-    readAs.current = { read: kept ? undefined : hash, named: hash }
-  }
-  const shown = readAs.current.read
-  return usePicture(remoteBotPictureKey(botId, ref, shown), () => remoteBotPicture(botId, ref, readRemoteFile, drawn, shown), near)
+  const state = usePicture(remoteBotPictureKey(botId, ref, hash), () => remoteBotPicture(botId, ref, readRemoteFile, drawn, hash), near)
+  // A box whose message comes to name its bytes (or other bytes) is read again by them; the picture it showed stays
+  // while that read is under way, so the box never blanks, and goes if the read fails.
+  const place = remoteBotPictureKey(botId, ref)
+  const shown = useRef<{ place: string; state: PictureLoad } | undefined>(undefined)
+  if (state.step === 'ready') shown.current = { place, state }
+  else if (state.step === 'failed' || shown.current?.place !== place) shown.current = undefined
+  return state.step !== 'ready' && shown.current ? shown.current.state : state
 }
-
-/**
- * A picture drawn before its message was described, kept when the description came (`useRemoteBotPicture`): by the key
- * that names the bytes the description gives, the key it was read under.
- */
-const adopted = new Map<string, string>()
 
 /** How the chat's preview names such a picture: by its place there and the bytes its message names. */
 export const remoteBotPictureId = (ref: string, hash?: string): string => `remote:${ref}${hash ? `#${hash}` : ''}`
@@ -76,14 +63,12 @@ export function botWebOriginalUrl(botId: string, messageId: string, src: string)
  * message it is opened from names, so a file written again since opens as it is now.
  */
 export function remoteBotOriginalUrl(botId: string, ref: string, hash?: string): Promise<string | undefined> {
-  return originalUrl(remoteBotPictureKey(botId, ref, hash), () => remoteBotPicture(botId, ref, readRemoteFile))
+  return originalUrl(remoteBotPictureKey(botId, ref, hash), () => remoteBotPicture(botId, ref, readRemoteFile, undefined, hash))
 }
 
 /** Its address once shown, as the message naming `hash` shows it. */
 export function remoteBotPictureUrl(botId: string, ref: string, hash?: string): string | undefined {
-  const key = remoteBotPictureKey(botId, ref, hash)
-  const kept = adopted.get(key)
-  return pictureUrl(key) ?? (kept ? pictureUrl(kept) : undefined)
+  return pictureUrl(remoteBotPictureKey(botId, ref, hash))
 }
 
 /**

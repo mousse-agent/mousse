@@ -157,7 +157,8 @@ function copyOutdated(key: string): boolean {
  * computer keeps its copies within limits and may have let this one go (it is read again then); the known copy shows
  * meanwhile. `messageId`: the message the file is opened from, for this computer to check the copy against; only a read
  * under way for the same message is joined. The copy and the message it was read for (`readFor`) change together: a
- * read for no message leaves the copy read for none.
+ * read for no message leaves the copy read for none. Only the newest read for a file keeps what it answers: an older
+ * one keeps nothing, whenever it answers.
  */
 function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false, messageId?: string): Promise<string> {
   const key = keyOf(botId, ref)
@@ -173,6 +174,8 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false,
   const asked = messageId === undefined ? read(botId, ref, hash) : read(botId, ref, hash, undefined, messageId)
   const work = asked.then((copy) => {
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
+    // A newer read of the file was asked for since: its answer is the one kept.
+    if (loading.get(key) !== work) return copy.path
     const was = copies.get(key)
     copies.set(key, copy.path)
     // A copy answered while that computer could not be asked may be older than the bytes asked for: the next look asks
@@ -231,6 +234,12 @@ export async function remoteBotPicture(botId: string, ref: string, read: RemoteF
     }
     // This computer keeps its copies within limits and may have let this one go: asked for again, it is read again.
     return readCopy((await drawn()).path).catch(async () => readCopy((await drawn()).path))
+  }
+  // An older message's bytes (the preview opened from it): read as it names them, leaving the copy the newest message's
+  // files show to its own reads.
+  if (hash !== undefined && hash !== hashes.get(keyOf(botId, ref))) {
+    const own = async () => readCopy((await read(botId, ref, hash)).path)
+    return own().catch(own)
   }
   const known = copies.has(keyOf(botId, ref))
   const path = await copyOf(botId, ref, read)
