@@ -492,10 +492,11 @@ export interface BotEngineHost {
   /** `bots.changed`. */
   changed?(event: { botId?: string; activationId?: string }): void
   /**
-   * The threads started by any of `creatorThreadIds` (`Thread.createdByThreadId`), hidden ones too, and how each stands
-   * (`launchedThreadsOf`): what a bot manages beside its own work, and what it managed. Absent: none is listed.
+   * The threads bot `botId` started (`startedByBotHere`: by any of `creatorThreadIds`, or naming the bot), hidden ones
+   * too, and how each stands (`launchedThreadsOf`): what a bot manages beside its own work, and what it managed. Absent:
+   * none is listed.
    */
-  launchedThreads?(creatorThreadIds: ReadonlySet<string>): BotLaunchedThread[]
+  launchedThreads?(creatorThreadIds: ReadonlySet<string>, botId: string): BotLaunchedThread[]
   /**
    * The question of a thread bot `botId` started that it may show its owner to answer through it
    * (docs/plans/owner-answer-relay.md), as the thread asked it, or why not. Absent: none can be shown.
@@ -11050,7 +11051,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const creators = new Set(this.store.botThreads(botId).map((thread) => thread.threadId))
     const home = this.store.registry(botId)?.homeThreadId
     if (home) creators.add(home)
-    return creators.size ? this.host.launchedThreads(creators) : []
+    // Threads naming the bot count too when their launcher is no longer its (a reset chat), so it reads even with none.
+    return this.host.launchedThreads(creators, botId)
   }
 
   private itemMemory?: { store: BotMemoryStore; off: () => void }
@@ -11071,11 +11073,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * A thread some thread started changed how it works (its run started, ended, held, or asks the owner): when a bot
-   * started it, the bot's summary is read again, so its header goes busy or back to free. Never throws.
+   * started it, the bot's summary is read again, so its header goes busy or back to free. `startedBy`: the bot the thread
+   * names (`Thread.startedByBot`), whose summary is read again when its creator is no longer one of its threads (a reset
+   * chat): the thread is still on its list (`startedByBotHere`). Never throws.
    */
-  launchedThreadChanged(creatorThreadId: string, threadId?: string): void {
+  launchedThreadChanged(creatorThreadId: string, threadId?: string, startedBy?: string): void {
     const bot = this.botOf(creatorThreadId)
     if (bot) this.changed({ botId: bot.botId })
+    else if (startedBy && this.store.registry(startedBy)) this.changed({ botId: startedBy })
     if (bot && threadId) {
       this.followUpJob(bot.botId, threadId)
       this.checkJobs(threadId)
@@ -14895,6 +14900,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Every bot's background commands running now, with their processes: the running list (`RunningRegistry`). */
   runningWatchers(): ReturnType<BotWatchers['processes']> {
     return this.watchers.processes()
+  }
+
+  /**
+   * The bot whose turn ran `runId` (its dispatch's activation), while the bot exists; undefined for any other run. A
+   * launch's recorded run names its bot after the launching chat is no longer the bot's (a reset). Never throws.
+   */
+  botOfRun(runId: string): { botId: string; name: string } | undefined {
+    try {
+      const dispatch = this.store.dispatchByRun(runId)
+      const botId = dispatch ? this.store.activation(dispatch.activationId)?.botId : undefined
+      if (!botId || !this.store.registry(botId)) return undefined
+      return { botId, name: this.botName(botId) ?? botId }
+    } catch {
+      return undefined
+    }
   }
 
   /** A bot's name as its owner set it, for the running list; undefined when it is gone. */

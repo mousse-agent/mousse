@@ -16,6 +16,7 @@ import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import type { BotChatMessage, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import type { PendingUserQuestions } from '../../src/shared/types'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
+import { threadInFilter } from '../../src/renderer/lib/threadFilter'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1124,6 +1125,35 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         expect(document.querySelector('.bot-work')).toBeNull()
         expect(useThreadFilterStore.getState().botIds).toEqual([inbox.id])
         expect(useAppStore.getState().threadsSidebarView).toBe('threads')
+      } finally {
+        useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
+        useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
+      }
+    })
+
+    // Threads it started: one works, one is on hold, one just finished (not in the sidebar's lists yet), and one finished
+    // more than six hours ago. The header counts the one that works; the list shows the on-hold one under its own
+    // heading; See all counts exactly the rows the sidebar then lists for the bot.
+    it('active, on hold and recent are split apart, and See all counts the rows it opens', async () => {
+      const row = (id: string, minutes: number) => ({ id, name: id, createdAt: ago(minutes), updatedAt: ago(minutes), startedByBot: { botId: inbox.id, name: inbox.name } })
+      useAppStore.setState({ threads: [row('t1', 1), row('t2', 3), row('old', 600)] as never, threadsSidebarView: 'projects', sidebarMode: 'threads' })
+      try {
+        await open({ ...inbox, state: 'working', threads: [thread('t1', 'Dictation', 'running', 1), thread('t2', 'Typing dots', 'on_hold', 3), thread('t3', 'Old run', 'done', 30)] })
+        expect(presence().textContent).toBe('Managing Dictation')
+        await click(presence())
+        expect(document.querySelector('[aria-label="Threads it started"]')!.textContent).toContain('Dictation')
+        expect(document.querySelector('.bot-thread-held')!.textContent).toBe('On hold1')
+        expect([...document.querySelector('[aria-label="On hold"]')!.querySelectorAll('.bot-thread-title')].map((title) => title.textContent)).toEqual(['Typing dots'])
+        expect(recent()).toBe('Recent1')
+        expect(document.querySelector('.bot-work-more')!.textContent).toBe('Show more1')
+        const all = document.querySelector<HTMLButtonElement>('.bot-thread-all')!
+        expect(all.textContent).toBe('See all 3 threads')
+        await click(all)
+        // The sidebar's filter, as See all left it, over the same rows.
+        const filter = useThreadFilterStore.getState()
+        const context = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
+        const opened = useAppStore.getState().threads.filter((item) => !item.archivedAt && !item.lineage && threadInFilter(item, filter, context))
+        expect(opened.map((item) => item.id)).toEqual(['t1', 't2', 'old'])
       } finally {
         useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
         useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)

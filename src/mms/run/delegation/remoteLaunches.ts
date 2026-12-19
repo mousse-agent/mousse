@@ -181,6 +181,20 @@ const COLUMNS: Record<keyof RemoteLaunchPatch, string> = {
 
 export type NewRemoteLaunch = Omit<RemoteLaunchRecord, 'remoteThreadId' | 'remoteRunId' | 'remoteMode' | 'state' | 'firstMessageState' | 'lastError' | 'stop' | 'createdAt' | 'updatedAt'>
 
+/**
+ * The bot that launched a thread, from its launch record: the bot its first message was sent as (`senderBot`), else the
+ * bot whose turn ran the launch (`botOfRun` with `launcherRunId`), since a launch to a computer that takes no bot in the
+ * message, or one with no first message, keeps no `senderBot`. Undefined for no record, or an agent's launch.
+ */
+export function launchRecordBot(
+  record: Pick<RemoteLaunchRecord, 'senderBot' | 'launcherRunId'> | null | undefined,
+  botOfRun: (runId: string) => { botId: string; name: string } | undefined
+): { botId: string; name: string } | undefined {
+  if (!record) return undefined
+  if (record.senderBot) return { botId: record.senderBot.id, name: record.senderBot.name }
+  return botOfRun(record.launcherRunId)
+}
+
 /** The rows of `remote_launches`. Synchronous; every write joins the caller's transaction. */
 export class RemoteLaunchRecords {
   constructor(private readonly store: RunStore) {}
