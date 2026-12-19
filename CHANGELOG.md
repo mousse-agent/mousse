@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
 - You can now stop a bot while it works on a wake-up, a thread's update or another bot's message.
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
+- Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
