@@ -464,7 +464,7 @@ describe('agent browser tools', () => {
   it('work a webhook started never drives the browser', async () => {
     const { call, start, host } = await setup()
     await start('parent', true)
-    for (const name of ['browser_open', 'browser_tabs', 'browser_observe'])
+    for (const name of ['browser_open', 'browser_tabs', 'browser_observe', 'browser_request_human'])
       expect(refusalOf(await call('parent', name))?.code).toBe('started_by_webhook')
     expect(host.opened).toEqual([])
   })
@@ -476,6 +476,52 @@ describe('agent browser tools', () => {
     const seen = await ok('parent', 'browser_observe')
     expect(seen).toMatchObject({ width: 200, height: 100, picture: expect.stringMatching(/cannot read images/) })
     expect(seen.images).toBeUndefined()
+  })
+
+  it('marks the tab asked, exposes the ask text, waits until resumed, and invalidates stale observations', async () => {
+    const { ok, call, start, transport } = await setup()
+    await start('parent')
+    await ok('parent', 'browser_open')
+    await ok('parent', 'browser_observe')
+    let resolved = false
+    const waiting = call('parent', 'browser_request_human', { reason: 'Solve the captcha' }).then((result) => {
+      resolved = true
+      return result
+    })
+    await vi.waitFor(() => expect(transport.askOf('tab-1')?.asks).toBe('Solve the captcha'))
+    expect(resolved).toBe(false)
+    const listed = await ok('parent', 'browser_tabs')
+    expect((listed.tabs as Array<{ id: string; holder: string; asks?: string }>)[0]).toMatchObject({
+      id: 'tab-1',
+      holder: 'asked',
+      asks: 'Solve the captcha'
+    })
+    const described = transport.describeControl('tab-1', transport.controls.get('tab-1')!)
+    expect(described).toMatchObject({ tabId: 'tab-1', holder: 'asked', asks: 'Solve the captcha' })
+
+    const resumedControl = transport.resumeAsk('parent', 'tab-1', described.epoch)
+    expect(resumedControl.holder).toBe('agent')
+    const outcome = await waiting
+    expect(outcome.isError).toBeUndefined()
+    expect(JSON.parse(outcome.text)).toMatchObject({ tabId: 'tab-1', status: 'resumed' })
+    // Must observe again before acting after a human handoff.
+    expect(refusalOf(await call('parent', 'browser_act', { action: 'click', x: 10, y: 10 }))?.refused.code).toBe('conflict')
+  })
+
+  it('survives navigation while waiting and fails cleanly when a person closes the tab', async () => {
+    const { ok, call, start, host, transport } = await setup()
+    await start('parent')
+    await ok('parent', 'browser_open')
+    const waiting = call('parent', 'browser_request_human', { reason: 'Tap 2FA on your phone' })
+    await vi.waitFor(() => expect(transport.askOf('tab-1')?.asks).toBe('Tap 2FA on your phone'))
+    const tab = host.tabs.find((entry) => entry.id === 'tab-1')!
+    tab.documentVersion += 1
+    transport.controls.reconcile(host.tabs)
+    expect(transport.askOf('tab-1')?.asks).toBe('Tap 2FA on your phone')
+    host.close('tab-1')
+    transport.controls.reconcile(host.tabs)
+    const outcome = await waiting
+    expect(refusalOf(outcome)?.message).toMatch(/closed/)
   })
 })
 

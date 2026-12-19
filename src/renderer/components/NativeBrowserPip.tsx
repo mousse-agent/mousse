@@ -13,7 +13,7 @@ import {
   useNativeBrowserTabs
 } from '../stores/nativeBrowserStore'
 import { previewKey, usePanelTargetStore, type BotPanelBinding } from '../stores/panelTargetStore'
-import { NativeTabControlButton, useCovered } from './NativeBrowserPanel'
+import { NativeTabAskBar, NativeTabControlButton, useCovered } from './NativeBrowserPanel'
 import './nativeBrowserPanel.css'
 
 /**
@@ -167,6 +167,7 @@ export function NativeBrowserPip({
           </button>
         </div>
       </div>
+      {control && <NativeTabAskBar threadId={threadId} tabId={tab.id} control={control} compact />}
       <div ref={setViewport} className="native-browser-pip-viewport" />
     </aside>
   )

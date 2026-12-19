@@ -348,13 +348,14 @@ export class NativeBrowserHost {
     if (!entry || entry.holder === 'idle' || entry.holder === 'closed') return undefined
     const surface = this.surface
     const mine = entry.holder === 'person' && entry.lease !== undefined && surface?.profileId === entry.profileId && entry.lease === surface.lease
+    if (entry.holder === 'asked') return { holder: 'asked', epoch: entry.epoch, ...(entry.asks ? { asks: entry.asks } : {}) }
     return { holder: mine ? 'you' : entry.holder === 'person' ? 'person' : entry.holder === 'agent' ? 'agent' : 'paused', epoch: entry.epoch }
   }
 
-  /** Whether a person's own input here must not reach the tab: someone other than this window holds it. */
+  /** Whether a person's own input here must not reach the tab: someone other than this window holds it (and not waiting on a person). */
   private lockedHere(tabId: string): boolean {
     const control = this.controlFor(tabId)
-    return control !== undefined && control.holder !== 'you'
+    return control !== undefined && control.holder !== 'you' && control.holder !== 'asked'
   }
 
   private syncLock(tabId: string): void {

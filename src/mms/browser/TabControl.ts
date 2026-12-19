@@ -1,6 +1,7 @@
 type Control =
   | { kind: 'idle' }
   | { kind: 'agent'; runId: string }
+  | { kind: 'asked'; runId: string; reason: string }
   | { kind: 'human'; connection: AbortSignal; interrupted: string | null }
   | { kind: 'paused'; interrupted: string }
   | { kind: 'closed' }
@@ -21,6 +22,11 @@ export class TabControl {
 
   get current() {
     return { ...this.state, epoch: this.revision }
+  }
+
+  /** Signal aborted on the next change of holder, epoch, navigation or close. */
+  get changeSignal(): AbortSignal {
+    return this.pending.signal
   }
 
   private change(next: Control): void {
@@ -47,12 +53,29 @@ export class TabControl {
     this.change({ kind: 'agent', runId })
   }
 
+  /** Marks the tab as waiting on a person to act (captcha, checkbox, 2FA) for this run. */
+  ask(runId: string, reason: string): void {
+    const state = this.state
+    if (state.kind === 'closed') throw new Error('Tab closed')
+    if (state.kind !== 'agent' && state.kind !== 'asked') throw new Error('Run does not control this tab')
+    if (state.runId !== runId) throw new Error('Run does not control this tab')
+    this.change({ kind: 'asked', runId, reason })
+  }
+
+  /** Hands an `asked` tab back to its waiting run (no prior takeover required). */
+  resume(epoch: number): void {
+    this.check(epoch)
+    const state = this.state
+    if (state.kind !== 'asked') throw new Error('This tab is not waiting for a person')
+    this.change({ kind: 'agent', runId: state.runId })
+  }
+
   takeOver(connection: AbortSignal, epoch: number): void {
     this.check(epoch)
     connection.throwIfAborted()
     const state = this.state
     if (state.kind === 'human' && state.connection === connection) return
-    const interrupted = state.kind === 'agent' ? state.runId
+    const interrupted = state.kind === 'agent' || state.kind === 'asked' ? state.runId
       : state.kind === 'paused' || state.kind === 'human' ? state.interrupted : null
     this.change({ kind: 'human', connection, interrupted })
   }
@@ -71,7 +94,7 @@ export class TabControl {
   endRun(runId: string): void {
     const state = this.state
     if (state.kind === 'human' && state.interrupted === runId) this.change({ ...state, interrupted: null })
-    else if ((state.kind === 'agent' && state.runId === runId) || (state.kind === 'paused' && state.interrupted === runId)) {
+    else if ((state.kind === 'agent' && state.runId === runId) || (state.kind === 'asked' && state.runId === runId) || (state.kind === 'paused' && state.interrupted === runId)) {
       this.change({ kind: 'idle' })
     }
   }

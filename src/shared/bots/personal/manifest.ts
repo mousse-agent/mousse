@@ -182,7 +182,7 @@ export const BOT_DEFAULT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetc
 export const BOT_BROWSER_PERMISSION = 'browser'
 
 /** The browser tools a bot with the browser gets: all of them (`src/mms/run/mcp/appTools/browser.ts`). */
-export const BOT_BROWSER_TOOLS: readonly string[] = ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act']
+export const BOT_BROWSER_TOOLS: readonly string[] = ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human']
 
 /**
  * "Use the computer": see and operate apps on this computer through Cua Driver (`src/shared/computerUse.ts`), one

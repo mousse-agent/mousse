@@ -204,6 +204,26 @@ describe('NativeBrowserPip', () => {
     expect(useAppStore.getState().mainAreaOpen).toBe(true)
   })
 
+  it('shows the ask text in PiP and hands back on click', async () => {
+    const controls: Array<unknown[]> = []
+    ;(window.mousse.nativeBrowser as unknown as { control: (...args: unknown[]) => Promise<unknown> }).control = async (...args: unknown[]) => {
+      controls.push(args)
+      return byThread.t1!
+    }
+    byThread.t1 = {
+      ...byThread.t1!,
+      controls: { a: { holder: 'asked', epoch: 7, asks: 'Solve the captcha' } }
+    }
+    renderPip()
+    await settle()
+    expect(host.querySelector('.native-browser-ask-text')?.textContent).toBe('Solve the captcha')
+    const handBack = [...host.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent === 'Hand back')
+    expect(handBack).toBeTruthy()
+    await act(async () => handBack!.click())
+    await settle()
+    expect(controls).toEqual([['t1', 'a', 'release', 7]])
+  })
+
   it('follows a bot run in PiP while keeping its home tab selected', async () => {
     byThread.home = { ...byThread.home!, agentTarget: { profileId: 'p1', threadId: 'run', tabId: 'worker' } }
     byThread.run = { profileId: 'p1', threadId: 'run', tabs: [tab('worker', 'Work')], selectedId: 'worker' }

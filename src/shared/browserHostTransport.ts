@@ -47,6 +47,8 @@ export const BROWSER_HOST_MAX_TITLE_LENGTH = 1024
 export const BROWSER_HOST_MAX_ERROR_MESSAGE_LENGTH = 1000
 export const BROWSER_HOST_MAX_INPUT_TEXT_LENGTH = 1024
 export const BROWSER_HOST_MAX_WHEEL_DELTA = 10_000
+/** Maximum length of a human-handoff ask message shown in the panel/PiP/phone. */
+export const BROWSER_TAB_ASK_MAX_LENGTH = 500
 /** Maximum size of one file downloaded by a native browser tab (50 MiB). */
 export const BROWSER_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 /** Maximum recent download records carried in one frame/input metadata payload. */
@@ -276,17 +278,20 @@ export type BrowserHostRequestMessage = {
 }[BrowserHostOp]
 
 /**
- * Who controls a live tab, as main is told: nobody (`idle`), an agent's run, a person (`person`; `lease` names the
- * desktop surface of this host session that holds it, absent for a person on another device), `paused` after the
- * person who interrupted a run left, or `closed`. Never names a run or a remote connection.
+ * Who controls a live tab, as main is told: nobody (`idle`), an agent's run, the agent waiting on a person to act
+ * (`asked`, with `asks`), a person (`person`; `lease` names the desktop surface of this host session that holds it,
+ * absent for a person on another device), `paused` after the person who interrupted a run left, or `closed`. Never
+ * names a run or a remote connection.
  */
-export type BrowserTabHolder = 'idle' | 'agent' | 'person' | 'paused' | 'closed'
+export type BrowserTabHolder = 'idle' | 'agent' | 'asked' | 'person' | 'paused' | 'closed'
 
 export interface BrowserHostTabControl {
   tabId: string
   epoch: number
   holder: BrowserTabHolder
   lease?: string
+  /** What the agent asked a person to do in this tab when `holder === 'asked'`. */
+  asks?: string
 }
 
 /** Messages pushed from MMS -> Electron main over `connection_event`. Never sequenced or replayed. */
@@ -356,7 +361,7 @@ export class BrowserHostTransportError extends Error {
 
 const HOST_SESSION_ID_RE = /^bh_[A-Za-z0-9_-]{8,64}$/
 const LEASE_RE = /^bl_[A-Za-z0-9_-]{8,64}$/
-const HOLDERS: ReadonlySet<string> = new Set<BrowserTabHolder>(['idle', 'agent', 'person', 'paused', 'closed'])
+const HOLDERS: ReadonlySet<string> = new Set<BrowserTabHolder>(['idle', 'agent', 'asked', 'person', 'paused', 'closed'])
 const REQUEST_ID_RE = /^br_[A-Za-z0-9_-]{8,64}$/
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(BROWSER_HOST_ERROR_CODES)
 const INPUT_KEY_SET: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
@@ -539,10 +544,17 @@ export function isValidBrowserLease(value: unknown): value is string {
 }
 
 export function parseBrowserHostTabControl(value: unknown): BrowserHostTabControl | null {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['kind', 'hostSessionId', 'tabId', 'epoch', 'holder', 'lease'])) return null
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['kind', 'hostSessionId', 'tabId', 'epoch', 'holder', 'lease', 'asks'])) return null
   if (!isValidBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || typeof value.holder !== 'string' || !HOLDERS.has(value.holder)) return null
   if (value.lease !== undefined && (value.holder !== 'person' || !isValidBrowserLease(value.lease))) return null
-  return { tabId: value.tabId, epoch: value.epoch, holder: value.holder as BrowserTabHolder, ...(value.lease !== undefined ? { lease: value.lease } : {}) }
+  if (value.asks !== undefined && (value.holder !== 'asked' || typeof value.asks !== 'string' || value.asks.length === 0 || value.asks.length > BROWSER_TAB_ASK_MAX_LENGTH)) return null
+  return {
+    tabId: value.tabId,
+    epoch: value.epoch,
+    holder: value.holder as BrowserTabHolder,
+    ...(value.lease !== undefined ? { lease: value.lease } : {}),
+    ...(value.asks !== undefined ? { asks: value.asks } : {})
+  }
 }
 
 /** `browser.host.control` params from main, checked field by field. */

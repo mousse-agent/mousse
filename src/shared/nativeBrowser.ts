@@ -27,13 +27,16 @@ export interface NativeBrowserState {
 }
 
 /**
- * Who controls a tab, as this window sees it: an agent's run, a person on another device, nobody since a person who
- * interrupted a run left (`paused`), or this window (`you`). While it is not `you`, this window's mouse and keys do not
- * reach the page; take it over first. `epoch` is what a take over or hand back names.
+ * Who controls a tab, as this window sees it: an agent's run, the agent waiting for a person to act (`asked`, with
+ * `asks`), a person on another device, nobody since a person who interrupted a run left (`paused`), or this window
+ * (`you`). While it is not `you` or `asked`, this window's mouse and keys do not reach the page; take it over first.
+ * `epoch` is what a take over or hand back names.
  */
 export interface NativeTabControl {
-  holder: 'agent' | 'person' | 'paused' | 'you'
+  holder: 'agent' | 'asked' | 'person' | 'paused' | 'you'
   epoch: number
+  /** What the agent asked a person to do in this tab when `holder === 'asked'`. */
+  asks?: string
 }
 
 export type NativeTabControlOp = 'take' | 'release'

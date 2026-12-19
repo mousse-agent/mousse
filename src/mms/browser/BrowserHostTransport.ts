@@ -298,7 +298,31 @@ export class BrowserHostTransport {
         if (controller.signal === state.connection) return { tabId: id, epoch: state.epoch, holder: 'person', lease }
       return { tabId: id, epoch: state.epoch, holder: 'person' }
     }
+    if (state.kind === 'asked') return { tabId: id, epoch: state.epoch, holder: 'asked', asks: state.reason }
     return { tabId: id, epoch: state.epoch, holder: state.kind }
+  }
+
+  /** Current human-handoff ask text on `tabId`, if the tab is in the `asked` state. */
+  askOf(tabId: string): { epoch: number; asks: string } | undefined {
+    const state = this.controls.get(tabId)?.current
+    return state?.kind === 'asked' ? { epoch: state.epoch, asks: state.reason } : undefined
+  }
+
+  /**
+   * Resumes a tab waiting on a person (`asked` -> `agent`) at `epoch`. Refused when the tab does not belong to
+   * `threadId`, is not in `asked`, or its epoch changed.
+   */
+  resumeAsk(threadId: string, tabId: string, epoch: number): BrowserHostTabControl {
+    if (!isValidBrowserTabId(tabId)) throw new DomainRpcError('invalid_params', 'Invalid browser tab')
+    this.authorizeLocalThread(threadId)
+    const control = this.controls.get(tabId)
+    if (!control) throw new DomainRpcError('conflict', 'The tab changed. Observe it again.')
+    try {
+      control.resume(epoch)
+    } catch (error) {
+      throw new DomainRpcError('conflict', error instanceof Error ? error.message : 'The tab changed', { control: this.describeControl(tabId, control) })
+    }
+    return this.describeControl(tabId, control)
   }
 
   /** Tells the host each control change, so its desktop surfaces block local input while someone else holds the tab. */
@@ -378,6 +402,8 @@ export class BrowserHostTransport {
           this.leases.set(params.lease, lease)
         }
         control.takeOver(lease.signal, epoch)
+      } else if (control.current.kind === 'asked') {
+        control.resume(epoch)
       } else {
         if (!lease) throw new Error('Take over this tab first')
         control.handBack(lease.signal, epoch)

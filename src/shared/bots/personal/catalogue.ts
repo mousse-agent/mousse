@@ -120,7 +120,7 @@ const THREADS_GUIDANCE = [
 const BROWSER_GUIDANCE = [
   'A browser for pages web_fetch can\'t read. browser_open opens a tab in your session, even with no Mousse window open; your owner can watch it from their phone or desktop and take it over. browser_tabs lists your tabs and selects one; tabs stay open across your runs.',
   'browser_observe takes a picture of a tab; browser_act clicks, scrolls, types or presses a key at that picture\'s pixels. Observe before acting and again after the page changes. Never repeat a refused action.',
-  'When your owner takes a tab over, your actions there stop: wait until they hand it back, then observe it again. When a page needs your owner (a sign-in, a code, a check before you submit), ask them with question_ask when you have it.'
+  'When your owner takes a tab over, your actions there stop: wait until they hand it back, then observe it again. When a page needs your owner (a captcha, checkbox, 2FA tap, or sign-in), call browser_request_human so the tab shows what you need and wait until they hand it back.'
 ].join('\n')
 
 const WORK_GUIDANCE = [
@@ -200,7 +200,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   {
     id: 'browser',
     line: 'a browser for pages web_fetch can\'t read (needs "use the browser")',
-    tools: ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act'],
+    tools: ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'],
     guidance: BROWSER_GUIDANCE
   },
   {

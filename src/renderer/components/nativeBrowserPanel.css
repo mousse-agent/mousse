@@ -102,6 +102,65 @@
   min-height: 0;
 }
 
+/* Single-row handoff ask bar while an agent waits for a person in the tab. */
+.native-browser-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--ui-line);
+  background: var(--ui-surface, var(--ui-raised));
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.native-browser-ask.is-compact {
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  font-size: 12px;
+}
+
+.native-browser-ask-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--warning, #d97706);
+}
+
+.native-browser-ask-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.native-browser-ask-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.native-browser-ask-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+
+.native-browser-ask-btn:disabled {
+  opacity: 0.5;
+}
+
 /* Floating picture-in-picture shell when the panel is collapsed. Main mounts the same native view over its viewport. */
 .native-browser-pip {
   position: fixed;

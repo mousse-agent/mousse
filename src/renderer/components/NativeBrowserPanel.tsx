@@ -37,6 +37,7 @@ export function useCovered(viewport: HTMLElement | null, active: boolean): boole
 
 const HOLDER: Record<NativeTabControl['holder'], { icon: typeof Bot; status: string; title: string }> = {
   agent: { icon: Bot, status: 'The agent has this tab', title: 'The agent is using this tab. Click to take over; it waits until you hand it back.' },
+  asked: { icon: MousePointer2, status: 'Waiting for you on this tab', title: 'The agent asked you to act in this tab. Click when done to hand it back.' },
   person: { icon: Smartphone, status: 'Another device has this tab', title: 'Someone is using this tab from another device. Click to take over here.' },
   paused: { icon: Pause, status: 'The agent is paused on this tab', title: 'The agent is paused on this tab until it is handed back. Click to take over.' },
   you: { icon: MousePointer2, status: 'You have this tab', title: 'You have this tab. Click to hand it back to the agent.' }
@@ -51,12 +52,13 @@ export function NativeTabControlButton({ threadId, tabId, control, className }: 
   const [failed, setFailed] = useState<string | null>(null)
   useEffect(() => setFailed(null), [control.epoch, control.holder])
   const mine = control.holder === 'you'
+  const releases = mine || control.holder === 'asked'
   const { icon: Icon, status, title } = HOLDER[control.holder]
   const act = () => {
     if (busy) return
     setBusy(true)
     setFailed(null)
-    void controlNativeTab(threadId, tabId, mine ? 'release' : 'take', control.epoch)
+    void controlNativeTab(threadId, tabId, releases ? 'release' : 'take', control.epoch)
       .catch((error: unknown) => setFailed(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (\w+Error: )?/, '') : 'The tab changed'))
       .finally(() => setBusy(false))
   }
@@ -68,13 +70,49 @@ export function NativeTabControlButton({ threadId, tabId, control, className }: 
         aria-label="Control this tab"
         aria-pressed={mine}
         aria-disabled={busy || undefined}
-        title={failed ?? title}
+        title={failed ?? (control.holder === 'asked' && control.asks ? control.asks : title)}
         onClick={act}
       >
         <Icon size={14} aria-hidden="true" />
       </button>
       <span className="sr-only" role="status">{status}</span>
     </>
+  )
+}
+
+/** Calm single-row bar shown while the agent waits for a person to finish a step in the tab. */
+export function NativeTabAskBar({
+  threadId,
+  tabId,
+  control,
+  compact = false
+}: {
+  threadId: string
+  tabId: string
+  control: NativeTabControl
+  compact?: boolean
+}) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  useEffect(() => setFailed(null), [control.epoch, control.holder])
+  if (control.holder !== 'asked') return null
+  const text = control.asks?.trim() || 'Waiting for you in this tab'
+  const handBack = () => {
+    if (busy) return
+    setBusy(true)
+    setFailed(null)
+    void controlNativeTab(threadId, tabId, 'release', control.epoch)
+      .catch((error: unknown) => setFailed(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (\w+Error: )?/, '') : 'The tab changed'))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div className={`native-browser-ask${compact ? ' is-compact' : ''}`} role="status">
+      <span className="native-browser-ask-dot" aria-hidden="true" />
+      <span className="native-browser-ask-text" title={failed ?? text}>{failed ?? text}</span>
+      <button type="button" className="native-browser-ask-btn" disabled={busy} onClick={handBack}>
+        Hand back
+      </button>
+    </div>
   )
 }
 
@@ -87,8 +125,8 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
   const state = useNativeBrowser(threadId)
   const tab = state?.tabs.find((entry) => entry.id === state.selectedId)
   const control = tab ? state?.controls?.[tab.id] : undefined
-  // Someone else holds the tab: main keeps this window's input off the page, and the toolbar waits too.
-  const locked = control !== undefined && control.holder !== 'you'
+  // Someone else holds the tab (and is not asking this person to act): main keeps input off the page, toolbar waits.
+  const locked = control !== undefined && control.holder !== 'you' && control.holder !== 'asked'
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   const covered = useCovered(viewport, showing)
   const placed = showing && !covered && Boolean(tab)
@@ -194,6 +232,7 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
         </label>
         {tab && control && <NativeTabControlButton threadId={threadId} tabId={tab.id} control={control} className="native-browser-control-btn" />}
       </form>
+      {tab && control && <NativeTabAskBar threadId={threadId} tabId={tab.id} control={control} />}
       <div ref={setViewport} className="native-browser-viewport" />
     </div>
   )

@@ -2,6 +2,7 @@ import {
   BROWSER_HOST_INPUT_KEYS,
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
   BROWSER_HOST_MAX_WHEEL_DELTA,
+  BROWSER_TAB_ASK_MAX_LENGTH,
   BrowserHostTransportError,
   type BrowserHostDownloads,
   type BrowserHostFrameMimeType,
@@ -19,7 +20,7 @@ export interface AgentBrowserCaller {
 }
 
 /** Who holds a tab, as its agent reads it. */
-export type AgentTabHolder = 'you' | 'free' | 'person' | 'paused' | 'another_run'
+export type AgentTabHolder = 'you' | 'asked' | 'free' | 'person' | 'paused' | 'another_run'
 
 export interface AgentBrowserTab {
   id: string
@@ -29,6 +30,8 @@ export interface AgentBrowserTab {
   canGoBack: boolean
   canGoForward: boolean
   holder: AgentTabHolder
+  /** Set while the agent asked a person to act in this tab. */
+  asks?: string
   /** The tab this thread's agent works in (`AgentBrowser.target`). */
   target: boolean
 }
@@ -278,6 +281,62 @@ export class AgentBrowser {
     return { tabId: id, ...(note ? { note } : {}) }
   }
 
+  /**
+   * Marks `tabId` (default: the target) as waiting for a person to act (captcha, checkbox, 2FA) and waits until a
+   * person hands it back/resumes, the tab closes, the run ends, or `signal` aborts.
+   */
+  async requestHuman(caller: AgentBrowserCaller, tabId: string | undefined, rawReason: string, signal: AbortSignal): Promise<{ tabId: string; status: 'resumed' }> {
+    const reason = typeof rawReason === 'string' ? rawReason.trim() : ''
+    if (!reason) throw new AgentBrowserError('invalid', 'Tell the person briefly what you need them to do in the tab.')
+    if (reason.length > BROWSER_TAB_ASK_MAX_LENGTH) throw new AgentBrowserError('invalid', `Keep the request under ${BROWSER_TAB_ASK_MAX_LENGTH} characters.`)
+    const run = this.run(caller)
+    const tab = await this.resolve(caller, tabId, signal)
+    this.live(caller, run, signal)
+    const control = this.host.controls.observe(tab.id, tab.documentVersion)
+    try {
+      this.claim(caller, run, tab.id, control)
+      control.ask(caller.runId, reason)
+    } catch {
+      throw this.changed(caller, tab.id)
+    }
+    // Invalidate any stale screenshot seen before the person interacts with the page.
+    run.seen.delete(tab.id)
+    this.setTarget(caller.threadId, tab.id)
+
+    for (;;) {
+      const state = control.current
+      if (state.kind === 'agent' && state.runId === caller.runId) {
+        this.live(caller, run, signal)
+        return { tabId: tab.id, status: 'resumed' }
+      }
+      if (state.kind === 'closed') {
+        throw new AgentBrowserError('not_found', 'A person closed this tab while waiting.')
+      }
+      const waitingOnThisRun =
+        (state.kind === 'asked' && state.runId === caller.runId) ||
+        (state.kind === 'human' && state.interrupted === caller.runId) ||
+        (state.kind === 'paused' && state.interrupted === caller.runId)
+      if (!waitingOnThisRun) {
+        throw this.changed(caller, tab.id)
+      }
+      if (signal.aborted || this.runs.get(caller.runId) !== run) {
+        control.endRun(caller.runId)
+        throw new AgentBrowserError('cancelled', 'The call was cancelled.')
+      }
+      await new Promise<void>((resolve) => {
+        const changed = control.changeSignal
+        const done = () => {
+          changed.removeEventListener('abort', done)
+          signal.removeEventListener('abort', done)
+          resolve()
+        }
+        if (changed.aborted || signal.aborted) { done(); return }
+        changed.addEventListener('abort', done, { once: true })
+        signal.addEventListener('abort', done, { once: true })
+      })
+    }
+  }
+
   /** The run is over: it gives back every tab it claimed. A person's paused takeover then hands back to no one. */
   runEnded(runId: string): void {
     this.ended.add(runId)
@@ -359,6 +418,7 @@ export class AgentBrowser {
     const state = this.host.controls.get(tabId)?.current
     if (!state || state.kind === 'idle' || state.kind === 'closed') return 'free'
     if (state.kind === 'agent') return state.runId === caller.runId ? 'you' : 'another_run'
+    if (state.kind === 'asked') return state.runId === caller.runId ? 'asked' : 'another_run'
     return state.kind === 'human' ? 'person' : 'paused'
   }
 
@@ -368,6 +428,7 @@ export class AgentBrowser {
   }
 
   private describe(caller: AgentBrowserCaller, tab: BrowserHostLiveTab): AgentBrowserTab {
+    const state = this.host.controls.get(tab.id)?.current
     return {
       id: tab.id,
       title: tab.title,
@@ -376,6 +437,7 @@ export class AgentBrowser {
       canGoBack: tab.canGoBack,
       canGoForward: tab.canGoForward,
       holder: this.holder(caller, tab.id),
+      ...(state?.kind === 'asked' ? { asks: state.reason } : {}),
       target: this.targets.get(caller.threadId) === tab.id
     }
   }
@@ -395,6 +457,7 @@ export class AgentBrowser {
 }
 
 function holderNote(holder: AgentTabHolder): string | undefined {
+  if (holder === 'asked') return 'This tab is waiting for a person to finish your request. Wait until they hand it back, then observe it again.'
   if (holder === 'person') return 'A person has taken over this tab. Wait until they hand it back, then observe it again.'
   if (holder === 'paused') return 'A person took over this tab and left. It stays paused until they hand it back.'
   if (holder === 'another_run') return 'Another run is using this tab.'

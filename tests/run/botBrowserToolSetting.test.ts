@@ -36,7 +36,7 @@ describe("the browser tools and the profile's tool list", () => {
     for (const tool of MOUSSE_BUILTIN_TOOLS.filter((entry) => entry.group === 'browser'))
       expect(tool.description, tool.id).not.toMatch(/managed browser|session|observation|host-selected/i)
     expect(MOUSSE_BUILTIN_TOOL_GROUPS.find((group) => group.id === 'browser')?.description).not.toMatch(/managed browser|host-selected/i)
-    for (const gone of ['browser_screenshot', 'browser_find', 'browser_wait', 'browser_extract', 'browser_request_human'])
+    for (const gone of ['browser_screenshot', 'browser_find', 'browser_wait', 'browser_extract'])
       expect(isIdempotentTool(gone), gone).toBe(false)
   })
 })

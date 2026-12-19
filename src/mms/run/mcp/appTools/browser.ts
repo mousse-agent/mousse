@@ -1,4 +1,4 @@
-import { BROWSER_HOST_INPUT_KEYS, BROWSER_HOST_MAX_INPUT_TEXT_LENGTH, BROWSER_HOST_MAX_URL_LENGTH, BROWSER_HOST_MAX_WHEEL_DELTA, isValidBrowserTabId, type BrowserHostInputKey } from '../../../../shared/browserHostTransport'
+import { BROWSER_HOST_INPUT_KEYS, BROWSER_HOST_MAX_INPUT_TEXT_LENGTH, BROWSER_HOST_MAX_URL_LENGTH, BROWSER_HOST_MAX_WHEEL_DELTA, BROWSER_TAB_ASK_MAX_LENGTH, isValidBrowserTabId, type BrowserHostInputKey } from '../../../../shared/browserHostTransport'
 import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import { isWebUrl } from '../../../../shared/nativeBrowser'
 import { AgentBrowserError, type AgentBrowser, type AgentBrowserAction, type AgentBrowserCaller, type AgentBrowserErrorCode } from '../../../browser/AgentBrowser'
@@ -56,6 +56,21 @@ const ACT_SCHEMA: JsonSchema = {
     key: { type: 'string', enum: [...BROWSER_HOST_INPUT_KEYS] }
   },
   required: ['action'],
+  additionalProperties: false
+}
+
+const REQUEST_HUMAN_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    tabId: TAB_ID,
+    reason: {
+      type: 'string',
+      minLength: 1,
+      maxLength: BROWSER_TAB_ASK_MAX_LENGTH,
+      description: 'Short plain request telling the person what to do in this tab (e.g. "Solve the captcha" or "Approve the 2FA prompt").'
+    }
+  },
+  required: ['reason'],
   additionalProperties: false
 }
 
@@ -200,6 +215,20 @@ export function browserTools(host: AppToolHost): MousseTool[] {
         const action = actionOf(args)
         const done = await browser().act(caller(ctx), tabIdOf(args.tabId), action, ctx.signal)
         return { text: JSON.stringify({ done: action.kind, tabId: done.tabId, ...(done.note ? { note: done.note } : {}), next: 'Observe the tab to see the result.' }) }
+      })
+    },
+    {
+      name: 'browser_request_human',
+      description: 'Asks a person to perform a step in a browser tab (such as a captcha, checkbox, or 2FA prompt). The tab shows your request and stays open for them until they hand it back, then this call returns. Observe the tab again after it resumes.',
+      inputSchema: REQUEST_HUMAN_SCHEMA,
+      access: 'actsAsCaller',
+      class: 'mutation',
+      ...common('browser_request_human', true),
+      handler: (args, ctx) => run(async () => {
+        const reason = args.reason
+        if (typeof reason !== 'string') throw new AgentBrowserError('invalid', 'reason must be a short text request.')
+        const done = await browser().requestHuman(caller(ctx), tabIdOf(args.tabId), reason, ctx.signal)
+        return { text: JSON.stringify({ ...done, next: 'The person handed the tab back. Observe it before acting.' }) }
       })
     }
   ]

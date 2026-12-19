@@ -111,7 +111,7 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
   'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'create_quick_action',
   // The browser holds the owner's sign-ins: work an outside payload started never drives it.
-  'browser_open', 'browser_tabs', 'browser_observe', 'browser_act'
+  'browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'
 ])
 
 /** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
