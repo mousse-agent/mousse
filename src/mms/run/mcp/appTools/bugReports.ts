@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import type { BugReportOutcome } from '../../../../shared/bugReports'
 import { BugReportError } from '../../../bugReports/BugReportService'
 import type { AppToolHost } from './host'

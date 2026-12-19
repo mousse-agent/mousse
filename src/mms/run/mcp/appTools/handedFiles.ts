@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { BOT_ATTACH_TOOL as BOT_FILES_ATTACH } from '../../../../shared/bots/personal/manifest'
 import { MAX_HANDED_FILE_CAPTION_CHARS, MAX_HANDED_FILE_NAME_CHARS, MAX_HANDED_FILES } from '../../../../shared/handedFiles'
 import { HANDED_FILES_SHOWN_TEXT, HandedFilesArgumentsError } from '../../../handedFiles/attach'

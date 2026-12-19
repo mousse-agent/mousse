@@ -19,6 +19,9 @@ import { BOT_KEYS, type MethodRefs } from '../../bridge/refDeclarations'
 /** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one is sent the message without it. */
 export const BOT_SPOKEN_SEND_VERSION = 5
 
+/** The `bots.chat.stop` version from which a bot's computer takes `activationId`; an older one is sent the Stop without it. */
+export const BOT_CHAT_STOP_TURN_VERSION = 2
+
 export interface BotMethodCallers {
   callers: 'window' | 'this_computer'
   refusal: string
@@ -160,7 +163,8 @@ export const BOT_METHODS = {
   // never a window (`fromBot`), and taken only for an offer made for that device.
   // The same outcome again changes nothing, so it is not kept in the request ledger.
   'bots.offers.outcome': { level: 'use', remote: { capability: 'chat', mutating: false, required: ['botId', 'offerId', 'state'], optional: ['to'], fromBot: true }, refs: BY_BOT },
-  'bots.chat.stop': { level: 'use', local: chat(['botId']), remote: chats(['botId']), refs: BY_BOT },
+  // 2: `activationId`, the turn the chat shows: a notice's turn stops alone (`BOT_CHAT_STOP_TURN_VERSION`).
+  'bots.chat.stop': { level: 'use', local: chat(['botId', 'activationId']), remote: chats(['botId'], ['activationId'], BOT_CHAT_STOP_TURN_VERSION), refs: BY_BOT },
   'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']), refs: BY_BOT },
   // Allow on a permission ask is a grant, and Not now answers the same card.
   'bots.asks.answer': { level: 'full', local: chat(['botId', 'askId', 'answer']), remote: chats(['botId', 'askId', 'answer']), refs: BY_BOT },

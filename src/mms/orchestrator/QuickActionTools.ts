@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 
 export type QuickActionKind = 'send-current' | 'send-new-chat' | 'bash'
 

@@ -139,7 +139,7 @@ describe('a send bound to what was shown (expect)', () => {
       }
       expect(waits()).toBe(true)
       expect(peer).not.toBeNull()
-      expect(mms.threads.loadMessageQueue(thread.id)).toEqual([])
+      expect(mms.runEngine.queue.list(thread.id)).toEqual([])
       expect(mms.orchestrator.getMessages(thread.id).filter((message) => message.role === 'user')).toEqual([])
       expect(engine().listRuns(thread.id).map((entry) => entry.status)).toEqual(['cancelled'])
     } finally {

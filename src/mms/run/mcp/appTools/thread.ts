@@ -8,7 +8,9 @@ import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ThreadPullRequestLink } from '../../../../shared/pullRequests'
 import { describeApprovalRefusal } from '../../approvalRights'
 import { QueueAccessError, QueueConflictError } from '../../../queue/ThreadMessageQueue'
-import { readRunResultText } from '../../delegation/hold'
+import { childHoldReasons, currentRun, readRunResultText } from '../../delegation/hold'
+import { runStandingOf } from '../../delegation/subagentView'
+import type { RunStanding, SubagentHoldReason } from '../../../../shared/subagents'
 import { hostingTurn } from '../../nativeHelpers'
 import type { RunEngine } from '../../RunEngine'
 import { TERMINAL_RUN_STATUSES, isAgentNoteRow, type AgentActor, type AgentNotePayload, type DelegationRecord, type RunRecord, type ThreadEvent } from '../../types'
@@ -188,6 +190,16 @@ const THREAD_REMOTE_FIRST_MESSAGE_MAX_CHARS = ROUTED_AGENT_BODY_MAX
 /** `thread_wait` waits this long unless told otherwise (MCP clients give up on a call after about a minute) and never longer than the cap. */
 export const THREAD_WAIT_DEFAULT_MS = 45_000
 export const THREAD_WAIT_MAX_MS = 300_000
+
+/**
+ * Whether a thread's current run says more than `thread_list`'s `status` and `activeRunId`: it is paused, it continues
+ * an earlier run, or it ended without completing (failed, uncertain, interrupted, cancelled). A listed row carries it
+ * only then, so every row does not repeat its latest run.
+ */
+function notableRun(run: RunStanding): boolean {
+  return run.status === 'paused' || run.continues !== undefined || run.endReason !== undefined
+}
+
 /** A run's error text is cut to this many characters in `thread_wait`. */
 const THREAD_WAIT_ERROR_MAX_CHARS = 1_000
 /** A `manage` search reads the transcripts of this many threads at most (the most recently updated). */
@@ -1624,6 +1636,17 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     return below.some((id) => engine.getActiveRun(id)) ? result('active', true) : result('idle')
   }
   /**
+   * What `standingOf`'s status hides, read separately so `thread_list` reads it only for the rows it keeps: `currentRun`,
+   * the thread's current run (`currentRun`, `RunStanding`: paused until when, continuing an earlier run, why it failed or
+   * was interrupted), and `holdReasons`, with no live run, what it left running or still has to read (`childHoldReasons`).
+   * Nothing here comes from elapsed time.
+   */
+  const runDetailsOf = (threadId: string): { currentRun?: RunStanding; holdReasons?: SubagentHoldReason[] } => {
+    const current = currentRun(engine.store, threadId)
+    const holdReasons = current && !TERMINAL_RUN_STATUSES.has(current.status) ? [] : childHoldReasons(engine.store, threadId)
+    return { ...(current ? { currentRun: runStandingOf(current) } : {}), ...(holdReasons.length ? { holdReasons } : {}) }
+  }
+  /**
    * `thread_create` with `computer` (issue #1160): a top-level thread on another of the user's computers, in its copy of
    * this thread's repository. The host checks and records the launch before any call, and every call there is marked as
    * this agent's; a retry with the same key continues that launch. Refusals come back with their code, never as a throw.
@@ -2375,12 +2398,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    */
   const localSummary = (meta: Thread, messages: number) => {
     const { status, activeRunId, waitingOnSubagents } = standingOf(meta.id, subagentDescendantsIn(host.listThreads?.() ?? [])(meta.id))
+    const { currentRun: run, holdReasons } = runDetailsOf(meta.id)
     return {
       title: oneLine(meta.name),
       project: projectName(meta.projectId),
       status,
       activeRunId,
       waitingOnSubagents,
+      ...(run ? { currentRun: run } : {}),
+      ...(holdReasons ? { holdReasons } : {}),
       model: modelOf(meta.modelOverride),
       lastCompletedAt: lastCompletedAt(engine.listRuns(meta.id, { limit: 20 })),
       pullRequest: pullRequestOf(meta.pullRequest),
@@ -2616,6 +2642,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const listed = page((thread) => {
             const { status, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
             if (args.status !== undefined && args.status !== status) return undefined
+            const { currentRun: run, holdReasons } = runDetailsOf(thread.id)
             return {
               id: thread.id,
               link: linkOf(thread.id),
@@ -2623,6 +2650,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
               project: (thread.projectId && projectNames.get(thread.projectId)) || null,
               status,
               ...(waitingOnSubagents ? { waitingOnSubagents: true } : {}),
+              ...(run && notableRun(run) ? { run } : {}),
+              ...(holdReasons ? { holdReasons } : {}),
               updatedAt: thread.updatedAt,
               ...(thread.createdByThreadId === ctx.caller.threadId ? { startedByYou: true } : {}),
               // Archived, or out of the owner's sidebar (`thread_update hidden`).
@@ -2636,6 +2665,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const listed = page((thread) => {
           const { status, activity, activeRunId, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
           if (args.status !== undefined && args.status !== status) return undefined
+          const { currentRun: run, holdReasons } = runDetailsOf(thread.id)
           return {
             id: thread.id,
             link: linkOf(thread.id),
@@ -2650,6 +2680,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             status,
             ...(waitingOnSubagents ? { waitingOnSubagents: true } : {}),
             activeRunId,
+            // Only what `status` and `activeRunId` do not already say: a pause, a continued run, a run that ended badly.
+            ...(run && notableRun(run) ? { run } : {}),
+            ...(holdReasons ? { holdReasons } : {}),
             queuedCount: activity.queuedCount,
             pendingQuestionCount: activity.pendingQuestions.length,
             // The questions themselves (request ids, prompts, options) are for a manager.

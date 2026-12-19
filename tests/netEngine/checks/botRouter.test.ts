@@ -26,7 +26,7 @@ import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { BOT_SHOWN_FILE_VERSION, botFileRef, shownFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
-import { BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -346,6 +346,28 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
+  it("hands Stop's turn to the bot's computer, and sends one from before that word the Stop alone", async () => {
+    const stop = vi.spyOn(owner.mms.personalBots!.service, 'chatStop')
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    try {
+      await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
+      expect(stop).toHaveBeenLastCalledWith(expect.any(String), 'act_gone')
+      const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+        const versions = await offered.apply(client, args)
+        return versions && { ...versions, 'bots.chat.stop': BOT_CHAT_STOP_TURN_VERSION - 1 }
+      })
+      try {
+        await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
+      } finally {
+        older.mockRestore()
+      }
+      expect(stop.mock.lastCall![1]).toBeUndefined()
+    } finally {
+      stop.mockRestore()
+    }
+  }, 60_000)
+
   it('replays a stale folder approval refusal and grants only the requested read on a fresh answer', async ({ onTestFinished }) => {
     const service = owner.mms.personalBots!.service
     const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
@@ -508,8 +530,10 @@ describe('a window’s calls about a bot of another computer', () => {
     mkdirSync(mine, { recursive: true })
     const picture = png(70 * 1024, 1)
     writeFileSync(join(mine, 'pic.png'), picture)
+    // A reply with a picture keeps the message it answers.
+    const asked = owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Send me a picture.' })
     const from = fabric.crossed.length
-    const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }] })
+    const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }], replyTo: asked.id })
     // One send, with "Work on threads" off on the owner: the send opened, the file's bytes on the bulk lane (no file
     // ahead of the message), then the message naming it; the bot's computer has it in the bot's files.
     expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
@@ -519,6 +543,8 @@ describe('a window’s calls about a bot of another computer', () => {
     const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Look')!
     expect(there.attachments).toEqual([{ name: 'pic.png', path: join(folder, message.attachments[0].path) }])
     expect(readFileSync(there.attachments![0]!.path).equals(picture)).toBe(true)
+    expect(message.replyTo).toMatchObject({ id: asked.id, text: 'Send me a picture.' })
+    expect(there.replyTo).toMatchObject({ id: asked.id })
     // The window shows it from a file of this computer, the same bytes.
     const shown = await viewer.dispatch('bots.remote.file', { botId: q, path: message.attachments[0].path })
     expect(shown).toMatchObject({ name: 'pic.png', size: picture.length })

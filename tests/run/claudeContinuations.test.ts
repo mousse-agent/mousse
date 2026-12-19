@@ -12,6 +12,7 @@ import type { DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegati
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
+import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import { Reconciler } from '../../src/mms/run/Reconciler'
@@ -104,7 +105,9 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       return 'Parent done.'
     })
     // The `claude` instance runs on this service through the real driver, live host included.
-    const d = phase6Daemon(home, [parentAdapter], { drivers: [claudeCodeDriver({ builtIn: () => service })] })
+    const instances = new ProviderInstanceService()
+    instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
+    const d = phase6Daemon(home, [parentAdapter], { drivers: [claudeCodeDriver({ builtIn: () => service })], instances })
     stops.push(d.stop)
     if (options.mcp) {
       const credentials = new McpCredentials(d.engine.store)
@@ -120,6 +123,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
 
     await d.orch.send('go', false, { threadId: parent.id, clientRequestId: 'go' })
     const builder = out.builder as Json
+    expect(builder.childRunId, JSON.stringify(builder)).toBeTruthy()
     await waitFor(() => d.engine.getRun(builder.childRunId)?.status === 'completed', 'the Builder\'s first turn')
     const task = () => d.engine.delegations.get(builder.delegationId)!
     const callMousse = async (name: string, args: Record<string, unknown> = {}) => {

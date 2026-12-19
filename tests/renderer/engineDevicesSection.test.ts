@@ -673,7 +673,7 @@ describe('Settings → Devices, new networking', () => {
           node: 'n1',
           route: 'relay',
           online: true,
-          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic'],
+          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic://direct'],
           relay: { allowed: ['relay://relay.example.net:443'] }
         })
       ]
@@ -1952,6 +1952,25 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.querySelector('[aria-label="Routes to Studio"]')?.textContent).not.toContain('no UDP reply')
   })
 
+  it('shows Direct QUIC saved earlier as quic once, as Direct QUIC', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          via: 'relay.example.net:443',
+          viaDestination: DESTINATION,
+          transport: 'relay',
+          relay: { allowed: [DESTINATION] },
+          addresses: ['quic', 'quic://direct']
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows().filter((row) => row.startsWith('Direct QUIC'))).toHaveLength(1)
+    expect(routeRows().some((row) => /Internet\s*quic/.test(row))).toBe(false)
+  })
+
   it('puts a QUIC attempt’s result on the owner-added Direct QUIC row and keeps its Remove', async () => {
     daemon({
       devices: [
@@ -1962,7 +1981,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           viaDestination: DESTINATION,
           transport: 'relay',
           relay: { allowed: [DESTINATION] },
-          addresses: ['quic'],
+          addresses: ['quic://direct'],
           directMisses: [{ kind: 'quic', why: 'no_answer', reason: 'no direct path: Deadline', at: 1 }]
         })
       ]

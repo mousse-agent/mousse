@@ -95,6 +95,34 @@ describe('thread database workers', () => {
     expect(new ThreadDbStore(client).load(folder).messages.map((item) => item.id)).toEqual(['a', 'b', 'c'])
   })
 
+  it('a background save with nothing to write still collects unused blobs, on the write worker', async () => {
+    const { mkdirSync, readdirSync, utimesSync, existsSync } = await import('node:fs')
+    const folder = join(out, 'collect')
+    mkdirSync(folder)
+    client.callSync('create', folder)
+    const writer = new ThreadDbStore(client)
+    const kept = { id: 'kept', role: 'user', content: 'kept', timestamp: 't' } as ChatMessage
+    // Text over 64 KiB is kept in a blob; removing its message leaves the blob unused, and too new to collect.
+    writer.save(folder, { messages: [kept, { id: 'big', role: 'user', content: 'x'.repeat(70_000), timestamp: 't' } as ChatMessage] })
+    writer.save(folder, { messages: [kept] })
+    const blobs = (): string[] => existsSync(join(folder, 'blobs')) ? readdirSync(join(folder, 'blobs'), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : []
+    expect(blobs()).toHaveLength(1)
+    const old = new Date(Date.now() - 2 * 60 * 60_000)
+    for (const name of blobs()) utimesSync(join(folder, 'blobs', name.slice(0, 2), name), old, old)
+    // A store that never collected it (another process, or this one after an hour): the collection is due.
+    const store = new ThreadDbStore(client)
+    const loaded = store.load(folder).messages
+    const callSync = vi.spyOn(client, 'callSync')
+    try {
+      await store.checkInBackground(folder)
+      expect(await store.saveInBackground(folder, { messages: loaded })).toMatchObject({ inserted: 0, updated: 0, deleted: 0 })
+      expect(callSync).not.toHaveBeenCalled()
+    } finally {
+      callSync.mockRestore()
+    }
+    expect(blobs()).toEqual([])
+  })
+
   it('stores, row for row, what the save that waits stores', async () => {
     const { mkdirSync } = await import('node:fs')
     const waited = join(out, 'same-waited')

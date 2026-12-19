@@ -1,12 +1,13 @@
 import { useState } from 'react'
-import { useThreadNode } from '../hooks/useThreadCatchUp'
-import { DelayedLoader } from './ui/DelayedLoader'
+import { useThreadCatchUp, useThreadNode } from '../hooks/useThreadCatchUp'
+import { DelayedLoader, useShownAfter } from './ui/DelayedLoader'
 import { RefreshCw } from '../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, refreshComputers, useComputer } from '../lib/computers'
 import { computerFailureLine, type ComputerFailureKind } from '../../shared/bridge/computerErrors'
+import { isTurnActivePhase } from '../../shared/types'
 import { ipcErrorLine } from '../lib/errorText'
 import { forgetMessageImageRequests } from '../lib/messageImages'
-import { retryOpenThread } from '../lib/threadActions'
+import { OPENING_CUE_MS, retryOpenThread } from '../lib/threadActions'
 import { openingCueOf, useAppStore } from '../stores/appStore'
 import '../styles/threadOpening.css'
 
@@ -54,19 +55,38 @@ function ThreadOpeningTitleView({ threadId }: { threadId: string }) {
 
 /**
  * The transcript of the shown thread while it has none to show: "Couldn't reach <computer>" with Retry when it could
- * not be read, or when its computer can't be reached (never an empty new-thread screen). While it is still loading
- * nothing is drawn here, and the composer does not say "Connecting…" either: that means this app lost its own service.
- * A slow catch-up says "Syncing…" in the thread's status line instead (`TurnProgressRow` with `syncing`). Null otherwise.
+ * not be read, or when its computer can't be reached (never an empty new-thread screen), and a quiet inline loader
+ * while it is still waiting for its messages (never composer "Connecting…", and never competing with Working or
+ * "Syncing…"). Null otherwise.
  */
-export function ThreadOpeningView() {
+export function ThreadOpeningView({ working = false }: { working?: boolean } = {}) {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const empty = useAppStore((s) => s.messages.length === 0)
   const failed = useAppStore((s) => (s.transcriptFailed && s.transcriptFailed.threadId === s.activeThreadId ? s.transcriptFailed : null))
+  const pending = useAppStore((s) => s.activeThreadId !== null && s.transcriptPending)
+  const cue = useAppStore(openingCueOf)
+  const turnActive = useAppStore((s) => Boolean(s.activeThreadId && isTurnActivePhase(s.turnStates[s.activeThreadId]?.phase ?? 'idle')))
+  const catchUpPhase = useThreadCatchUp(activeThreadId).phase
   const { node, unreachable } = useThreadComputerStatus(activeThreadId)
   if (!activeThreadId || !empty) return null
   if (failed) return <ThreadOpenFailed threadId={activeThreadId} reason={failed.reason} kind={failed.kind} />
   if (node && unreachable) return <ThreadOpenFailed threadId={activeThreadId} reason={undefined} kind={unreachable} />
-  return null
+  if (!pending || working || turnActive || catchUpPhase === 'shown' || catchUpPhase === 'leaving') return null
+  return <ThreadOpeningLoading key={activeThreadId} threadId={activeThreadId} delayMs={cue === activeThreadId ? 0 : OPENING_CUE_MS} />
+}
+
+function ThreadOpeningLoading({ threadId, delayMs }: { threadId: string; delayMs: number }) {
+  const shown = useShownAfter(delayMs)
+  const node = useThreadNode(threadId)
+  const computer = useComputerName(node)
+  if (delayMs > 0 && !shown) return null
+  const label = node ? `Loading from ${computer}…` : 'Loading thread'
+  return (
+    <div className="thread-opening-view thread-opening-loading" data-thread-opening="loading">
+      <DelayedLoader size="small" delayMs={0} label={label} />
+      {node && <p className="thread-opening-line">{label}</p>}
+    </div>
+  )
 }
 
 /** The status of the computer a thread runs on; `unreachable` is its kind when nothing can be asked of it (the window's problem names). */

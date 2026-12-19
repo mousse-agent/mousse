@@ -231,7 +231,7 @@ describe('Claude Subscription children', () => {
     const { service, options, input } = fixture()
     await service.chat(input({ child: SHARED }))
     service.commitConversation('child', 'history')
-    await service.chat(input({ child: SHARED, history: 'history' }))
+    await service.chat(input({ child: SHARED, headEntryId: 'history' }))
     expect(options[1].resume).toBe('vendor-session')
     for (const turn of options) {
       expect(turn.permissionMode).toBe('default')
@@ -248,7 +248,7 @@ describe('Claude Subscription children', () => {
     const { service, options, input } = fixture()
     await service.chat(input({ child: ISOLATED }))
     service.commitConversation('child', 'history')
-    await service.chat(input({ child: ISOLATED, history: 'history' }))
+    await service.chat(input({ child: ISOLATED, headEntryId: 'history' }))
     for (const turn of options) {
       expect(turn).toMatchObject({ permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true })
       untouched(turn)

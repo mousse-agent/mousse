@@ -50,7 +50,14 @@ describe('the relay trust rule', () => {
     account?: string[]
     trust: ReturnType<typeof relayTrust>
   }> = [
-    { name: 'own relay, same address', route: { destination: OWN, approved: false }, trust: 'own' },
+    // Only a Plus computer's managed relay is automatic: every other relay waits for Add route.
+    { name: 'own relay, same address', route: { destination: OWN, approved: false }, trust: undefined },
+    {
+      name: 'Mousse relay on a pairing that is not Plus',
+      route: { destination: HOSTED, approved: false, relay: OTHER_ID },
+      known: { hostedIds: new Set(), mousseDestinations: new Set([HOSTED]) },
+      trust: undefined
+    },
     {
       name: 'another address beside this computer’s own relay id',
       route: { destination: OWN_BY_NAME, approved: false, relay: OWN_ID },
@@ -65,6 +72,7 @@ describe('the relay trust rule', () => {
       name: 'Mousse relay, by a destination an inbound session came through',
       route: { destination: HOSTED, approved: false, relay: OTHER_ID },
       known: { hostedIds: new Set(), mousseDestinations: new Set([HOSTED]) },
+      account: [MAC],
       trust: 'mousse'
     },
     {
@@ -77,6 +85,7 @@ describe('the relay trust rule', () => {
       name: 'Mousse relay, by its mousse.work name, with no id heard',
       route: { destination: 'relay://relay-eu1.mousse.work:443', approved: false, relay: OTHER_ID },
       known: { hostedIds: new Set() },
+      account: [MAC],
       trust: 'mousse'
     },
     {
@@ -88,7 +97,7 @@ describe('the relay trust rule', () => {
       name: 'allowed for another device',
       route: { destination: STRANGER, approved: false, relay: OTHER_ID },
       others: { [LAPTOP]: [{ destination: STRANGER, approved: true, source: 'manifest', relay: OTHER_ID }] },
-      trust: 'known'
+      trust: undefined
     },
     {
       name: 'offered, not allowed, for another device',
@@ -100,7 +109,7 @@ describe('the relay trust rule', () => {
       name: 'offered by a device on the owner’s account',
       route: { destination: STRANGER, approved: false, relay: OTHER_ID },
       account: [MAC],
-      trust: 'account'
+      trust: undefined
     },
     { name: 'never trusted here', route: { destination: STRANGER, approved: false, relay: OTHER_ID }, trust: undefined },
     { name: 'already allowed', route: { destination: OWN, approved: true, source: 'manifest' }, trust: undefined },
@@ -136,7 +145,7 @@ describe('the relay trust rule', () => {
       name: 'own relay, dismissed for another device only',
       route: { destination: OWN, approved: false },
       dismissed: [dismissKey(LAPTOP, OWN)],
-      trust: 'own'
+      trust: undefined
     }
   ]
 

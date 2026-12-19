@@ -1808,7 +1808,7 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
-    method('bots.chat.stop', async (p, port) => port.chatStop(botId(p))),
+    method('bots.chat.stop', async (p, port) => port.chatStop(botId(p), typeof p.activationId === 'string' ? p.activationId : undefined)),
     method('bots.work.stop', async (p, port) => {
       try {
         return await port.workStop(botId(p), p.workId as string)

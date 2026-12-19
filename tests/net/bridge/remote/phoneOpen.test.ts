@@ -19,15 +19,14 @@ import { NetDatabase } from '../../../../src/mms/net/store/database'
 import { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../../src/mms/net/clock'
-import { ThreadDisplayProjection, ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote'
+import { ThreadDisplayProjection } from '../../../../src/mms/bridge/remote/ThreadDisplayProjection'
+import { ThreadStreamAdapter, type ThreadSourceEvent } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import { newId, type StreamId } from '../../../../src/shared/net'
-import { cleanup } from '../hub/fixture'
 
 const cleanups: Array<() => void> = []
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks()
   for (const dispose of cleanups.splice(0).reverse()) dispose()
-  await cleanup()
 })
 
 const KIB = 1024,
