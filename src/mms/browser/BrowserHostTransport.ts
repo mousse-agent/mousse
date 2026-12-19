@@ -308,6 +308,25 @@ export class BrowserHostTransport {
     return () => this.personClosedListeners.delete(listener)
   }
 
+  /** Marks `tabId` closed and tells listeners (e.g. `AgentBrowser`) a person closed it, from desktop or another device. */
+  notifyPersonClosed(threadId: string, tabId: string, runId?: string | null): void {
+    const control = this.controls.get(tabId)
+    const state = control?.current
+    const resolvedRunId = runId !== undefined ? runId : state
+      ? (state.kind === 'agent' || state.kind === 'asked' ? state.runId
+        : state.kind === 'human' || state.kind === 'paused' ? state.interrupted : null)
+      : null
+    control?.close()
+    this.liveTabs = this.liveTabs.filter((tab) => tab.id !== tabId)
+    for (const listener of this.personClosedListeners) {
+      try {
+        listener({ threadId, tabId, runId: resolvedRunId })
+      } catch {
+        // A listener failure must not break control acknowledgement.
+      }
+    }
+  }
+
   /** Who controls `id` as main may know it: never a run id or another device's connection. */
   describeControl(id: string, control: TabControl): BrowserHostTabControl {
     const state = control.current
@@ -396,21 +415,11 @@ export class BrowserHostTransport {
       return downloadDir ? { downloadDir } : {}
     }
     if (params.op === 'closed') {
-      const control = this.controls.get(params.tabId)
-      const state = control?.current
-      const runId = state
-        ? (state.kind === 'agent' || state.kind === 'asked' ? state.runId
-          : state.kind === 'human' || state.kind === 'paused' ? state.interrupted : null)
-        : null
-      control?.close()
-      this.liveTabs = this.liveTabs.filter((tab) => tab.id !== params.tabId)
-      for (const listener of this.personClosedListeners) {
-        try {
-          listener({ threadId: params.threadId, tabId: params.tabId, runId })
-        } catch {
-          // A listener failure must not break control acknowledgement.
-        }
+      const known = this.liveTabs.find((tab) => tab.id === params.tabId)
+      if (known && known.threadId !== params.threadId) {
+        throw new DomainRpcError('forbidden', 'Browser tab is not in this thread')
       }
+      this.notifyPersonClosed(params.threadId, params.tabId)
       return {}
     }
     const tabs = await this.readTabs()

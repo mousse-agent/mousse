@@ -164,6 +164,7 @@ describe('a device that may view threads only, at bot level Use', () => {
         // Taking the thread's browser there and using it is work too; watching it is not (its view stream is held to
         // `routed.browser.view.get`).
         ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
+        ['routed.browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' }],
         ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
         ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_1' } }],
         ['threads.create', { name: 'From a phone' }],

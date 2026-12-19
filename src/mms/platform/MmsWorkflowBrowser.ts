@@ -81,11 +81,15 @@ function toDomainError(error: unknown): never {
 export class MmsWorkflowBrowser {
   readonly adapter: BrowserExecutorAdapter = { kind: 'browser', invoke: (request) => this.invoke(request) }
   private stopped = false
+  private readonly workflowRuns = new Set<string>()
 
   constructor(private readonly browser: () => AgentBrowser | undefined) {}
 
   dispose(): void {
     this.stopped = true
+    const browser = this.browser()
+    for (const runId of this.workflowRuns) browser?.runEnded(runId)
+    this.workflowRuns.clear()
   }
 
   private async invoke(request: Parameters<BrowserExecutorAdapter['invoke']>[0]) {
@@ -97,7 +101,9 @@ export class MmsWorkflowBrowser {
     if (!browser || !browser.available) {
       throw new DomainRpcError('dependency_missing', 'The browser is not available: the Mousse desktop app is not running on this computer.')
     }
+    const ownedByEngine = Boolean(request.context.runId)
     const caller = { threadId, runId: request.context.runId ?? request.idempotencyKey }
+    if (ownedByEngine) this.workflowRuns.add(caller.runId)
     try {
       switch (request.nodeType) {
         case 'browser-session': {
@@ -138,6 +144,8 @@ export class MmsWorkflowBrowser {
       }
     } catch (error) {
       toDomainError(error)
+    } finally {
+      if (!ownedByEngine) browser.runEnded(caller.runId)
     }
   }
 }

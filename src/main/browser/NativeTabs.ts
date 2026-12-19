@@ -597,11 +597,12 @@ export class NativeTabs {
     const contents = tab.view.webContents
     if (!contents.isDestroyed()) {
       if (next) {
+        const screenPosition = next.width < 768 ? 'mobile' : 'desktop'
         const scale = tab.mount.kind === 'hidden'
           ? 1
           : Math.min(1, Math.max(0.25, Math.min(tab.mount.bounds.width / next.width, tab.mount.bounds.height / next.height)))
         contents.enableDeviceEmulation({
-          screenPosition: 'mobile',
+          screenPosition,
           screenSize: { width: next.width, height: next.height },
           viewPosition: { x: 0, y: 0 },
           deviceScaleFactor: next.scale,
@@ -876,10 +877,16 @@ export class NativeTabs {
       this.inputs.get(tab)?.abort()
       destination.contentView.addChildView(tab.view)
     }
-    const wasHidden = tab.mount.kind === 'hidden'
+    const beforeMount = tab.mount
     if (next.kind !== 'hidden') tab.view.setBounds(next.bounds)
     tab.mount = next
-    if (tab.pageSize && wasHidden !== (next.kind === 'hidden')) this.applyPageSize(tab)
+    const hiddenChanged = (beforeMount.kind === 'hidden') !== (next.kind === 'hidden')
+    const boundsChanged = next.kind !== 'hidden' && (
+      beforeMount.kind === 'hidden' ||
+      beforeMount.bounds.width !== next.bounds.width ||
+      beforeMount.bounds.height !== next.bounds.height
+    )
+    if (tab.pageSize && (hiddenChanged || boundsChanged)) this.applyPageSize(tab)
     else if (next.kind === 'hidden' && !tab.pageSize) tab.view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
     this.syncShield(tab)
   }

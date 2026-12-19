@@ -227,6 +227,8 @@ export interface LegacyBotBrowserSource {
   open?(threadId: string, url: string | undefined, signal: AbortSignal): Promise<BrowserHostLiveTab>
   /** Closes a tab. */
   close?(threadId: string, tabId: string, signal: AbortSignal): Promise<void>
+  /** Notifies the host that a person closed a tab remotely so waiting runs wake up immediately. */
+  personClosed?(threadId: string, tabId: string, runId: string | null): void
   /** Goes to an address in a tab, or back, forward or reloads it, on the page of `version`. */
   navigate?(threadId: string, tabId: string, version: number, to: BrowserHostNavigateParams['to'], signal: AbortSignal): Promise<void>
   /** Lays a tab out at a holding phone's CSS size and scale, or restores the desktop layout (`page: null`). */
@@ -483,8 +485,8 @@ export class LegacyBrowsers {
     try {
       await source.setPageSize(ownerThread, tabId, wanted, new AbortController().signal)
     } catch {
-      // Tab may have closed or host disconnected; drop stale tracking if still matching.
-      if (samePageSize(this.appliedPages.get(tabId) ?? null, wanted)) {
+      // If we were restoring desktop layout (wanted === null) or the tab is gone, never revert appliedPages to a stale size.
+      if (wanted !== null && source.controls.get(tabId) && samePageSize(this.appliedPages.get(tabId) ?? null, wanted)) {
         if (current) this.appliedPages.set(tabId, current)
         else this.appliedPages.delete(tabId)
       }
@@ -745,8 +747,10 @@ export class LegacyBrowsers {
       }
     }
     hold.owner.abort()
+    // Closed tab has nothing left to resize; drop tracking instead of dispatching setPageSize(null).
+    if (why === 'tab-closed') this.appliedPages.delete(hold.tabId)
     // Defer restore when another device took over synchronously so its size wins without flashing desktop first.
-    if (why === 'taken') queueMicrotask(() => { void this.syncTabPage(hold.tabId, hold.threadId) })
+    else if (why === 'taken') queueMicrotask(() => { void this.syncTabPage(hold.tabId, hold.threadId) })
     else void this.syncTabPage(hold.tabId, hold.threadId)
     if (why !== 'released') {
       for (const view of this.views) {
@@ -1121,14 +1125,22 @@ export class LegacyBrowsers {
       view.watchId = watch.watchId
       view.viewId = watch.viewId
       view.page = requestedPage
-      if (watch.viewId && requestedPage) {
+      if (watch.viewId) {
         const viewKey = LegacyBrowsers.key(view.node, scopeId, watch.viewId)
-        this.viewPages.set(viewKey, requestedPage)
-        // If this view already holds a tab (e.g. phone rotated), update only the holder's size.
         const held = this.holdOf(view.node, scopeId, watch.viewId)
-        if (held && !samePageSize(held.page, requestedPage)) {
-          held.page = requestedPage
-          void this.syncTabPage(held.tabId, held.threadId)
+        if (requestedPage) {
+          this.viewPages.set(viewKey, requestedPage)
+          // If this view already holds a tab (e.g. phone rotated), update only the holder's size.
+          if (held && !samePageSize(held.page, requestedPage)) {
+            held.page = requestedPage
+            void this.syncTabPage(held.tabId, held.threadId)
+          }
+        } else {
+          this.viewPages.delete(viewKey)
+          if (held && held.page !== undefined) {
+            held.page = undefined
+            void this.syncTabPage(held.tabId, held.threadId)
+          }
         }
       }
       view.fps = Math.min(LEGACY_VIEW_MAX_FPS, Math.max(1, Math.round(watch.fps)))
@@ -1338,6 +1350,10 @@ export class LegacyBrowsers {
     if (view.ended) return
     view.ended = true
     this.views.delete(view)
+    if (view.scopeId && view.viewId) {
+      const stillWatched = [...this.views].some((other) => other.node === view.node && other.scopeId === view.scopeId && other.viewId === view.viewId)
+      if (!stillWatched) this.viewPages.delete(LegacyBrowsers.key(view.node, view.scopeId, view.viewId))
+    }
     view.lifetime.abort()
     view.wake?.()
     // This side's half ends too; if the other side never ends its own, the stream is reset after a while.

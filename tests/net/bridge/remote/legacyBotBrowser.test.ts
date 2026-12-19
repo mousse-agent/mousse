@@ -714,8 +714,30 @@ describe('a hold and its input', () => {
     await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node)
     expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
     const control = c.host.controls.get('tab-a')!
-    control.takeOver(new AbortController().signal, control.current.epoch)
+    const desktop = new AbortController()
+    control.takeOver(desktop.signal, control.current.epoch)
     await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: null }))
     expect(heldA.hold.id).not.toBe(heldB.hold.id)
+    control.handBack(desktop.signal, control.current.epoch)
+
+    // Re-watching without `page` clears the held view's requested page and restores desktop layout.
+    const heldA2 = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node) as { hold: { id: string } }
+    expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
+    viewA.watch({ page: undefined })
+    await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: null }))
+
+    // Closing a held tab drops page tracking without sending a failing setPageSize(null) to the closed tab.
+    viewA.watch({ page: { width: 390, height: 700, scale: 2 } })
+    await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 390, height: 700, scale: 2 } }))
+    const callsBeforeClose = c.host.pageSizes.length
+    c.host.pages.splice(0, 1)
+    c.host.controls.reconcile(c.host.pages)
+    await vi.waitFor(() => expect(c.host.controls.get('tab-a')).toBeUndefined())
+    expect(c.host.pageSizes.length).toBe(callsBeforeClose)
+
+    // Ending a view clears its remembered page size.
+    viewA.close()
+    await vi.waitFor(() => expect(c.views.viewCount).toBe(1))
+    expect(heldA2.hold.id).toBeTruthy()
   })
 })

@@ -2741,7 +2741,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'threads.remote.browserControl': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId', 'epoch', 'documentVersion', 'op', 'input'])
+      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId', 'epoch', 'documentVersion', 'op', 'input', 'requestId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const action = parseRemoteBrowserControlAction(p)
       if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
@@ -2765,7 +2765,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
         throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId', 'epoch', 'documentVersion', 'op', 'input'])
+      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId', 'epoch', 'documentVersion', 'op', 'input', 'requestId'])
       const botId = asString(p.botId, 'botId', 256)
       const action = parseRemoteBrowserControlAction(p)
       if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')

@@ -249,6 +249,12 @@ describe('the control messages', () => {
     const waiting = browser.requestHuman({ threadId: 't', runId: 'r1' }, 'tab', 'Check the box', signal)
     await vi.waitFor(() => expect(transport.askOf('tab')?.asks).toBe('Check the box'))
 
+    // A closed notification claiming the wrong thread is rejected and leaves the tab untouched.
+    await expect(transport.desktopControl('main', 'p1', 1, { hostSessionId, lease: LEASE, op: 'closed', threadId: 'wrong', tabId: 'tab' }))
+      .rejects.toMatchObject({ code: 'forbidden' })
+    expect(transport.controls.get('tab')?.current.kind).toBe('asked')
+    expect(notified).toEqual([])
+
     await transport.desktopControl('main', 'p1', 1, { hostSessionId, lease: LEASE, op: 'closed', threadId: 't', tabId: 'tab' })
     await expect(waiting).rejects.toThrow(/person closed/i)
     expect(browser.target('t')).toBeNull()

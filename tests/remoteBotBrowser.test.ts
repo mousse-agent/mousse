@@ -297,6 +297,19 @@ describe('BotRouter remote browser routing', () => {
 
     const view = await run({ clientType: 'gui', capabilities: new Set() } as never, 'bots.remote.browserView', { botId: q }) as { tabs: unknown[] }
     expect(view.tabs).toEqual([{ id: 'tab-1', title: 'Page' }])
+
+    // Both remote browserControl handlers accept { op: 'resume', requestId } through rejectUnknownKeys.
+    await expect(run({ clientType: 'gui', capabilities: new Set() } as never, 'bots.remote.browserControl', {
+      botId: q, tabId: 'tab-1', epoch: 1, documentVersion: 1, op: 'resume', requestId: 'ask_1'
+    })).resolves.toEqual({ epoch: 2, held: true })
+    const threadControl = vi.fn(async () => ({ epoch: 3, held: false }))
+    const threadMms = { threadRouter: { dispatch: async () => undefined, browserControl: threadControl } } as unknown as HandlerContext['mms']
+    await expect(dispatchMethod({ mms: threadMms, globalSequence: () => 0, connection: { clientType: 'gui', capabilities: new Set() } as never }, 'threads.remote.browserControl', {
+      threadId: qualifyId(peer, 'thr-1'), tabId: 'tab-1', epoch: 2, documentVersion: 1, op: 'resume', requestId: 'ask_2'
+    })).resolves.toEqual({ epoch: 3, held: false })
+    expect(threadControl).toHaveBeenCalledWith(expect.anything(), {
+      threadId: qualifyId(peer, 'thr-1'), tabId: 'tab-1', epoch: 2, documentVersion: 1, op: 'resume', requestId: 'ask_2'
+    })
   })
 })
 

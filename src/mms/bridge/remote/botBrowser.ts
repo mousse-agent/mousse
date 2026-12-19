@@ -12,6 +12,8 @@ export interface BotBrowserSource {
   capture(threadId: string, tabId: string, signal: AbortSignal): Promise<BrowserHostFrame>
   /** Closes a tab (a person's close from another device, #3170). */
   close?(threadId: string, tabId: string, signal: AbortSignal): Promise<void>
+  /** Notifies the host that a person closed a tab remotely so waiting runs wake up immediately. */
+  personClosed?(threadId: string, tabId: string, runId: string | null): void
 }
 
 /** A viewer asks for another picture only after displaying the last. No watch or frame survives a call. */
@@ -99,17 +101,22 @@ export async function botBrowserControl(
   checkAccess()
   const page = tabs.find(tab => tab.id === action.tabId)
   if (!page || !source.owns(botId, page.threadId)) throw new NetError('stream_unknown')
-  // A person closes the bot's tab (#3170): any tab of the bot's but one another person holds, on the page they saw.
-  if (action.op === 'close') {
-    const now = source.controls.get(page.id)?.current
-    if (now?.kind === 'human' && now.connection !== connection) throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
-    if (!source.close) throw new NetError('conflict', 'Browser unavailable')
-    await source.close(page.threadId, page.id, signal)
-    checkAccess()
-    return { epoch: now?.epoch ?? action.epoch, held: false }
-  }
   const control = source.controls.matching(page.id, page.documentVersion)
   if (!control || page.documentVersion !== action.documentVersion) throw new NetError('conflict')
+  // A person closes the bot's tab (#3170): on the page and control epoch they saw, never one another person holds.
+  if (action.op === 'close') {
+    const now = control.current
+    if (now.epoch !== action.epoch) throw new NetError('conflict', 'Refresh the browser view before trying again.')
+    if (now.kind === 'human' && now.connection !== connection) throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
+    if (!source.close) throw new NetError('conflict', 'Browser unavailable')
+    const runId = now.kind === 'agent' || now.kind === 'asked' ? now.runId
+      : now.kind === 'human' || now.kind === 'paused' ? now.interrupted : null
+    await source.close(page.threadId, page.id, signal)
+    control.close()
+    source.personClosed?.(page.threadId, page.id, runId)
+    checkAccess()
+    return { epoch: control.current.epoch, held: false }
+  }
   try {
     if (action.op === 'input') {
       const ownership = control.humanInput(connection, action.epoch)

@@ -254,6 +254,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
+    'browser.view.resume': 'work',
     'browser.view.send': 'work',
     'browser.view.tab': 'work',
     'pty.bot.isAlive': 'terminal',

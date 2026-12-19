@@ -184,6 +184,14 @@ describe('workflow compiler', () => {
     expect(inputs).toEqual([{ kind: 'click', x: 0.5, y: 0.5 }])
 
     await expect(adapter.invoke({ ...base, nodeType: 'browser-extract', config: {}, input: {} })).rejects.toThrow(/not supported/i)
+
+    // A step without an engine runId releases its synthetic claim so it does not leak runs/claims.
+    const adHoc = { context: { profileId: 'p1', threadId: 't1' } as never, policy: {} as never, signal: new AbortController().signal, idempotencyKey: 'k-adhoc-1' }
+    await adapter.invoke({ ...adHoc, nodeType: 'browser-observe', config: {}, input: { tabId: 'tab-1' } })
+    expect(transport.controls.get('tab-1')?.current.kind).toBe('agent')
+    transport.controls.get('tab-1')?.endRun('wf-1')
+    await adapter.invoke({ ...adHoc, idempotencyKey: 'k-adhoc-2', nodeType: 'browser-observe', config: {}, input: { tabId: 'tab-1' } })
+    expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')
     lifetime.abort()
   })
 })

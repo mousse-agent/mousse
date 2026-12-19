@@ -170,7 +170,13 @@ export class RemoteThreadBrowsers {
         const answer = await this.options.call(node, 'browser.view.resume', { threadId, viewId: view.viewId, holdId: tempHold.id, requestId: params.requestId }, signal)
         this.told(view, answer)
       } finally {
-        await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'release', holdId: tempHold.id } }, signal).catch(() => undefined)
+        const released = await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'release', holdId: tempHold.id } }, signal).catch(() => undefined)
+        if (released) {
+          this.told(view, released)
+        } else {
+          view.browser = { ...view.browser, control: 'bot', holder: 'bot' }
+          this.rekey(view)
+        }
       }
       return this.controlOf(view)
     }
@@ -279,7 +285,8 @@ export class RemoteThreadBrowsers {
     const send = (): void => {
       if (view.ended) return
       try {
-        view.channel.send({ t: THREAD_VIEW_WATCH, threadId, watchId: view.watchId, width: PAGE.width, fps: VIEW_FPS, viewId: view.viewId, page: PAGE, acks: 1 })
+        // Omit `page` so a laptop viewer never forces mobile/emulated layout on the host tab.
+        view.channel.send({ t: THREAD_VIEW_WATCH, threadId, watchId: view.watchId, width: PAGE.width, fps: VIEW_FPS, viewId: view.viewId, acks: 1 })
       } catch {
         this.end(view, new DomainRpcError('computer_offline', 'The other computer is not connected.'))
       }
