@@ -1,5 +1,4 @@
 import type {
-  AssistantMessage,
   ImageContent,
   Message,
   TextContent,
@@ -18,6 +17,7 @@ import { contextCompactionPoint, DEFAULT_COMPACTION_RESERVE_TOKENS } from '../..
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from './steer'
 import { estimateMessageTokens, MESSAGE_OVERHEAD, withoutMissingImages } from './contextEstimate'
 import { isMousseContext } from '../../shared/mousseContext'
+import { nativeAgentAssistantMessage } from '../providers/nativeAgentHistory'
 
 // Shared with Settings, which shows where a thread compacts.
 export { DEFAULT_COMPACTION_RESERVE_TOKENS, EXACT_COMPACTION_USAGE_RATIO } from '../../shared/settings'
@@ -140,32 +140,35 @@ export function nextPromptCache(
   }
 }
 
-export function migrateLegacyContext(messages: ChatMessage[]): NativeLlmContext {
-  // A fork's copies of its source's conversation are shown only: the model gets that history through the transfer.
-  messages = messages.filter((message) => !message.inherited)
-  // A newly created task has no legacy context to estimate. Preserve exact provenance.
-  if (messages.length === 0) return createNativeContext()
-  const transcript: Message[] = []
-  for (const message of messages) {
+export const NATIVE_HISTORY_UNAVAILABLE =
+  'This thread has a transcript but its model history is missing. Clear context explicitly to start fresh and keep the transcript.'
+
+/** Inherited rows are carried by the fork handoff. Status cards and prompts never sent do not start a history. */
+export function hasConversationHistory(messages: readonly ChatMessage[]): boolean {
+  return messages.some((message) =>
+    !message.inherited && !message.notSent && (message.role === 'user' ||
+      (message.role === 'assistant' && Boolean(message.content || message.images?.length) && message.kind !== 'thinking' && message.kind !== 'context_handoff' &&
+        message.kind !== 'context_cleared' && message.kind !== 'context_compaction' && message.kind !== 'provider_retry')))
+}
+
+/** Temporary bridge for undo/redo/branch until NativeLlmContext is removed. */
+export function nativeContextFromTranscript(messages: readonly ChatMessage[], revision = 0): NativeLlmContext {
+  let start = 0
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.kind === 'context_cleared') { start = i + 1; break }
+  }
+  const rebuilt: Message[] = []
+  for (let i = start; i < messages.length; i += 1) {
+    const message = messages[i]!
+    if (message.hidden || message.streaming || message.notSent || message.ownerRelay || message.launchedThread || message.secretShare) continue
+    if (message.kind === 'thinking' || message.kind === 'context_handoff' || message.kind === 'context_cleared' || message.kind === 'context_compaction' || message.kind === 'provider_retry') continue
     if (message.role === 'user') {
-      const images: ImageContent[] = (message.images ?? [])
-        .filter((image) => image.data && image.mimeType)
-        .map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))
-      const content = images.length
-        ? ([{ type: 'text', text: message.content || '(image attachment)' }, ...images] satisfies Array<TextContent | ImageContent>)
-        : message.content
-      transcript.push({ role: 'user', content, timestamp: Date.parse(message.timestamp) || Date.now() })
-    } else if (message.role === 'assistant' && message.kind !== 'thinking' && message.kind !== 'context_handoff' && message.kind !== 'context_cleared' && message.kind !== 'context_compaction' && message.kind !== 'provider_retry') {
-      transcript.push(legacyAssistant(message.content, Date.parse(message.timestamp) || Date.now()))
+      if (message.content || message.images?.length) rebuilt.push(userMessage(message.content, message.images))
+    } else if (message.role === 'assistant') {
+      if (message.content) rebuilt.push(nativeAgentAssistantMessage(message.content, 'restored', 'mousse'))
     }
   }
-  return {
-    version: NATIVE_CONTEXT_VERSION,
-    messages: transcript,
-    fidelity: 'legacy-estimated',
-    activeStartIndex: 0,
-    revision: 0
-  }
+  return { ...createNativeContext(rebuilt), revision }
 }
 
 export function userMessage(content: string, images?: Array<{ mimeType: string; data: string }>): UserMessage {
@@ -180,18 +183,6 @@ export function userMessage(content: string, images?: Array<{ mimeType: string; 
       : content,
     timestamp: Date.now()
   }
-}
-
-function legacyAssistant(content: string, timestamp: number): AssistantMessage {
-  return {
-    role: 'assistant', content: [{ type: 'text', text: content }], api: 'openai-completions',
-    provider: 'openai', model: 'legacy-text-only', usage: emptyUsage(), stopReason: 'stop', timestamp
-  }
-}
-
-function emptyUsage(): AssistantMessage['usage'] {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
 }
 
 /** Provider-visible native messages. Generated compaction memory is supplied separately. */

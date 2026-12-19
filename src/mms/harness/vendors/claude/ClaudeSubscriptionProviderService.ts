@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
 import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
 import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { recordSessionReplaced } from '../../sessionTelemetry'
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { EffortLevel, ModelInfo, Options, PermissionMode, Query, SDKMessage, SDKResultMessage, SDKUserMessage, SettingSource, Settings as SdkSettings } from '@anthropic-ai/claude-agent-sdk'
@@ -43,7 +44,6 @@ import { CLAUDE_MOUSSE_TOOL_PREFIX, claudeMcpServers, isMousseServerTool, MOUSSE
 import type { McpAttachment, McpRelayAttachment } from '../../../run/mcp/MousseMcpServer'
 import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import { lockedEnv, withEnforced } from '../../env'
 import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
 import {
@@ -223,14 +223,6 @@ type Settings = {
   loginPolicy?: 'cli' | 'isolated'
   /** Older versions: a profile-private sign-in completed. Dropped by the migration. */
   signedIn?: boolean
-  /**
-   * The launch settings and the sign-out flag as an older Mousse reads them: a mirror of the
-   * instance config, written only through `vendorMirror()` and never read for a launch.
-   */
-  cliDisconnected?: boolean
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
   models?: LlmModelOption[]
   /** The model each listed alias resolved to, without a `[…]` suffix (`opus` → `claude-opus-5-5`), by `models` id. */
   modelRoutes?: Record<string, string>
@@ -292,8 +284,6 @@ export type ClaudeSubscriptionChatInput = {
   mcpTurnToken?: string
   /** Mousse's own instructions, appended to Claude Code's system prompt. */
   systemPromptAppend?: string
-  /** Claude Code compacts its session just below this many tokens (`claudeAutoCompactEnv`); absent keeps its default. */
-  autoCompactTokens?: number
   /** The user's choice to keep the prompt cache for an hour on this entry (`promptCacheHourOn`); absent: the automatic default. */
   promptCacheHour?: boolean
   /**
@@ -955,21 +945,6 @@ function isAnthropicApi(baseUrl: string): boolean {
   }
 }
 
-/** Claude Code accepts an auto-compact window from 100K to 1M tokens. */
-const CLAUDE_AUTO_COMPACT_MIN = 100_000
-const CLAUDE_AUTO_COMPACT_MAX = 1_000_000
-
-/**
- * The user's compaction threshold, as the window Claude Code's own auto-compact measures against
- * (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Claude Code compacts a little below it to leave room for the
- * reply, and never above the model's own window.
- */
-export function claudeAutoCompactEnv(tokens: number | undefined): Record<string, string> {
-  if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return {}
-  const window = Math.min(CLAUDE_AUTO_COMPACT_MAX, Math.max(CLAUDE_AUTO_COMPACT_MIN, Math.round(tokens)))
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) }
-}
-
 /** Claude Code's launch args that add text to its system prompt. */
 const APPEND_SYSTEM_PROMPT_ARGS = ['append-system-prompt', 'append-system-prompt-file'] as const
 
@@ -1268,19 +1243,6 @@ export class ClaudeSubscriptionProviderService {
   /** Signed out in Mousse: the instance's flag; the terminal sign-in stays intact. */
   private signedOut(): boolean {
     return this.dependencies.signedOut?.() === true
-  }
-  /**
-   * The copy of `fields` in this service's `settings.json` for an older Mousse. It reads and writes
-   * the settings object loaded now (Recheck replaces it) and saves through `save()`, the file's one writer.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError ?? (this.settingsFrozen ? 'Another Claude service writes these settings now.' : undefined),
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath),
-      signedOutKey: 'cliDisconnected'
-    })
   }
   /**
    * `claude` as Mousse starts it, with the environment of its own commands (status, turns): what the
@@ -3701,7 +3663,7 @@ export class ClaudeSubscriptionProviderService {
     // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
-    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked)) }
+    const compaction = this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked))
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()
@@ -4161,6 +4123,16 @@ export class ClaudeSubscriptionProviderService {
         credentialKey ?? null
       ]
       const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, historyNow)
+      if (!resume && !branch && !reusable && candidate) {
+        const reason = !saved
+          ? 'credential_changed'
+          : fresh
+            ? 'provider_switched'
+            : !sameSetup
+              ? 'runtime_key_changed'
+              : 'head_mismatch'
+        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason, previousSessionId: candidate.sessionId })
+      }
       /** The prompt, with the history in front when no session holds it: none resumed, cut or kept warm. */
       const contentFor = (reuse: boolean): SDKUserMessage['message']['content'] => {
         const prompt = (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
@@ -4772,7 +4744,7 @@ export class ClaudeSubscriptionProviderService {
    * Disconnects this profile. Only Mousse-side state is cleared: the terminal sign-in is shared
    * with the user's own `claude`, so `claude auth logout` never runs here. (An instance with its own
    * home signs out in that home first: `claudeCodeDriver`.) The gateway keeps the signed-out flag in
-   * the instance config (and mirrors it to `settings.json`).
+   * the instance config.
    */
   async logout(): Promise<void> {
     this.settings.sessions = {}

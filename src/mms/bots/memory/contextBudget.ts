@@ -1,14 +1,13 @@
 import type { BotTurnUsageRow } from '../store/BotStore'
-import { contextCompactionPoint, settingCompactionPoint, type ContextSettings } from '../../../shared/settings'
+import { contextCompactionPoint } from '../../../shared/settings'
 
 /**
  * How long a bot's chat conversation may grow before it folds (docs/plans/bot-context.md §14). With chat epochs on, the
  * bot's home chat is one resumed runtime conversation per epoch: its first turn starts from a cleared context with the
  * base pack, every later turn appends a small delta and the owner's message, and the epoch ends (the next turn starts a
- * new one from the journal) when one of the rules in `chatEpochEnd` says so. It folds where a thread under the same
- * Compact context setting would compact (`settingCompactionPoint`): the owner's setting is the one knob, for bots as for
- * threads. The sizes come from what the runtime reported (`bot_turn_usage`), never from a character count, when it
- * reported anything.
+ * new one from the journal) when one of the rules in `chatEpochEnd` says so. It folds at the model window's own
+ * compaction limit (`contextCompactionPoint`). The sizes come from what the runtime reported (`bot_turn_usage`), never
+ * from a character count, when it reported anything.
  */
 
 /** The recent chat a new epoch's base carries verbatim, in tokens; older rows are in the chat summary. */
@@ -25,15 +24,12 @@ export interface BotContextBudget {
 }
 
 /**
- * The budget of a bot chat's epoch. With Compact context on, it folds where a thread would compact under the same
- * setting (`settingCompactionPoint`: the owner's size, or Auto's point of the model's window once the window is known).
- * With it off, or with no setting to read, only at the model window's own limit (`contextCompactionPoint` of the window):
- * a conversation never grows past what the model can take. Infinity when none of these is known.
+ * The budget of a bot chat's epoch: folds at the model window's limit (`contextCompactionPoint`) once known,
+ * or Infinity when the window is unknown.
  */
-export function contextBudget(input: { contextWindow?: number | null; context?: Pick<ContextSettings, 'compactionEnabled' | 'compactionTokens'> }): BotContextBudget {
+export function contextBudget(input: { contextWindow?: number | null }): BotContextBudget {
   const window = input.contextWindow && input.contextWindow > 0 ? input.contextWindow : undefined
-  const edge = window ? contextCompactionPoint(window) : undefined
-  const point = input.context?.compactionEnabled ? settingCompactionPoint(input.context, window) : edge
+  const point = window ? contextCompactionPoint(window) : undefined
   return { foldAt: point !== undefined && Number.isFinite(point) ? point : Infinity }
 }
 

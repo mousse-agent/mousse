@@ -200,7 +200,8 @@ describe('Reconciler', () => {
   it('rule 3: a stopped run with no interrupt effect is forced interrupted after 10 s', async () => {
     const { store, engine, reconciler, advance } = setup(3_600_000)
     const run = await runningRun(engine)
-    await engine.dispatch({ kind: 'stop', threadId: 't', clientRequestId: 'stop-1', runId: run.runId })
+    // Exercise repair of a stopped row whose delivery record is missing.
+    store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequested: true } })
     advance(10_000)
     expect(reconciler.runOnce().forcedInterrupts).toEqual([])
     advance(1_000)
@@ -216,11 +217,19 @@ describe('Reconciler', () => {
   it('rule 3: waits for the latest turn.interrupt effect to be terminal for 10 s', async () => {
     const { store, engine, outbox, reconciler, advance, now } = setup(3_600_000)
     const run = await runningRun(engine)
-    await engine.dispatch({ kind: 'stop', threadId: 't', clientRequestId: 'stop-1', runId: run.runId })
-    const interrupt = outbox.enqueue({ threadId: 't', runId: run.runId, kind: 'turn.interrupt' })
+    const stop = { threadId: 't', reason: 'user', clientRequestId: 'stop-1', runId: run.runId } as const
+    expect(engine.stopSubtree(stop).status).toBe('stopped')
+    const first = outbox.claimNext('1:1', now())!
+    expect(first).toMatchObject({ kind: 'turn.interrupt', runId: run.runId })
+    outbox.succeed(first.effectId, '1:1', now())
+    advance(5_000)
+    const replay = engine.stopSubtree(stop)
+    expect(replay.replayed).toBe(true)
+    engine.reinterruptStopped(replay)
     advance(20_000)
     expect(reconciler.runOnce().forcedInterrupts).toEqual([])
-    outbox.claimNext('1:1', now())
+    const interrupt = outbox.claimNext('1:1', now())!
+    expect(interrupt).toMatchObject({ kind: 'turn.interrupt', runId: run.runId })
     advance(5_000)
     outbox.succeed(interrupt.effectId, '1:1', now())
     advance(10_000)

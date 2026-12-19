@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { describePermissionMode } from '../../../shared/permissionMode'
 import { connectedHere, isComputer, worksOnThreads, type Device } from '../../lib/netDevices'
 import { pendingEditorAsk, useEditorAskStore } from '../../stores/editorAskStore'
 import { DeviceAccessRows } from '../devices/DeviceAccessRows'
@@ -19,6 +20,7 @@ export const showsLevel = (device: Device | undefined): boolean =>
 export function AccessPanel({
   name,
   device,
+  automaticComputer,
   how,
   busy,
   grant,
@@ -29,6 +31,7 @@ export function AccessPanel({
 }: {
   name: string
   device?: Device
+  automaticComputer?: boolean
   /** How it is connected now, in plain words ("same network", "via Tailscale"); undefined while it isn't. */
   how?: string
   busy: boolean
@@ -71,7 +74,15 @@ export function AccessPanel({
           }
         />
       )}
-      {connected && policy && !blocked && device && (
+      {automaticComputer && policy && !blocked && (
+        <SettingsRow
+          indent
+          title="Highest permission mode"
+          description={describePermissionMode(policy.maxPermissionMode)}
+          control={<button type="button" className="settings-btn" disabled={busy} onClick={onLimits}>Limits…</button>}
+        />
+      )}
+      {(connected || automaticComputer) && policy && !blocked && device && (
         <DeviceBotsRow device={device} onChanged={onChanged} />
       )}
       {works && device && (
@@ -93,7 +104,7 @@ export function AccessPanel({
           }
           control={
             <>
-              {computer && (
+              {computer && (!automaticComputer || blocked) && (
                 <button type="button" className="settings-btn" disabled={busy} onClick={onLimits}>
                   Limits…
                 </button>

@@ -17,8 +17,6 @@ export interface ComputeContextUsageParams {
    * thread with no session. Used instead of `messages`.
    */
   messageEstimates?: MessageEstimate[]
-  /** @deprecated compatibility for callers predating native Pi transcripts. */
-  history?: Array<{ role: 'user' | 'assistant'; content: string }>
   draftInput: string
   contextLimit: number
   modelName: string | null
@@ -32,8 +30,6 @@ export interface ComputeContextUsageParams {
    */
   baseTokens?: number | null
   measuredAtMessageLength?: number
-  /** @deprecated use measuredAtMessageLength. */
-  measuredAtHistoryLength?: number
   legacyEstimated?: boolean
   summaryText?: string
   systemPromptText?: string
@@ -49,15 +45,11 @@ export function computeContextUsage(params: ComputeContextUsageParams): ContextU
     mcpToolsText = '', otherToolsText = ''
   } = params
   const given = params.messageEstimates
-  const messages: Message[] = given ? [] : params.messages ?? (params.history ?? []).map((message) => ({
-    role: 'user' as const,
-    content: `${message.role === 'assistant' ? 'Assistant: ' : ''}${message.content}`,
-    timestamp: 0
-  }))
+  const messages = params.messages ?? []
   const messageCount = given ? given.length : messages.length
   // Only the messages a figure needs are estimated: with a measurement, those after it.
   const estimatesFrom = (start: number): MessageEstimate[] => given ? given.slice(start) : messages.slice(start).map((message) => estimateMessage(message))
-  const measuredAtMessageLength = params.measuredAtMessageLength ?? params.measuredAtHistoryLength ?? 0
+  const measuredAtMessageLength = params.measuredAtMessageLength ?? 0
   const draftTokens = draftInput.trim() ? estimateTokens(draftInput.trim()) + MESSAGE_OVERHEAD : 0
   const hasMeasurement = lastMeasuredInput !== null &&
     lastMeasuredInput + (lastMeasuredCacheRead ?? 0) + (lastMeasuredCacheWrite ?? 0) > 0 &&

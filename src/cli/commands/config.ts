@@ -64,7 +64,7 @@ export async function runConfig(args: ParsedArgs): Promise<void> {
 async function runConfigProviders(args: ParsedArgs): Promise<void> {
   const { globals, flags } = args
   // The key is saved below, once the provider is added; the global `--api-key` only replaces one.
-  const ctx = await openMms({ ...globals, apiKey: undefined })
+  const ctx = await openMms({ ...globals, provider: undefined, model: undefined, apiKey: undefined })
   const client = ctx.client
 
   try {
@@ -93,7 +93,7 @@ async function runConfigProviders(args: ParsedArgs): Promise<void> {
 
     if (model?.trim()) {
       await client.request('settings.set', {
-        partial: { provider: { llmProvider: providerId, model: model.trim() } }
+        partial: { provider: { instanceId: added.instanceId, llmProvider: providerId, model: model.trim() } }
       })
     }
 

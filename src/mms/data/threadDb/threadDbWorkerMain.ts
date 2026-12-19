@@ -7,7 +7,7 @@ import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { ThreadDbEngine } from './threadDbEngine'
 import { runOp, toWireError, WORKER_STAT_ALIVE, WORKER_STAT_HEAP_KB, WORKER_STAT_OPEN } from './threadDbClient'
 
-const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' | 'import' }) & { stats?: Int32Array }
+const data = workerData as ({ role: 'write'; flag: Int32Array; port: MessagePort } | { role: 'read' | 'index' }) & { stats?: Int32Array }
 
 /**
  * This worker's own stats, where the daemon reads them without asking (the memory monitor): its open connections,
@@ -44,7 +44,7 @@ if (data.role === 'write') {
     noteHeap()
   })
 } else {
-  // Reads (and index work and imports, each in a worker of its own) open a connection per thread request and close it after, so
+  // Reads and index work open a connection per thread request and close it after, so
   // these workers hold no thread database open between requests.
   const engine = new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false, onOpenCount })
   process.on('exit', () => engine.closeEverything())

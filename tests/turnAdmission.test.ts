@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void

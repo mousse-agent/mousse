@@ -11,8 +11,8 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
   const { createElement: create } = await import('react')
   const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
   return {
-    MousseAgentChatShell: ({ composer, queue }: { composer: never; queue?: { items: Array<{ id: string; content: string }> } }) =>
-      create(ComposerNoticeProvider, null, composer, create('ol', { className: 'test-queue' }, (queue?.items ?? []).map((item) => create('li', { key: item.id }, item.content))))
+    MousseAgentChatShell: ({ composer, queue, busy }: { composer: never; queue?: { items: Array<{ id: string; content: string }> }; busy?: boolean }) =>
+      create(ComposerNoticeProvider, null, create('section', { 'aria-busy': busy }, composer, create('ol', { className: 'test-queue' }, (queue?.items ?? []).map((item) => create('li', { key: item.id }, item.content)))))
   }
 })
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -81,7 +81,7 @@ beforeEach(async () => {
   const now = new Date().toISOString()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false,
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, pendingPromptSends: {}, turnStates: {}, threadActivity: {},
     activeThreadId: 'thread-a',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,
     messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] as never
@@ -101,16 +101,13 @@ afterEach(() => {
 describe('the composer follows what a send did', () => {
   it('shows a message the service queued in the queue only, not also in the transcript', async () => {
     // The composer was idle when the message was sent, but a turn started meanwhile, so the service queued it.
-    let turnRunning = false
     const now = new Date().toISOString()
     orchestrator.sendToThread = vi.fn(async () => {
-      turnRunning = true
       return {
         message: '', actions: [], queued: true,
         queueItem: { id: 'queue-1', threadId: 'thread-a', content: 'Second message', mode: 'build', enqueuedAt: now, order: 1, intent: 'normal', state: 'pending', source: 'gui' }
       }
     })
-    orchestrator.isTurnActive = vi.fn(async () => turnRunning)
     await mount()
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     const shown: string[][] = []
@@ -133,12 +130,9 @@ describe('the composer follows what a send did', () => {
         message: '', actions: [], queued: true,
         queueItem: { id: 'queue-1', threadId: 'thread-a', content: 'Second message', mode: 'build', enqueuedAt: now, order: 1, intent: 'normal', state: 'pending', source: 'gui', clientRequestId: request.requestId }
       }))
-    orchestrator.isTurnActive = vi.fn(async () => false)
     await mount()
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     await send('First prompt')
-    // The thread does not report the turn yet: nothing marks it busy.
-    await act(async () => { useAppStore.setState({ loading: false }) })
     const shown: string[][] = []
     const off = useAppStore.subscribe((state) => { shown.push(state.messages.map((message) => message.content)) })
     await send('Second message')
@@ -149,11 +143,31 @@ describe('the composer follows what a send did', () => {
     expect(shown.some((contents) => contents.includes('Second message'))).toBe(false)
   })
 
+  it('stops showing the admitted prompt as busy as soon as its turn completes', async () => {
+    orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await mount()
+    const busy = () => host.querySelector('section[aria-busy]')?.getAttribute('aria-busy')
+    await send('First prompt')
+    expect(busy()).toBe('true')
+
+    const threadId = 'thread-a'
+    const turnId = 'run-1'
+    const now = new Date().toISOString()
+    await act(async () => {
+      useAppStore.getState().setTurnState({ threadId, turnId, phase: 'streaming', updatedAt: now })
+      useAppStore.getState().applyThreadMessages({ threadId, partial: true, messages: [{ id: 'saved', role: 'user', content: 'First prompt', timestamp: now, turnId }] }, 'prf_test')
+    })
+    expect(busy()).toBe('true')
+
+    await act(async () => useAppStore.getState().setTurnState({ threadId, turnId, phase: 'completed', updatedAt: now }))
+    expect(busy()).toBe('false')
+  })
+
   it('keeps an identical follow-up in the queue when the first prompt gets its saved id', async () => {
     const content = 'Check the queue'
     const sendToThread = vi.fn((_thread: string, _request: { requestId: string }) => new Promise(() => undefined))
     orchestrator.sendToThread = sendToThread
-    orchestrator.isTurnActive = vi.fn(async () => false)
     await mount()
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     const listed = () => [...host.querySelectorAll('.test-queue li')].map((item) => item.textContent)
@@ -186,7 +200,6 @@ describe('the composer follows what a send did', () => {
     const now = new Date().toISOString()
     // The service starts the turn at once; its send answers when that turn ends.
     orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
-    orchestrator.isTurnActive = vi.fn(async () => false)
     await mount()
     // A Stop ended the last turn: the message queued before it waits for the person.
     await act(async () => {
@@ -205,7 +218,6 @@ describe('the composer follows what a send did', () => {
   it('takes a message painted in the queue out of it when the service started its turn instead', async () => {
     const now = new Date().toISOString()
     orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
-    orchestrator.isTurnActive = vi.fn(async () => false)
     await mount()
     // The window still lists a message waiting in the queue, so the send is painted there.
     await act(async () => {
@@ -228,7 +240,6 @@ describe('the composer follows what a send did', () => {
 
   it('stops showing busy and shows the service notice again when reconnecting fails', async () => {
     orchestrator.retryConnection = vi.fn(async () => { throw new Error('ipc closed') })
-    orchestrator.isTurnActive = vi.fn(async () => false)
     await mount()
     await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({}) })
     await settle()
@@ -240,7 +251,7 @@ describe('the composer follows what a send did', () => {
 
     expect(orchestrator.retryConnection).toHaveBeenCalledWith('thread-a')
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    expect(useAppStore.getState().loading).toBe(false)
+    expect(useAppStore.getState().pendingPromptSends).toEqual({})
     expect(host.textContent).toContain(SERVICE_LOST_TITLE)
   })
 })

@@ -4,7 +4,6 @@ import type { BridgeNodePolicy } from '../../shared/net/local'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { NetService } from '../net/NetService'
-import { engineControl } from '../netEngine/limits'
 import type { BridgeClient } from '../netEngine/session/client'
 import type { EngineStream } from '../netEngine/session/transport'
 import { accountDevices } from './remote/botReach'
@@ -104,7 +103,7 @@ export class PeerDirectory {
     private readonly options: {
       net: Pick<
         NetService,
-        | 'featureEnabled'
+        | 'v1On'
         | 'nodesView'
         | 'runtime'
         | 'session'
@@ -148,12 +147,7 @@ export class PeerDirectory {
   engineOn(): boolean {
     return !!this.engine()
   }
-  private v1On(): boolean {
-    return this.options.net.featureEnabled('netBridge')
-  }
   private engine(): EngineDirectoryPort | undefined {
-    // The picker check's control: a directory that reads only the v1 roster.
-    if (engineControl('roster-only-directory')) return undefined
     const engine = this.options.engine()
     return engine?.on() ? engine : undefined
   }
@@ -179,7 +173,7 @@ export class PeerDirectory {
    */
   accountDevices(): NodeId[] | undefined {
     // While the engine is still starting its pairings are not known yet: no device is taken as gone.
-    if (!engineControl('roster-only-directory') && this.options.engine()?.settled() === false)
+    if (this.options.engine()?.settled() === false)
       return undefined
     const engine = this.engine()
     let v1: NodeId[] | undefined
@@ -206,8 +200,8 @@ export class PeerDirectory {
   /** The `bridge.nodes` view: v1's rows while v1 is on, then the engine's pairings. */
   async nodes(): Promise<{ nodes: PeerRow[] }> {
     const engine = this.engine()
-    if (!this.v1On() && !engine) throw new NetError('disabled')
-    const v1 = this.v1On()
+    if (!this.options.net.v1On() && !engine) throw new NetError('disabled')
+    const v1 = this.options.net.v1On()
       ? ((await this.options.net.nodesView()) as { nodes: PeerRow[] }).nodes
       : []
     return { nodes: [...v1, ...(engine?.rows() ?? [])].map((row) => this.named(row)) }
@@ -222,7 +216,7 @@ export class PeerDirectory {
    */
   computers(options: { notUsed?: boolean } = {}): ComputerRef[] | undefined {
     const engine = this.engine()
-    const v1 = this.v1On() ? v1Computers(this.options.net) : []
+    const v1 = this.options.net.v1On() ? v1Computers(this.options.net) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
@@ -240,9 +234,9 @@ export class PeerDirectory {
    * only source and its roster unreadable).
    */
   botComputers(): { computers: ComputerRef[]; v1Unknown: boolean } | undefined {
-    if (!engineControl('roster-only-directory') && this.options.engine()?.settled() === false) return undefined
+    if (this.options.engine()?.settled() === false) return undefined
     const engine = this.engine()
-    const v1 = this.v1On() ? v1Computers(this.options.net, { away: true }) : []
+    const v1 = this.options.net.v1On() ? v1Computers(this.options.net, { away: true }) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])

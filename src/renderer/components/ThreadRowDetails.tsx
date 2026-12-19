@@ -28,7 +28,7 @@ export function threadModelOf(
   snapshots?: readonly InstanceSnapshot[]
 ): { providerId: string; name?: string; badge?: string; instanceLabel?: string } | null {
   const picked = thread.modelOverride
-  const providerId = picked ? (picked.instanceId || picked.llmProvider) : (defaultProvider || '')
+  const providerId = picked ? picked.instanceId : defaultProvider
   if (!providerId) return null
   const info = snapshots ? snapshotInstanceInfo(snapshots).get(providerId) : undefined
   return {

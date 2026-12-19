@@ -5,19 +5,16 @@ import { join } from 'node:path'
 import {
   BOT_DEFINITION_FORMAT,
   BOT_DEPTHS,
-  DEFAULT_BOT_MODEL,
   MAX_BOT_CONTEXT_THREADS,
   MAX_BOT_DESCRIPTION_CHARS,
   MAX_BOT_SYSTEM_TEXT_BYTES,
   botSystemTextSize,
   MAX_BOT_NAME_CHARS,
   type BotDefinition,
-  type BotDefinitionV1,
   type BotModelChoice,
-  type BotThreadSpec,
-  type BotThreadSpecV1
+  type BotThreadSpec
 } from '../../../shared/bots/personal/definition'
-import { lookFields, pickDistinctLook, type BotLook } from '../../../shared/bots/personal/look'
+import { lookFields, type BotLook } from '../../../shared/bots/personal/look'
 import { canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
 import { modelSlotsProblem } from '../../../shared/bots/personal/modelSlots'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
@@ -27,10 +24,6 @@ import { stableStringify } from '../../run/json'
  * Bot definitions (PR 6 §4), stored like agent definitions: a draft, and published revisions named
  * by the hash of their content, under `<profileHome>/bots/definitions/<botId>/`. A revision file is
  * written before anything points at it, and is never changed afterwards.
- *
- * Bot Phase 1 writes format 2 (a look, a description, a hidden model choice). A format-1 file, as
- * the Automations → Bots form wrote it, is upgraded when it is read (§5.2): its revision hash is
- * checked on the file as written, and its schedules move to `bots.db` (`BotEngine.upgradeDefinitions`).
  */
 
 export class BotDefinitionError extends Error {
@@ -81,7 +74,7 @@ export function definitionProblem(definition: BotDefinition): string | undefined
     if (keys.has(context.key)) return 'Each thread needs its own key.'
     keys.add(context.key)
   }
-  // Schedules live in bots.db (`bot_schedules`), never on the definition.
+  // The shared scheduler stores a bot’s schedules.
   if (!definition.triggers || definition.triggers.manual !== true || Object.keys(definition.triggers).some((key) => key !== 'manual'))
     return 'A bot is started by its owner or by its schedules.'
   return manifestProblem(definition.permissions)
@@ -117,59 +110,10 @@ function threadProblem(thread: BotThreadSpec): string | undefined {
   return undefined
 }
 
-/** SHA-256 (hex) of a definition's canonical content (its revision field left out); any format. */
-export function definitionHash(definition: BotDefinition | BotDefinitionV1): string {
+/** SHA-256 (hex) of a definition's canonical content (its revision field left out). */
+export function definitionHash(definition: BotDefinition): string {
   const { revision: _revision, ...content } = definition
   return createHash('sha256').update(stableStringify({ ...content, permissions: canonicalManifest(content.permissions) })).digest('hex')
-}
-
-const threadV2 = (thread: BotThreadSpecV1): BotThreadSpec => {
-  const { selection: _selection, ...rest } = thread
-  return { ...rest, model: { ...DEFAULT_BOT_MODEL } }
-}
-
-/**
- * A format-1 definition as format 2 (§5.2): the description is the role's first line, the model is
- * automatic at normal depth (the old selection is dropped), and schedules leave the definition. The
- * manifest is unchanged, so the grant's digest stays valid.
- */
-export function upgradeDefinitionV1(v1: BotDefinitionV1, look: BotLook): BotDefinition {
-  const firstLine = (v1.role ?? '').trim().split('\n')[0]?.trim() ?? ''
-  return {
-    format: 2,
-    id: v1.id,
-    ...(v1.revision ? { revision: v1.revision } : {}),
-    name: (v1.name ?? '').trim().slice(0, MAX_BOT_NAME_CHARS) || 'Bot',
-    description: firstLine.slice(0, MAX_BOT_DESCRIPTION_CHARS),
-    look: lookFields(look),
-    owner: { kind: 'person', id: 'self' },
-    placement: { kind: 'this_computer' },
-    role: v1.role ?? '',
-    main: threadV2(v1.main),
-    context: (v1.context ?? []).map(threadV2),
-    permissions: v1.permissions,
-    triggers: { manual: true }
-  }
-}
-
-/** Format 1 has no `format` field; a later format is refused (fail closed, like a newer `bots.db`). */
-function formatOf(raw: unknown): 1 | 2 {
-  const format = (raw as { format?: unknown } | null)?.format
-  if (format === undefined) return 1
-  if (format === BOT_DEFINITION_FORMAT) return 2
-  throw new BotDefinitionError('bot_too_new', 'This bot was made by a newer Mousse.')
-}
-
-/** A random-number source fixed by `seed`, so an upgraded bot's look is the same on every read. */
-function seeded(seed: string): () => number {
-  let state = createHash('sha256').update(seed).digest().readUInt32LE(0)
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
 }
 
 export interface BotDefinitionEntry {
@@ -198,77 +142,30 @@ export class BotDefinitionStore {
     return readdirSync(this.root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && isBotId(entry.name) && existsSync(join(this.root, entry.name, 'draft.json'))).map((entry) => entry.name).sort()
   }
 
-  private readRaw(path: string): BotDefinition | BotDefinitionV1 {
-    return JSON.parse(readFileSync(path, 'utf8')) as BotDefinition | BotDefinitionV1
-  }
-
-  /** The draft as written, in either format (the upgrade reads format 1's schedules from it). */
-  rawDraft(botId: string): BotDefinition | BotDefinitionV1 | undefined {
-    const path = join(this.dir(botId), 'draft.json')
-    return existsSync(path) ? this.readRaw(path) : undefined
-  }
-
-  /** A published revision as written, checked against its hash, in either format. */
-  rawRevision(botId: string, revision: string): BotDefinition | BotDefinitionV1 | undefined {
-    if (!HASH.test(revision)) return undefined
-    const path = join(this.dir(botId), 'revisions', `${revision}.json`)
-    if (!existsSync(path)) return undefined
-    const definition = this.readRaw(path)
-    return definitionHash(definition) === revision ? { ...definition, revision } : undefined
-  }
-
-  /**
-   * The look a format-1 bot gets: one the owner's other bots don't wear yet, the same on every read
-   * (until the upgrade writes it back).
-   */
-  private upgradeLook(botId: string): BotLook {
-    const others: BotLook[] = []
-    for (const id of this.ids()) {
-      if (id === botId) continue
-      try {
-        const raw = this.rawDraft(id)
-        if (raw && formatOf(raw) === 2) others.push((raw as BotDefinition).look)
-      } catch {
-        // A bot this build cannot read takes no part.
-      }
+  private readDefinition(path: string): BotDefinition {
+    const definition = JSON.parse(readFileSync(path, 'utf8')) as BotDefinition | null
+    if (definition?.format !== BOT_DEFINITION_FORMAT) {
+      throw new BotDefinitionError('bot_too_new', 'This bot uses an unsupported definition format.')
     }
-    return pickDistinctLook(others, seeded(botId))
-  }
-
-  private upgraded(raw: BotDefinition | BotDefinitionV1, look: () => BotLook): BotDefinition {
-    return formatOf(raw) === 2 ? (raw as BotDefinition) : upgradeDefinitionV1(raw as BotDefinitionV1, look())
-  }
-
-  /** Whether the bot's draft is still format 1 (the upgrade has not written it back). */
-  isFormat1(botId: string): boolean {
-    const raw = this.rawDraft(botId)
-    return raw !== undefined && formatOf(raw) === 1
+    return definition
   }
 
   get(botId: string): BotDefinitionEntry | undefined {
-    const raw = this.rawDraft(botId)
-    if (!raw) return undefined
-    const draft = this.upgraded(raw, () => this.upgradeLook(botId))
+    const path = join(this.dir(botId), 'draft.json')
+    if (!existsSync(path)) return undefined
+    const draft = this.readDefinition(path)
     const revision = this.published(botId)
     const published = revision ? this.revision(botId, revision) : undefined
     return { id: botId, draft, draftHash: definitionHash(draft), ...(published ? { published } : {}) }
   }
 
-  /** A published revision, by its hash, as format 2 (a format-1 revision wears its bot's look). */
+  /** A published revision verified against its content hash. */
   revision(botId: string, revision: string): BotDefinition | undefined {
-    const raw = this.rawRevision(botId, revision)
-    if (!raw) return undefined
-    return { ...this.upgraded(raw, () => this.lookOf(botId)), revision }
-  }
-
-  private lookOf(botId: string): BotLook {
-    try {
-      const raw = this.rawDraft(botId)
-      if (raw && formatOf(raw) === 2) return (raw as BotDefinition).look
-    } catch {
-      // Below.
-    }
-    return this.upgradeLook(botId)
+    if (!HASH.test(revision)) return undefined
+    const path = join(this.dir(botId), 'revisions', `${revision}.json`)
+    if (!existsSync(path)) return undefined
+    const definition = this.readDefinition(path)
+    return definitionHash(definition) === revision ? { ...definition, revision } : undefined
   }
 
   /** Saves the draft; `expectedDraftHash` guards against overwriting someone else's edit. */

@@ -30,6 +30,7 @@ import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
+import type { BrowserBounds } from '../../shared/browser/types'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
@@ -38,7 +39,6 @@ import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { BOTS_BROWSER_METHODS } from '../../shared/bots/personal/browser'
-import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
@@ -60,9 +60,7 @@ import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from 
 import { RemoteAttachments, handedFileKey, handedFilePage, parseHandedFileKey, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { isThreadAttachmentPath } from '../../shared/bridge/threadFiles'
-import { browsedRootParams, browseSupport } from './browsedRoot'
 import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
-import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
 import { readWorkflowAgentLog } from '../../mms/harness/drivers/claudeCode/workflowAgentLog'
@@ -164,9 +162,6 @@ import {
   bodyWithProject,
   getThreadNotificationPresentation,
   planThreadNotification,
-  BotNotificationIndex,
-  botNotificationContent,
-  botNotificationKind,
   type ThreadNotificationKind,
   type ThreadToastPayload
 } from '../notifications/threadNotification'
@@ -176,7 +171,6 @@ import { playThreadCompletionSound } from '../notifications/completionSound'
 import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
-  BrowserBounds,
   CreateScheduledJobInput,
   FileAsset,
   FileEntry,
@@ -703,8 +697,6 @@ export function registerGuiIpc(
   })
   registerHandler('browser:capture-tab', async (event, localTabId: unknown) => browserHost(event).captureTab(event.sender, localTabId as string))
 
-  // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
-  const botNotifications = new BotNotificationIndex()
   async function sendWithSpokenHint<T>(
     method: 'orchestrator.send' | 'queue.enqueue' | 'bots.chat.send',
     params: Record<string, unknown>,
@@ -724,8 +716,7 @@ export function registerGuiIpc(
     }
   }
 
-  const BOT_NAMED_REPLIES = new Set(['bots.personal.list', 'bots.create', 'bots.get', 'bots.update', 'bots.personal.pause', 'bots.personal.resume'])
-  registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
+  registerHandler('platform:request', async (_event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
         throw new PlatformRequestError('platform_invalid_request', 'Expected a platform request object')
@@ -753,10 +744,6 @@ export function registerGuiIpc(
         value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
-      }
-      if (BOT_NAMED_REPLIES.has(method)) {
-        const profileId = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
-        if (profileId) botNotifications.note(profileId, value)
       }
       return {
         ok: true,
@@ -1150,47 +1137,6 @@ export function registerGuiIpc(
   registerHandler('notifications:viewBot', async (event, botId: unknown) => {
     viewedBots.set(event.sender.id, typeof botId === 'string' && botId ? botId : null)
   })
-
-  /**
-   * A bot's new chat row (Bot Phase 1 §5.7): a run report, a reply, a notice or an error uses the
-   * person's choices for `completed`, an open ask those for `question`. Bots have no in-window toast
-   * yet, so the system notification stands in for it. A click opens the bot's chat.
-   */
-  const notifyBot = (data: unknown, win: BrowserWindow, profileSettings: MousseSettings, profileId: string): void => {
-    const { botId, message, botName, quiet } = (data ?? {}) as { botId?: unknown; message?: BotChatMessage; botName?: unknown; quiet?: unknown }
-    if (typeof botId !== 'string' || !message || typeof message.id !== 'string') return
-    // A scheduled report below its Tell me level stays in the chat without a notification.
-    if (quiet === true) return
-    const kind = botNotificationKind(message)
-    if (!kind || !botNotifications.first(profileId, message.id)) return
-    if (voiceChatQuiet.decide({ profileId, botId }, kind) !== 'alert') return
-    const channels = { ...threadNotificationChannels(profileSettings.notifications, kind), toast: false }
-    const plan = planThreadNotification(channels, {
-      windowFocused: win.isFocused(),
-      viewingThread: viewedBots.get(win.webContents.id) === botId,
-      systemSupported: Notification.isSupported()
-    })
-    if (!plan.system) {
-      if (plan.playSound) playThreadCompletionSound()
-      return
-    }
-    const content = getThreadNotificationPresentation(kind, profileSettings)
-    const useWindowsCompletionSound = process.platform === 'win32' && !content.silent
-    const notification = new Notification({
-      ...content,
-      ...botNotificationContent(typeof botName === 'string' ? botName : botNotifications.name(profileId, botId), message),
-      silent: useWindowsCompletionSound ? true : content.silent
-    })
-    notification.on('click', () => {
-      if (win.isDestroyed()) return
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
-      win.webContents.send('notifications:openBot', botId)
-    })
-    notification.show()
-    if (useWindowsCompletionSound) playThreadCompletionSound()
-  }
 
   /** Another of the user's computers opened its editor on this one for the first time (an SSH login here): a desktop notification. */
   const notifyRemoteEditor = (device: string): void => {
@@ -1783,7 +1729,6 @@ export function registerGuiIpc(
     }
     if (isMain && !replay) {
       if (event.type === 'bots.tell') notifyTelling(event.data as BotTelling, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId, event.sequence, instance)
-      if (event.type === 'bots.message' && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
       if (event.type === 'scheduled.runEnded') notifyAutomationRun(event.data, win, senderPresentation.getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
     }
     // Any thread's questions, shown or not: one asked without waiting leaves its thread working, so the sidebar reads
@@ -4199,17 +4144,15 @@ export function registerGuiIpc(
     return (await guiMms.request<{ root: string }>('files.root', filesScope(undefined, id), undefined, { fresh: fresh === true })).root
   })
 
-  // `root` is a folder the Files panel browses instead of the thread's; the daemon accepts it from this computer's
-  // window only. It is sent only to a service that understands it: an older one would answer for the thread's folder.
-  const browseSupported = browseSupport(() => guiMms.hello?.instanceId, () => guiMms.request('capabilities'))
-  const browsedRoot = (root: unknown) => browsedRootParams(root, browseSupported)
+  // The daemon accepts an explicit browsed folder only from a window on this computer.
+  const browsedRoot = (root: unknown) => typeof root === 'string' && root ? { root } : {}
 
   registerHandler('fs:listDrives', () => guiMms.request<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }>('files.drives'))
 
   registerHandler(
     'fs:listDir',
     async (_e, dirPath?: string, projectId?: string, threadId?: string | null, root?: string) =>
-      (await guiMms.request<{ entries: FileEntry[] }>('files.list', { ...filesScope(projectId, threadId), ...await browsedRoot(root), path: dirPath ?? '' })).entries
+      (await guiMms.request<{ entries: FileEntry[] }>('files.list', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: dirPath ?? '' })).entries
   )
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
@@ -4217,7 +4160,7 @@ export function registerGuiIpc(
   registerHandler(
     'fs:readFile',
     async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
-      const params = { ...filesScope(projectId, threadId), ...await browsedRoot(root), path: filePath }
+      const params = { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath }
       // A thread's editor binds the read to the workspace it opened; a details read also names the file's canonical path.
       if (view && typeof view === 'object') return guiMms.readThreadEditorFile({ ...params, ...canonicalFileParams(true, threadId) }, view.expectedRoot)
       const details = view === true
@@ -4229,7 +4172,7 @@ export function registerGuiIpc(
     'fs:readAsset',
     // The daemon sends a preview in pieces that fit a message; they are joined here.
     async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false): Promise<FileAsset> => {
-      const browsed = await browsedRoot(root)
+      const browsed = browsedRoot(root)
       return readAssetInPieces((offset, length) =>
         guiMms.request('files.readAsset', {
           ...filesScope(projectId, threadId), ...browsed, ...canonicalFileParams(details && offset === 0, threadId),
@@ -4242,7 +4185,7 @@ export function registerGuiIpc(
     'fs:assetStamp',
     // A preview's size and write time without its bytes, so a picture read earlier is reread only when the file changed.
     async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string) => {
-      const browsed = await browsedRoot(root)
+      const browsed = browsedRoot(root)
       return readAssetStamp((offset, length) =>
         guiMms.request('files.readAsset', { ...filesScope(projectId, threadId), ...browsed, path: filePath, offset, length })
       )
@@ -4317,7 +4260,7 @@ export function registerGuiIpc(
     async (event, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false, thumbnail = false): Promise<FileMediaSource> => {
       // A window whose connection is being opened again is bound once its first request is answered.
       const early = guiMms.getWindowBindingForSender(event.sender.id) ? mediaCallerOf(event.sender) : undefined
-      const browsed = await browsedRoot(root)
+      const browsed = browsedRoot(root)
       const scope = filesScope(projectId, threadId)
       const first = await guiMms.request<AssetPiece>('files.readAsset', {
         ...scope, ...browsed, ...canonicalFileParams(details, threadId),
@@ -4500,7 +4443,7 @@ export function registerGuiIpc(
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
       const params = {
         ...filesScope(projectId, threadId),
-        ...await browsedRoot(root),
+        ...browsedRoot(root),
         path: filePath,
         content,
         expectedProfileId: guiMms.getWindowBinding()?.profileId
@@ -4567,24 +4510,21 @@ export function registerGuiIpc(
 
   // Git reads name the folder by scope, like the mutations below: the thread when the folder is its own
   // worktree, the project otherwise. The daemon resolves the folder; a path from the renderer is never used.
-  // A current service (one with `git.heads`) also checks the worktree generation and takes a Retry's number.
   const gitRead = async <T,>(method: string, scope: GitScope | undefined, args?: Record<string, unknown>) => {
-    const params = daemonGitReadParams(scope, await guiMms.supports('git.heads'), args)
+    const params = daemonGitReadParams(scope, args)
     return guiMms.request<T>(method, params, undefined, { fresh: typeof scope?.attempt === 'number' })
   }
   registerHandler('git:status', async (_e, scope?: GitScope) =>
     (await gitRead<{ status: GitStatusSnapshot }>('git.status', scope)).status
   )
-  // The branches thread cards name, read from Git's files in the daemon (`git.heads`); from the workspace records and
-  // status reads of an older service that lacks it.
+  // The daemon reads the branches that thread cards display.
   registerHandler('git:heads', async (_e, request?: GitHeadsRequest) => {
     const heads: GitHeadsRequest = {
       ...(Array.isArray(request?.threadIds) ? { threadIds: request.threadIds } : {}),
       ...(Array.isArray(request?.projectIds) ? { projectIds: request.projectIds } : {}),
       ...(Number.isSafeInteger(request?.attempt) ? { attempt: request!.attempt } : {})
     }
-    if (await guiMms.supports('git.heads')) return guiMms.request<GitHeadsResult>('git.heads', heads)
-    return headsFromOlderService((method, params) => guiMms.request(method, params, undefined, { fresh: heads.attempt !== undefined }), heads)
+    return guiMms.request<GitHeadsResult>('git.heads', heads, undefined, { fresh: heads.attempt !== undefined })
   })
   registerHandler('git:log', async (_e, limit: number | undefined, scope?: GitScope) =>
     (await gitRead<{ commits: GitCommit[] }>('git.log', scope, { limit })).commits

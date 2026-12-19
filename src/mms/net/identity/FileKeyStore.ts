@@ -33,6 +33,7 @@ import { NetError } from '../../../shared/net/errors'
 import type { KeyStore, TlsCredentials } from '../contracts'
 import { createSecretCodec, savedElsewhere, type SecretCodec } from '../../providers/secretCodec'
 import { generateSelfSignedCert } from '../link/selfSignedCert'
+import { assertNetSchemaBeforeMove } from '../store/database'
 import { syncDirectory } from '../store/directorySync'
 import {
   decodeBase64,
@@ -186,6 +187,7 @@ export function setAsideKeychainNetwork(profileDir: string, codec: SecretCodec =
     }
     if (plain !== null || !savedElsewhere(codec)) return false
   }
+  assertNetSchemaBeforeMove(profileDir)
   renameSync(directory, `${directory}.keychain-${Date.now()}`)
   return true
 }

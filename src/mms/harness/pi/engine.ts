@@ -16,6 +16,7 @@ import { parseListedModelId } from '../../../shared/modelVariants'
 import { LOCAL_AGENT_MIN_WINDOW, LOCAL_THINKING_DEFAULT_EFFORT, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../data/AtomicFs'
+import { recordSessionReplaced } from '../sessionTelemetry'
 import { normalizeProviderError } from '../../orchestrator/providerErrors'
 import type {
   AdapterHost,
@@ -1422,11 +1423,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // A bot's turn: how its `bash` runs. Without its sandbox (never so on a real turn) the extension runs no command.
       ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot, turn.localNetwork) } : {}),
       ...(catalogue ? { catalogue: true as const } : {}),
-      ...(!chatOnly && turn.host.bot?.promptProfile === 'compact' && !turn.host.definition ? { slimBuiltins: true as const } : {}),
-      ...(!chatOnly && !turn.host.context?.compactionOff
-        ? { toolOutputClearing: turn.host.context?.compactionTokens ? { sizeTokens: turn.host.context.compactionTokens } : {} }
-        : {}),
-      ...(turn.host.context?.compactionOff ? { compactionOff: true as const } : {})
+      ...(!chatOnly && turn.host.bot?.promptProfile === 'compact' && !turn.host.definition ? { slimBuiltins: true as const } : {})
     }
   }
 
@@ -1836,7 +1833,15 @@ export class PiRpcEngine implements ProviderAdapter {
       // A cold resume needs the session's file, in this workspace (a fork's first turn runs in its own).
       const warm = this.threads.get(input.threadId)
       const warmOnIt = warm?.alive && warm.cwd === cwd && warm.sessionId === resume
-      if (resume && !warmOnIt && !prepareSession(this.sessionsDir, resume, cwd)) resume = undefined
+      let missingFile = false
+      if (resume && !warmOnIt && !prepareSession(this.sessionsDir, resume, cwd)) {
+        resume = undefined
+        missingFile = true
+      }
+      if (saved && !resume) {
+        const reason = missingFile ? 'provider_session_missing' : handedOver ? 'provider_switched' : 'head_mismatch'
+        recordSessionReplaced({ provider: 'pi', threadId: input.threadId, reason, previousSessionId: saved.sessionId })
+      }
       if (saved?.pendingFork && !resume) {
         // A fork's first turn has no history of its own: running it on a new session would lose the
         // parent's. The branch is dropped, so the retry forks again or hands the history over.

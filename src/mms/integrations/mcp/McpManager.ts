@@ -12,7 +12,7 @@ import type { IntegrationActor } from '../../../shared/integrations/actor'
 import type { McpServerTestResult, McpToolCallResult } from '../../../shared/integrations/results'
 import { mousseVersion } from '../../appVersion'
 import type { SettingsStore } from '../../settings/SettingsStore'
-import { McpRegistry } from './McpRegistry'
+import type { McpRegistry } from './McpRegistry'
 import { allocateProviderToolName } from './toolNames'
 import { currentDesktopVariables } from '../../harness/graphicalSession'
 import {
@@ -25,10 +25,7 @@ import { TimeoutError, combineSignals, withAbortTimeout } from './abortTimeout'
 import { inferMcpAuthMode, classifyTransportError, shouldAttachOAuthProvider } from './authMode'
 import { buildConnectionKey, mcpInstallationId } from './connectionKey'
 import { mapMcpToolResult } from './mcpResults'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { getManagedMcpOAuthDir } from '../nativePaths'
 import { missingReferences, redactSensitiveText, resolveRecord } from '../secrets'
 import {
@@ -201,7 +198,6 @@ export interface McpShutdownOptions {
 }
 
 export interface McpManagerDependencies {
-  context?: IntegrationRuntimeContext
   clientFactory?: McpClientFactory
   now?: () => number
   /** How long the ping after a timed-out stdio call may take (default 5 s). */
@@ -233,7 +229,6 @@ export class McpManager {
   private oauthProviders = new Map<string, FileMcpOAuthProvider>()
   private discoveryCache = new Map<string, { snapshot: Awaited<ReturnType<McpRegistry['discover']>>; fetchedAt: number }>()
   private static readonly DISCOVERY_TTL_MS = 30_000
-  private readonly context: IntegrationRuntimeContext
   private readonly clientFactory?: McpClientFactory
   private readonly pingTimeoutMs: number
   private readonly owned = new McpOwnedWork()
@@ -245,19 +240,20 @@ export class McpManager {
   private extensionSessionResolver?: (lookup: ExtensionSessionLookup) => ExtensionMcpSession | undefined
 
   constructor(
-    private registry: McpRegistry,
+    private registry: Pick<McpRegistry, 'context' | 'discover'>,
     private settingsStore: SettingsStore,
     private openExternal: OpenExternalFn = async (url) => {
       logWarn('McpOAuth', `Open this URL to authorize: ${url}`)
     },
     deps: McpManagerDependencies = {}
   ) {
-    this.context = deps.context ?? createLegacySingleProfileContext()
     this.clientFactory = deps.clientFactory
     this.pingTimeoutMs = deps.pingTimeoutMs ?? PING_TIMEOUT_MS
     this.extensionLaunch = deps.extensionLaunch
     this.extensionPanelEvent = deps.onExtensionPanelEvent
   }
+
+  private get context(): IntegrationRuntimeContext { return this.registry.context }
 
   /** Wires where extension servers' live panel events go (`ExtensionPanelSessionService.pushPanelEvent`). */
   setExtensionPanelEventHandler(handler: ((extensionId: string, params: unknown) => void) | undefined): void {

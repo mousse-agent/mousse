@@ -205,11 +205,3 @@ export type AgentChatProps = {
   className?: string;
   style?: React.CSSProperties;
 };
-
-// Legacy type aliases kept for compatibility.
-export type AnTheme = ChatTheme;
-export type AnClassNames = ChatClassNames;
-export type AnSlots = ChatSlots;
-export type CreateAnChatOptions = CreateAgentChatOptions;
-export type AnModelOption = ModelOption;
-export type AnAgentChatProps = AgentChatProps;

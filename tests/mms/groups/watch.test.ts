@@ -14,7 +14,7 @@ const other = 'e'.repeat(32)
 const channelId = 'c'.repeat(32)
 const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS]
 // What the pinned client advertises for a profile with a private server: more than this app uses.
-const pinned = [...all, 'groups.create', 'groups.create.status', 'groups.pass.supply', 'groups.issuers.set', 'groups.watch']
+const pinned = [...all, 'groups.connect', 'groups.create', 'groups.create.status', 'groups.pass.supply', 'groups.issuers.set', 'groups.watch']
 
 class Child extends EventEmitter {
   requests: { id: number; op: string; input: unknown }[] = []
@@ -53,7 +53,7 @@ describe('Groups hello from the pinned client', () => {
   it('accepts capability names this app does not know and keeps only the known ones', async () => {
     const { caps, groups } = await started()
     // `groups.create` is forwarded for creating on your own server (D4); hosted operations stay with MMS.
-    expect(caps).toEqual([...all, 'groups.create', 'groups.watch'])
+    expect(caps).toEqual([...all, 'groups.connect', 'groups.create', 'groups.watch'])
     await groups.close()
   })
 })

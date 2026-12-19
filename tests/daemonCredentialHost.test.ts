@@ -9,7 +9,7 @@ import { resolveDaemonHostInvocation } from '../src/cli/daemonHost'
 afterEach(() => vi.restoreAllMocks())
 describe('credential-capable daemon host', () => {
   it('keeps Electron main mode even when the Node native addon probe succeeds', () => {
-    const host = resolveDaemonHostInvocation(undefined, { preferRunAsNode: true, nodePtyOk: true })
+    const host = resolveDaemonHostInvocation()
     expect(host.mode).toBe('electron-dual-mode')
     expect(host.argsPrefix).toEqual(['app', '--cli'])
     expect(host.env.MOUSSE_ELECTRON_USER_DATA).toBe('/vault')

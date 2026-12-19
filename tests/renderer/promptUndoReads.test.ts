@@ -18,10 +18,9 @@ import type { ThreadAction } from '../../src/shared/threadActions'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const proof = { compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
 const action = (turnId: string, extra: Partial<ThreadAction> = {}) => ({
   id: `action-${turnId}`, turnId, conversationBranchId: 'edited', state: 'completed',
-  nativeContextStartBoundary: { messageIndex: 0, ...proof }, nativeContextBoundary: { messageIndex: 2, ...proof }, ...extra
+  conversationStartBoundary: { headEntryId: null }, conversationBoundary: { headEntryId: 'msg-2' }, ...extra
 }) as ThreadAction
 const turn = (turnId: string, prompt: string, seconds: number): ChatMessage[] => [
   { id: `u-${prompt}`, role: 'user', content: prompt, timestamp: new Date(Date.UTC(2026, 10, 9, 10, 0, seconds)).toISOString(), turnId },
@@ -121,8 +120,7 @@ describe('the prompts\' view of a history', () => {
       ...whole,
       actions: [
         action('t1'), action('t1', { state: 'running' }), action('t2', { scope: 'conversation' }), action('t3', { state: 'running' }),
-        action('t4', { nativeContextStartBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' } }),
-        action('t5', { nativeContextStartBoundary: undefined }), action('t6', { conversationBranchId: 'main' }), action('t7', { state: 'stopped' })
+        action('t5', { conversationStartBoundary: undefined }), action('t6', { conversationBranchId: 'main' }), action('t7', { state: 'stopped' })
       ]
     }
     const view: PromptHistory = promptHistoryOf(history)

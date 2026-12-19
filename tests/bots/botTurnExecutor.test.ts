@@ -41,8 +41,7 @@ beforeEach(() => {
   const store = new RunStore(db)
   outbox = new EffectOutbox(store)
   engine = new RunEngine({ store, outbox, tools: new ToolInvocations(store), pid: 1 })
-  orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
-  ;(orch as unknown as { runEngine: RunEngine }).runEngine = engine
+  orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
   settled = []
   prepared = []
   runTurn = vi.fn(async () => ({ message: 'should not run', actions: [] }))
@@ -61,6 +60,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  orch.detachRunEngine()
   db.close()
   rmSync(home, { recursive: true, force: true })
 })
@@ -90,9 +90,12 @@ describe('the turn.start executor', () => {
     expect(engine.getRun(effect.runId!)).toMatchObject({ status: 'cancelled', outcome: { error: 'bots_unavailable' } })
   })
 
-  it('a payload of an unknown kind is refused, not cast to a send', async () => {
-    const sent = await engine.sendWithStart({ kind: 'send', threadId: 't', clientRequestId: 'future-1', source: 'gui' },
-      (runId) => ({ kind: 'bot2', runId, threadId: 't', input: { content: 'run me', mode: 'agent' } }))
+  it.each([
+    ['an unknown kind', 't', { kind: 'bot2', input: { content: 'run me', mode: 'agent' } }],
+    ['a retired integration effect on a bot thread', 'bot-thread', { kind: 'integration', delegationId: 'd-1' }]
+  ] as const)('refuses %s before calling a provider', async (_name, threadId, payload) => {
+    const sent = await engine.sendWithStart({ kind: 'send', threadId, clientRequestId: 'unknown-1', source: 'gui' },
+      (runId) => ({ ...payload, runId, threadId }))
     if (sent.status !== 'accepted') throw new Error('rejected')
     await execute(outbox.listForRun(sent.runId).find((effect) => effect.kind === 'turn.start')!)
     expect(runTurn).not.toHaveBeenCalled()
@@ -265,17 +268,13 @@ describe('ordinary sends to bot threads', () => {
     expect(release).toHaveBeenCalledWith(session, 'q-1', 'tok')
   })
 
-  it('wake and integration effects on a bot thread are cancelled, never run as plain turns', async () => {
-    for (const kind of ['wake', 'integration'] as const) {
-      const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-thread', clientRequestId: `${kind}-1`, source: kind === 'wake' ? 'wake' : 'integration' })
-      if (sent.status !== 'accepted') throw new Error('rejected')
-      const payload = kind === 'wake'
-        ? { kind, threadId: 'bot-thread', runId: sent.runId, inboxIds: [] }
-        : { kind, threadId: 'bot-thread', runId: sent.runId, delegationId: 'd-1' }
-      const effect = outbox.enqueue({ threadId: 'bot-thread', runId: sent.runId, kind: 'turn.start', payload })
-      await execute(effect)
-      expect(engine.getRun(sent.runId), kind).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_thread_read_only' } })
-    }
+  it('a wake effect on a bot thread is cancelled before the provider is called', async () => {
+    const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-thread', clientRequestId: 'wake-1', source: 'wake' })
+    if (sent.status !== 'accepted') throw new Error('rejected')
+    const payload = { kind: 'wake', threadId: 'bot-thread', runId: sent.runId, inboxIds: [] }
+    const effect = outbox.enqueue({ threadId: 'bot-thread', runId: sent.runId, kind: 'turn.start', payload })
+    await execute(effect)
+    expect(engine.getRun(sent.runId)).toMatchObject({ status: 'cancelled', outcome: { error: 'bot_thread_read_only' } })
     expect(runTurn).not.toHaveBeenCalled()
   })
 })

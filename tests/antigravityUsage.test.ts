@@ -80,19 +80,15 @@ describe('reading the reply', () => {
 })
 
 describe('the read Mousse runs', () => {
-  function setup(options: { version?: string; legacy?: boolean; reply?: string } = {}) {
+  function setup(options: { version?: string; reply?: string } = {}) {
     const home = newHome()
     const own = join(home, 'own')
     mkdirSync(own, { recursive: true })
     const agy = join(own, 'agy.exe')
     writeFileSync(agy, 'agy')
-    const legacyAgent = join(own, process.platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par')
-    writeFileSync(legacyAgent, 'legacy')
-    writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper')
     let reply = options.reply ?? RECORDED
     const run = vi.fn<AgyRunner>(async () => reply)
     const service = new AntigravityProviderService(home, home, new UserQuestionService(), new CliVersionCache(async () => options.version ?? '1.5.13'), {
-      ...(options.legacy ? { launch: () => ({ binaryPath: legacyAgent }) } : {}),
       findUserAgy: () => agy,
       runAgy: run
     })
@@ -167,11 +163,7 @@ describe('the read Mousse runs', () => {
     expect(saved.usageStopped?.version).toBe('1.5.13')
   })
 
-  it('reports no limits for the 1.1.1 server, without running anything', async () => {
-    const { runtime, run } = setup({ legacy: true })
-    expect(await runtime.usage!(signal())).toMatchObject({ status: 'unavailable' })
-    expect(run).not.toHaveBeenCalled()
-  })
+
 })
 
 describe('the process', () => {

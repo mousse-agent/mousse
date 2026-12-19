@@ -52,7 +52,7 @@ describe('an open Settings page and a theme an agent changes', () => {
 
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-theme-page-'))
-    service = new SettingsStore(MousseConfigStore.load(home))
+    service = new SettingsStore(MousseConfigStore.loadProfile(home))
     service.set({ experimental: { profiler: { enabled: true } } } as MousseSettingsUpdate)
     changed = []
     const settings = {
@@ -77,8 +77,9 @@ describe('an open Settings page and a theme an agent changes', () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     useAppStore.setState({ settingsOpen: true })
     const { SettingsPage } = await import('../../src/renderer/components/SettingsPage')
+    const { openSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
     await act(async () => root.render(createElement(SettingsPage)))
-    await act(async () => { window.dispatchEvent(new CustomEvent('mousse:settings-section', { detail: 'appearance' })) })
+    await act(async () => { openSettingsSection('appearance') })
     await vi.waitFor(() => expect(cards().length).toBeGreaterThan(0))
   })
 

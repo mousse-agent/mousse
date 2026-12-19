@@ -33,12 +33,6 @@ describe('ThreadRuntime over the protocol', () => {
   })
 
   afterEach(async () => {
-    // Kill PTYs first — node-pty may lock the temp home cwd on Windows.
-    try {
-      mms.ptyManager.killAll()
-    } catch {
-      /* ignore */
-    }
     await server.stop()
     await mms.stop()
     try {

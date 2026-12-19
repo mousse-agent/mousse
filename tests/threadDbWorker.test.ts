@@ -132,27 +132,6 @@ describe('thread database workers', () => {
     expect(rows(background)).toEqual(rows(waited))
     expect(new ThreadDbStore(client).load(background).messages).toEqual(new ThreadDbStore(client).load(waited).messages)
   })
-
-  it('answers a page while a large import is being built', async () => {
-    const { mkdirSync, writeFileSync } = await import('node:fs')
-    const { legacyFingerprint } = await import('../src/mms/data/legacyThreadData')
-    const source = join(out, 'big-json-thread')
-    mkdirSync(source)
-    const big = Array.from({ length: 4_000 }, (_, i) => ({ id: `b${i}`, role: 'user', content: `${i} `.repeat(2_000), timestamp: 't' }))
-    writeFileSync(join(source, 'messages.json'), JSON.stringify(big))
-    const importing = client.callImport('build', source, { tmpName: 'thread.db.import-test', fingerprint: legacyFingerprint(source) })
-    // Let the import start before asking for the page.
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const started = performance.now()
-    let pageAt = 0
-    const page = client.call('page', dir, { limit: 5, maxBytes: 1_000_000 }).then((value) => { pageAt = performance.now(); return value })
-    const [built] = await Promise.all([importing.then((value) => ({ value, at: performance.now() })), page])
-    expect(built.value).toMatchObject({ ok: true })
-    expect((await page).messages).toHaveLength(5)
-    // The page came back before the import finished: they run in different workers.
-    expect(pageAt).toBeLessThan(built.at)
-    expect(pageAt - started).toBeLessThan(500)
-  }, 60_000)
 })
 
 describe('workers that are slow or die', () => {
@@ -198,14 +177,14 @@ describe('workers that are slow or die', () => {
     }
   })
 
-  it('closing the index answers what was already sent, then ends the index and import workers until the next request', async () => {
+  it('closing the index answers what was already sent, then ends the index worker until the next request', async () => {
     const { client, out } = await fakeClient(60_000)
     try {
       const first = await client.callIndex('info' as never) as unknown as string
-      const sent = [client.callIndex('slow' as never), client.callImport('slow' as never)]
+      const sent = client.callIndex('slow' as never)
       await client.closeIndex()
       // Answered, not cut off: a worker ended under a request rejects it with "stopped".
-      expect(await Promise.all(sent)).toEqual([expect.stringMatching(/^slow:/), expect.stringMatching(/^slow:/)])
+      expect(await sent).toMatch(/^slow:/)
       expect(client.workerRoles()).toEqual(['write', 'read'])
       const next = await client.callIndex('info' as never) as unknown as string
       expect(next).toMatch(/^info:/)
@@ -219,7 +198,7 @@ describe('workers that are slow or die', () => {
   it('a worker that died is replaced by the next request, and closing does not wait on it', async () => {
     const { client, out } = await fakeClient(200)
     try {
-      for (const call of [(op: string) => client.callIndex(op as never), (op: string) => client.callImport(op as never), (op: string) => client.call(op as never)]) {
+      for (const call of [(op: string) => client.callIndex(op as never), (op: string) => client.call(op as never)]) {
         const before = await call('info') as unknown as string
         await expect(call('die')).rejects.toThrow(/stopped \(3\)/)
         const after = await call('info') as unknown as string

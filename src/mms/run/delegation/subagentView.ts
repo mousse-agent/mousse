@@ -205,6 +205,7 @@ function summarize(
     unread: tasks.some((task) => task.unread),
     provider: first.provider,
     model: first.model,
+    ...(first.effort ? { effort: first.effort } : {}),
     workspace: first.workspace,
     role: first.role,
     createdAt: first.createdAt,

@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
+import { recordSessionReplaced } from '../../sessionTelemetry'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
@@ -32,7 +33,6 @@ import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
 import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck } from './providerRoute'
 import type { McpAttachment } from '../../../run/mcp/MousseMcpServer'
 import type { LoginSession } from '../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import {
   cliLaunch,
   requireExecutable,
@@ -305,14 +305,6 @@ type SavedThread = {
   instructionsHash?: string
 }
 type Settings = {
-  /**
-   * The launch settings and the sign-out flag as an older Mousse reads them: a mirror of the
-   * instance config, written only through `vendorMirror()` and never read for a launch.
-   */
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
-  disconnected?: boolean
   models?: LlmModelOption[]
   /** ISO time `models` was last listed by Codex. */
   modelsRefreshedAt?: string
@@ -690,11 +682,6 @@ export type CodexChatInput = {
    * that continues with other instructions gets the new text in that turn's prompt.
    */
   developerInstructions?: string
-  /**
-   * Codex compacts its thread once it holds this many tokens (`model_auto_compact_token_limit`): the
-   * user's compaction threshold. Absent keeps Codex's own limit.
-   */
-  autoCompactTokens?: number
   /**
    * `never`: every command and file change that needs approval is declined, and every question to
    * the user refused, without asking (`RunPolicy.approvals`).
@@ -1796,19 +1783,6 @@ export class CodexProviderService {
     return this.options.signedOut?.() === true
   }
 
-  /**
-   * The copy of `fields` in this service's `settings.json` for an older Mousse, read from and
-   * written to the settings loaded now and saved through `save()`, the file's one writer.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError ?? (this.settingsFrozen ? 'Another Codex service writes these settings now.' : undefined),
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath),
-      signedOutKey: 'disconnected'
-    })
-  }
 
   /** How to start Codex: the chosen or detected executable, with an npm shim resolved. */
   private launchTarget(): CliLaunch | undefined {
@@ -2923,7 +2897,7 @@ export class CodexProviderService {
 
   /**
    * Disconnects this profile in Mousse only; the terminal sign-in is never logged out. The gateway
-   * keeps the signed-out flag in the instance config (and mirrors it to `settings.json`).
+   * keeps the signed-out flag in the instance config.
    */
   async logout(): Promise<void> {
     this.scope += 1
@@ -4182,8 +4156,6 @@ export class CodexProviderService {
     const mcpToken = input.mcp?.token ?? null
     // The MCP relay and its catalogue revision: Codex lists a server's tools when it loads a thread.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    const compactLimit = input.autoCompactTokens !== undefined && Number.isFinite(input.autoCompactTokens) && input.autoCompactTokens > 0
-      ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
     let botEnvironment: Record<string, unknown> | undefined
@@ -4239,8 +4211,7 @@ export class CodexProviderService {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
-      ...codexMcpConfigOverrides(input.mcp),
-      ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
+      ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig
     // A bot's turn without the web has Codex's hosted web search off too, whatever the owner's Codex config says.
     const webOff = input.bot !== undefined && codexBotWebOff(input.bot)
@@ -4253,7 +4224,7 @@ export class CodexProviderService {
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
     // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
     // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
@@ -4266,8 +4237,14 @@ export class CodexProviderService {
       ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
     }
     const saved = this.settings.threads?.[input.threadId]
-    const resumable = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID) &&
-      saved.cwd === cwd && saved.historyKey === historyKey(input.history ?? '')
+    const sameInstance = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID)
+    const sameCwd = saved && saved.cwd === cwd
+    const sameHistory = saved && saved.historyKey === historyKey(input.history ?? '')
+    const resumable = Boolean(sameInstance && sameCwd && sameHistory)
+    if (saved && !resumable) {
+      const reason = !sameInstance ? 'provider_switched' : !sameCwd ? 'runtime_key_changed' : 'head_mismatch'
+      recordSessionReplaced({ provider: 'codex', threadId: input.threadId, reason, previousSessionId: saved.codexThreadId })
+    }
     return { threadId: input.threadId, saved: resumable ? saved : undefined, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot: Boolean(input.bot), delegated: Boolean(input.child && !input.bot) }
   }
 
@@ -4307,6 +4284,7 @@ export class CodexProviderService {
       // new Codex thread under the new text, with the history given in its prompt.
       const opened = loaded?.instructionsHash ?? saved.instructionsHash
       if (bot && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash) {
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'bot_authority_changed', previousSessionId: saved.codexThreadId })
         if (loaded) void this.unloadThread(conn, saved.codexThreadId)
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
@@ -4337,6 +4315,7 @@ export class CodexProviderService {
         this.loaded.set(resumed.thread.id, loadedMeta())
         // A resume answered with another thread holds none of the conversation: the history goes in the prompt.
         if (resumed.thread.id !== saved.codexThreadId) {
+          recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId, detail: 'substituted_thread' })
           console.warn('[codex] Codex was asked to resume a thread and opened another one', { threadId })
           return { codexThreadId: resumed.thread.id, model: resumed.model, continued: false, botSandbox, resumeLost: true }
         }
@@ -4345,10 +4324,14 @@ export class CodexProviderService {
         signal.throwIfAborted()
         conn.signal.throwIfAborted()
         if (!missingCodexThread(error)) throw error
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId })
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
         return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox, resumeLost: true }
       }
+    }
+    if (saved && (!owner || saved.account !== owner)) {
+      recordSessionReplaced({ provider: 'codex', threadId, reason: 'credential_changed', previousSessionId: saved.codexThreadId })
     }
     const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
     this.loaded.set(fresh.thread.id, loadedMeta())

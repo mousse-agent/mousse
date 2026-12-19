@@ -113,7 +113,6 @@ it.skipIf(process.platform === 'win32')(
         // daemon hydrates this idle thread. Remote ingress never accepts a path.
         const store = new ThreadDataStore(new ProjectManager(profileDir), profileDir, {
           profileId: installation.defaultProfileId,
-          allowLegacyProjectData: false
         })
         store.saveThreadData(thread, {
           messages: [

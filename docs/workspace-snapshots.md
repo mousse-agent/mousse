@@ -162,11 +162,9 @@ As text it ends with how to bring the files in: `git diff --binary <base> <resul
 
 Where the report goes:
 
-1. A delegated task: the wake notice the parent reads when the task ends, outside the notice's text budget, and `task_status` (`workspaceResult`, `workspaceResultText`). The base is the start of the subagent's first turn, the result the task's own checkpoint.
+1. A delegated task: the wake notice the parent reads when the task ends, outside the notice's text budget, and `thread_wait` (`workspaceResult`, `workspaceResultText`). The base is the start of the subagent's first turn, the result the task's own checkpoint.
 2. A chat agent: `finalizeAgent` records the worker's result, pins it, logs the report and marks the agent completed. Nothing is merged.
 3. A workflow agent: `reportOwnedAgentWorkspace` pins the spawn snapshot and the result and returns a revision that names the parent's files unchanged, with the report as `result`.
-
-`integrate_delegation` and `integrate_subagent` are no longer offered. A call to either still answers, with `merged: false` and the report. An `integration` run an older version queued ends `cancelled` with a notice that carries the report.
 
 After the upgrade, a merge of a subagent's result that an older version left unfinished (`child-integration` or `change-integration` in `running`, `prepared`, `git_applied` or `recovery_required`) is never run again: `cancelPendingIntegrations` records it as `cancelled`, and the thread gets a message naming it, on the workflow path too. A `git merge` it left stopped in the folder is named in that message ("still in progress in <path>") and can still be aborted with `operations.abort`. The delegation guidance agents see tells the main agent all of this.
 

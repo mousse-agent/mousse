@@ -488,8 +488,7 @@ describe('queue mutation lock + durable FIFO across owners', () => {
           version: 2,
           messages: [{ role: 'user', content: 'late-accept', timestamp: Date.now() }],
           fidelity: 'native',
-          activeStartIndex: 0,
-          acceptedQueueItemIds: [claimed.id]
+          activeStartIndex: 0
         }
       })
       return realLoadThread(id)

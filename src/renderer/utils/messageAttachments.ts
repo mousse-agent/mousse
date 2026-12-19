@@ -91,10 +91,6 @@ export function guessMimeTypeFromFilename(name: string): string | undefined {
 const BROWSER_ELEMENT_BLOCK_RE =
   /\[Selected browser element\]\n([\s\S]*?)\n\[\/Selected browser element\]/g
 
-/** Legacy blocks without a closing marker (best-effort). */
-const BROWSER_ELEMENT_LEGACY_RE =
-  /\[Selected browser element\]\n((?:URL:|Selector:|Element:|Accessible label:|Text:|HTML:)[\s\S]*?)(?=\n\n\[|\n\n(?![A-Za-z]+:)|\s*$)/g
-
 function parseBrowserElementBody(body: string): ParsedBrowserElement | null {
   const lines = body.split('\n')
   let url = ''
@@ -218,22 +214,12 @@ export function parseUserMessageContent(content: string): ParsedUserMessageConte
 
   text = text.replace(/\[(?:Voice message \([^)]+\)(?:, )?)+\]/g, '')
 
-  // Prefer closed blocks; fall back to legacy open-ended blocks.
-  let hadClosedBlocks = false
-  text = text.replace(BROWSER_ELEMENT_BLOCK_RE, (_match, body: string) => {
-    hadClosedBlocks = true
+  text = text.replace(BROWSER_ELEMENT_BLOCK_RE, (block, body: string) => {
     const parsed = parseBrowserElementBody(body)
-    if (parsed) browserElements.push(parsed)
+    if (!parsed) return block
+    browserElements.push(parsed)
     return ''
   })
-
-  if (!hadClosedBlocks) {
-    text = text.replace(BROWSER_ELEMENT_LEGACY_RE, (_match, body: string) => {
-      const parsed = parseBrowserElementBody(body)
-      if (parsed) browserElements.push(parsed)
-      return ''
-    })
-  }
 
   text = text.replace(/\n{3,}/g, '\n\n').trim()
 

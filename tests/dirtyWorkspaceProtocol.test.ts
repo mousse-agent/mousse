@@ -38,7 +38,7 @@ describe('sending in a dirty thread workspace', () => {
 
   function threadWithAgent(replies: Array<(cwd: string) => string>) {
     const provider = mms.providerAuth.models.getProviders().find((item) => mms.providerAuth.models.getModels(item.id).length > 0)!
-    mms.settings.set({ provider: { llmProvider: provider.id, model: mms.providerAuth.models.getModels(provider.id)[0].id } })
+    mms.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: mms.providerAuth.models.getModels(provider.id)[0].id } })
     mms.orchestrator.setHarness(testHarness({ adapters: [piAdapter((input) => {
       const next = replies.shift()
       if (!next) throw new Error('Provider fixture exhausted')

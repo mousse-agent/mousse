@@ -496,16 +496,16 @@ describe('CodexProviderService', () => {
     const server = scriptedServer(() => chatgpt)
     const service = create(server, { threads: { t: { codexThreadId: 'thr', cwd: home, historyKey: 'k' } } })
     await service.status()
-    // The gateway sets the flag, then the service stops its work; the mirror records the flag.
+    // The gateway sets the flag, then the service stops its work.
     signedOut = true
     await service.logout()
-    service.vendorMirror(['signedOut']).write({ signedOut: true })
     expect(server.methods()).not.toContain('account/logout')
     expect(server.processes[0].signalCode).toBe('SIGTERM')
     expect(service.configured()).toBe(false)
     expect(await service.status()).toMatchObject({ state: 'disconnected' })
     const saved = JSON.parse(readFileSync(join(home, 'providers', 'codex', 'settings.json'), 'utf8')) as Record<string, unknown>
-    expect(saved).toMatchObject({ disconnected: true, threads: {} })
+    expect(saved.threads).toEqual({})
+    expect(saved).not.toHaveProperty('disconnected')
     // No new process was started to log out.
     expect(server.launches).toHaveLength(1)
   })
@@ -1001,20 +1001,12 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(result.resumeLost).toBe(lost)
   })
 
-  it('opens the thread with the compaction threshold, and reopens it when the threshold changes', async () => {
+  it('leaves auto-compaction to Codex without overriding model_auto_compact_token_limit', async () => {
     const server = turnServer()
     const service = create(server)
-    await chat(service, { autoCompactTokens: 256000 })
-    service.commitConversation('t', 'h')
-    await chat(service, { history: 'h', autoCompactTokens: 256000 })
-    service.commitConversation('t', 'h2')
-    await chat(service, { history: 'h2', autoCompactTokens: 128000 })
-    service.commitConversation('t', 'h3')
-    await chat(service, { history: 'h3' })
-    const limit = (message: { params?: unknown }) => (message.params as { config: Record<string, unknown> }).config.model_auto_compact_token_limit
-    expect(server.requests('thread/start').map(limit)).toEqual([256000])
-    // The same threshold continues the loaded thread; a changed one, or none, forks it with the new config.
-    expect(server.requests('thread/fork').map(limit)).toEqual([128000, undefined])
+    await chat(service)
+    const config = (server.requests('thread/start')[0]?.params as { config?: Record<string, unknown> } | undefined)?.config ?? {}
+    expect(config).not.toHaveProperty('model_auto_compact_token_limit')
   })
 
   it('sends the level Codex lists for the model, and none for a level the model does not list', async () => {

@@ -10,10 +10,7 @@ import {
   getManagedProjectMcpConfigPath,
   getProjectIdentity
 } from '../nativePaths'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { revisionFromValue } from '../revision'
 import { isAllowedRemoteUrl, McpRegistry } from './McpRegistry'
 import { McpManager } from './McpManager'
@@ -44,15 +41,12 @@ interface ManagedMcpEntry {
 }
 
 export class McpLifecycleService {
-  private readonly context: IntegrationRuntimeContext
-
   constructor(
     private readonly registry: McpRegistry,
-    private readonly manager: McpManager,
-    context?: IntegrationRuntimeContext
-  ) {
-    this.context = context ?? createLegacySingleProfileContext()
-  }
+    private readonly manager: McpManager
+  ) {}
+
+  private get context(): IntegrationRuntimeContext { return this.registry.context }
 
   async create(input: McpCreateInput): Promise<ManagedMcpRecord> {
     this.validateInput(input)

@@ -1,12 +1,5 @@
 import { expect, it } from 'vitest'
-import { botNotificationContent, botNotificationKind } from '../src/main/notifications/threadNotification'
-
-/**
- * Bot notifications (Bot Phase 1 §5.7): a bot's run report, reply, notice or error uses the
- * person's `completed` choices and an open ask their `question` choices; chips, the owner's own
- * messages and changed old rows never notify; the banner names the bot and opens its chat.
- */
-const NOW = Date.parse('2026-11-07T09:05:00.000Z')
+import type { BotTelling } from '../src/shared/bots/personal/telling'
 
 it('keeps an owner MCP review readable in its sidebar summary, card and notification after the master merges', async () => {
   // Owner MCP tools are offered and called directly; use_tool deliberately refuses their names.
@@ -41,9 +34,12 @@ it('keeps an owner MCP review readable in its sidebar summary, card and notifica
     const summary = f.bots.service.list().bots.find(bot => bot.id === botId)!
     expect(summary).toMatchObject({ state: 'needs_you', needsOwner: true })
     expect(summary.stateText).toBe('Waiting for you: Send email · Mail')
-    const banner = botNotificationContent(summary.name, message)
-    expect(botNotificationKind(message, f.clock.now)).toBe('question')
-    expect(banner).toEqual({ title: summary.name, body: 'Wants to send email' })
-    for (const internal of ['send_email', 'mail_send_email', 'Mail__', 'private@example.test', 'Private content']) expect(`${summary.stateText}\n${banner.body}`).not.toContain(internal)
+    const tellings: BotTelling[] = []
+    f.bots.events.on('tell', telling => tellings.push(telling))
+    f.bots.setTellingWindows(1)
+    await f.bots.deliverDueReminders()
+    const banner = tellings.find(telling => telling.rows.some(row => row.messageId === message.id))
+    expect(banner).toMatchObject({ title: expect.stringContaining(summary.name), body: 'Wants to send email', kind: 'question' })
+    for (const internal of ['send_email', 'mail_send_email', 'Mail__', 'private@example.test', 'Private content']) expect(`${summary.stateText}\n${banner?.title}\n${banner?.body}`).not.toContain(internal)
   } finally { f.close() }
 })

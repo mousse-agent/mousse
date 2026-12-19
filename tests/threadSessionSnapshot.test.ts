@@ -1,10 +1,9 @@
 /**
  * What a send's session load reads off the event loop (`ThreadDataStore.readSessionSnapshot`): the thread as committed,
- * after its own saves, with no request to the write worker. When the thread changed while it was read, or needs a write
- * before it can be read (an older build's writes kept aside), there is no snapshot and the session loads the synchronous
- * way, which reads it as it is now.
+ * after its own saves, with no request to the write worker. If the thread changes while it is read, the session
+ * loads the synchronous way, which reads it as it is now.
  */
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -28,10 +27,9 @@ afterEach(async () => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-function open(sqlite = true, path = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-session-snapshot-')))) {
+function open(path = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-session-snapshot-')))) {
   if (!homes.includes(path)) homes.push(path)
-  const threads = new ThreadDataStore(new ProjectManager(path), path, { profileId: 'snapshot-test', allowLegacyProjectData: false })
-  threads.setSqliteStoreEnabled(sqlite)
+  const threads = new ThreadDataStore(new ProjectManager(path), path, { profileId: 'snapshot-test' })
   stores.push(threads)
   return { threads, path }
 }
@@ -111,23 +109,4 @@ it('does not merge a delta from a replaced database into the old cache', async (
   whileRead(() => replaceDatabase(threads, dir))
   expect(await threads.readSessionSnapshot(id)).toBeUndefined()
   expect(ids(threads.loadThreadData(id).messages)).toEqual(['replaced'])
-})
-
-it('preserves a legacy write that lands while the transcript is loading', async () => {
-  const { threads, path } = open(false)
-  const id = threads.createThread('Old', undefined, undefined, { started: true }).id
-  threads.mutateThreadData(id, () => ({ messages: [message('m1')] }))
-  const dir = threads.getThreadDir(id)
-  const imported = open(true, path).threads
-  expect(await imported.importThreadStorage(id)).toMatchObject({ status: 'imported' })
-
-  const reopened = open(true, path).threads
-  const legacy = JSON.stringify({ schemaVersion: 1, messages: [message('m1'), message('old-write')] })
-  whileRead(() => writeFileSync(join(dir, 'conversation-state.json'), legacy))
-
-  expect(await reopened.readSessionSnapshot(id)).toBeUndefined()
-  expect(ids(reopened.loadThreadData(id).messages)).toEqual(['m1'])
-  const backupRoot = join(dir, 'legacy-json')
-  const [backup] = readdirSync(backupRoot)
-  expect(readFileSync(join(backupRoot, backup, 'conversation-state.json'), 'utf8')).toBe(legacy)
 })

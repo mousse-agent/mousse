@@ -216,8 +216,8 @@ export class HandoffService {
   }
 
   /**
-   * SPEC §16.1 strategy. A fixed transfer strategy wins; otherwise the same provider with a live
-   * native session resumes, a provider whose session on this thread can be resumed gets the runs
+   * SPEC §16.1 strategy. A fixed transfer strategy wins; otherwise the same provider instance with a live
+   * native session resumes, an instance whose session on this thread can be resumed gets the runs
    * since that session's last turn, and anything else gets a full summary.
    *
    * Only an attempt that holds a session (`providerRef.sessionId`) and ended in a state its runtime
@@ -229,11 +229,12 @@ export class HandoffService {
   private decide(input: HandoffPlanInput, targetOrdinal: number): { strategy: HandoffStrategy; afterOrdinal?: number } {
     if (input.strategy === 'fork_delta_summary') return { strategy: input.strategy, afterOrdinal: input.afterOrdinal }
     if (input.strategy === 'full_summary') return { strategy: input.strategy, afterOrdinal: input.afterOrdinal }
-    if (input.from && input.from.provider === input.to.provider && input.from.sessionId)
+    if (!input.to.instanceId) return { strategy: 'full_summary', afterOrdinal: input.afterOrdinal }
+    if (input.from?.instanceId === input.to.instanceId && input.from.sessionId)
       return { strategy: 'native_resume' }
     for (let ordinal = targetOrdinal - 1; ordinal >= 1; ordinal -= 1) {
       const attempts = this.store.listAttempts(makeRunId(input.threadId, ordinal))
-      const withSession = attempts.filter((attempt) => attempt.providerRef?.provider === input.to.provider && attempt.providerRef.sessionId)
+      const withSession = attempts.filter((attempt) => attempt.providerRef?.instanceId === input.to.instanceId && attempt.providerRef?.sessionId)
       const latest = withSession.reduce<(typeof withSession)[number] | undefined>((newest, attempt) => (!newest || attempt.ordinal > newest.ordinal ? attempt : newest), undefined)
       if (!latest) continue
       if (!RESUMABLE_ATTEMPT_STATUSES.has(latest.status)) break

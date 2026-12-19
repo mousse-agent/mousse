@@ -129,8 +129,8 @@ describe('undo and revert through the protocol (SPEC §16.3)', () => {
     const { action } = await new ThreadActionService(directory).runCheckpointedAction({
       ...actionOptions(workspace, `code-${name}`), threadId: thread.id,
       actor: { kind: 'workflow', id: 'run' }, runId: 'run',
-      presentationMessageStart: 0, presentationMessageEnd: 0, nativeContextStartBoundary: undefined,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
+      presentationMessageStart: 0, presentationMessageEnd: 0, conversationStartBoundary: undefined,
+      conversationBoundary: { headEntryId: null }
     }, () => writeFileSync(join(workspace, 'value.txt'), 'agent code\n'))
     return { thread, workspace, action }
   }
@@ -138,7 +138,7 @@ describe('undo and revert through the protocol (SPEC §16.3)', () => {
 
   it('refuses workspace_shared while another thread\'s live turn runs in the worktree', async () => {
     const { thread, workspace } = await threadWithAction('shared')
-    mms.orchestrator.setThreadModelOverride(thread.id, { llmProvider: 'openai', model: 'gpt-4o' })
+    mms.orchestrator.setThreadModelOverride(thread.id, { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-4o' })
     vi.spyOn(mms.orchestrator, 'liveWorkspaceClaims').mockReturnValue([{ threadId: 'reader', path: workspace, kind: 'live_cwd' }])
     await expect(client.request('actions.undoLatest', { threadId: thread.id })).rejects.toMatchObject({ code: 'workspace_shared' })
     expect(f.read(workspace)).toBe('agent code\n')

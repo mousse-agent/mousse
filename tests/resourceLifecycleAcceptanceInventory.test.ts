@@ -32,10 +32,7 @@ describe('public inventory and request identity', () => {
       const { project } = await f.rpc.request<{ project: { id: string } }>('projects.open', { path: repo })
       const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'inventory owner', projectId: project.id })
 
-      // `agents.spawn` is retired (SPEC §14.5) and answers `deprecated`. Isolated children that
-      // earlier versions spawned still exist on disk, so the legacy child is seeded the way the
-      // spawn path created it: a sparse worktree from the owned task checkout plus its registry row.
-      await expect(f.rpc.request('agents.spawn', { threadId: thread.id, cliType: 'mousse', task: 'Inspect PRIMARY.txt' })).rejects.toThrow(/retired|deprecated/)
+      // Seed an isolated child worktree and register it under the owning thread.
       const owner = f.services.orchestrator as unknown as {
         getOrCreateSession(threadId: string): { workspace: { workspacePath: string } | null; agents: { create(input: Omit<Agent, 'id' | 'createdAt' | 'updatedAt'>, id?: string): Agent } }
         withTaskWriter<T>(session: unknown, work: () => Promise<T>): Promise<T>
@@ -73,8 +70,6 @@ describe('public inventory and request identity', () => {
       const signedIn = vi.spyOn(f.services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
       const getAuth = vi.spyOn(f.services.providerAuth.models, 'getAuth').mockResolvedValue({ apiKey: 'fixture' } as never)
       const stream = vi.spyOn(f.services.providerAuth.models, 'streamSimple').mockImplementation(() => streamOf(providerResponse([{ type: 'text', text: '{"summary":"shared workflow result"}' }], 'stop')) as never)
-      // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-      f.services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
       // A workflow instruction runs only on a runtime that enforces its tool limits. The profile's first provider
       // is not one, so the instruction was refused before it ran; the exact stand-in runs the turn, and the
       // model's reply still comes from the stream mocked above.
@@ -83,7 +78,8 @@ describe('public inventory and request identity', () => {
         for await (const ignored of reply) void ignored
         return await reply.result()
       } })
-      f.services.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+      f.services.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
+      await f.services.start()
       const id = randomUUID()
       const draft = await f.rpc.request<{ id: string; semanticHash: string }>('workflows.create', { profileId: f.alice.id, bundle: {
         assets: [], manifest: { schemaVersion: 1, id, name: 'Shared lifecycle instruction', slug: `lifecycle-${id.slice(0, 8)}`,

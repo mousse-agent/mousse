@@ -962,5 +962,13 @@ CREATE INDEX thread_events_thread_type_run ON thread_events(thread_id, type, run
 CREATE INDEX inbox_child_result_delegation ON inbox(json_extract(payload, '$.delegationId'))
   WHERE kind = 'child_result' AND json_valid(payload);
 `
+  },
+  {
+    version: 37,
+    sql: `
+ALTER TABLE delegations ADD COLUMN effort TEXT;
+ALTER TABLE remote_subagents ADD COLUMN effort TEXT;
+ALTER TABLE remote_launches ADD COLUMN effort TEXT;
+`
   }
 ]

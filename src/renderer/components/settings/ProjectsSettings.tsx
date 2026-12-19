@@ -139,7 +139,7 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
   const modelValues = targets.map((target) => target.threadDefaults?.model ??
     (target.threadDefaults?.model === undefined && target.newThread?.model ? 'last-used' : null))
   const modelMixed = new Set(modelValues.map((model) =>
-    typeof model === 'object' && model ? JSON.stringify([model.llmProvider, model.model, model.effort]) : model)).size > 1
+    typeof model === 'object' && model ? JSON.stringify([model.instanceId, model.model, model.effort]) : model)).size > 1
   const defaultModel = !modelMixed && typeof modelValues[0] === 'object' ? modelValues[0] : undefined
   const workspace = commonValue(targets.map(workspaceSetting)) ?? 'mixed'
   const permission = commonValue(targets.map(permissionSetting)) ?? 'mixed'
@@ -272,8 +272,8 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
             ariaLabel="Default model"
             disabled={saving}
             clear={{ label: 'Inherit', active: !modelMixed && modelValues[0] === null, onClear: () => applySettings({ model: null }) }}
-            onSelect={(providerId, pick, instanceId) => {
-              void updateSettings((target) => ({ model: modelOptions.selectionFor(target.id, providerId, pick, instanceId) }))
+            onSelect={(_providerId, pick, instanceId) => {
+              void updateSettings((target) => ({ model: modelOptions.selectionFor(target.id, pick, instanceId) }))
                 .catch(() => undefined)
             }}
           />

@@ -295,17 +295,6 @@ describe('threads.delete', () => {
         expect(trashed.location).not.toBe(original)
         locations.push(trashed.location)
       }
-      const legacyId = randomUUID()
-      const trash = join(f.services.threads.lifecycleStore.profileHome, 'trash', 'threads')
-      const legacy = join(trash, legacyId + '-old')
-      const legacyOriginal = join(f.services.threads.lifecycleStore.profileHome, 'thread-data', 'standalone', legacyId)
-      mkdirSync(legacy)
-      writeFileSync(join(legacy, 'meta.json'), JSON.stringify({ id: legacyId, name: 'Old subagent', lineage: subagentOf(parent.id) }))
-      writeFileSync(join(legacy, 'messages.json'), '[{"content":"Legacy child conversation text"}]')
-      writeFileSync(join(trash, 'index.json'), JSON.stringify([{
-        threadId: legacyId, originalPath: legacyOriginal, trashPath: legacy, tombstonedAt: new Date().toISOString()
-      }]))
-      await f.services.threads.lifecycleStore.adoptTrashedTask({ taskId: legacyId, originalLocation: legacyOriginal, location: legacy })
       await f.rpc.request('threads.archive', { threadId: parent.id, archived: true })
       const request = { threadId: parent.id, discard: true }
       const cleanup = f.services.lifecycle.cleanup as unknown as { removeFrozen(path: string, ...args: unknown[]): Promise<void> }
@@ -328,10 +317,6 @@ describe('threads.delete', () => {
         expectConversationRemoved(location)
         expect(readFileSync(join(location, 'terminal-workspace', 'sole-copy.txt'), 'utf8')).toBe('retained output')
       }
-      expect(f.services.threads.lifecycleStore.require(legacyId)).toMatchObject({ state: 'purged', location: legacy, conversationDeleted: true })
-      expectConversationRemoved(legacy)
-      expect(f.services.threads.refreshLegacyTrash()).toEqual([])
-      expect(f.services.threads.getThread(legacyId)).toBeUndefined()
     } finally { await f.close() }
   }, 60_000)
 

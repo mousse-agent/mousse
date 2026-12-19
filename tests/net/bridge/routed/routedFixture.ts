@@ -21,10 +21,10 @@ import type { NetDatabase } from '../../../../src/mms/net/store/database'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
 import { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
-import { encodeEnvelope } from '../../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../../src/mms/net/clock'
 import {
   ROUTED_METHODS,
+  ROUTED_STAGE_PART_BYTES,
   isRoutedPagedReply,
   isRoutedReply,
   routedNetMethod,
@@ -36,12 +36,7 @@ import {
   newId,
   type Envelope,
   type NodeCapability,
-  type NodeDelegation,
   type NodeId,
-  type Roster,
-  type RpcArtifactRef,
-  type RpcId,
-  type StreamDescriptor,
   type StreamId
 } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
@@ -140,7 +135,7 @@ export function readStream(
 export interface RoutedOwnerOptions {
   caps?: NodeCapability[]
   maxMode?: PermissionMode
-  /** Offers `routed.stage`, with these limits (bytes); `freeBytes` stands for the disk's free space. */
+  /** Offers staged uploads, with these limits (bytes); `freeBytes` stands for the disk's free space. */
   staging?: { item?: number; caller?: number; total?: number; ttlMs?: number; diskReserve?: number; freeBytes?: () => number | undefined }
   /** Offers `routed.stream.open`, backed by a real display adapter over the owner's own stores. */
   streams?:
@@ -194,7 +189,6 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
         clock,
         limits: options.staging,
         ...(options.staging.freeBytes ? { freeBytes: options.staging.freeBytes } : {}),
-        readInput: (ref, context) => f.targetArtifacts.input(ref, context, 'routed.stage'),
         folder: folder!
       })
     : undefined
@@ -314,52 +308,21 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const thread = (name = 'A thread', projectId?: string, projectPath?: string) =>
     f.mms.threads.createThread(name, projectId, projectPath, {})
 
-  /** What a caller does to stage a value: opens the request's artifact stream, uploads, and publishes the record. */
-  const upload = async (bytes: Buffer): Promise<{ id: RpcId; ref: RpcArtifactRef }> => {
-    const id = newId('rpc')
-    const descriptor = (await f
-      .caller()
-      .rpc(
-        'bridge.artifacts.open',
-        { forRpcId: id, forMethod: routedNetMethod('stage') },
-        { id: newId('rpc'), idem: `open-${id}`, deadlineMs: 20_000 }
-      )) as StreamDescriptor
-    const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}` as RpcArtifactRef['blob']
-    await f.caller().putBlob(descriptor.id, blob, bytes, false)
-    const identity = f.callerIdentity(),
-      self = identity.self()!,
-      root = identity.pinnedRootKey(self.user)!,
-      roster = identity.verifySigned<Roster>(identity.roster()!, root),
-      delegation = roster.nodes
-        .map((row) => identity.verifySigned<NodeDelegation>(row, root))
-        .filter((row) => row.subject === self.node)
-        .sort((a, b) => b.keyEpoch - a.keyEpoch || b.issuedAt - a.issuedAt)[0]
-    const event = newId('event')
-    const envelope = encodeEnvelope({
-      v: 1,
-      minor: 0,
-      id: event,
-      stream: descriptor.id,
-      type: 'artifact.published',
-      crit: false,
-      author: { user: self.user, node: self.node, keyEpoch: delegation.keyEpoch },
-      ts: Date.now(),
-      body: { rpc: id, purpose: 'input' },
-      blobs: [{ id: blob, bytes: bytes.length, mime: 'application/json' }]
-    })
-    await f.caller().append(descriptor.id, event, envelope, f.callerKeys.signAsNode(envelope))
-    return { id, ref: { stream: descriptor.id, event, blob } }
-  }
-  /** Stages a value (the JSON text of it) and answers the reply of `routed.stage`. */
   const stage = async (value: unknown): Promise<RoutedReply> => {
-    const { id, ref } = await upload(Buffer.from(JSON.stringify(value)))
-    return (await f
-      .caller()
-      .rpc(
-        routedNetMethod('stage'),
-        { input: ref },
-        { id, idem: `stage-${id}`, deadlineMs: 60_000 }
-      )) as RoutedReply
+    const bytes = Buffer.from(JSON.stringify(value))
+    const send = (method: string, params: Record<string, unknown>): Promise<RoutedReply> => {
+      const id = newId('rpc')
+      return f.caller().rpc(routedNetMethod(method), params, { id, idem: id, deadlineMs: 20_000 }) as Promise<RoutedReply>
+    }
+    let reply = await send('stage.open', { size: bytes.length, blob: `blb_${createHash('sha256').update(bytes).digest('hex')}` })
+    if (!reply.ok) return reply
+    const { stage, received } = reply.result as { stage: string; received: number }
+    for (let offset = received; offset < bytes.length; offset += ROUTED_STAGE_PART_BYTES) {
+      const dataB64 = bytes.subarray(offset, offset + ROUTED_STAGE_PART_BYTES).toString('base64')
+      reply = await send('stage.part', { stage, offset, dataB64 })
+      if (!reply.ok) return reply
+    }
+    return reply
   }
   return {
     f,
@@ -376,7 +339,6 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     settled,
     thread,
     stage,
-    upload,
     fetchPage,
     bots
   }

@@ -2,8 +2,7 @@
  * Issue #2202 slice 8: `mousse-cli` commands that take a thread work for a thread on another computer
  * (`<computer id>:<thread id>`). Two real daemons linked by Bridge; the command runs as it does from a terminal, its
  * daemon connection a `cli` connection of the caller, so each call goes through the caller's router and the owner's
- * checks. The owner's turns are stood in for (no provider runs). These daemons run no effect worker, so the owner
- * answers a send when its turn ends; the wait for a reply after an early answer is `tests/cliRemoteReply.test.ts`.
+ * checks. The owner's worker runs a scripted turn body without starting a provider.
  *
  * Inputs listed before the cases:
  * - a one-shot message: the turn there replies; the computer runs a Mousse without `runs.wait`; a steer of the turn there;
@@ -17,7 +16,7 @@ import { parseArgs } from '../../../../src/cli/parseArgs'
 import { openMms } from '../../../../src/cli/mmsContext'
 import { runChat } from '../../../../src/cli/commands/chat'
 import { readRunResultText, REMOTE_SEND_RESULT_MAX_CHARS } from '../../../../src/mms/run/delegation/hold'
-import { cleanupAll, linked } from './routerFixture'
+import { cleanupAll, linked, scriptTurns } from './routerFixture'
 
 vi.mock('../../../../src/cli/mmsContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/cli/mmsContext')>()),
@@ -31,34 +30,28 @@ vi.mock('../../../../src/cli/parseArgs', async (importOriginal) => ({
   isInteractiveStdin: vi.fn(() => false)
 }))
 
-type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-/** What the owner's turns were handed, and what the next one replies. */
-let turns: unknown[] = []
-let reply = ''
+const prompts: string[] = []
 let seq = 0
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
+  scriptTurns(t.owner, ({ prompt }) => {
+    prompts.push(prompt)
+    return 'Done.'
+  })
 }, 120_000)
 afterAll(cleanupAll)
 
 beforeEach(() => {
   vi.restoreAllMocks()
-  turns = []
-  reply = ''
+  prompts.length = 0
   process.exitCode = undefined
   const cli = t.connection(`cli-${++seq}`, 'cli')
   vi.mocked(openMms).mockResolvedValue({
     homeDir: '',
     client: { request: (method: string, params?: unknown) => t.dispatch(method, params ?? {}, cli) } as never
   })
-  const open = (input: unknown): Promise<unknown> => {
-    turns.push(input)
-    return Promise.resolve({ message: reply, actions: [] })
-  }
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) => open(request.input)) as never)
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: unknown) => open(input)) as never)
 })
 
 /** What the command prints, on stdout and stderr. */
@@ -105,7 +98,7 @@ describe('a one-shot message to a thread on another computer', () => {
     })
     const io = captured()
     await runChat(parseArgs(['-p', '--session', t.qualified(thread.id), 'Hello there.']))
-    expect(JSON.stringify(turns)).toContain('Hello there.')
+    await vi.waitFor(() => expect(prompts).toContain('Hello there.'))
     expect(io.err()).toMatch(/^Sent\. Update Mousse on .+ to see its reply here\.\n$/)
     expect(process.exitCode).toBeUndefined()
   }, 120_000)

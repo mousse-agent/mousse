@@ -932,6 +932,8 @@ export interface ThreadMessagesSnapshot {
 
 /** A model as a message records it: the provider, the model as listed, its level and its name. */
 export interface MessageModelSelection {
+  /** The instance that served this turn, when recorded. */
+  instanceId?: string
   provider: string
   model: string
   effort?: string
@@ -1051,6 +1053,8 @@ export interface ChatMessage {
    * before it reads the steer hides exactly this copy, never another message with the same words.
    */
   steerItemId?: string
+  /** Set once the provider accepted the steered message; durable proof for restart recovery. */
+  steerAccepted?: true
   /** Durable model-context input that is intentionally omitted from the user-facing transcript. */
   hidden?: boolean
   /** Original presentation visibility while a conversation-undo is active. */
@@ -1096,8 +1100,7 @@ export interface ChatMessage {
     | 'provider_retry'
   /** A `provider_retry` row's state. */
   providerRetry?: ProviderRetryState
-  /** Selection actually admitted for this user turn, independent of composer edits. */
-  /** The model the message's turn ran (older messages carry the level packed into `model`). */
+  /** The model and effort actually admitted for this user turn. */
   modelSelection?: MessageModelSelection
   /**
    * Set on a copy of the source thread's conversation that a fork shows above its own (SPEC §16.2): the thread it
@@ -1524,6 +1527,8 @@ export interface ContextUsageSnapshot {
    * Sent with `promptCache` so the composer can suggest compacting once it goes cold.
    */
   historyEstimate?: number
+  /** Whether the thread's selected provider runtime supports native manual compaction (`compactConversation`). */
+  canCompact?: boolean
 }
 
 export interface ContextPromptCache {
@@ -2190,7 +2195,7 @@ export interface MousseAgentSessionUsage {
  * never pollute model context on resume.
  */
 export interface MousseAgentSessionSnapshot {
-  version: 1 | 2
+  version: 2
   agentId: string
   worktreePath: string
   /** Managed episode authority; worktreePath remains the project cwd. */
@@ -2202,7 +2207,7 @@ export interface MousseAgentSessionSnapshot {
   messages: ChatMessage[]
   /** Pi-native transcript used for LLM resume (assistant + tool results). */
   history?: import('./transcript').Message[]
-  /** Version 2 preserves the archive and active compaction checkpoint. */
+  /** The archived messages and the active compaction checkpoint. */
   nativeContext?: NativeLlmContext
   runState: MousseAgentRunState
   usage?: MousseAgentSessionUsage
@@ -2259,10 +2264,6 @@ export interface NativeLlmContext {
   activeStartIndex: number
   /** Incremented whenever provider-visible history or its checkpoint changes. */
   revision?: number
-  /** Durable admission evidence for queued turns; must agree with the transcript. */
-  acceptedQueueItemIds?: string[]
-  /** Steer queue IDs whose content has been checkpointed into native history. */
-  acceptedSteerItemIds?: string[]
   compaction?: NativeCompactionCheckpoint
   /**
    * Where the last `/clear` started the context again: the messages before it are kept for the record
@@ -2497,8 +2498,6 @@ export interface GitHeadsRequest {
 }
 
 export interface GitHeadsResult {
-  /** The connected service needs Git reads to answer this batch. Skip background polling on such services. */
-  legacy?: true
   projects: Record<string, GitFolderHead>
   threads: Record<string, GitThreadHead>
 }
@@ -2828,13 +2827,6 @@ export interface EditorInfo {
   remote?: true
   /** The app's own icon; omitted when unavailable. */
   iconDataUrl?: string
-}
-
-export interface BrowserBounds {
-  x: number
-  y: number
-  width: number
-  height: number
 }
 
 export interface BrowserElementAttachment {

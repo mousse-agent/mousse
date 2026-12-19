@@ -64,7 +64,7 @@ describe('Git foundation undo recovery', () => {
     const undoAgain = vi.fn()
     await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', f.repo, undefined, undefined, undoAgain))
     expect(f.read(f.repo)).toBe('base\n')
-    expect(undoAgain).toHaveBeenCalledWith(expect.objectContaining({ presentationMessageStart: 0, nativeContextStartBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact', safeBoundaryProof: 'fixture' } }), 'undo')
+    expect(undoAgain).toHaveBeenCalledWith(expect.objectContaining({ presentationMessageStart: 0, conversationStartBoundary: { headEntryId: null } }), 'undo')
   }, 30_000)
 
   it('recovers a context failure after Git compensation without applying Git twice or losing the original boundary', async () => {
@@ -83,7 +83,7 @@ describe('Git foundation undo recovery', () => {
     // A fresh service instance reads only durable state, as it would after restart.
     await new UndoService(f.thread).recoverPending(f.repo, restore)
     expect(restore).toHaveBeenCalledTimes(1)
-    expect(restore.mock.calls[0][0]).toMatchObject({ id: action.id, nativeContextStartBoundary: { messageIndex: 0 } })
+    expect(restore.mock.calls[0][0]).toMatchObject({ id: action.id, conversationStartBoundary: { headEntryId: null } })
     expect(restore.mock.calls[0][1]).toBe('undo')
     expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head)
     expect(actions.list()).toHaveLength(2)

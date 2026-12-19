@@ -297,8 +297,7 @@ describe('setting up a bot of another computer from a window', () => {
     const from = fabric.crossed.length
     for (const [method, params] of [
       ['bots.facePicture.save', { botId: q, key: 'k', png: 'aGk=' }],
-      ['bots.browser.files', { botId: q, viewId: 'v', holdId: 'h', paths: [] }],
-      ['bots.model.set', { botId: q, model: null }]
+      ['bots.browser.files', { botId: q, viewId: 'v', holdId: 'h', paths: [] }]
     ] as const) {
       const no = await refused(viewer.dispatch(method, params))
       expect(no.code, method).toBe('not_available_remotely')

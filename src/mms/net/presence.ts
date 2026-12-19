@@ -24,14 +24,12 @@ export interface PeerLink {
 
 export interface PeerPresenceRow {
   node: NodeId
-  /** Absent until the device answered `net.info`, or when it never can (see `legacy`). */
+  /** Absent until the device reports its version. */
   version?: string
   platform?: string
   arch?: string
   /** Its channel and whether it updates itself; absent until a computer that reports it answered. */
   update?: SelfUpdateReport
-  /** The device refused `net.info` as an unknown method: a build from before it existed. */
-  legacy: boolean
   link?: PeerLink
   lastSeenAt?: number
 }
@@ -42,14 +40,11 @@ export const PEER_PRESENCE_TABLE = 'net_peer_presence'
 export const ENGINE_PRESENCE_TABLE = 'net_engine_presence'
 type PresenceTable = typeof PEER_PRESENCE_TABLE | typeof ENGINE_PRESENCE_TABLE
 
-/**
- * Creates a presence table, or adds the columns a table from an older build lacks. An older build names its columns,
- * so it still reads and writes the table, and a profile can go back to it.
- */
+/** Creates the presence table and adds the update report column to existing tables. */
 export function ensurePresenceTable(db: NetDatabase, table: PresenceTable = PEER_PRESENCE_TABLE): void {
   db.transaction(() => {
     db.database.exec(
-      `CREATE TABLE IF NOT EXISTS ${table}(node TEXT PRIMARY KEY,version TEXT,platform TEXT,arch TEXT,legacy INTEGER NOT NULL DEFAULT 0 CHECK(legacy IN (0,1)),route TEXT,direction TEXT CHECK(direction IN ('in','out')),last_seen_at INTEGER,updater TEXT) STRICT`
+      `CREATE TABLE IF NOT EXISTS ${table}(node TEXT PRIMARY KEY,version TEXT,platform TEXT,arch TEXT,route TEXT,direction TEXT CHECK(direction IN ('in','out')),last_seen_at INTEGER,updater TEXT) STRICT`
     )
     const columns = db.database.prepare(`PRAGMA table_info(${table})`).all()
     // Whether the device updates itself (`SelfUpdateReport` as JSON).
@@ -60,15 +55,13 @@ export function ensurePresenceTable(db: NetDatabase, table: PresenceTable = PEER
 /**
  * Where a computer's version stands against this one's: `behind`, `newer`, `channel` when the two follow different
  * update channels (nightly and stable, where neither is simply ahead), or undefined when they match or either is
- * unknown or a development build. A computer that reported no version is never called behind; one too old to answer
- * at all (`legacy`) is.
+ * unknown or a development build.
  */
 export function versionStanding(
-  row: Pick<PeerPresenceRow, 'version' | 'legacy' | 'update'> | undefined,
+  row: Pick<PeerPresenceRow, 'version' | 'update'> | undefined,
   current: string
 ): 'behind' | 'newer' | 'channel' | undefined {
   if (!row || isDevBuild(current)) return undefined
-  if (row.legacy) return 'behind'
   if (!row.version || isDevBuild(row.version)) return undefined
   if ((row.update?.channel ?? channelForVersion(row.version)) !== channelForVersion(current)) return 'channel'
   const order = compareVersions(row.version, current)
@@ -127,7 +120,7 @@ export class PeerPresence {
       this.db.charge(1, 128)
       this.db.database
         .prepare(
-          `INSERT INTO ${this.table}(node,version,platform,arch,legacy,updater) VALUES(?,?,?,?,0,?) ON CONFLICT(node) DO UPDATE SET version=excluded.version,platform=excluded.platform,arch=excluded.arch,legacy=0,updater=excluded.updater`
+          `INSERT INTO ${this.table}(node,version,platform,arch,updater) VALUES(?,?,?,?,?) ON CONFLICT(node) DO UPDATE SET version=excluded.version,platform=excluded.platform,arch=excluded.arch,updater=excluded.updater`
         )
         .run(node, info.version, info.platform || null, info.arch || null, info.update ? JSON.stringify(info.update) : null)
     })
@@ -142,7 +135,7 @@ export class PeerPresence {
       this.db.charge(1, 128)
       this.db.database
         .prepare(
-          `INSERT INTO ${this.table}(node,version,platform,arch,legacy) VALUES(?,?,?,?,0) ON CONFLICT(node) DO UPDATE SET updater=CASE WHEN version IS excluded.version THEN updater ELSE NULL END,version=excluded.version,platform=COALESCE(excluded.platform,platform),arch=COALESCE(excluded.arch,arch),legacy=0`
+          `INSERT INTO ${this.table}(node,version,platform,arch) VALUES(?,?,?,?) ON CONFLICT(node) DO UPDATE SET updater=CASE WHEN version IS excluded.version THEN updater ELSE NULL END,version=excluded.version,platform=COALESCE(excluded.platform,platform),arch=COALESCE(excluded.arch,arch)`
         )
         .run(node, about.version, about.platform ?? null, about.arch ?? null)
     })
@@ -150,7 +143,7 @@ export class PeerPresence {
   /** The device could not be asked: what it said before may be out of date, so nothing is claimed of it. */
   unknown(node: NodeId): void {
     this.db.database
-      .prepare(`UPDATE ${this.table} SET version=NULL,platform=NULL,arch=NULL,legacy=0,updater=NULL WHERE node=?`)
+      .prepare(`UPDATE ${this.table} SET version=NULL,platform=NULL,arch=NULL,updater=NULL WHERE node=?`)
       .run(node)
   }
   /**
@@ -158,13 +151,7 @@ export class PeerPresence {
    * stay, and only what `net.info` alone reports (its update report) is dropped.
    */
   unasked(node: NodeId): void {
-    this.db.database.prepare(`UPDATE ${this.table} SET legacy=0,updater=NULL WHERE node=?`).run(node)
-  }
-  /** Forgets a "too old to answer" verdict that was never earned (the device could not be asked). */
-  clearLegacy(node: NodeId): void {
-    this.db.database
-      .prepare(`UPDATE ${this.table} SET legacy=0 WHERE node=? AND legacy=1`)
-      .run(node)
+    this.db.database.prepare(`UPDATE ${this.table} SET updater=NULL WHERE node=?`).run(node)
   }
   /** Drops devices that left the roster (revoked or replaced), keeping every current one. */
   prune(keep: ReadonlySet<NodeId>): void {
@@ -175,17 +162,6 @@ export class PeerPresence {
       this.db.charge(stale.length)
       for (const node of stale)
         this.db.database.prepare(`DELETE FROM ${this.table} WHERE node=?`).run(node)
-    })
-  }
-  /** The device does not know `net.info`: it predates the version report. */
-  legacy(node: NodeId): void {
-    this.db.transaction(() => {
-      this.db.charge(1, 128)
-      this.db.database
-        .prepare(
-          `INSERT INTO ${this.table}(node,legacy) VALUES(?,1) ON CONFLICT(node) DO UPDATE SET version=NULL,platform=NULL,arch=NULL,legacy=1,updater=NULL`
-        )
-        .run(node)
     })
   }
   get(node: NodeId): PeerPresenceRow | undefined {
@@ -203,7 +179,6 @@ export class PeerPresence {
       ...(typeof row.platform === 'string' ? { platform: row.platform } : {}),
       ...(typeof row.arch === 'string' ? { arch: row.arch } : {}),
       ...(update ? { update } : {}),
-      legacy: row.legacy === 1 || row.legacy === 1n,
       ...(row.direction === 'in' || row.direction === 'out'
         ? {
             link: {

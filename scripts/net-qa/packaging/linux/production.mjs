@@ -270,9 +270,7 @@ try {
   report.initialized = await ok(0, ['net', 'status'])
 
   check(
-    initial.enabled === false &&
-      initial.features.netBridge === false &&
-      initial.features.netSpaces === false,
+    initial.enabled === false,
     'Fresh defaults enabled Net'
   )
   await ok(0, ['net', 'protect'], passphrase)
@@ -399,10 +397,7 @@ try {
   await launch(2)
   const restarted = await ok(2, ['net', 'status'])
   check(
-    !restarted.enabled &&
-      restarted.features.netBridge === false &&
-      restarted.features.netSpaces === false &&
-      restarted.routes.length === 0,
+    !restarted.enabled && restarted.routes.length === 0,
     'Restart silently enabled profile'
   )
   await ok(2, ['net', 'unlock'], passphrase)

@@ -46,7 +46,7 @@ describe('Git foundation through daemon protocol', () => {
   it('a public main-agent send writes into the task and a read-only follow-up reads those bytes', async () => {
     const provider = mms.providerAuth.models.getProviders().find((item) => mms.providerAuth.models.getModels(item.id).length > 0)!
     const model = mms.providerAuth.models.getModels(provider.id)[0]
-    mms.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+    mms.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
     // Pi's agent runs its file tools in its own process, in the turn's folder: the scripted turns do the same.
     const replies: Array<(cwd: string) => string> = [
       (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'main-agent bytes\n'); return 'Wrote task bytes.' },
@@ -124,7 +124,7 @@ describe('Git foundation through daemon protocol', () => {
     ], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [{ role: 'user', content: 'Retained context', timestamp: Date.now() }] })
     const actions = new ThreadActionService(directory)
     await actions.runCheckpointedAction({ ...actionOptions(workspace), threadId: thread.id,
-      presentationMessageEnd: 1, nativeContextBoundary: { messageIndex: 1, compactionGeneration: 0, fidelity: 'exact' }
+      presentationMessageEnd: 1, conversationBoundary: { headEntryId: 'audit-message' }
     }, () => writeFileSync(join(workspace, 'value.txt'), 'before crash\n'))
     const runner = join(f.root, 'public-crash.mjs')
     await build({ entryPoints: ['tests/fixtures/git-foundation-crash-child.ts'], outfile: runner, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', banner: { js: CRASH_CHILD_REQUIRE } })
@@ -142,7 +142,7 @@ describe('Git foundation through daemon protocol', () => {
     await client.request('operations.recover', { threadId: thread.id })
     expect(mms.orchestrator.getMessages(thread.id)).toHaveLength(0)
     expect(mms.orchestrator.getMessagesForPersistence(thread.id)).toHaveLength(1)
-    expect(mms.orchestrator.getNativeContext(thread.id).retiredMessages).toHaveLength(1)
+    expect(mms.orchestrator.getNativeContext(thread.id).messages).toHaveLength(0)
     expect(actions.list()).toHaveLength(2)
     await client.request('operations.recover', { threadId: thread.id })
     expect(git(workspace, 'rev-parse', 'HEAD')).toBe(undoneHead)
