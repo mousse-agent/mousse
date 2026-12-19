@@ -14,6 +14,7 @@ import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
+import type { HandedFileTarget } from '../stores/filesStore'
 
 const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob):/i
 
@@ -313,8 +314,11 @@ function navigationMark(): string {
   return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeChatId, chats.activeBotId])
 }
 
-/** Opens a file in the Files panel; a relative path is read from the thread's folder. */
-export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string }): void {
+/**
+ * Opens a file in the Files panel; a relative path is read from the thread's folder. With `handed`, a file a reply of
+ * another computer's thread handed the person opens read-only, read there by the reply and the file's id.
+ */
+export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string; handed?: HandedFileTarget }): void {
   window.dispatchEvent(new CustomEvent('mousse:open-file', { detail }))
 }
 

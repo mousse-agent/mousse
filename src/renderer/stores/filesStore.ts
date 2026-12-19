@@ -1,10 +1,59 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
+import type { HandedFileType } from '../../shared/handedFiles'
+
+/**
+ * A file a reply of another computer's thread handed the person, opened read-only in the Files panel. It is read from
+ * that computer by the reply and the file's id (`thread.handedFile`), never by its path, so it may lie outside the
+ * thread's folder.
+ */
+export interface HandedFileTarget {
+  threadId: string
+  messageId: string
+  fileId: string
+  name: string
+  /** Its path on that computer: shown, and what tells its kind; never read here. */
+  path: string
+  size?: number
+  type?: HandedFileType
+}
 
 export interface FileTabTarget {
   path: string
   /** Present only when the file was opened outside the thread's folder. */
   root?: string
+  /** Present only for a handed file of another computer's thread, which is read by its ids and never by `path`. */
+  handed?: HandedFileTarget
+}
+
+const HANDED_TAB_PREFIX = 'handed:'
+const HANDED_TYPES: ReadonlySet<string> = new Set<HandedFileType>(['image', 'pdf', 'text', 'document', 'other'])
+
+/**
+ * The tab of a handed file: unique per reply and file, so two handed files of the same name are two tabs. Its last
+ * part is the file's name, which the tab shows.
+ */
+export function handedFileTabPath(file: Pick<HandedFileTarget, 'messageId' | 'fileId' | 'name'>): string {
+  const name = file.name.replace(/[\\/]/g, '_') || file.fileId
+  return `${HANDED_TAB_PREFIX}${encodeURIComponent(file.messageId)}:${encodeURIComponent(file.fileId)}/${name}`
+}
+
+/** A tab of a handed file: never read from disk, even when its target was lost. */
+export function isHandedFileTabPath(path: string): boolean {
+  return path.startsWith(HANDED_TAB_PREFIX)
+}
+
+/** A handed file's target from an open-file link, or undefined when it is not a whole one. */
+export function handedFileTarget(value: unknown): HandedFileTarget | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { threadId, messageId, fileId, name, path, size, type } = value as Record<string, unknown>
+  if (typeof threadId !== 'string' || !threadId || typeof messageId !== 'string' || !messageId
+    || typeof fileId !== 'string' || !fileId || typeof name !== 'string' || typeof path !== 'string' || !path) return undefined
+  return {
+    threadId, messageId, fileId, name, path,
+    ...(typeof size === 'number' ? { size } : {}),
+    ...(typeof type === 'string' && HANDED_TYPES.has(type) ? { type: type as HandedFileType } : {})
+  }
 }
 
 export interface FileWorkspaceSnapshot {

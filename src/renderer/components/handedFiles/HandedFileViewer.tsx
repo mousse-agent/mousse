@@ -2,24 +2,27 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { HandedFile } from '../../../shared/handedFiles'
 import type { FileAsset } from '../../../shared/types'
-import { VideoPlayerModal } from '../../chat/components/agent-elements/message-video'
-import { attachmentFailureText, attachmentPlaybackText, saveFailureText, threadComputerName } from '../../chat/components/agent-elements/remote-attachments'
+import { attachmentFailureText, saveFailureText, threadComputerName } from '../../chat/components/agent-elements/remote-attachments'
 import { ipcErrorLine } from '../../lib/errorText'
 import { Download, Loader2 } from '../../lib/icons'
+import type { HandedFileTarget } from '../../stores/filesStore'
 import { isDocumentView, viewKindForPath } from '../../utils/fileEditor'
 import { DocumentViewer } from '../documents/DocumentViewer'
 import { FullScreenButton, useFileViewRegion } from '../fileViewer/FileViewRegion'
 import { ImageViewer } from '../fileViewer/ImageViewer'
+import { VideoPlayer } from '../media/VideoPlayer'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { showToast } from '../ui/Toast'
+import { announceHandedFileRead } from './handedFileReads'
 
 /**
  * A file of another computer's thread opened read-only here, from a copy made whole on this computer (at most 25 MiB):
  * one a reply hands the person, read from that computer by the reply and the file's id (`thread.handedFile`), never by
- * its path; or one kept in the thread's attachment folder there (`thread.attachedFile`). A picture shows as a picture,
- * a PDF or Office file in the document viewer, Markdown rendered and other text as code, as the Files panel shows them;
- * a handed video plays in the chat's video player. Anything else only offers Save as….
+ * its path, in a tab of the Files panel (`HandedFileTab`); or one kept in the thread's attachment folder there
+ * (`thread.attachedFile`), in a dialog (`AttachedFileViewer`). A picture shows as a picture, a PDF or Office file in the
+ * document viewer, Markdown rendered and other text as code, as the Files panel shows them; a handed video plays from a
+ * stream. Anything else only offers Save as….
  */
 
 /** What the viewer shows of a long text file, as the Files panel reads at most of one. */
@@ -43,7 +46,7 @@ type Shown = { size: number; mtimeMs?: number; hash?: string }
 /** Saves a copy where the person picks, refused when the file is no longer the version shown; `onProgress` hears the bytes written so far. */
 type SaveFile = (shown?: Shown, onProgress?: (saved: number, size: number) => void) => Promise<string | null>
 
-function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'ready' }> }) {
+function Body({ file, read, compact = true }: { file: ShownFile; read: Extract<Read, { state: 'ready' }>; compact?: boolean }) {
   // By the file's own path: its name may be a label the model gave, with no extension.
   const kind = viewKindForPath(file.path)
   const picture = useMemo(
@@ -51,8 +54,8 @@ function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'r
     [read]
   )
   useEffect(() => () => { if (picture) URL.revokeObjectURL(picture) }, [picture])
-  if (picture) return <div className="handed-file-viewer-frame"><ImageViewer src={picture} alt={file.name} compact /></div>
-  if (isDocumentView(kind)) return <div className="handed-file-viewer-frame"><DocumentViewer kind={kind} path={file.path} data={read.data} compact /></div>
+  if (picture) return <div className="handed-file-viewer-frame"><ImageViewer src={picture} alt={file.name} compact={compact} /></div>
+  if (isDocumentView(kind)) return <div className="handed-file-viewer-frame"><DocumentViewer kind={kind} path={file.path} data={read.data} compact={compact} /></div>
   if (file.type === 'text' || kind === 'text' || kind === 'markdown' || kind === 'html') {
     const text = new TextDecoder().decode(read.data.subarray(0, MAX_TEXT_BYTES))
     if (!text.includes('\0')) {
@@ -80,7 +83,7 @@ function ProgressRing({ value, label }: { value: number; label: string }) {
 }
 
 /** Save as… under a viewer: says where it went, or why it couldn't. */
-function SaveAs({ name, save, shown, failureText }: { name: string; save: SaveFile; shown?: Shown; failureText?: (error: unknown) => string }) {
+function SaveAs({ name, save, shown, failureText, className = 'settings-btn' }: { name: string; save: SaveFile; shown?: Shown; failureText?: (error: unknown) => string; className?: string }) {
   const [saving, setSaving] = useState(false)
   // The share written so far (0 to 1), once the person picked where; none while the dialog is open.
   const [progress, setProgress] = useState<number>()
@@ -97,7 +100,7 @@ function SaveAs({ name, save, shown, failureText }: { name: string; save: SaveFi
   const spoken = progress === undefined ? '' : `Saving ${name}, ${Math.floor(progress * 4) * 25}%`
   return (
     <>
-      <button type="button" className="settings-btn handed-file-save" disabled={saving} aria-busy={saving} onClick={run}>
+      <button type="button" className={`${className} handed-file-save`} disabled={saving} aria-busy={saving} onClick={run}>
         {!saving ? <Download size={14} aria-hidden />
           : progress === undefined ? <Loader2 size={14} className="spin" aria-hidden />
           : <ProgressRing value={progress} label={`Saving ${name}`} />}
@@ -120,71 +123,94 @@ function handedFailureText(error: unknown, name: string, computer: string): stri
     : attachmentFailureText(error, name, computer)
 }
 
-export function HandedFileViewer({ threadId, messageId, file, onClose }: { threadId: string; messageId: string; file: HandedFile; onClose(): void }) {
-  const computer = threadComputerName(threadId)
-  const save: SaveFile = (shown, onProgress) => window.mousse.threads.saveHandedFile(threadId, messageId, file.id, file.name, shown, onProgress)
-  const saveFailure = (error: unknown) => saveFailureText(error, file.name, computer)
-  // A video plays in the chat's player, from its copy here.
-  if (viewKindForPath(file.path) === 'video') {
-    return <HandedVideoViewer threadId={threadId} messageId={messageId} file={file} save={save} saveFailure={saveFailure} onClose={onClose} />
-  }
-  return (
-    <ThreadFileViewer
-      file={file}
-      read={() => window.mousse.threads.handedFile(threadId, messageId, file.id)}
-      save={save}
-      readKey={JSON.stringify([threadId, messageId, file.id])}
-      failureText={(error) => handedFailureText(error, file.name, computer)}
-      saveableFailure={(error) => codeOf(error) === 'file_too_large'}
-      saveFailureText={saveFailure}
-      onClose={onClose}
-    />
-  )
-}
+/** What a handed file's tab has read: the file's bytes, or the stream of a video (null: it can't be streamed here). */
+type TabRead =
+  | { state: 'loading' }
+  | { state: 'failed'; message: string; saveable: boolean }
+  | { state: 'ready'; changed: boolean; shown?: Shown; file?: Extract<Read, { state: 'ready' }>; videoUrl?: string | null }
 
-type Media = { url: string | null; size?: number; mtimeMs?: number; changed?: boolean; failure?: string; saveable?: boolean }
-
-function HandedVideoViewer({ threadId, messageId, file, save, saveFailure, onClose }: {
-  threadId: string
-  messageId: string
-  file: HandedFile
-  save: SaveFile
-  saveFailure(error: unknown): string
-  onClose(): void
-}) {
-  const [media, setMedia] = useState<Media>()
+/**
+ * A file a reply of another computer's thread handed the person, in its read-only tab of the Files panel. It is read
+ * from that computer by the reply and the file's id, wherever the file is, never by its path. A video streams from
+ * there; its stream is let go when the tab closes, reads again or goes off screen. The tab says when the file changed
+ * since it was handed, offers Save as…, and one too large to show here can still be saved. What a read finds goes to
+ * the reply's chips, which ask again whether the file changed or is gone.
+ */
+export function HandedFileTab({ file }: { file: HandedFileTarget }) {
+  const { threadId, messageId, fileId, name, path } = file
   const computer = threadComputerName(threadId)
+  const video = viewKindForPath(path) === 'video'
+  const [read, setRead] = useState<TabRead>({ state: 'loading' })
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
     let url: string | undefined
     const release = (handle: string) => { void window.mousse.fs.releaseMediaUrl(handle).catch(() => undefined) }
-    setMedia(undefined)
-    window.mousse.threads.handedFileMedia(threadId, messageId, file.id, file.path).then(
-      (opened) => {
+    const settled = () => announceHandedFileRead(threadId, messageId)
+    const failed = (error: unknown) => {
+      if (live) setRead({ state: 'failed', message: handedFailureText(error, name, computer), saveable: codeOf(error) === 'file_too_large' })
+      settled()
+    }
+    setRead({ state: 'loading' })
+    if (video) {
+      window.mousse.threads.handedFileMedia(threadId, messageId, fileId, path).then((opened) => {
         if (!live) {
           if (opened) release(opened.url)
           return
         }
         url = opened?.url
-        setMedia(opened ? { url: opened.url, size: opened.size, changed: opened.changed === true, ...(opened.mtimeMs !== undefined ? { mtimeMs: opened.mtimeMs } : {}) } : { url: null })
-      },
-      (error: unknown) => { if (live) setMedia({ url: null, failure: handedFailureText(error, file.name, computer), saveable: codeOf(error) === 'file_too_large' }) }
-    )
+        setRead(opened
+          ? {
+            state: 'ready', changed: opened.changed === true, videoUrl: opened.url,
+            ...(opened.size !== undefined ? { shown: { size: opened.size, ...(opened.mtimeMs !== undefined ? { mtimeMs: opened.mtimeMs } : {}) } } : {})
+          }
+          : { state: 'ready', changed: false, videoUrl: null })
+        settled()
+      }, failed)
+    } else {
+      // Typed as ThreadFileViewer reads it: a handed file's read may name its content's hash.
+      const readFile: ReadFile = () => window.mousse.threads.handedFile(threadId, messageId, fileId)
+      readFile().then((asset) => {
+        if (live) {
+          const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data as ArrayLike<number>)
+          const shown: Shown = { size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}), ...(typeof asset.hash === 'string' ? { hash: asset.hash } : {}) }
+          const changed = asset.changed === true
+          setRead({ state: 'ready', changed, shown, file: { state: 'ready', data, mimeType: asset.mimeType, changed, ...shown } })
+        }
+        settled()
+      }, failed)
+    }
     return () => {
       live = false
       if (url) release(url)
     }
-  }, [threadId, messageId, file.id, file.path, file.name, computer])
-  const shown = media?.url && media.size !== undefined ? { size: media.size, ...(media.mtimeMs !== undefined ? { mtimeMs: media.mtimeMs } : {}) } : undefined
+  }, [threadId, messageId, fileId, path, name, computer, video, attempt])
+  const save: SaveFile = (shown, onProgress) => window.mousse.threads.saveHandedFile(threadId, messageId, fileId, name, shown, onProgress)
+  const saveAs = <SaveAs name={name} save={save} shown={read.state === 'ready' ? read.shown : undefined} className="btn btn-sm"
+    failureText={(error) => saveFailureText(error, name, computer)} />
+  if (read.state === 'loading') return <DelayedLoader label={`Opening ${name}`} className="files-editor-loader" />
+  if (read.state === 'failed') {
+    return (
+      <div className="panel-error files-conflict" role="alert">
+        <span>{read.message}</span>
+        <div className="files-conflict-actions">
+          {read.saveable && saveAs}
+          <button className="btn btn-sm" type="button" onClick={() => setAttempt((count) => count + 1)}>Retry open</button>
+        </div>
+      </div>
+    )
+  }
   return (
-    <VideoPlayerModal
-      filename={file.name}
-      url={media === undefined ? undefined : media.url}
-      failure={media?.failure ?? attachmentPlaybackText(file.name, computer)}
-      {...(media?.url && media.changed ? { notice: CHANGED_NOTICE } : {})}
-      footer={media?.failure && !media.saveable ? undefined : <SaveAs name={file.name} save={save} shown={shown} failureText={saveFailure} />}
-      onClose={onClose}
-    />
+    <div className="files-handed">
+      <div className="files-handed-bar">
+        {read.changed && <span className="files-handed-notice" role="status">{CHANGED_NOTICE}</span>}
+        {saveAs}
+      </div>
+      <div className="files-handed-body">
+        {read.file ? <Body file={{ name, path, ...(file.type ? { type: file.type } : {}) }} read={read.file} compact={false} />
+          : <div className="files-asset-preview files-video-preview"><VideoPlayer url={read.videoUrl ?? null} label={name} /></div>}
+      </div>
+    </div>
   )
 }
 
