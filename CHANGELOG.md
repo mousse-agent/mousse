@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's list of threads it started now matches its "See all" count, and threads on hold get their own heading.
 - Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.

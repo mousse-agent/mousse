@@ -1007,7 +1007,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-thread-show:hover:not(:disabled) { opacity: 1; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); color: var(--text-primary); }
 .bot-thread-show:disabled { opacity: .4; cursor: default; }
 /* "Recent": the threads that finished in the last six hours; "See all" lists every one in the sidebar. */
-.bot-thread-recent { display: flex; gap: 5px; margin-top: 8px; }
+.bot-thread-recent, .bot-thread-held { display: flex; gap: 5px; margin-top: 8px; }
 .bot-thread-count { font-variant-numeric: tabular-nums; opacity: .8; }
 .bot-work::-webkit-scrollbar { display: none; width: 0; }
 /* Recent folded under Show more: it opens and closes by its height, and takes no gap while folded. */

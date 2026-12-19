@@ -197,8 +197,9 @@ export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; 
 /**
  * Under the bot's name in the header: "typing…", "System check +1", "Managing 2 threads", "paused", "free". While it has
  * work, or has started threads, the line opens their list: work with Stop (queued pieces last), then the threads it
- * started that still go (working, then waiting on you), then under "Recent" those that finished in the last six hours,
- * and "See all" at the bottom: the sidebar's Threads tab, filtered to this bot. While something runs, Recent opens
+ * started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you to continue
+ * them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every thread it started
+ * that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy, Recent opens
  * folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A row opens
  * its thread. Arrow keys move along the list; Escape or a click away closes it.
  */
@@ -206,14 +207,14 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const presence = presenceOf({ ...bot, watchers: undefined }, { typing, offline })
   const work = bot.work ?? []
   const [now, setNow] = useState(() => Date.now())
-  const { going, ended } = launchedGroups(bot.threads ?? [], now)
-  // Its threads not archived, listed in the sidebar by "See all". A bot of another computer (`lives`), and a bot here
-  // with threads on another computer, are matched to those rows by this computer's node; the computers read also tell
-  // which of its threads run on a computer this one can't reach.
+  const { active, held, ended } = launchedGroups(bot.threads ?? [], now)
+  // Its threads not archived, listed in the sidebar by "See all", and every one its list shows (`botThreadCount`). A bot
+  // of another computer (`lives`), and a bot here with threads on another computer, are matched to those rows by this
+  // computer's node; the computers read also tell which of its threads run on a computer this one can't reach.
   const otherComputers = useAppStore((s) => s.threads.some((thread) => thread.node !== undefined))
   const self = useSelfNode(Boolean(bot.lives) || otherComputers || Boolean(bot.threads?.some((thread) => isQualifiedId(thread.threadId))))
-  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self))
-  const listed = work.length + going.length + ended.length + allThreads
+  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self, bot.threads))
+  const listed = work.length + active.length + held.length + ended.length + allThreads
   const [open, setOpen] = useState(false)
   // Recent unfolded by Show more; every opening starts folded.
   const [more, setMore] = useState(false)
@@ -254,8 +255,8 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   // Running work first, then what waits, each in the order it came.
   const ordered = [...work.filter((item) => item.status !== 'queued'), ...work.filter((item) => item.status === 'queued')]
   const close = () => setOpen(false)
-  // With nothing running, Recent is all there is, so it shows unfolded and has no Show more.
-  const folds = ordered.length + going.length > 0 && ended.length > 0
+  // Recent folds only while something keeps the bot busy (the line says so); otherwise it shows unfolded with no Show more.
+  const folds = ordered.length + active.length > 0 && ended.length > 0
   const recentShown = !folds || more
   return <div className="bot-presence-root" ref={root}>
     <button type="button" ref={trigger} className="bot-presence is-button" data-kind={presence.kind} aria-expanded={open} aria-haspopup="dialog"
@@ -271,7 +272,11 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
     </button>
     {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
-      {going.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{going.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
+      {active.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{active.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
+      {held.length > 0 && <>
+        <p className="bot-work-heading bot-thread-held">On hold<span className="bot-thread-count">{held.length}</span></p>
+        <ul className="bot-work-list" aria-label="On hold">{held.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>
+      </>}
       {ended.length > 0 && <div className="bot-work-fold" id={`bot-recent-${bot.id}`} data-open={recentShown || undefined} inert={!recentShown}><div>
         <p className="bot-work-heading bot-thread-recent">Recent<span className="bot-thread-count">{ended.length}</span></p>
         <ul className="bot-work-list" aria-label="Recent">{ended.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>

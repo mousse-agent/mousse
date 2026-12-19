@@ -946,6 +946,27 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       }
     })
 
+    // Four threads it started: one works, one is on hold, one just finished, and one finished more than six hours ago.
+    // The header counts the one that works; the list shows the on-hold one under its own heading; See all counts all four,
+    // the finished one too while the lists do not have it yet.
+    it('active, on hold, recent and See all agree on the four threads it started', async () => {
+      const row = (id: string, minutes: number) => ({ id, name: id, createdAt: ago(minutes), updatedAt: ago(minutes), startedByBot: { botId: inbox.id, name: inbox.name } })
+      useAppStore.setState({ threads: [row('t1', 1), row('t2', 3), row('old', 600)] as never })
+      try {
+        await open({ ...inbox, state: 'working', threads: [thread('t1', 'Dictation', 'running', 1), thread('t2', 'Typing dots', 'on_hold', 3), thread('t3', 'Old run', 'done', 30)] })
+        expect(presence().textContent).toBe('Managing Dictation')
+        await click(presence())
+        expect(document.querySelector('[aria-label="Threads it started"]')!.textContent).toContain('Dictation')
+        expect(document.querySelector('.bot-thread-held')!.textContent).toBe('On hold1')
+        expect([...document.querySelector('[aria-label="On hold"]')!.querySelectorAll('.bot-thread-title')].map((title) => title.textContent)).toEqual(['Typing dots'])
+        expect(recent()).toBe('Recent1')
+        expect(document.querySelector('.bot-work-more')!.textContent).toBe('Show more1')
+        expect(document.querySelector('.bot-thread-all')!.textContent).toBe('See all 4 threads')
+      } finally {
+        useAppStore.setState({ threads: appInitial.threads })
+      }
+    })
+
     // A thread row's bot is named by its id on the computer it lives on; the Bots list names a bot of another computer
     // `<node>:<botId>`. Both bots here have only older threads (nothing working, nothing recent), so See all alone
     // opens the line.
