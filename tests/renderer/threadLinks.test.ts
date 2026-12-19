@@ -187,3 +187,21 @@ describe('a thread link to a thread the window does not list', () => {
     await act(async () => { reads[1]!.answer(null) })
   })
 })
+
+describe('a thread link in inline code', () => {
+  const render = (content: string) => act(() => root.render(createElement('div', null, createElement(Markdown, { content }))))
+
+  it('draws a lone thread link in inline code as a chip, and leaves code blocks and surrounding text as code', () => {
+    render([
+      'Returned `Rework` (`mousse://thread/t-fix/`).',
+      'With a command: `thread_read mousse://thread/t-docs`.',
+      '```',
+      'mousse://thread/t-docs',
+      '```'
+    ].join('\n\n'))
+    expect(links().map((link) => link.querySelector('.thread-chip-title')?.textContent)).toEqual(['Fix the login page'])
+    expect(links()[0]!.getAttribute('href')).toBe('mousse://thread/t-fix')
+    const codes = [...host.querySelectorAll('code')].map((code) => code.textContent?.trim())
+    expect(codes).toEqual(['Rework', 'thread_read mousse://thread/t-docs', 'mousse://thread/t-docs'])
+  })
+})

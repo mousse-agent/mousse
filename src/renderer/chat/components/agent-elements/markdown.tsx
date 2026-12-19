@@ -13,7 +13,7 @@ import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
 import { useFileLinkMenu } from "../../../components/FileLinkMenu";
-import { THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
+import { parseThreadLink, THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
 import {
@@ -75,7 +75,8 @@ const THREAD_ADDRESS = /(\]\(\s*<?|<|\[)?mousse:\/\/thread\/([A-Za-z0-9_-]+(?::[
 /**
  * A thread's address (`mousse://thread/<id>`) becomes a link to the thread's marker, which the anchor restores: in a
  * link's target, and written bare or as `<…>`, where its text stays the address (the anchor labels it with the
- * thread's title). Inline code is left as written.
+ * thread's title). Inline code is left as written here; a code span holding only a thread link is promoted in
+ * `markFileLinksIn`.
  */
 function linkThreadAddresses(text: string): string {
   if (!/mousse:\/\/thread\//i.test(text)) return text;
@@ -675,6 +676,17 @@ function markFileLinksIn(node: Root | Element): void {
       continue;
     }
     const text = inlineCodeText(child);
+    const threadId = text !== null ? parseThreadLink(text) : null;
+    if (threadId !== null) {
+      // Replace the code span so ThreadChip receives the bare address text and draws the thread's title.
+      node.children[index] = {
+        type: "element",
+        tagName: "a",
+        properties: { href: `${MOUSSE_THREAD_MARKER}${threadId}` },
+        children: [{ type: "text", value: `${THREAD_LINK_PREFIX}${threadId}` }],
+      };
+      continue;
+    }
     const fileHref = text !== null ? inlineCodeFileHref(text) : null;
     if (fileHref !== null) {
       node.children[index] = {
