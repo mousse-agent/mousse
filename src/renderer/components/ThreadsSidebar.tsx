@@ -1355,18 +1355,20 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   }
 
-  // The row of a thread a send is starting is scrolled into view in the frame that lists it.
-  const scrolledPendingRow = useRef<string | null>(null)
+  // The open thread's row (its parent's for a subagent) is scrolled into view once per thread, in the list the sidebar
+  // shows, in the frame that lists it: a thread opened from a link, or one a send is starting. A row already in view
+  // does not move the list.
+  const scrolledRow = useRef<string | null>(null)
   useLayoutEffect(() => {
-    const id = activeThreadId
-    if (!id || scrolledPendingRow.current === id || !pendingRows.some((row) => row.key === id)) return
+    const id = openSubagentParentId ?? activeThreadId
+    if (!id || scrolledRow.current === id) return
     const scroller = scrollRef.current
     const row = scroller ? [...scroller.querySelectorAll<HTMLElement>('.threads-sidebar-thread[data-thread-id]')].find((item) => item.dataset.threadId === id && item.offsetParent !== null) : undefined
     if (!scroller || !row) return
-    scrolledPendingRow.current = id
+    scrolledRow.current = id
     const delta = revealDelta(scroller.getBoundingClientRect(), row.getBoundingClientRect())
     if (delta) scroller.scrollTop += delta
-  }, [activeThreadId, pendingRows, expandedProjects, expandedProjectThreadLists])
+  }, [activeThreadId, openSubagentParentId, pendingRows, expandedProjects, expandedProjectThreadLists, archivedExpanded, sidebarView])
 
   // A project opened by the person shows its first rows, even under a tall "Needs me".
   useEffect(() => {
