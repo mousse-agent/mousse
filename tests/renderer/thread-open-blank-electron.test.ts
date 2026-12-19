@@ -10,7 +10,8 @@ import { build as viteBuild } from 'vite'
 
 type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean }
 type ShortStage = { bottom: number | null; top: number | null; width: number | null; distEnd: number; unfilled: boolean }
-type Evidence = { opens: Record<string, View[]>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
+type Reopened = { left: number; windowed: boolean; samples: { top: number | null; distEnd: number }[] }
+type Evidence = { opens: Record<string, View[]>; reopened: Record<'windowed' | 'short' | 'loading', Reopened>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
 
 it('shows the end of a running thread when it opens, never a blank view', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-thread-open-blank-'))
@@ -42,6 +43,18 @@ it('shows the end of a running thread when it opens, never a blank view', async 
         expect(sample.live!, where).toBeGreaterThan(0)
         expect(sample.live!, where).toBeLessThanOrEqual(sample.clientHeight)
         expect(sample.reserve, where).toBe(0)
+      }
+    }
+    // A thread read up in its history reopens with the turn that was at the top of the view at the same place, from
+    // the first frame on: never at its end first, and not moved by its rows mounting.
+    expect(result.reopened.windowed.windowed).toBe(true)
+    expect(result.reopened.short.windowed).toBe(false)
+    for (const [name, run] of Object.entries(result.reopened)) {
+      const where = `${name}: ${JSON.stringify(run)}`
+      expect(run.samples[0]!.distEnd, where).toBeGreaterThan(200)
+      for (const sample of run.samples) {
+        expect(sample.top, where).not.toBeNull()
+        expect(Math.abs(sample.top! - run.left), where).toBeLessThanOrEqual(2)
       }
     }
     // A short first page with earlier messages opens anchored to the bottom so prepended pages fill above without jumping.

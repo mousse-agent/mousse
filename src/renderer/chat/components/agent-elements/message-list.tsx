@@ -13,7 +13,7 @@ import type { UIMessage, ChatStatus } from "ai";
 import { cn } from "./utils/cn";
 import { motionOff, motionScale } from "../../../lib/motion";
 import { ProviderIcon } from "../../../lib/providerIcons";
-import { takeWarmScroll, type WarmScroll } from "../../../lib/warmHandover";
+import { readWarmScroll, takeWarmScroll } from "../../../lib/warmHandover";
 import { inferModelBrand } from "../../../../shared/modelVariants";
 import { useProviderSnapshotsStore } from "../../../lib/providerSnapshots";
 import { resolveModelChoice } from "../../../lib/modelChoice";
@@ -45,6 +45,7 @@ import {
 } from "../../../utils/assistantMessageActions";
 import { takeLiveRunFocus, ToolOpenContext } from "./tools/tool-open-state";
 import { threadOpenMemory, type ThreadOpenMemory } from "./thread-open-memory";
+import { noteReadingPosition, readingPositionOf } from "./thread-reading-position";
 import { Collapse } from "../../../components/ui/Collapse";
 import { ToolRenderer as DefaultToolRenderer } from "./tools/tool-renderer";
 import { ToolCallsGroup } from "./tools/tool-calls-group";
@@ -207,6 +208,10 @@ export type MessageListProps = {
 const SCROLL_THRESHOLD = 80;
 /** The most pages of earlier messages a reply's quote loads while looking for the message it quotes. */
 const QUOTE_MAX_PAGES = 50;
+/** How many earlier pages a thread reopened up in its history loads to find the turn it was left at. */
+const RESTORE_MAX_PAGES = 10;
+/** How many times a windowed thread moves its window to the turn it reopens at before it lands where the window is. */
+const RESTORE_MAX_LANDINGS = 4;
 /**
  * The space under the newest text while a reply is in progress: about three lines above the
  * composer (with the list's end padding). A finished last turn's toolbar takes the same space,
@@ -1585,6 +1590,15 @@ export const MessageList = memo(function MessageList({
   // list mounts per thread, so switching away and back finds them as they were.
   const [openMemory] = useState(() => threadOpenMemory(threadId));
   const toolOpenStore = openMemory.tools;
+  // Where the thread opens when it was read up from its end: where the warm start showed it (`takeWarmScroll`, taken
+  // once per list), else where the person left it last time (`thread-reading-position.ts`). Null opens at the end and
+  // follows it. The position waits (`restoreRef`) until its turn is in the transcript, and is dropped once the person
+  // scrolls, jumps or sends meanwhile.
+  const [openAt] = useState(() => {
+    const at = takeWarmScroll(threadId) ?? readingPositionOf(threadId);
+    return at && !at.pinned && at.turnKey !== undefined ? { key: at.turnKey, offset: at.offset ?? 0 } : null;
+  });
+  const restoreRef = useRef(openAt);
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -1593,16 +1607,14 @@ export const MessageList = memo(function MessageList({
   // Follow the end of the thread, or leave it alone. Changed only by what the
   // user does (see `virtual/follow-mode.ts`), never by a scroll position.
   const followModeRef = useRef<FollowMode>(
-    initialScrollBehavior === "top" ? "free" : "following-end",
+    initialScrollBehavior === "top" || openAt ? "free" : "following-end",
   );
   const [activeCopyId, setActiveCopyId] = useState<string | null>(null);
   /** The prompt open for editing, by message id. */
   const [editingPromptId, setEditingPromptId] = useState<string | null>(null);
   const turnActionsForEdit = useTurnActions();
   const [isMounted, setIsMounted] = useState(false);
-  const [isPinned, setIsPinned] = useState(initialScrollBehavior !== "top");
-  // Where the warm start left this thread's transcript (`takeWarmScroll`); undefined until read.
-  const warmScrollRef = useRef<WarmScroll | null | undefined>(undefined);
+  const [isPinned, setIsPinned] = useState(initialScrollBehavior !== "top" && !openAt);
   useEffect(() => { onAtBottomChange?.(isPinned) }, [isPinned, onAtBottomChange]);
 
   const [scrollbarActive, setScrollbarActive] = useState(false);
@@ -1702,6 +1714,8 @@ export const MessageList = memo(function MessageList({
   onComposerCompactChangeRef.current = onComposerCompactChange;
 
   const dispatchFollow = useCallback((event: FollowEvent) => {
+    // The person moved, jumped or sent before the reading position it opens at could be shown: theirs wins.
+    if (event.type !== "scroll" && event.type !== "thread-open") restoreRef.current = null;
     const next = reduceFollow(followModeRef.current, event);
     followModeRef.current = next;
     setIsPinned(next === "following-end");
@@ -1899,6 +1913,27 @@ export const MessageList = memo(function MessageList({
     [],
   );
 
+  // Where the person reads this thread, kept for when they switch back to it (`thread-reading-position.ts`): after
+  // their own scrolls and when the list goes. Not while the transcript is empty (still loading) or while its own
+  // reading position is still waiting to be shown, so a loading frame never replaces the place it was left at.
+  const turnCountRef = useRef(0);
+  const savePositionFrameRef = useRef(0);
+  const saveReadingPositionRef = useRef(() => {});
+  saveReadingPositionRef.current = () => {
+    const container = chatContainerRef.current;
+    if (!threadId || restoreRef.current || turnCountRef.current === 0 || !container || container.clientHeight === 0) return;
+    if (followModeRef.current === "following-end") {
+      noteReadingPosition(threadId, { pinned: true });
+      return;
+    }
+    const { pinned, turnKey, offset } = readWarmScroll(threadId, container);
+    noteReadingPosition(threadId, turnKey === undefined ? { pinned } : { pinned, turnKey, offset: offset ?? 0 });
+  };
+  useLayoutEffect(() => () => {
+    cancelAnimationFrame(savePositionFrameRef.current);
+    saveReadingPositionRef.current();
+  }, []);
+
   handleIntentRef.current = (intent: Intent) => {
     if (intent === null) return;
     // Any user motion ends a landing in progress, whatever the follow mode.
@@ -1918,7 +1953,15 @@ export const MessageList = memo(function MessageList({
     followerRef.current?.settle();
     // Skip auto-scroll noise (streaming follow, mount pin, marker glide) —
     // only a human moving the scrollbar reveals the markers.
-    if (!programmatic) flashScrollbarActive();
+    if (!programmatic) {
+      flashScrollbarActive();
+      if (!savePositionFrameRef.current) {
+        savePositionFrameRef.current = requestAnimationFrame(() => {
+          savePositionFrameRef.current = 0;
+          saveReadingPositionRef.current();
+        });
+      }
+    }
   }, [isAtBottom, flashScrollbarActive, isProgrammaticScroll, dispatchFollow]);
 
   // A marker-dot jump hands control to the user: stop following the stream
@@ -1946,30 +1989,12 @@ export const MessageList = memo(function MessageList({
     const contentWrapper = contentWrapperRef.current;
     if (!container || !contentWrapper) return;
 
-    let initial: "top" | "bottom" = initialScrollBehavior === "top" ? "top" : "bottom";
+    // A thread reopened up in its history waits at its end, not following it, until its reading position is shown
+    // (the layout effect after `useTurnWindow`).
+    const restoring = restoreRef.current !== null;
+    const initial: "top" | "bottom" = initialScrollBehavior === "top" || restoring ? "top" : "bottom";
     programmaticScrollAtRef.current = performance.now();
-    container.scrollTop = initial === "top" ? 0 : container.scrollHeight;
-    // The warm start showed this thread read up from its end: it opens with the same turn at the same place. Read
-    // once per list (Strict Mode runs this twice).
-    if (warmScrollRef.current === undefined) warmScrollRef.current = takeWarmScroll(threadId);
-    const warm = warmScrollRef.current;
-    if (warm && !warm.pinned && warm.turnKey !== undefined) {
-      const turn = [...container.querySelectorAll<HTMLElement>("[data-turn-key]")].find((element) => element.dataset.turnKey === warm.turnKey);
-      if (turn) {
-        container.scrollTop += turn.getBoundingClientRect().top - container.getBoundingClientRect().top - (warm.offset ?? 0);
-        initial = "top";
-        setIsPinned(false);
-        // Read away from the end, the composer is folded as it was in the warm view: from the first frame, unmoving.
-        const compact = nextComposerCompact(composerCompactRef.current, {
-          mode: "free",
-          distanceFromEnd: container.scrollHeight - container.scrollTop - container.clientHeight,
-        });
-        if (compact !== composerCompactRef.current) {
-          composerCompactRef.current = compact;
-          onComposerCompactChangeRef.current?.(compact, false);
-        }
-      }
-    }
+    container.scrollTop = initial === "top" && !restoring ? 0 : container.scrollHeight;
     followModeRef.current = reduceFollow(followModeRef.current, {
       type: "thread-open",
       initial,
@@ -2005,6 +2030,7 @@ export const MessageList = memo(function MessageList({
     previousTurnsRef.current = next;
     return next;
   }, [normalizedMessages]);
+  turnCountRef.current = turns.length;
   const lastTurn = turns[turns.length - 1];
   const trailingUser = lastTurn?.userMsg;
   const trailingHasAssistant = (lastTurn?.assistantMsgs.length ?? 0) > 0;
@@ -2136,7 +2162,9 @@ export const MessageList = memo(function MessageList({
       const sentHere =
         lastUserMessageId.startsWith("optimistic:") ||
         turnKeyAliasRef.current.has(lastUserMessageId);
-      if (sentHere || followModeRef.current === "following-end") {
+      // The transcript of a thread reopened up in its history arrived (it was still loading): not a new turn.
+      const arrived = lastUserMessageIdRef.current === null && !lastUserMessageId.startsWith("optimistic:");
+      if ((sentHere || followModeRef.current === "following-end") && !(arrived && restoreRef.current)) {
         dispatchFollow({ type: "new-turn" });
         // The prompt shows at the end and the reply grows from there, the view on the end.
         followerRef.current?.turnStarted();
@@ -2246,6 +2274,7 @@ export const MessageList = memo(function MessageList({
     estimate: (_key, index) => estimateTurnHeight(turns[index]!),
     enabled: windowed,
     modeRef: followModeRef,
+    openAt: restoreRef.current,
     onProgrammaticScroll: markProgrammaticScroll,
     followEnd: () => followerRef.current?.follow(),
   });
@@ -2635,6 +2664,74 @@ export const MessageList = memo(function MessageList({
   }
   if (hasEarlier) tailAnchorRef.current.anchored = true;
   const tailAnchored = tailAnchorRef.current.anchored && initialScrollBehavior !== "top";
+
+  // The reading position the thread opens at (`openAt`), shown once its turn is in the transcript. After the turn
+  // window's own layout effect, so a windowed thread lands its turn with the rows and spacers in place. A thread still
+  // loading waits; one whose turn is on an earlier page loads pages until it is there. A turn that is gone opens the
+  // thread at its end, following it, as a first open does.
+  const restorePagingRef = useRef({ pages: 0, loading: false, landings: 0 });
+  const [, setRestorePass] = useState(0);
+  useLayoutEffect(() => {
+    const target = restoreRef.current;
+    const container = chatContainerRef.current;
+    if (!target || !container || turns.length === 0) return;
+    if (!turnKeys.includes(target.key)) {
+      const paging = restorePagingRef.current;
+      if (!paging.loading && hasEarlier && loadEarlier && paging.pages < RESTORE_MAX_PAGES) {
+        paging.loading = true;
+        paging.pages += 1;
+        void loadEarlier()
+          .catch(() => false)
+          .then((more) => {
+            paging.loading = false;
+            if (!more) paging.pages = RESTORE_MAX_PAGES;
+            setRestorePass((pass) => pass + 1);
+          });
+      }
+      if (paging.loading) {
+        // Waiting at the end, as the thread would show without a reading position.
+        markProgrammaticScroll();
+        container.scrollTop = container.scrollHeight;
+        return;
+      }
+      restoreRef.current = null;
+      dispatchFollow({ type: "jump-to-latest" });
+      markProgrammaticScroll();
+      container.scrollTop = container.scrollHeight;
+      void virtualizationRef.current?.settleToEnd();
+      return;
+    }
+    const row = [...(rowsRef.current?.children ?? [])].find(
+      (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.turnKey === target.key,
+    );
+    const landing = restorePagingRef.current;
+    if (!row && windowed && landing.landings < RESTORE_MAX_LANDINGS) {
+      // Not mounted yet: move the window to it. Its rows commit before the next paint (the window's state is set in a
+      // layout effect), and the next pass puts the turn exactly where it was.
+      landing.landings += 1;
+      virtualizationRef.current?.cancelNavigation();
+      void virtualizationRef.current
+        ?.scrollToKey(target.key, { align: "start", offset: target.offset })
+        .then(() => setRestorePass((pass) => pass + 1));
+      return;
+    }
+    restoreRef.current = null;
+    if (row) {
+      // The turn is on the page: placed by where it is, not by the window's estimates.
+      virtualizationRef.current?.cancelNavigation();
+      markProgrammaticScroll();
+      container.scrollTop += row.getBoundingClientRect().top - container.getBoundingClientRect().top - target.offset;
+    }
+    // Read away from the end, the composer is folded as it was left: from the first frame, unmoving.
+    const compact = nextComposerCompact(composerCompactRef.current, {
+      mode: followModeRef.current,
+      distanceFromEnd: container.scrollHeight - container.scrollTop - container.clientHeight,
+    });
+    if (compact !== composerCompactRef.current) {
+      composerCompactRef.current = compact;
+      onComposerCompactChangeRef.current?.(compact, false);
+    }
+  });
 
   return (
     <ToolOpenContext.Provider value={toolOpenStore}>
