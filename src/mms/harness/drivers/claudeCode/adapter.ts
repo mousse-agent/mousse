@@ -387,7 +387,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
       ...(sendNowCut ? { noReply: true } : {}),
       ...(steerUnanswered ? { steerUnanswered: true } : {})

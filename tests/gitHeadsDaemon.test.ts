@@ -61,8 +61,7 @@ beforeEach(async () => {
       const providerRef = { provider: input.llmProvider, model: input.model }
       sink.providerRef(providerRef)
       sink.text({ phase: 'complete', content: 'done', contentIndex: 0 })
-      const reply = providerResponse([{ type: 'text', text: 'done' }], 'stop') as AssistantMessage
-      return { text: 'done', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [...input.messages, reply], providerRef }
+      return { text: 'done', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', providerRef }
     },
     interrupt: async () => 'not_active'
   }

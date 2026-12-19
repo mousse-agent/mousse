@@ -1899,7 +1899,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
       text: '', aborted: true, modelName: input.model, totalResponseTimeMs: Date.now() - startedAt,
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: contextKey, contextModelKey: contextKey, nativeMessages: [], providerRef: ref
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: contextKey, contextModelKey: contextKey, providerRef: ref
     }
   }
 
@@ -2043,7 +2043,6 @@ export class PiRpcEngine implements ProviderAdapter {
       usage: turn.usage,
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef: ref
     }
   }

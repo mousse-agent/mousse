@@ -38,7 +38,7 @@ describe('a send that lost the race for the thread lease', () => {
         messages: orch.getMessages(threadId),
         agents: existing.agents,
         tasks: existing.tasks,
-        llmContext: orch.getNativeContext(threadId)
+        contextState: orch.getContextStateForSave(threadId)
       })
     })
   })

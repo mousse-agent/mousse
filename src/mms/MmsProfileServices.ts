@@ -4112,7 +4112,7 @@ export class MmsProfileServices {
       messages: this.orchestrator.liveMessagesForSave(id) as ChatMessage[],
       agents,
       tasks,
-      llmContext: this.orchestrator.getNativeContextForSave(id)
+      contextState: this.orchestrator.getContextStateForSave(id) ?? null
     }
   }
 

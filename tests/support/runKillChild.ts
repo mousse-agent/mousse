@@ -134,7 +134,7 @@ const daemon = (pid: number, adapter: KillAdapter) => {
   const d = phase6Daemon(home, [adapter], { pid, orchestratorBoot: true })
   const save = (threadId: string | null): void => {
     if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
-    d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: d.orch.getNativeContext(threadId) }))
+    d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], contextState: d.orch.getContextStateForSave(threadId) ?? null }))
   }
   d.orch.setPersistCallback(save)
   return Object.assign(d, { save })

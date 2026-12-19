@@ -127,7 +127,7 @@ describe('thread fork (SPEC §16.2)', () => {
     const f = foundation
     const pi = piAdapter((input) => {
       if (input.cwd && input.prompt.startsWith('Write ')) writeFileSync(join(input.cwd, 'value.txt'), `${input.prompt.slice(6)}\n`)
-      return `done: ${String(input.messages.at(-1)!.content)}`
+      return `done: ${input.prompt.split('\n\n').at(-1)}`
     })
     const d = (daemon = phase6Daemon(f.home, [pi]))
     const project = d.projects.openProject(f.repo)

@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isModelDeliveredMessage } from '../../src/mms/orchestrator/sliceRecentExchanges'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { mutateDurableQueue, readDurableQueue } from '../../src/mms/queue/durableQueue'
@@ -885,8 +886,8 @@ describe('A steer is accepted by its own drain token', () => {
     /** The durable queue as `[content, state]`. */
     const queue = () => readDurableQueue(d.store, thread.id).map((item) => [item.content, item.state])
     const shownUserMessages = () => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)
-    /** How many times `text` is a user message of the model's context. */
-    const inContext = (text: string) => d.orch.getNativeContext(thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message).includes(JSON.stringify(text))).length
+    /** How many times `text` is a model-visible user message in the thread transcript. */
+    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && isModelDeliveredMessage(message) && message.content.includes(text)).length
     const acceptedIds = () => d.orch.getOrCreateSession(thread.id).messages.filter((m) => m.steerItemId && m.steerAccepted === true).map((m) => m.steerItemId!)
     const idle = async (label: string): Promise<void> => {
       await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && readDurableQueue(d.store, thread.id).length === 0 && d.engine.getActiveRun(thread.id) === null, label)
@@ -1225,7 +1226,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
      */
     const holding = () => (d.orch as unknown as { steerHolds: Map<string, { holdGeneration?: number }> }).steerHolds.get(adapter.runId ?? '')?.holdGeneration !== undefined
     const delivered = () => adapter.log.filter((entry) => /^(cut|forced|native):/.test(entry))
-    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).nativeContext.messages.filter((message) => message.role === 'user' && JSON.stringify(message.content).includes(text)).length
+    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && isModelDeliveredMessage(message) && message.content.includes(text)).length
     const events = (type: string) => d.engine.listEvents(thread.id).filter((event) => event.type === type)
     const finish = async () => {
       adapter.end()

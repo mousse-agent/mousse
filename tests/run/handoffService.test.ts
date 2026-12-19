@@ -48,7 +48,7 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     return { pi, claude, d: daemon }
   }
 
-  it('keeps a transcript with missing model history readable and refuses a send until context is explicitly cleared', async () => {
+  it('treats ChatMessage[] as the conversation directly and clears context cleanly on /clear', async () => {
     const { pi, d } = setup()
     const thread = d.store.createThread('Transcript only')
     const original = { id: 'old', role: 'user' as const, content: 'Earlier request', timestamp: new Date().toISOString() }
@@ -56,16 +56,16 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     d.orch.setThreadModelOverride(thread.id, PI)
 
     expect(d.orch.getMessages(thread.id)).toEqual([original])
-    await expect(d.orch.send('Next request', false, { threadId: thread.id, clientRequestId: 'blocked-send' }))
-      .rejects.toThrow(/model history is missing/)
-    expect(pi.turns).toEqual([])
-    expect(d.store.loadThreadData(thread.id)).toMatchObject({ messages: [original], llmContext: undefined })
+    await d.orch.send('Next request', false, { threadId: thread.id, clientRequestId: 'next-send' })
+    expect(pi.turns).toHaveLength(1)
+    expect(pi.turns[0].priorHistory).toContain('Earlier request')
+    expect(pi.turns[0].prompt).toContain('Next request')
 
     d.orch.clearConversationContext(thread.id)
     await d.orch.send('Fresh request', false, { threadId: thread.id, clientRequestId: 'fresh-send' })
-    expect(pi.turns).toHaveLength(1)
-    expect(pi.turns[0].prompt).toContain('Fresh request')
-    expect(pi.turns[0].priorHistory ?? '').not.toContain('Earlier request')
+    expect(pi.turns).toHaveLength(2)
+    expect(pi.turns[1].prompt).toContain('Fresh request')
+    expect(pi.turns[1].priorHistory ?? '').not.toContain('Earlier request')
     expect(d.orch.getMessages(thread.id)).toContainEqual(original)
   })
 
@@ -122,7 +122,7 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     expect(sent).toContain('Assistant: Claude here.')
     expect(sent.endsWith('</recent_conversation>\n\n[Mousse] Model change: you are now GPT-Replay (openai). The earlier assistant replies in this thread were written by GPT-Replay (openai) and Claude Sonnet (Test claude). The latest one was written by Claude Sonnet (Test claude).\n\nThird question')).toBe(true)
     // The canonical transcript keeps every turn: the switch prefix was not persisted over it.
-    const canonical = d.orch.getNativeContext(thread.id).messages
+    const canonical = d.orch.getMessages(thread.id)
     expect(canonical.filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['First question', 'Second question', 'Third question'])
   }, 30_000)
 

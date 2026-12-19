@@ -342,15 +342,10 @@ class HostAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host.tools.delegation)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    const reply = {
-      role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions', provider: input.llmProvider,
-      model: input.model, stopReason: 'stop', timestamp: Date.now(),
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
-    } as Message
     return {
       text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted',
-      nativeMessages: [...input.messages, reply], providerRef
+      providerRef
     }
   }
 
