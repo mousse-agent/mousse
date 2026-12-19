@@ -127,6 +127,25 @@ async function sampleFrames(frames: number) {
     render(name, whole.slice(live + 1 + 6), 900, run)
     return sampleFrames(frames)
   },
+  /**
+   * Opens running thread `name` with a long reply, narrows it as the side panel opening beside it does, then widens it
+   * back as the panel closes: the reply wraps onto fewer lines and the content gets shorter. Samples every frame after
+   * the panel closes.
+   */
+  panelOpenClose: async (name: string, frames: number) => {
+    const paragraph = 'The reply wraps onto more lines while the side panel takes room beside the conversation. '.repeat(6)
+    const messages = thread(name, 3).map((message) =>
+      message.id === `${name}-a-live`
+        ? ({ ...message, parts: [{ type: 'text', text: `${Array.from({ length: 12 }, () => paragraph).join('\n\n')}\n\nWorking on it: live-reply-sentinel` }] } as UIMessage)
+        : message,
+    )
+    render(name, messages, 900)
+    for (let index = 0; index < 10; index++) await frame()
+    render(name, messages, 440)
+    for (let index = 0; index < 10; index++) await frame()
+    render(name, messages, 900)
+    return sampleFrames(frames)
+  },
   openSubagent: async () => {
     const name = 'subagent'
     render(name, [], 440)
