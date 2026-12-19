@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import { describeStatus } from '../../shared/harness/status'
 import type { HarnessDriverKind } from '../../shared/harness/types'
@@ -78,7 +78,7 @@ export interface ReviewUse {
 }
 
 /** A model or account the person cannot use until a time (a usage limit). */
-export type ReviewLimit = (instanceId: string, model: string) => { until?: number; text: string } | undefined
+export type ReviewLimit = (instanceId: string, model: string, label?: string) => { until?: number; text: string } | undefined
 
 const DRIVER_ALIASES: Partial<Record<HarnessDriverKind, string[]>> = {
   claude: ['claude'],
@@ -156,7 +156,7 @@ export function collectReviewModels(input: {
       }
       if (!entry.older) row.older = false
       if (row.accounts.some((account) => account.instanceId === instance.instanceId)) continue
-      const limited = instance.status === 'ready' ? input.limit?.(instance.instanceId, entry.id) : undefined
+      const limited = instance.status === 'ready' ? input.limit?.(instance.instanceId, entry.id, entry.label) : undefined
       const lastUsedAt = lastUse.get(`${instance.instanceId}\0${entry.id}`)
       row.accounts.push({
         instanceId: instance.instanceId,
@@ -292,20 +292,32 @@ export function reviewInstancesFromSnapshots(snapshots: readonly InstanceSnapsho
     if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') continue
     const models = snapshot.models.entries.filter((model) => !model.hidden)
     if (!models.length) continue
-    const described = describeStatus(snapshot)
-    const status: ReviewAccountStatus = snapshot.auth.state === 'signed_out'
-      ? 'signed_out'
-      : described.tone === 'error' || described.tone === 'disabled' ? 'unavailable' : 'ready'
+    const { status, statusText } = reviewInstanceStatus(snapshot)
     instances.push({
       instanceId: snapshot.instanceId,
       driver: snapshot.driver,
       label: snapshot.displayName,
       status,
-      ...(status !== 'ready' ? { statusText: status === 'signed_out' ? 'Signed out' : described.headline } : {}),
+      ...(statusText ? { statusText } : {}),
       models: models.map((model) => ({ id: model.id, label: model.label, favorite: model.favorite, ...(model.older ? { older: true } : {}) }))
     })
   }
   return instances
+}
+
+/**
+ * Whether an entry can run a review now, as a turn would find it: signed out or with an expired sign-in it cannot; not
+ * installed, broken, or controlling no tools (a review runs with its tools held to read-only) it is unavailable.
+ */
+function reviewInstanceStatus(snapshot: InstanceSnapshot): { status: ReviewAccountStatus; statusText?: string } {
+  const described = describeStatus(snapshot)
+  if (snapshot.auth.state === 'signed_out') return { status: 'signed_out', statusText: 'Signed out' }
+  if (snapshot.auth.state === 'expired') return { status: 'signed_out', statusText: described.headline }
+  if (described.tone === 'error' || described.tone === 'disabled' || snapshot.install.state === 'not_installed') {
+    return { status: 'unavailable', statusText: described.headline }
+  }
+  if (snapshot.caps?.toolControl === 'uncontrolled') return { status: 'unavailable', statusText: 'Cannot hold its tools to read-only' }
+  return { status: 'ready' }
 }
 
 /** The models threads ran on: each thread's own model, at its last update. */
@@ -321,7 +333,15 @@ export function reviewUsesFromThreads(threads: ReadonlyArray<{ modelOverride?: {
 
 // Limits and reviews this window has seen: a refused review at a usage limit, a usage reading at 0%, a review started.
 
-const limits = new Map<string, { until: number; text: string }>()
+interface Limit { until: number; text: string }
+
+/** Limits a refused review set: kept until their time passes, whatever a usage reading says. */
+const refusedLimits = new Map<string, Limit>()
+/**
+ * Limits read from usage, per account: the account's latest reading with 5-hour or weekly windows replaces its earlier
+ * one. `pools` holds Antigravity's quota pools (`<pool>:5h`, `<pool>:weekly`), each limiting only the models in it.
+ */
+const usageLimits = new Map<string, { account?: Limit; pools: Array<{ name: string; limit?: Limit }> }>()
 const RECENT_KEY = 'mousse.reviewTargets.recent'
 const RECENT_KEPT = 30
 let recentReviews: ReviewUse[] | null = null
@@ -334,32 +354,107 @@ function changed(): void {
   for (const listener of listeners) listener()
 }
 
+function resetsText(until: number, now: number): string {
+  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  return until - now < 24 * 60 * 60_000 ? `Limit reached · resets ${time}` : `Limit reached · resets ${new Date(until).toLocaleDateString([], { weekday: 'short' })} ${time}`
+}
+
+/** The limit that lasts longest: an account held by a weekly and a 5-hour window waits for the weekly one. */
+function latest(limits: ReadonlyArray<Limit | undefined>): Limit | undefined {
+  let found: Limit | undefined
+  for (const limit of limits) if (limit && (!found || limit.until > found.until)) found = limit
+  return found
+}
+
 /** An account that cannot run `model` (every model, when absent) until `until` (ms). */
 export function markReviewLimited(instanceId: string, model: string | undefined, until: number, text: string): void {
-  limits.set(`${instanceId}\0${model ?? ''}`, { until, text })
+  const key = `${instanceId}\0${model ?? ''}`
+  refusedLimits.set(key, latest([refusedLimits.get(key), { until, text }])!)
   changed()
 }
 
-/** The limit known for this account and model now, if any. */
+const POOL_FILLER = new Set(['models', 'model', 'and', 'or', 'the', 'other'])
+
+/**
+ * Whether a usage pool's limit holds `model`: a pool named exactly as the model ("Gemini 4 Argon") is its own and the
+ * only one that does; otherwise a pool whose name shares a word with the model's ("Gemini Models", "Claude and GPT
+ * models"). A model no pool names is not held by any.
+ */
+export function usagePoolCovers(pool: string, pools: readonly string[], model: string, label = model): boolean {
+  const exact = (name: string) => squeeze(name) === squeeze(label) || squeeze(name) === squeeze(model)
+  if (exact(pool)) return true
+  if (pools.some(exact)) return false
+  const modelWords = new Set([...words(label), ...words(model.replace(/[/:_-]/g, ' '))])
+  return words(pool).some((word) => !POOL_FILLER.has(word) && !/^[\d.]+$/.test(word) && modelWords.has(word))
+}
+
+/** The limit known for this account and model now, if any; with several, the one that lasts longest. */
 export function reviewLimitAt(now: number): ReviewLimit {
-  return (instanceId, model) => {
-    for (const key of [`${instanceId}\0${model}`, `${instanceId}\0`]) {
-      const limit = limits.get(key)
-      if (limit && limit.until > now) return { until: limit.until, text: limit.text }
-    }
-    return undefined
+  return (instanceId, model, label) => {
+    const usage = usageLimits.get(instanceId)
+    const names = usage?.pools.map((pool) => pool.name) ?? []
+    const found = latest([
+      refusedLimits.get(`${instanceId}\0${model}`),
+      refusedLimits.get(`${instanceId}\0`),
+      usage?.account,
+      ...(usage?.pools ?? []).filter((pool) => usagePoolCovers(pool.name, names, model, label)).map((pool) => pool.limit)
+    ].filter((limit) => limit && limit.until > now))
+    return found ? { until: found.until, text: found.text } : undefined
   }
 }
 
-/** Usage readings: an account whose 5-hour or weekly limit is used up runs nothing until it resets. */
-export function noteUsageReading(usage: Pick<ProviderUsage, 'id' | 'instanceId' | 'windows'>, now: number): void {
-  for (const window of usage.windows) {
-    if (window.id !== 'five_hour' && window.id !== 'seven_day') continue
-    const until = window.resetsAt ? Date.parse(window.resetsAt) : NaN
-    if (remainingNow(window, now) === 0 && Number.isFinite(until) && until > now) {
-      markReviewLimited(usage.instanceId ?? usage.id, undefined, until, `Limit reached · resets ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`)
-    }
+/** When the next known limit ends after `now` (ms), if one does: the model list is worked out again then. */
+export function nextReviewLimitEnd(now: number): number | undefined {
+  let next: number | undefined
+  const consider = (limit: Limit | undefined) => {
+    if (limit && limit.until > now && (next === undefined || limit.until < next)) next = limit.until
   }
+  for (const limit of refusedLimits.values()) consider(limit)
+  for (const usage of usageLimits.values()) {
+    consider(usage.account)
+    for (const pool of usage.pools) consider(pool.limit)
+  }
+  return next
+}
+
+/** A window's place: account-wide (`five_hour`, `seven_day`), one pool's (`<pool>:5h`, `<pool>:weekly`), or neither. */
+function usageWindowScope(window: Pick<ProviderUsage['windows'][number], 'id' | 'label'>): { pool?: string } | null {
+  const id = window.id.replace(/^\d+:/, '')
+  if (id === 'five_hour' || id === 'seven_day') return {}
+  const pooled = /^([^:]+):(5h|weekly|five_hour|seven_day)$/.exec(id)
+  if (!pooled) return null
+  const named = window.label?.split(' · ')[0]?.trim()
+  return { pool: named || pooled[1]!.replace(/-/g, ' ') }
+}
+
+/**
+ * A usage reading: an account (or one of its quota pools) whose 5-hour or weekly limit is used up runs nothing until
+ * the longest of them resets. A reading with such windows replaces the account's earlier one, so a limit that reset
+ * clears; one without (an empty reading, a failed read) changes nothing. Limits from refused reviews stay either way.
+ */
+export function noteUsageReading(usage: Pick<ProviderUsage, 'id' | 'instanceId' | 'windows'>, now: number): void {
+  const account: Limit[] = []
+  const pools = new Map<string, Limit[]>()
+  let relevant = false
+  for (const window of usage.windows) {
+    const scope = usageWindowScope(window)
+    if (!scope) continue
+    relevant = true
+    const held = scope.pool === undefined ? account : pools.get(scope.pool) ?? pools.set(scope.pool, []).get(scope.pool)!
+    const until = window.resetsAt ? Date.parse(window.resetsAt) : NaN
+    if (remainingNow(window, now) === 0 && Number.isFinite(until) && until > now) held.push({ until, text: '' })
+  }
+  if (!relevant) return
+  const withText = (limit: Limit | undefined) => (limit ? { until: limit.until, text: resetsText(limit.until, now) } : undefined)
+  const accountLimit = withText(latest(account))
+  usageLimits.set(usage.instanceId ?? usage.id, {
+    ...(accountLimit ? { account: accountLimit } : {}),
+    pools: [...pools].map(([name, limits]) => {
+      const limit = withText(latest(limits))
+      return { name, ...(limit ? { limit } : {}) }
+    })
+  })
+  changed()
 }
 
 /** The reviews started from this computer, newest first: they rank their models with the recent ones. */
@@ -393,7 +488,8 @@ export function noteReviewStarted(instanceId: string, model: string, at: number)
 
 /** For tests: forgets limits and recent reviews. */
 export function resetReviewTargetsForTest(): void {
-  limits.clear()
+  refusedLimits.clear()
+  usageLimits.clear()
   recentReviews = null
   changed()
 }
@@ -413,24 +509,51 @@ function subscribe(listener: () => void): () => void {
 
 const readVersion = () => version
 
+type ThreadUseRow = { modelOverride?: { instanceId: string; model: string }; updatedAt: string }
+const threadUses = new WeakMap<readonly ThreadUseRow[], { key: string; uses: ReviewUse[] }>()
+
+/**
+ * The threads' uses, worked out once per thread list, with a key that changes only when what ranks the models does: a
+ * thread's model, or when one was last used. The hook redraws on the key, not on every change of every thread.
+ */
+export function threadReviewUses(threads: readonly ThreadUseRow[]): { key: string; uses: ReviewUse[] } {
+  const cached = threadUses.get(threads)
+  if (cached) return cached
+  const uses = reviewUsesFromThreads(threads)
+  const newest = new Map<string, number>()
+  for (const use of uses) {
+    const key = `${use.instanceId}\0${use.model}`
+    if ((newest.get(key) ?? -Infinity) < use.at) newest.set(key, use.at)
+  }
+  const found = { key: [...newest].map(([key, at]) => `${key}\0${at}`).sort().join('\n'), uses }
+  threadUses.set(threads, found)
+  return found
+}
+
 /**
  * Every model this computer's provider entries offer for a review, ranked. Kept current with the provider entries, the
- * limits and reviews noted here, and the number of threads; the threads' models are read when it is worked out, so an
- * update of some thread (every turn) redraws nothing that uses it.
+ * limits and reviews noted here, and the models threads use; a limit that ends works it out again at its end.
  */
 export function useReviewModels(): ReviewModel[] {
   const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
-  const threadCount = useAppStore((state) => state.threads.length)
+  const usesKey = useAppStore((state) => threadReviewUses(state.threads).key)
   const seen = useSyncExternalStore(subscribe, readVersion, readVersion)
+  useEffect(() => {
+    const now = Date.now()
+    const next = nextReviewLimitEnd(now)
+    if (next === undefined) return
+    const timer = setTimeout(changed, Math.min(next - now + 50, 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  }, [seen])
   return useMemo(() => {
-    // `seen` and `threadCount` say when to read again; the threads themselves are read now.
+    // `seen` and `usesKey` say when to read again; the threads' uses are read now (cached for the current list).
     void seen
-    void threadCount
+    void usesKey
     const now = Date.now()
     return collectReviewModels({
       instances: reviewInstancesFromSnapshots(snapshots),
-      uses: [...reviewUsesFromThreads(useAppStore.getState().threads), ...startedReviews()],
+      uses: [...threadReviewUses(useAppStore.getState().threads).uses, ...startedReviews()],
       limit: reviewLimitAt(now)
     })
-  }, [snapshots, threadCount, seen])
+  }, [snapshots, usesKey, seen])
 }

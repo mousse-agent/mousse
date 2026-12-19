@@ -17,12 +17,17 @@ export interface ComposerReviewTarget extends ReviewPick {
   refusal?: ComposerReviewRefusal
   /** Set when the person chose to run it without read-only (a thread with no folder cannot hold it read-only). */
   readOnly?: false
-  /** The id of a try whose answer never came: a retry sends it again, so it starts at most once. */
+  /**
+   * The id of a try whose answer never came, with what that try asked (`reviewRequestSignature`): a retry of the same
+   * request sends the id again, so it starts at most once; a changed one gets a new id, so the service never answers it
+   * with the earlier request's result.
+   */
   pendingRequestId?: string
+  pendingSignature?: string
 }
 
 /** What the composer offers after a refused review. Nothing else is tried by itself. */
-export type ComposerReviewRemedy = 'without_read_only' | 'switch_account' | null
+export type ComposerReviewRemedy = 'without_read_only' | null
 
 export interface ComposerReviewRefusal {
   code: SubagentForkRefusalCode | 'not_sent'
@@ -89,18 +94,23 @@ const ASK_DRAFT = /^\s*(ask|have)\s+@?([\p{L}\p{N}][\p{L}\p{N}._-]*(?::[\p{L}\p{
 
 export interface AskDraft {
   pick: ReviewPick
+  /** The model word as typed, lowercase (`neon`, `neon:agy2`): what an account picked from the hint is kept for. */
+  word: string
   /** The draft without the "ask <model> to" opening: what the review is asked. */
   rest: string
 }
 
-/** A draft that opens by asking a model by name, or null. Only an exact model name counts (`findReviewModel`). */
+/**
+ * A draft that opens by asking a model by name, or null. Only an exact model name counts (`findReviewModel`), and only
+ * on a ready account: Tab never offers a review that would be refused on send.
+ */
 export function parseAskDraft(text: string, models: readonly ReviewModel[]): AskDraft | null {
   if (!models.length) return null
   const match = ASK_DRAFT.exec(text)
   if (!match) return null
   const found = findReviewModel(models, match[2]!)
-  if (!found) return null
-  return { pick: reviewPickOf(found), rest: text.slice(match[0].length) }
+  if (!found || (found.account ?? found.model.defaultAccount).status !== 'ready') return null
+  return { pick: reviewPickOf(found), word: match[2]!.toLowerCase(), rest: text.slice(match[0].length) }
 }
 
 /** `@neon:agy2` (or `@neon:`) just before the caret: a model on a named account, which a file `@` query never spans. */
@@ -134,13 +144,42 @@ export function reviewEligible(input: {
   return Boolean(input.threadId) && !input.newChat && !input.remote && !input.watchOnly && !input.incognito && !input.botOwned && input.hasFinishedTurn
 }
 
+/**
+ * Whether the conversation holds a finished reply to fork after. While a turn runs its prompt and reply are not
+ * finished: the newest prompt is the running turn's when it has no turn yet (on its way) or carries that turn's id, or
+ * when the running turn's id is not known yet. A turn that started without a prompt row (a wake, a queued message whose
+ * row has not landed) leaves the newest prompt and the replies before it counted.
+ */
+export function hasFinishedReply(
+  messages: ReadonlyArray<{ role: string; turnId?: string | null }>,
+  running: { busy: boolean; turnId?: string | null }
+): boolean {
+  const runningId = running.busy ? running.turnId ?? null : null
+  let end = messages.length
+  if (running.busy) {
+    let lastUser = messages.length - 1
+    while (lastUser >= 0 && messages[lastUser]!.role !== 'user') lastUser -= 1
+    const prompt = messages[lastUser]
+    if (prompt && (!prompt.turnId || !runningId || prompt.turnId === runningId)) end = lastUser
+  }
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    if (message.role === 'assistant' && !(runningId && message.turnId === runningId)) return true
+  }
+  return false
+}
+
 // ---------------------------------------------------------------------------------------------
 // Sending
 
+/** A refusal's remedy beyond switching account from the chip, which every refusal allows. */
 function remedyFor(code: SubagentForkRefusalCode): ComposerReviewRemedy {
-  if (code === 'read_only_needs_folder') return 'without_read_only'
-  if (code === 'usage_limited' || code === 'instance_unavailable' || code === 'unknown_instance' || code === 'model_not_offered' || code === 'effort_not_offered') return 'switch_account'
-  return null
+  return code === 'read_only_needs_folder' ? 'without_read_only' : null
+}
+
+/** What a request asks, without its id: two tries with the same signature are the same request. */
+export function reviewRequestSignature(request: Omit<SubagentForkRequest, 'clientRequestId'>): string {
+  return JSON.stringify([request.threadId, request.prompt, request.instanceId, request.model, request.effort ?? null, request.headEntryId ?? null, request.excerpt ?? null, request.readOnly ?? null])
 }
 
 const LIMIT_UNTIL = /until (\d{4}-\d{2}-\d{2}T[\d:.]+Z?)/
@@ -163,9 +202,8 @@ export async function sendComposerReview(input: {
   newRequestId?: () => string
 }): Promise<ReviewSendOutcome> {
   const { target } = input
-  const clientRequestId = target.pendingRequestId ?? (input.newRequestId ?? (() => crypto.randomUUID()))()
   const excerpt = target.excerpt?.text.trim()
-  const request: SubagentForkRequest = {
+  const asked: Omit<SubagentForkRequest, 'clientRequestId'> = {
     threadId: input.threadId,
     prompt: input.prompt.trim() || DEFAULT_REVIEW_PROMPT,
     instanceId: target.instanceId,
@@ -173,9 +211,13 @@ export async function sendComposerReview(input: {
     ...(target.effort ? { effort: target.effort } : {}),
     ...(target.anchor ? { headEntryId: target.anchor.messageId } : {}),
     ...(excerpt ? { excerpt: { text: excerpt.slice(0, SUBAGENT_FORK_EXCERPT_MAX_CHARS), ...(target.excerpt?.messageId ? { messageId: target.excerpt.messageId } : {}) } } : {}),
-    readOnly: target.readOnly ?? true,
-    clientRequestId
+    readOnly: target.readOnly ?? true
   }
+  const signature = reviewRequestSignature(asked)
+  const clientRequestId = target.pendingRequestId && target.pendingSignature === signature
+    ? target.pendingRequestId
+    : (input.newRequestId ?? (() => crypto.randomUUID()))()
+  const request: SubagentForkRequest = { ...asked, clientRequestId }
   let result: SubagentForkResult
   try {
     result = await input.fork(request)
@@ -183,7 +225,7 @@ export async function sendComposerReview(input: {
     const message = error instanceof Error && error.message ? error.message : 'The review did not answer.'
     return {
       started: false,
-      target: { ...target, pendingRequestId: clientRequestId, refusal: { code: 'not_sent', message: `${message} Send again to retry.`, remedy: null } }
+      target: { ...target, pendingRequestId: clientRequestId, pendingSignature: signature, refusal: { code: 'not_sent', message: `${message} Send again to retry.`, remedy: null } }
     }
   }
   if (result.started) {
@@ -195,7 +237,7 @@ export async function sendComposerReview(input: {
     const at = until ? Date.parse(until) : NaN
     markReviewLimited(target.instanceId, target.model, Number.isFinite(at) ? at : (input.now ?? Date.now)() + 60 * 60_000, 'At its usage limit')
   }
-  const { pendingRequestId: _sent, ...rest } = target
+  const { pendingRequestId: _sent, pendingSignature: _signed, ...rest } = target
   return {
     started: false,
     target: {

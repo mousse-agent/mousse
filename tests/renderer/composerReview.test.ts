@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_REVIEW_PROMPT, parseAskDraft, sendComposerReview, type ComposerReviewTarget } from '../../src/renderer/lib/composerReview'
+import { DEFAULT_REVIEW_PROMPT, hasFinishedReply, parseAskDraft, reviewEligible, sendComposerReview, type ComposerReviewTarget } from '../../src/renderer/lib/composerReview'
 import { collectReviewModels, resetReviewTargetsForTest, reviewLimitAt, reviewPickOf, startedReviews, type ReviewInstanceInput } from '../../src/renderer/lib/modelReviewTargets'
 import type { SubagentForkRequest, SubagentForkResult } from '../../src/shared/subagents'
 
@@ -23,6 +23,19 @@ const models = () => collectReviewModels({ instances: INSTANCES })
 beforeEach(() => resetReviewTargetsForTest())
 
 describe('"ask <model> …" drafts', () => {
+  it('offers nothing for a model whose only account cannot run it, nor for a named account that cannot', () => {
+    const unready = collectReviewModels({
+      instances: [
+        { instanceId: 'claude', driver: 'claude', label: 'Claude Code', status: 'signed_out', models: [OPUS] },
+        { instanceId: 'antigravity', driver: 'antigravity', label: 'agy1', status: 'ready', models: [NEON] },
+        { instanceId: 'antigravity-2', driver: 'antigravity', label: 'agy2', status: 'limited', models: [NEON] }
+      ]
+    })
+    expect(parseAskDraft('ask opus to check this', unready)).toBeNull()
+    expect(parseAskDraft('ask neon:agy2 to check this', unready)).toBeNull()
+    expect(parseAskDraft('ask neon to check this', unready)?.pick.instanceId).toBe('antigravity')
+  })
+
   const rows: Array<{ draft: string; pick: string | null; rest?: string }> = [
     { draft: 'ask neon to review this plan', pick: 'antigravity/gemini-neon', rest: 'review this plan' },
     { draft: 'Have @opus check the migration', pick: 'claude/claude-opus-5-5', rest: 'check the migration' },
@@ -110,7 +123,7 @@ describe('starting a review', () => {
     expect(fork).toHaveBeenCalledTimes(1)
     expect(outcome.started).toBe(false)
     if (outcome.started) return
-    expect(outcome.target).toMatchObject({ instanceId: 'antigravity-2', model: NEON.id, refusal: { code: 'usage_limited', remedy: 'switch_account' } })
+    expect(outcome.target).toMatchObject({ instanceId: 'antigravity-2', model: NEON.id, refusal: { code: 'usage_limited', remedy: null } })
     expect(outcome.target.refusal?.message).toContain('usage limit')
     expect(requests[0]!.instanceId).toBe('antigravity-2')
     const neon = collectReviewModels({ instances: INSTANCES, limit: reviewLimitAt(1_000) }).find((model) => model.model === NEON.id)!
@@ -147,5 +160,56 @@ describe('starting a review', () => {
     if (refused.started) throw new Error('should not start')
     await sendComposerReview({ threadId: 'thread-1', prompt: 'look', target: refused.target, fork, newRequestId })
     expect(requests.map((request) => request.clientRequestId)).toEqual(['req-1', 'req-1', 'req-2'])
+  })
+
+  it('a try that got no answer and then changed is a new request: an edited prompt, account, anchor or read-only gets a new id', async () => {
+    const lostOnce = async () => {
+      const { fork } = forkAnswering(new Error('The service did not answer.'))
+      const lost = await sendComposerReview({ threadId: 'thread-1', prompt: 'look', target: target({ anchor: { messageId: 'm1', text: 'reply' } }), fork, newRequestId: () => 'req-1' })
+      if (lost.started) throw new Error('should not start')
+      return lost.target
+    }
+    const retries: Array<[string, (lost: ComposerReviewTarget) => { prompt: string; target: ComposerReviewTarget }, string]> = [
+      ['unchanged', (lost) => ({ prompt: 'look', target: lost }), 'req-1'],
+      ['prompt edited', (lost) => ({ prompt: 'look closer', target: lost }), 'req-2'],
+      ['account switched', (lost) => ({ prompt: 'look', target: { ...lost, instanceId: 'antigravity', accountLabel: 'agy1' } }), 'req-2'],
+      ['anchor moved', (lost) => ({ prompt: 'look', target: { ...lost, anchor: { messageId: 'm2', text: 'other' } } }), 'req-2'],
+      ['read-only turned off', (lost) => ({ prompt: 'look', target: { ...lost, readOnly: false } }), 'req-2']
+    ]
+    for (const [name, retry, id] of retries) {
+      const { prompt, target: next } = retry(await lostOnce())
+      const { fork, requests } = forkAnswering(STARTED)
+      await sendComposerReview({ threadId: 'thread-1', prompt, target: next, fork, newRequestId: () => 'req-2' })
+      expect(requests[0]!.clientRequestId, name).toBe(id)
+    }
+  })
+})
+
+describe('who may start one', () => {
+  const user = (turnId?: string) => ({ role: 'user', ...(turnId ? { turnId } : {}) })
+  const reply = (turnId: string) => ({ role: 'assistant', turnId })
+  const rows: Array<[string, Array<{ role: string; turnId?: string }>, { busy: boolean; turnId?: string }, boolean]> = [
+    ['no turn yet', [], { busy: false }, false],
+    ['the first prompt on its way', [user()], { busy: true }, false],
+    ['the first turn running', [user('t1'), reply('t1')], { busy: true, turnId: 't1' }, false],
+    ['the first turn running, its id not known yet', [user('t1'), reply('t1')], { busy: true }, false],
+    ['a finished turn', [user('t1'), reply('t1')], { busy: false }, true],
+    ['a finished turn, the next prompt on its way', [user('t1'), reply('t1'), user()], { busy: true }, true],
+    ['a finished turn, the next one running', [user('t1'), reply('t1'), user('t2'), reply('t2')], { busy: true, turnId: 't2' }, true],
+    ['a finished turn, a wake turn running before its prompt row lands', [user('t1'), reply('t1')], { busy: true, turnId: 't2' }, true],
+    ['only a wake turn running, its reply streaming', [user('t1'), reply('t2')], { busy: true, turnId: 't2' }, false]
+  ]
+  for (const [name, messages, running, expected] of rows) {
+    it(`${name} → ${expected ? 'offered' : 'not offered'}`, () => {
+      expect(hasFinishedReply(messages, running)).toBe(expected)
+    })
+  }
+
+  it('offers reviews only on a local agent thread this person can send to', () => {
+    const base = { threadId: 't', newChat: false, remote: false, watchOnly: false, hasFinishedTurn: true }
+    expect(reviewEligible(base)).toBe(true)
+    for (const blocked of [{ threadId: null }, { newChat: true }, { remote: true }, { watchOnly: true }, { incognito: true }, { botOwned: true }, { hasFinishedTurn: false }]) {
+      expect(reviewEligible({ ...base, ...blocked }), JSON.stringify(blocked)).toBe(false)
+    }
   })
 })

@@ -97,7 +97,7 @@ import { usePendingQuestions } from '../hooks/usePendingQuestions'
 import { isWaitingPermissionRequest } from '../chat/components/agent-elements/tools/permission-request'
 import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore'
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
-import { composerReviewTargetFor, pickComposerReviewTarget, reviewEligible, sendComposerReview, setComposerReviewTarget, updateComposerReviewTarget, useComposerReviewTarget, type ComposerReviewTarget } from '../lib/composerReview'
+import { composerReviewTargetFor, hasFinishedReply, pickComposerReviewTarget, reviewEligible, sendComposerReview, setComposerReviewTarget, updateComposerReviewTarget, useComposerReviewTarget, type ComposerReviewTarget } from '../lib/composerReview'
 import { useReviewModels } from '../lib/modelReviewTargets'
 import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
@@ -1676,16 +1676,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const watchOnly = isWatchOnlyThread(activeThread)
   // Direct reviews fork this thread after a finished turn: only a local agent thread of this window's own pane, not a
   // new chat, an incognito chat, a bot's thread or one only watched (`reviewEligible`).
-  // A reply before the turn now running (any reply, with none running).
-  const hasFinishedTurn = useMemo(() => {
-    let at = messages.length
-    if (turnBusy) {
-      while (at > 0 && messages[at - 1]!.role !== 'user') at -= 1
-      at -= 1
-    }
-    for (let index = at - 1; index >= 0; index -= 1) if (messages[index]!.role === 'assistant') return true
-    return false
-  }, [messages, turnBusy])
+  // A reply that is not the running turn's (any reply, with none running): `hasFinishedReply`.
+  const hasFinishedTurn = useMemo(() => hasFinishedReply(messages, { busy: turnBusy, turnId: turnRunId }), [messages, turnBusy, turnRunId])
   const reviewOn = !sidePanel && reviewEligible({
     threadId: activeThreadId,
     newChat,

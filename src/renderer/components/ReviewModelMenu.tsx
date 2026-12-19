@@ -81,13 +81,13 @@ export function ReviewModelRowContent({ match, query = '', expanded, onToggle }:
         <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(match.model.label, query.split(':')[0] ?? '')} /></span>
         <span className="composer-command-suggestion-description">{reviewModelDetail(match)}</span>
       </span>
+      {/* The row is itself a button or option, so the chevron is no control of its own: a click on it toggles, and */}
+      {/* the keyboard opens and closes the accounts with Right and Left. */}
       {multi && onToggle ? (
         <span
           className="review-menu-expand"
-          role="button"
-          aria-label={expanded ? `Hide accounts for ${match.model.label}` : `Show accounts for ${match.model.label}`}
+          aria-hidden
           title={expanded ? 'Hide accounts' : 'Show accounts'}
-          aria-expanded={expanded}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.preventDefault()
@@ -191,7 +191,16 @@ export function ReviewModelMenu({ anchorRef, models, accountsOf, selected, onPic
     }
   }
   const onKeyDown = (event: ReactKeyboardEvent) => {
+    // Keys that compose text (an input method's candidates) are the input method's.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     const row = rows[activeIndex]
+    // Left and Right move the caret in typed text; they open and close accounts only where the caret can't move.
+    const input = event.target instanceof HTMLInputElement ? event.target : null
+    const caretCanMove = input !== null && input.value !== '' && (
+      input.selectionStart !== input.selectionEnd ||
+      (event.key === 'ArrowLeft' ? (input.selectionStart ?? 0) > 0 : (input.selectionEnd ?? 0) < input.value.length)
+    )
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && caretCanMove) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       move(event.key === 'ArrowDown' ? 1 : -1)

@@ -52,6 +52,19 @@ function composerFor(source: Element): HTMLTextAreaElement | null {
   return null
 }
 
+/**
+ * The finished reply a selection lies in, for Review with…: both ends in text of the same assistant message (it may
+ * span several of its text parts), in a turn that no longer runs. Null otherwise.
+ */
+export function reviewableReplyOf(range: Pick<Range, 'startContainer' | 'endContainer'>): string | null {
+  const replyOf = (node: Node) => elementOf(node)?.closest('[data-mousse="assistant-message"] [data-message-id]')
+  const start = replyOf(range.startContainer)
+  const end = replyOf(range.endContainer)
+  const id = start?.getAttribute('data-message-id')
+  if (!start || !end || !id || id !== end.getAttribute('data-message-id')) return null
+  return start.closest('[data-mousse="assistant-message"]')?.hasAttribute('data-live') ? null : id
+}
+
 function readSpot(): Spot | null {
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null
@@ -63,12 +76,7 @@ function readSpot(): Spot | null {
   if (elementOf(range.commonAncestorContainer)?.closest('textarea, input, [contenteditable="true"]')) return null
   if (source.closest('[inert]')) return null
   const target = composerFor(source)
-  // Review with…: text within one reply of the assistant, in a conversation whose composer takes reviews.
-  const replyOf = (node: Node) => elementOf(node)?.closest('[data-mousse="assistant-message"] [data-message-id]')
-  const reply = replyOf(range.startContainer)
-  const reviewMessageId = reply && reply === replyOf(range.endContainer) && target?.hasAttribute(REVIEW_COMPOSER_ATTRIBUTE)
-    ? reply.getAttribute('data-message-id')
-    : null
+  const reviewMessageId = target?.hasAttribute(REVIEW_COMPOSER_ATTRIBUTE) ? reviewableReplyOf(range) : null
   const rects = range.getClientRects()
   const end = rects[rects.length - 1] ?? range.getBoundingClientRect()
   // A selection scrolled out of its conversation offers nothing.
@@ -218,7 +226,11 @@ export function SelectionReplyButton() {
             aria-haspopup="dialog"
             aria-expanded={reviewing}
             aria-label="Review the selected text with another model"
-            onClick={() => setReviewing((value) => !value)}
+            onClick={() => {
+              // Its search box takes the selection away, so closing the list again closes the bar with it.
+              if (reviewing) closeReview()
+              else setReviewing(true)
+            }}
           >
             <MessageSquare size={13} strokeWidth={2} aria-hidden />
             <span>Review with…</span>

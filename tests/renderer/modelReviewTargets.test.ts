@@ -5,12 +5,17 @@ import {
   findReviewModel,
   markReviewLimited,
   matchReviewModels,
+  nextReviewLimitEnd,
+  noteUsageReading,
   resetReviewTargetsForTest,
+  reviewInstancesFromSnapshots,
   reviewLimitAt,
   reviewPickOf,
+  threadReviewUses,
   type ReviewAccount,
   type ReviewInstanceInput
 } from '../../src/renderer/lib/modelReviewTargets'
+import { model as snapshotModel, snapshot } from '../providerSnapshotFixture'
 
 /**
  * Who a thread can be reviewed by (issue #3456). Inputs that change the outcome:
@@ -19,6 +24,8 @@ import {
  * - accounts per model: one, several of one agent, the same model id on another agent
  * - account state: ready, at a usage limit, signed out
  * - query: full name, short name, agent name, prefix, `model:account`, account alone, a word that names nothing
+ * - provider entry: signed in, signed out, sign-in expired, not installed, broken, controlling no tools
+ * - usage reading: account-wide 5-hour/weekly windows, Antigravity pool windows, none used up, empty, reset passed
  */
 
 const NEON = { id: 'gemini-neon', label: 'Gemini Neon' }
@@ -162,5 +169,105 @@ describe('matching what is typed', () => {
     expect(findReviewModel(models, 'ne')).toBeNull()
     expect(findReviewModel(models, 'him')).toBeNull()
     expect(findReviewModel(models, 'neon:agy9')).toBeNull()
+  })
+})
+
+describe('provider entries as accounts', () => {
+  const statusOf = (overrides: Parameters<typeof snapshot>[0]) => {
+    const [instance] = reviewInstancesFromSnapshots([snapshot({ ...overrides, models: { entries: [snapshotModel(OPUS.id)], source: 'live' } })])
+    return instance ? `${instance.status}${instance.statusText ? ` · ${instance.statusText}` : ''}` : 'not listed'
+  }
+  const rows: Array<[string, Parameters<typeof snapshot>[0], string]> = [
+    ['signed in', {}, 'ready'],
+    ['signed out', { auth: { state: 'signed_out' } }, 'signed_out · Signed out'],
+    ['sign-in expired', { auth: { state: 'expired' } }, 'signed_out · Sign-in expired'],
+    ['not installed', { install: { state: 'not_installed', canInstall: false } }, 'unavailable · Not found'],
+    ['broken install', { install: { state: 'broken', canInstall: false } }, 'unavailable · Install is broken'],
+    ['controlling no tools', { caps: { toolControl: 'uncontrolled' } }, 'unavailable · Cannot hold its tools to read-only'],
+    ['turned off', { enabled: { effective: false } }, 'not listed']
+  ]
+  for (const [name, overrides, expected] of rows) {
+    it(`${name} → ${expected}`, () => {
+      expect(statusOf(overrides)).toBe(expected)
+    })
+  }
+
+  it('never picks an expired or not-installed account while a ready one offers the model', () => {
+    const entries = { entries: [snapshotModel(NEON.id, { label: NEON.label })], source: 'live' as const }
+    const models = collectReviewModels({
+      instances: reviewInstancesFromSnapshots([
+        snapshot({ instanceId: 'agy1', driver: 'antigravity', displayName: 'agy1', auth: { state: 'expired' }, models: entries }),
+        snapshot({ instanceId: 'agy2', driver: 'antigravity', displayName: 'agy2', install: { state: 'not_installed', canInstall: false }, models: entries }),
+        snapshot({ instanceId: 'agy3', driver: 'antigravity', displayName: 'agy3', models: entries })
+      ])
+    })
+    expect(models[0]!.defaultAccount.instanceId).toBe('agy3')
+  })
+})
+
+describe('usage readings', () => {
+  const NOW = Date.parse('2026-12-19T10:00:00Z')
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString()
+  const statuses = (now = NOW, list = instances()) => Object.fromEntries(
+    collectReviewModels({ instances: list, limit: reviewLimitAt(now) }).flatMap((model) =>
+      model.accounts.map((account) => [`${model.model}@${account.instanceId}`, account.status]))
+  )
+
+  it('an account-wide 5-hour or weekly window used up limits every model of the account until the longest resets', () => {
+    noteUsageReading({ id: 'claude', instanceId: 'claude', windows: [
+      { id: 'five_hour', label: '5-hour limit', remainingPercent: 0, resetsAt: at(60) },
+      { id: 'seven_day', label: 'Weekly limit', remainingPercent: 0, resetsAt: at(600) }
+    ] }, NOW)
+    expect(statuses()[`${OPUS.id}@claude`]).toBe('limited')
+    expect(statuses()[`${SONNET.id}@claude`]).toBe('limited')
+    expect(statuses(NOW + 61 * 60_000)[`${OPUS.id}@claude`]).toBe('limited')
+    expect(statuses(NOW + 601 * 60_000)[`${OPUS.id}@claude`]).toBe('ready')
+  })
+
+  it('an Antigravity pool used up limits only the models in that pool', () => {
+    const ARGON = { id: 'gemini-4-argon', label: 'Gemini 4 Argon' }
+    const list = instances({ antigravity: { models: [NEON, ARGON, OPUS] } })
+    const pool = (name: string, slug: string, remainingPercent: number) => ({ id: `${slug}:5h`, label: `${name} · 5-hour limit`, remainingPercent, resetsAt: at(60) })
+    noteUsageReading({ id: 'antigravity', instanceId: 'antigravity', windows: [
+      pool('Gemini Models', 'gemini-models', 0),
+      pool('Claude and GPT models', 'claude-and-gpt-models', 50),
+      pool('Gemini 4 Argon', 'gemini-4-argon', 40)
+    ] }, NOW)
+    const found = statuses(NOW, list)
+    expect(found[`${NEON.id}@antigravity`]).toBe('limited')
+    expect(found[`${ARGON.id}@antigravity`]).toBe('ready')
+    expect(found[`${OPUS.id}@antigravity`]).toBe('ready')
+    expect(found[`${NEON.id}@antigravity-2`]).toBe('ready')
+  })
+
+  it('a later reading with nothing used up clears what readings set, but not a refused review\'s limit; an empty one clears nothing', () => {
+    noteUsageReading({ id: 'claude', instanceId: 'claude', windows: [{ id: 'five_hour', label: '5-hour limit', remainingPercent: 0, resetsAt: at(60) }] }, NOW)
+    markReviewLimited('codex', SOL.id, NOW + 60 * 60_000, 'At its usage limit')
+    noteUsageReading({ id: 'claude', instanceId: 'claude', windows: [] }, NOW)
+    expect(statuses()[`${OPUS.id}@claude`]).toBe('limited')
+    noteUsageReading({ id: 'claude', instanceId: 'claude', windows: [{ id: 'five_hour', label: '5-hour limit', remainingPercent: 30, resetsAt: at(60) }] }, NOW)
+    noteUsageReading({ id: 'codex', instanceId: 'codex', windows: [{ id: 'five_hour', label: '5-hour limit', remainingPercent: 30, resetsAt: at(60) }] }, NOW)
+    expect(statuses()[`${OPUS.id}@claude`]).toBe('ready')
+    expect(statuses()[`${SOL.id}@codex`]).toBe('limited')
+  })
+
+  it('says when the next limit ends, so the list is worked out again then', () => {
+    expect(nextReviewLimitEnd(NOW)).toBeUndefined()
+    noteUsageReading({ id: 'claude', instanceId: 'claude', windows: [{ id: 'seven_day', label: 'Weekly limit', remainingPercent: 0, resetsAt: at(600) }] }, NOW)
+    markReviewLimited('codex', SOL.id, NOW + 30 * 60_000, 'At its usage limit')
+    expect(nextReviewLimitEnd(NOW)).toBe(NOW + 30 * 60_000)
+    expect(nextReviewLimitEnd(NOW + 30 * 60_000)).toBe(NOW + 600 * 60_000)
+    expect(nextReviewLimitEnd(NOW + 600 * 60_000)).toBeUndefined()
+  })
+})
+
+describe('recent models from threads', () => {
+  const thread = (model: string, updatedAt: string, instanceId = 'claude') => ({ modelOverride: { instanceId, model }, updatedAt })
+
+  it('changes its key when a thread\'s model or last update changes, and only then', () => {
+    const base = threadReviewUses([thread(OPUS.id, '2026-12-19T10:00:00Z'), thread(SOL.id, '2026-12-19T09:00:00Z', 'codex')]).key
+    expect(threadReviewUses([thread(OPUS.id, '2026-12-19T10:00:00Z'), thread(SOL.id, '2026-12-19T09:00:00Z', 'codex')]).key).toBe(base)
+    expect(threadReviewUses([thread(SONNET.id, '2026-12-19T10:00:00Z'), thread(SOL.id, '2026-12-19T09:00:00Z', 'codex')]).key).not.toBe(base)
+    expect(threadReviewUses([thread(OPUS.id, '2026-12-19T11:00:00Z'), thread(SOL.id, '2026-12-19T09:00:00Z', 'codex')]).key).not.toBe(base)
   })
 })

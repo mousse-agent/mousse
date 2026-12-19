@@ -690,6 +690,8 @@ export function ChatComposer({
   searchMentionsRef.current = searchMentions
   const currentMentionRef = useRef<{ scopeKey: string; query: string }>({ scopeKey: '', query: '' })
   const shownMentionKeyRef = useRef('')
+  // The `@` query (scope and text) the person last moved the selection in.
+  const mentionMovedRef = useRef('')
   const inputValueRef = useRef(input)
   inputValueRef.current = input
   // The selection (or caret) when dictation started, with the text it was taken from.
@@ -935,16 +937,21 @@ export function ChatComposer({
   // draft; Enter sends the draft to the thread as written.
   const reviewTarget = review?.target
   const askParsed = review && !reviewTarget && !disabled ? parseAskDraft(input, review.models) : null
-  const [askDismissed, setAskDismissed] = useState(false)
-  const [askAccount, setAskAccount] = useState<ReviewPick | null>(null)
-  const askNone = askParsed === null
+  // An account picked from the hint holds for the draft and the "ask <model>" it was picked for: another thread, or
+  // another model or account typed, drops it; editing what the model is asked keeps it.
+  const askKey = askParsed ? `${draftKey ?? ''}\0${askParsed.word}` : null
+  const [askDismissed, setAskDismissed] = useState<string | null>(null)
+  const [askAccount, setAskAccount] = useState<{ key: string; pick: ReviewPick } | null>(null)
+  const askPick = askParsed ? (askAccount && askAccount.key === askKey ? askAccount.pick : askParsed.pick) : null
   useEffect(() => {
-    if (askNone) setAskDismissed(false)
-  }, [askNone])
-  const askPick = askParsed
-    ? askAccount && askAccount.model === askParsed.pick.model && askAccount.modelLabel === askParsed.pick.modelLabel ? askAccount : askParsed.pick
-    : null
-  const askShown = askParsed !== null && askPick !== null && !askDismissed && !pickerOpen
+    if (askAccount && askAccount.key !== askKey) setAskAccount(null)
+  }, [askAccount, askKey])
+  // Escape hides the hint until the draft stops asking (or asks another model), or the thread changes.
+  const askDismissKey = askParsed ? `${draftKey ?? ''}\0${askParsed.pick.model}` : null
+  useEffect(() => {
+    if (askDismissKey === null || askDismissKey !== askDismissed) setAskDismissed(null)
+  }, [askDismissKey, askDismissed])
+  const askShown = askParsed !== null && askPick !== null && askDismissed !== askDismissKey && !pickerOpen
   const acceptAsk = () => {
     if (!askParsed || !askPick || !review) return
     const rest = askParsed.rest.replace(/^\s+/, '')
@@ -986,7 +993,8 @@ export function ChatComposer({
   const mentionQueryText = mentionQuery?.query
   useEffect(() => {
     setMentionSearch((current) => (current && current.scopeKey === mentionScopeKey ? current : null))
-    if (mentionQueryText === undefined || !mentionScopeKey || !searchMentionsRef.current) return
+    // `@model:account` names a model's account, never a file: no search for it.
+    if (mentionQueryText === undefined || mentionQueryText.includes(':') || !mentionScopeKey || !searchMentionsRef.current) return
     const scopeKey = mentionScopeKey
     const query = mentionQueryText
     let cancelled = false
@@ -1003,7 +1011,8 @@ export function ChatComposer({
             const shownKey = `${scopeKey}\u0000${query}`
             if (shownMentionKeyRef.current !== shownKey) {
               shownMentionKeyRef.current = shownKey
-              setSelectedSuggestion(0)
+              // Model and bot rows show before the search answers: a row already chosen among them stays chosen.
+              if (mentionMovedRef.current !== shownKey) setSelectedSuggestion(0)
             }
             setMentionSearch({
               scopeKey,
@@ -1821,6 +1830,7 @@ export function ChatComposer({
       if (action) {
         e.preventDefault()
         if (action.type === 'move') {
+          if (picker === 'mention') mentionMovedRef.current = `${mentionScopeKey ?? ''}\u0000${mentionQuery?.query ?? ''}`
           setSelectedSuggestion((current) => moveSelection(current, action.key, pickerItemCount))
         } else if (action.type === 'dismiss') {
           setSuggestionsDismissed(true)
@@ -1865,7 +1875,7 @@ export function ChatComposer({
     if (askShown && unmodified && e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
-      setAskDismissed(true)
+      setAskDismissed(askDismissKey)
       return
     }
     // The review target sits before the text: Backspace at the very start removes it, as it would a chip.
@@ -1874,8 +1884,9 @@ export function ChatComposer({
       review.onRemove()
       return
     }
-    // Enter with a review target starts the review whatever the send mode: it never queues or steers a turn.
-    if (reviewTarget && e.key === 'Enter' && unmodified) {
+    // Enter with a review target starts the review whatever the send mode or chord (Shift+Enter still breaks the line):
+    // it never queues or steers a turn, not even the empty-composer "send the queued message now" chord.
+    if (reviewTarget && e.key === 'Enter' && !e.shiftKey && !composingRef.current) {
       e.preventDefault()
       submit()
       return
@@ -2137,7 +2148,7 @@ export function ChatComposer({
             composerInputRef.current?.focus()
           }}
           onPickAccount={(pick) => {
-            setAskAccount(pick)
+            if (askKey) setAskAccount({ key: askKey, pick })
             composerInputRef.current?.focus()
           }}
         />
