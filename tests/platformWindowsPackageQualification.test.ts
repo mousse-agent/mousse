@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { lastJson, parseJsonLines } from '../scripts/qualification/json-lines.mjs'
-import { parseRunnerArgs } from '../scripts/qualification/windows/windowsPackageQualification.mjs'
+import { parseRunnerArgs } from '../scripts/qualification/windows/runner-args.mjs'
 
 describe('Package qualification', () => {
   it('reads CLI results alongside diagnostics', () => {
