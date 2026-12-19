@@ -3254,6 +3254,8 @@ export class NetEngineService implements EngineDirectoryPort {
   ): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
     if (!started.peers.serving(node)) throw new NetError('bad_request', 'Unknown device.')
+    // Only the local Devices window may grant privileges to an automatically linked computer.
+    if (check && started.peers.serving(node)?.computerBinding) throw new NetError('forbidden')
     this.refuseCutOff(node)
     let saved: NodePolicy | undefined
     const policyChange = change.blocked ? { ...accessPreset('view').fields, bots: 'off' as const, blocked: true } : change
@@ -3265,6 +3267,7 @@ export class NetEngineService implements EngineDirectoryPort {
       () => {
         const row = started.peers.serving(node)
         if (!row) throw new NetError('revoked')
+        if (check && row.computerBinding) throw new NetError('forbidden')
         if (change.blocked) {
           this.options.botDeviceAccess?.forgetDevice(node)
           if (row.phoneBots) started.peers.update(node, { phoneBots: 'pending' })

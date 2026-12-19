@@ -96,6 +96,8 @@ export interface EnginePeerRow {
   addresses?: string[]
   /** `ssh`: added over SSH (§3.4); 1a's pairback and recovery skip the row (§3.6). */
   source?: 'ssh' | 'account'
+  /** Account and both endpoint keys for an automatic computer link. */
+  computerBinding?: string
   /** Joiner: the ticket's non-automatic hints the owner approved at Connect, reused by a repeated join (§1.3). */
   approved?: string[]
   /** Joiner: this computer's routes ticked under "Also share", sent in pairback beside its LAN ones (§1.3). */
@@ -240,6 +242,7 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
   'phone_bots',
+  'computer_binding',
   'device_key',
   'invitation',
   'ticket',
@@ -408,7 +411,7 @@ export class DeviceRegistry {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key,computer_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -435,7 +438,8 @@ export class DeviceRegistry {
           saved.revoking ?? null,
           columnValue('stoppedUsing', saved.stoppedUsing || null),
           saved.ownEnrollment,
-          DeviceRegistry.deviceKey(saved)
+          DeviceRegistry.deviceKey(saved),
+          saved.computerBinding ?? null
         )
     })
     return saved
@@ -1077,6 +1081,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.arrival === 'scan' || row.arrival === 'link' ? { arrival: row.arrival } : {}),
     ...(typeof row.confirmed === 'string' ? { confirmed: row.confirmed } : {}),
     ...(addresses.length ? { addresses } : {}),
+    ...(typeof row.computer_binding === 'string' ? { computerBinding: row.computer_binding } : {}),
     ...(row.source === 'ssh' || row.source === 'account' ? { source: row.source } : {}),
     ...(approved.length ? { approved } : {}),
     ...(share.length ? { share } : {}),

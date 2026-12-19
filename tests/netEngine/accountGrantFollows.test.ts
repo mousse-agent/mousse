@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest'
+import { newId } from '../../src/shared/net'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 
 let made = 0
 
-describe('a phone on the Plus account let in again under a new grant', () => {
+describe('access under a Plus account grant', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 120_000)
 
@@ -13,6 +14,45 @@ describe('a phone on the Plus account let in again under a new grant', () => {
     fabric.network.ports.set(identity, 47100)
     return fabric.computer(name)
   }
+
+  it('an automatic computer gets both directions, limited runs and no bots until locally allowed', async () => {
+    const owner = await computer('auto-owner')
+    const caller = await computer('auto-caller')
+    function allow(host: Computer, peer: Computer, grant: number, binding: string) {
+      fabric.network.accountGrants.add(String(grant))
+      fabric.network.computerBindings.set(String(grant), binding.repeat(64))
+      fabric.network.grant(host.endpoint, peer.endpoint, grant, 'work')
+      host.fake!.emit({ ev: 'account' })
+    }
+    allow(owner, caller, 9305, 'a')
+    allow(caller, owner, 9306, 'b')
+    await eventually(() => expect(rowFor(owner, caller)?.grant).toBe('9305'))
+    await eventually(() => expect(rowFor(caller, owner)?.grant).toBe('9306'))
+    const node = rowFor(owner, caller)!.localId
+    const host = rowFor(caller, owner)!.localId
+    const policy = (id = node) => owner.mms.net.runtime().policy.get(id)
+    expect(policy()).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    expect(rowFor(owner, caller)?.ways).toBeUndefined()
+    expect(rowFor(caller, owner)?.ways).toBeUndefined()
+    await fabric.connect(caller, host)
+    const client = caller.mms.netEngine.client(host)
+    await expect(client.rpc('bridge.bots.open', {}, { id: newId('rpc'), deadlineMs: 10_000 }))
+      .rejects.toMatchObject({ details: { reason: 'bots_off' } })
+    const job = owner.mms.scheduled.createJob({
+      name: 'Full access', prompt: 'test', schedule: { kind: 'manual' }, permissionMode: 'full', permissionCeiling: 'full'
+    })
+    await expect(caller.dispatch('scheduled.run', { id: `${host}:${job.id}` }))
+      .rejects.toMatchObject({ code: 'permission_mode_above_ceiling' })
+    const elevated = { maxPermissionMode: 'full', bots: 'use' } as const
+    await expect(owner.mms.netEngine.setPolicy(node, elevated, () => {})).rejects.toMatchObject({ code: 'forbidden' })
+    await owner.dispatch('bridge.policy', { node, ...elevated }, true)
+    expect(policy()).toMatchObject(elevated)
+    allow(owner, caller, 9307, 'c')
+    await eventually(() => expect(rowFor(owner, caller)?.grant).toBe('9307'))
+    const next = rowFor(owner, caller)!.localId
+    expect(next).not.toBe(node)
+    expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+  }, 120_000)
 
   /**
    * The owner and a phone whose grant there the account holds; then the helper lets it in again as `grant`, at the

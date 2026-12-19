@@ -163,7 +163,7 @@ export class HelloGate {
       return
     }
     // A pairing proven before takes only a proven hello: never downgraded.
-    if (row?.pinned) {
+    if (row?.pinned || row?.required) {
       if (self) return this.refuseProof(channel, 'proof_required')
       // This computer has no key to prove with: the pairing is not at fault, and its row is left as it is.
       return this.fail(channel, 'identity_missing', new NetError('peer_key_mismatch'))
@@ -231,7 +231,7 @@ export class HelloGate {
     const row = port?.row(this.connection.peer)
     const self = port?.self()
     if (proof && port && row && self && this.startProof(channel, role, h, proof, row, self)) return
-    if (row?.pinned && self) return this.refuseProof(channel, 'proof_required')
+    if (row?.required || (row?.pinned && self)) return this.refuseProof(channel, 'proof_required')
     this.sideEffects(caller, h)
     channel.send(this.port.reply(role))
   }

@@ -160,6 +160,7 @@ export class FakeNetwork {
    */
   readonly receipts = new Map<string, string>()
   /** Grants the account made (a Plus phone's), as the helper lists them (`source: 'account'`); it never removes one. */
+  readonly computerBindings = new Map<string, string>()
   readonly accountGrants = new Set<string>()
   /** By helper identity: an op fails (`busy`, a helper still starting) this many more times before it answers. */
   readonly failing = new Map<string, Record<string, number>>()
@@ -2110,6 +2111,7 @@ export class FakeHelper {
               ...(this.lists('grant-roles') ? { revision } : {}),
               expires_at: null,
               receipt: this.network.receipts.get(String(grant)) ?? null,
+              computer_binding: this.network.computerBindings.get(String(grant)),
               ...(this.network.accountGrants.has(String(grant)) ? { source: 'account' } : {}),
               ...(this.relays ? { relay: this.relays.grants.get(caller) ?? 'no_key' } : {}),
               ...this.versionRefusal(caller)

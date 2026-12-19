@@ -1799,10 +1799,14 @@ export class EnginePairing {
     grant: string,
     name: string,
     receipt?: string,
-    projection?: { role: string; account: boolean; phone: boolean }
+    projection?: { role: string; account: boolean; phone: boolean; computerBinding?: string }
   ): void {
     const { peers } = this.port
     const account = projection?.account === true
+    const binding = projection?.computerBinding
+    let existing = peers.byEndpoint(identity)
+    // Never convert an explicit pairing or a phone into an automatic computer, even on a racing grant list.
+    if (existing && existing.computerBinding !== binding) return
     if (peers.holdsGrant(grant, identity)) {
       const current = peers.byEndpoint(identity)
       if (account && current?.grant === grant && !current.source) {
@@ -1811,8 +1815,11 @@ export class EnginePairing {
       }
       return
     }
-    const reservedFor = receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
-    let existing = peers.byEndpoint(identity)
+    const reservedFor = binding ? `computer:${binding}` :
+      receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
+    const access = binding
+      ? { ...accessPreset('work').fields, bots: 'off' as const }
+      : projection && { ...accessPreset(presetOfRole(projection.role)).fields }
     let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
     // grant the helper gave this ceremony stays, whatever the old row held. A phone on the Plus account is no
@@ -1828,9 +1835,9 @@ export class EnginePairing {
       const reserved = peers.reserved(reservedFor)
       if (letIn && reserved && this.port.levelSaved?.(reserved)) {
         this.port.copyAccess?.(reserved, existing.localId)
-      } else if (letIn && projection && !this.port.levelSaved?.(existing.localId)) {
+      } else if (letIn && access && !this.port.levelSaved?.(existing.localId)) {
         if (!this.port.applyAccess) return
-        this.port.applyAccess(existing.localId, { ...accessPreset(presetOfRole(projection.role)).fields })
+        this.port.applyAccess(existing.localId, access)
       }
       peers.updateReleasing(
         existing.localId,
@@ -1855,10 +1862,10 @@ export class EnginePairing {
     }
     // A recovered grant can carry only a role. A reservation without a saved policy still needs its preset.
     const held = reservedFor ? peers.reserved(reservedFor) : undefined
-    if (projection && reservedFor && !(held && this.port.levelSaved?.(held))) {
+    if (access && reservedFor && (binding || !(held && this.port.levelSaved?.(held)))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(projection.role)).fields })
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access)
       } catch {
         return
       }
@@ -1874,7 +1881,7 @@ export class EnginePairing {
         grant,
         name,
         state: 'connected',
-        ways: 'in',
+        ...(binding ? { computerBinding: binding } : { ways: 'in' as const }),
         ...(account ? { source: 'account' as const } : {}),
         ...(older?.addresses?.length ? { addresses: older.addresses } : {}),
         ...(older?.ssh ? { ssh: older.ssh } : {}),
@@ -1941,12 +1948,21 @@ export class EnginePairing {
     const members = Array.isArray(directory?.members) ? directory.members.filter((member) => member && member.blocked !== true) : undefined
     const present = accountStatus?.state === 'active' && members ? new Set(members.map((member) => member.identity)) : undefined
     const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
+    const now = Date.now() / 1000
+    // Only the helper can attest a computer binding. The optional device directory is for display.
+    const automatic = new Map<string, string>()
+    for (const grant of grants) {
+      if (grant.source === 'account' && typeof grant.computer_binding === 'string' &&
+          /^[a-f0-9]{64}$/.test(grant.computer_binding) && !phones.has(grant.identity) &&
+          !(typeof grant.expires_at === 'number' && grant.expires_at <= now))
+        automatic.set(grant.identity, grant.computer_binding)
+    }
     const liveGrants = new Set(grants.map((grant) => `${grant.identity}:${grant.grant}`))
     for (const row of this.port.peers.all()) {
       if (!isServingState(row.state) || !row.grant) continue
       const removedAccount = row.source === 'account' && (signedOut ||
         (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
-      if (removedAccount) {
+      if (removedAccount || (row.computerBinding && row.computerBinding !== automatic.get(row.endpoint))) {
         this.port.teardown(row.localId)
         this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
@@ -1958,8 +1974,9 @@ export class EnginePairing {
         this.port.peers.update(row.localId, { grant: '', ...(row.ways === 'in' ? {} : { ways: 'out' }) })
       }
     }
-    const now = Date.now() / 1000
     for (const grant of grants) {
+      const computerBinding = automatic.get(grant.identity)
+      if (grant.computer_binding !== undefined && (!computerBinding || grant.computer_binding !== computerBinding)) continue
       if ((accountsOnly && grant.source !== 'account') || (signedOut && grant.source === 'account')) continue
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
@@ -1995,7 +2012,12 @@ export class EnginePairing {
         String(grant.grant),
         typeof grant.name === 'string' && grant.name ? grant.name : shortName(grant.identity),
         typeof grant.receipt === 'string' ? grant.receipt : undefined,
-        { account: grant.source === 'account', phone: phones.has(grant.identity), role: typeof grant.role === 'string' ? grant.role : 'view' }
+        {
+          account: grant.source === 'account',
+          phone: phones.has(grant.identity),
+          ...(computerBinding ? { computerBinding } : {}),
+          role: typeof grant.role === 'string' ? grant.role : 'view'
+        }
       )
     }
   }
