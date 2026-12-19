@@ -26,7 +26,7 @@ import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { BOT_SHOWN_FILE_VERSION, botFileRef, shownFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
-import { BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -343,6 +343,28 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(send.mock.lastCall![0]).not.toHaveProperty('spoken')
     } finally {
       send.mockRestore()
+    }
+  }, 60_000)
+
+  it("hands Stop's turn to the bot's computer, and sends one from before that word the Stop alone", async () => {
+    const stop = vi.spyOn(owner.mms.personalBots!.service, 'chatStop')
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    try {
+      await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
+      expect(stop).toHaveBeenLastCalledWith(expect.any(String), 'act_gone')
+      const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+        const versions = await offered.apply(client, args)
+        return versions && { ...versions, 'bots.chat.stop': BOT_CHAT_STOP_TURN_VERSION - 1 }
+      })
+      try {
+        await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
+      } finally {
+        older.mockRestore()
+      }
+      expect(stop.mock.lastCall![1]).toBeUndefined()
+    } finally {
+      stop.mockRestore()
     }
   }, 60_000)
 

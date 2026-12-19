@@ -73,7 +73,8 @@ export interface PersonalBotsClient {
   remove(botId: string): Promise<{ purgeAt: string }>
   messages(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotsPersonalV2Result<'bots.chat.list'>>
   send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true }): Promise<BotChatMessage>
-  stop(botId: string): Promise<void>
+  /** Stops the turn the chat shows (`activationId`), or the owner's reply without it. */
+  stop(botId: string, activationId?: string): Promise<void>
   /** Stops one piece of work; the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
@@ -223,7 +224,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     messages: (botId, page = {}) => call('bots.chat.list', { botId, ...page }),
     send: async (botId, text, clientRequestId, attachments, replyTo, options) =>
       (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}) })).message,
-    stop: async (botId) => { await call('bots.chat.stop', { botId }) },
+    stop: async (botId, activationId) => { await call('bots.chat.stop', { botId, ...(activationId ? { activationId } : {}) }) },
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,

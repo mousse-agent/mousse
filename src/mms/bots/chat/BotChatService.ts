@@ -1249,9 +1249,9 @@ export class BotChatService {
     return (await Promise.all(cancellations)).filter(Boolean).length
   }
 
-  /** `bots.chat.stop`: the chat lane's activation stops. */
-  async chatStop(botId: string): Promise<Record<string, never>> {
-    await this.engine.stopChat(botId)
+  /** `bots.chat.stop`: the chat lane's activation stops; with `activationId`, the turn the chat shows (`BotEngine.stopChat`). */
+  async chatStop(botId: string, activationId?: string): Promise<Record<string, never>> {
+    await this.engine.stopChat(botId, activationId)
     return {}
   }
 
