@@ -57,7 +57,6 @@ import type { WebPictures } from '../../webPictures/WebPictures'
 import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
-import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 import { SECFORM_LINE_PREFIX, type SecretShareView } from '../../../shared/secform'
 import { SecretRequestError } from '../../secrets/SecretRequests'
 import type { SecretShares } from '../../secrets/SecretShares'
@@ -1080,7 +1079,6 @@ export class BotChatService {
     if (this.engine.transfer.isTransferring(input.botId)) {
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
     }
-    turnTimingBegin(input.botId)
     // A bot that isn't there is refused before anything is written.
     this.engine.definitionOf(input.botId)
     // The turn's internet check starts beside the work below, so it is ready when the turn is sent.
@@ -1200,14 +1198,12 @@ export class BotChatService {
       if (repeat.botId !== input.botId) throw new BotEngineError('client_request_id_conflict', 'This request belongs to another bot.')
       return { message: this.engine.chat.toMessage(repeat), started: Promise.resolve() }
     }
-    turnTimingBotMark(input.botId, 'saved')
     // A tag of a bot this computer can't list waits for the owner's other computers (`BotEngine.queueOwnerTags`).
     if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text)
     // The bubbles of the questions it answered or moved past show it, in every window.
     for (const question of touched) for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)
     // A turn that runs now takes it as it answers: nothing else starts.
-    if (joined) turnTimingForget(input.botId)
     if (joined && this.store.activation(joined)?.status !== 'queued') return { message, started: Promise.resolve() }
     return { message, started: this.startAfterSend(input.botId, joined ?? ownTurn, refused) }
   }
