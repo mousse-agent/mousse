@@ -121,7 +121,8 @@ function phone(transport: BrowserHostTransport, owns: (threadId: string) => bool
     list: (signal) => transport.listTabs({ signal }),
     owns: (_botId, threadId) => owns(threadId),
     input: async (threadId, tabId, version, input, signal) => { await transport.sendInput(threadId, tabId, version, input, { signal }) },
-    capture: (threadId, tabId, signal) => transport.captureFrame(threadId, tabId, { signal })
+    capture: (threadId, tabId, signal) => transport.captureFrame(threadId, tabId, { signal }),
+    close: (threadId, tabId, signal) => transport.closeTab(threadId, tabId, { signal })
   }
   const connection = new AbortController()
   const context = (): RpcContext => ({ connection: connection.signal, id: 'rpc' as never, caller: {} as never, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000, progress: () => undefined })
@@ -129,11 +130,11 @@ function phone(transport: BrowserHostTransport, owns: (threadId: string) => bool
     const seen = await botBrowserView(source, 'bot', tabId, context(), () => true)
     return seen.frame!
   }
-  const control = async (tabId: string, op: 'take' | 'release') => {
+  const control = async (tabId: string, op: 'take' | 'release' | 'close') => {
     const { documentVersion, control: state } = await view(tabId)
     return botBrowserControl(source, 'bot', { op, tabId, epoch: state!.epoch, documentVersion }, context(), () => undefined)
   }
-  return { view, take: (tabId: string) => control(tabId, 'take'), release: (tabId: string) => control(tabId, 'release'), connection }
+  return { view, take: (tabId: string) => control(tabId, 'take'), release: (tabId: string) => control(tabId, 'release'), close: (tabId: string) => control(tabId, 'close'), connection }
 }
 
 describe('agent browser tools', () => {
@@ -272,6 +273,19 @@ describe('agent browser tools', () => {
     expect(host.inputs).toEqual([expect.objectContaining({ input: { kind: 'key', key: 'Enter' } })])
     // The run sees the new page before it acts again.
     expect(refusalOf(await call('parent', 'browser_act', { action: 'key', key: 'Enter' }))?.message).toMatch(/Observe/)
+  })
+
+  it('lets a person on another device close one of the bot’s tabs (#3170), never one another person holds', async () => {
+    const { ok, start, host, transport } = await setup()
+    await start('bot-home')
+    await ok('bot-home', 'browser_open')
+    await ok('bot-home', 'browser_open')
+    const person = phone(transport, (thread) => thread === 'bot-home')
+    const other = phone(transport, (thread) => thread === 'bot-home')
+    expect(await other.take('tab-2')).toMatchObject({ held: true })
+    await expect(person.close('tab-2')).rejects.toMatchObject({ details: { reason: 'held_elsewhere' } })
+    expect(await person.close('tab-1')).toMatchObject({ held: false })
+    expect(host.closed).toEqual(['tab-1'])
   })
 
   it('shares bot sign-ins while isolating tabs by opening thread', async () => {

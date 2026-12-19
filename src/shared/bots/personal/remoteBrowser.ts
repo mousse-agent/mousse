@@ -56,7 +56,7 @@ export interface RemoteBotBrowserViewResult {
 }
 
 export type RemoteBotBrowserControlAction =
-  | { op: 'take' | 'release' }
+  | { op: 'take' | 'release' | 'close' }
   | { op: 'input'; input: RemoteBotBrowserInput }
 
 export type RemoteBotBrowserControlParams = {
@@ -125,7 +125,7 @@ export function parseRemoteBrowserControlAction(
 ): { tabId: string; epoch: number; documentVersion: number } & RemoteBotBrowserControlAction | null {
   if (!isPlainRecord(value)) return null
   if (!isRemoteBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || !isPositiveInt(value.documentVersion)) return null
-  if (value.op === 'take' || value.op === 'release') {
+  if (value.op === 'take' || value.op === 'release' || value.op === 'close') {
     if (Object.hasOwn(value, 'input')) return null
     return { tabId: value.tabId, epoch: value.epoch, documentVersion: value.documentVersion, op: value.op }
   }

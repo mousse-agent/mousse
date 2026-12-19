@@ -72,6 +72,45 @@ describe("a thread of another computer's browser", () => {
     })
   })
 
+  it('asks for pictures up to 10 a second, one request at a time, as a released phone is sent them', async () => {
+    let inFlight = 0
+    let most = 0
+    let asked = 0
+    const transport = {
+      view: async () => {
+        asked += 1
+        most = Math.max(most, ++inFlight)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        inFlight -= 1
+        return view
+      },
+      control: async () => ({ epoch: 4, held: false })
+    }
+    act(() => root.render(createElement(RemoteThreadBrowser, { threadId: THREAD, name: 'Shop', computer: 'Mac mini', visible: true, transport })))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    // The first picture shows (an <img> loads); the same picture after it needs no load to show.
+    act(() => host.querySelector('img')!.dispatchEvent(new Event('load')))
+    asked = 0
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_000)) })
+    act(() => root.unmount())
+    root = createRoot(host)
+    expect(most).toBe(1)
+    expect(asked).toBeGreaterThanOrEqual(6)
+    expect(asked).toBeLessThanOrEqual(11)
+  })
+
+  it('closes the tab it shows from here, under the thread’s id', async () => {
+    view = { ...view, frame: { ...view.frame!, control: { epoch: 4, held: false } } }
+    act(() => root.render(createElement(RemoteThreadBrowser, { threadId: THREAD, name: 'Shop', computer: 'Mac mini', visible: true })))
+    await settle()
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title="Close tab"]')!.click() })
+    await settle()
+    expect(requests.find((request) => request.method === 'threads.remote.browserControl')).toEqual({
+      method: 'threads.remote.browserControl',
+      params: { threadId: THREAD, tabId: 'tab-1', epoch: 4, documentVersion: 3, op: 'close' }
+    })
+  })
+
   it('opens as one Browser tab of the thread, never a native tab here', async () => {
     useAppStore.setState({ profileId: 'p1', activeThreadId: THREAD, threads: [{ id: THREAD, node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Shop' } as never], openedSurfaceKinds: [] })
     openSurface('browser')

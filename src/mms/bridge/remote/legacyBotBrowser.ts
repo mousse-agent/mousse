@@ -11,8 +11,10 @@ import {
   type BrowserHostInput,
   type BrowserHostInputKey,
   type BrowserHostLiveTab,
+  type BrowserHostNavigateParams,
   type BrowserHostViewport
 } from '../../../shared/browserHostTransport'
+import { isWebUrl } from '../../../shared/nativeBrowser'
 import type { TabControl, TabControls } from '../../browser/TabControl'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotReachPort } from '../../protocol/botReachPort'
@@ -88,7 +90,7 @@ export interface LegacyBrowserView {
   tab?: { url: string; title: string; pageKey: string }
   tabId?: string
   tabs: LegacyTab[]
-  tabOperations: Array<'show'>
+  tabOperations: LegacyTabOp[]
   loading: boolean
   windowed: false
   activations: string[]
@@ -98,7 +100,11 @@ export interface LegacyBrowserView {
 }
 
 export type LegacyHoldRequest = { op: 'take'; force?: boolean } | { op: 'renew'; holdId: string } | { op: 'release'; holdId: string }
-export type LegacyTabRequest = { op: 'show'; tabId: string }
+export type LegacyTabOp = 'show' | 'new' | 'close'
+export type LegacyTabRequest =
+  | { op: 'show'; tabId: string }
+  | { op: 'new'; url?: string }
+  | { op: 'close'; tabId: string; answer?: { promptId: string; leave: boolean } }
 export type LegacyInput = { kind: string } & Record<string, unknown>
 export type LegacySent = { seq: number; picture?: number; focus?: number; input: LegacyInput } | { seq: number; skip: true }
 
@@ -126,10 +132,27 @@ export function legacyHoldRequest(value: unknown): LegacyHoldRequest {
   throw new Error('request must take, renew or release a hold')
 }
 
-/** A view's tab operation. The browser offers `show` alone; the others were never offered, so they are refused. */
+/**
+ * A view's tab operation: show a tab, open a new one (at a web address, or blank), or close one (with the answer to a
+ * page's leave question the phone may add). Which of them a browser offers is its own (`LegacyScope.tabOps`).
+ */
 export function legacyTabRequest(value: unknown): LegacyTabRequest {
-  if (!isRecord(value) || value.op !== 'show' || !only(value, ['op', 'tabId']) || !isTabId(value.tabId)) throw new Error('This browser shows a tab only')
-  return { op: 'show', tabId: value.tabId }
+  if (!isRecord(value)) throw new Error('A tab operation shows, opens or closes a tab')
+  if (value.op === 'show' && only(value, ['op', 'tabId']) && isTabId(value.tabId)) return { op: 'show', tabId: value.tabId }
+  if (value.op === 'new' && only(value, ['op', 'url', 'platform'])) {
+    if (value.platform !== undefined && value.platform !== 'mac' && value.platform !== 'other') throw new Error('platform must be mac or other')
+    if (value.url === undefined) return { op: 'new' }
+    if (typeof value.url !== 'string' || value.url.length > 8192 || !isWebUrl(value.url)) throw new Error('Only web addresses (http or https) open here')
+    return { op: 'new', url: value.url }
+  }
+  if (value.op === 'close' && only(value, ['op', 'tabId', 'answer']) && isTabId(value.tabId)) {
+    if (value.answer === undefined) return { op: 'close', tabId: value.tabId }
+    const answer = value.answer
+    if (!isRecord(answer) || !only(answer, ['promptId', 'leave']) || typeof answer.promptId !== 'string' || answer.promptId.length > 128 || typeof answer.leave !== 'boolean')
+      throw new Error('An answer names its question and whether to leave')
+    return { op: 'close', tabId: value.tabId, answer: { promptId: answer.promptId, leave: answer.leave } }
+  }
+  throw new Error('A tab operation shows, opens or closes a tab')
 }
 
 /** A hold's numbered inputs. Each input is an object with a kind; what the native browser can do with it is decided as it lands. */
@@ -177,6 +200,12 @@ export interface LegacyBotBrowserSource {
   owns(botId: string, threadId: string): boolean
   capture(threadId: string, tabId: string, signal: AbortSignal): Promise<BrowserHostFrame>
   input(threadId: string, tabId: string, version: number, input: BrowserHostInput, signal: AbortSignal, focus?: number): Promise<{ documentVersion?: number; focus?: BrowserHostFocus }>
+  /** Opens a tab of `threadId`, at `url` when given. */
+  open?(threadId: string, url: string | undefined, signal: AbortSignal): Promise<BrowserHostLiveTab>
+  /** Closes a tab. */
+  close?(threadId: string, tabId: string, signal: AbortSignal): Promise<void>
+  /** Goes to an address in a tab, or back, forward or reloads it, on the page of `version`. */
+  navigate?(threadId: string, tabId: string, version: number, to: BrowserHostNavigateParams['to'], signal: AbortSignal): Promise<void>
 }
 
 /** Who calls: a device's node, with the caller it called as where its scope checks access by caller (a thread's). */
@@ -201,11 +230,17 @@ export interface LegacyScope {
   onChange?(listener: () => void): () => void
   /** What a take of a browser with no page says. */
   empty: string
+  /** The tab operations it offers a view. */
+  tabOps: LegacyTabOp[]
+  /** The thread a new tab of it opens in; none where it opens none. */
+  opensIn?(scopeId: string): string | undefined
 }
 
 interface Hold {
   id: string
   node: string
+  /** The device and person that took it (`LegacyBrowsers.who`): only they carry it to another view of theirs. */
+  who: string
   scopeId: string
   viewId: string
   tabId: string
@@ -351,6 +386,40 @@ export class LegacyBrowsers {
     this.options.scope.admit(node, this.callers.get(node), scopeId)
   }
 
+  /** The device and person behind a call: its node and the user it called as (a bot's rows name the node only). */
+  private who(node: string): string {
+    const caller = this.callers.get(node) as { user?: unknown } | undefined
+    return `${node}\n${typeof caller?.user === 'string' ? caller.user : ''}`
+  }
+
+  /**
+   * The hold `holdId` of this device and person on this browser, whichever of their views it is on now: a view the phone
+   * restarted (its keyboard opened, it turned, it watched again) names the same hold from a new view id.
+   */
+  private holdOfDevice(node: string, scopeId: string, holdId?: string): Hold | undefined {
+    const who = this.who(node)
+    for (const hold of this.holds.values()) {
+      if (hold.node !== node || hold.scopeId !== scopeId || hold.who !== who || (holdId !== undefined && hold.id !== holdId)) continue
+      return this.live(hold) ? hold : undefined
+    }
+    return undefined
+  }
+
+  /** The hold goes on in view `viewId` of the same device and person: same id, same numbers, same tab. */
+  private moveHold(hold: Hold, viewId: string): void {
+    if (hold.viewId === viewId) return
+    const before = LegacyBrowsers.key(hold.node, hold.scopeId, hold.viewId)
+    if (this.holds.get(before) === hold) this.holds.delete(before)
+    hold.viewId = viewId
+    this.holds.set(LegacyBrowsers.key(hold.node, hold.scopeId, viewId), hold)
+  }
+
+  /** The tab operations this browser offers, as far as the browser underneath can carry them out. */
+  private tabOps(): LegacyTabOp[] {
+    const source = this.options.source()
+    return this.options.scope.tabOps.filter((op) => op === 'show' || (op === 'new' ? !!source?.open : !!source?.close))
+  }
+
   private owns(scopeId: string, threadId: string): boolean {
     return this.options.scope.owns(this.source(), scopeId, threadId)
   }
@@ -416,7 +485,7 @@ export class LegacyBrowsers {
         holder,
         ...(page ? { tabId: page.id, tab: { url: page.url, title: page.title, pageKey: pageKey(page.id, page.documentVersion) } } : {}),
         tabs: listed.map(({ id, url, title }) => ({ id, url, title })),
-        tabOperations: ['show'],
+        tabOperations: this.tabOps(),
         loading: page?.loading ?? false,
         windowed: false,
         activations: [],
@@ -447,19 +516,22 @@ export class LegacyBrowsers {
   async hold(device: LegacyDevice, scopeId: string, viewId: string, request: LegacyHoldRequest, signal?: AbortSignal): Promise<{ browser: LegacyBrowserView; hold?: LegacyHold }> {
     const node = this.seen(device)
     const within = LegacyBrowsers.within(signal)
-    const key = LegacyBrowsers.key(node, scopeId, viewId)
     if (request.op !== 'take') {
-      const hold = this.holds.get(key)
-      if (!hold || hold.id !== request.holdId || !this.live(hold)) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
+      // The device's hold by its id, from whichever of its views: it may have moved to a newer one.
+      const hold = this.holdOfDevice(node, scopeId, request.holdId)
+      if (!hold) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
       if (request.op === 'renew') this.lease(hold)
-      else this.endHold(hold, 'released', true)
+      // A give-back from a view the hold has left (a restarted view's old one, sent as it closed) gives nothing back.
+      else if (hold.viewId === viewId) this.endHold(hold, 'released', true)
       const { view } = await this.state(node, scopeId, viewId, within)
-      return { browser: view, ...(request.op === 'renew' && !hold.ended ? { hold: this.told(hold) } : {}) }
+      return { browser: view, ...(request.op === 'renew' && !hold.ended && hold.viewId === viewId ? { hold: this.told(hold) } : {}) }
     }
-    // This view's own hold is picked up again where it was.
-    const mine = this.holdOf(node, scopeId, viewId)
+    // This view's own hold is picked up again where it was; one of this device and person's other views passes it here.
+    const mine = this.holdOf(node, scopeId, viewId) ?? this.holdOfDevice(node, scopeId)
     if (mine) {
+      this.moveHold(mine, viewId)
       this.lease(mine)
+      this.wakeViews(node, scopeId)
       const { view } = await this.state(node, scopeId, viewId, within)
       return { browser: view, hold: this.told(mine) }
     }
@@ -493,7 +565,7 @@ export class LegacyBrowsers {
       throw new NetError('conflict', 'The page changed. Try again.', { details: { reason: 'browser_tab_not_ready' } })
     }
     // The hold's id is the control epoch it began at.
-    const hold: Hold = { id: `hold_${control.current.epoch}`, node, scopeId, viewId, tabId: page.id, threadId: page.threadId, owner, lastSeq: 0, queue: Promise.resolve() }
+    const hold: Hold = { id: `hold_${control.current.epoch}`, node, who: this.who(node), scopeId, viewId, tabId: page.id, threadId: page.threadId, owner, lastSeq: 0, queue: Promise.resolve() }
     this.holds.set(key, hold)
     this.lease(hold)
     return hold
@@ -540,12 +612,34 @@ export class LegacyBrowsers {
     const node = this.seen(device)
     const within = LegacyBrowsers.within(signal)
     const source = this.source()
-    const all = await source.list(within)
-    const page = all.find((tab) => tab.id === request.tabId && this.owns(scopeId, tab.threadId))
-    if (!page) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
-    const held = this.holdOf(node, scopeId, viewId)
-    if (held && held.tabId !== page.id) this.take(node, scopeId, viewId, page, false)
-    this.chosen.set(LegacyBrowsers.key(node, scopeId, viewId), page.id)
+    if (!this.tabOps().includes(request.op)) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
+    const choice = LegacyBrowsers.key(node, scopeId, viewId)
+    if (request.op === 'new') {
+      // A new tab is this view's to follow, and its hold goes with it as a shown one would.
+      const threadId = this.options.scope.opensIn?.(scopeId)
+      if (!threadId) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
+      const opened = await source.open!(threadId, request.url, within)
+      const held = this.holdOf(node, scopeId, viewId)
+      if (held) this.take(node, scopeId, viewId, opened, false)
+      this.chosen.set(choice, opened.id)
+    } else {
+      const all = await source.list(within)
+      const page = all.find((tab) => tab.id === request.tabId && this.owns(scopeId, tab.threadId))
+      if (!page) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
+      if (request.op === 'show') {
+        const held = this.holdOf(node, scopeId, viewId)
+        if (held && held.tabId !== page.id) this.take(node, scopeId, viewId, page, false)
+        this.chosen.set(choice, page.id)
+      } else if (request.answer?.leave !== false) {
+        // A tab someone else holds is theirs: closing it from here is refused as taking it would be.
+        const now = source.controls.get(page.id)?.current
+        const mine = this.holdOfDevice(node, scopeId)
+        if (now?.kind === 'human' && !(mine && mine.tabId === page.id && now.connection === mine.owner.signal))
+          throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
+        await source.close!(page.threadId, page.id, within)
+        if (this.chosen.get(choice) === page.id) this.chosen.delete(choice)
+      }
+    }
     this.wakeViews(node, scopeId)
     const { view, hold } = await this.state(node, scopeId, viewId, within)
     return { browser: view, ...(hold ? { hold: this.told(hold) } : {}) }
@@ -557,8 +651,10 @@ export class LegacyBrowsers {
    */
   send(device: LegacyDevice, scopeId: string, viewId: string, holdId: string, inputs: LegacySent[], signal?: AbortSignal): Promise<{ acks: LegacyAck[]; lastSeq: number }> {
     const node = this.seen(device)
-    const hold = this.holds.get(LegacyBrowsers.key(node, scopeId, viewId))
-    if (!hold || hold.id !== holdId || !this.live(hold)) return Promise.reject(new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } }))
+    // The hold by its id, from any view of the device and person that has it: a restarted view sends on with it. Its
+    // numbers go on across views, so an input the old view still had on its way is applied once.
+    const hold = this.holdOfDevice(node, scopeId, holdId)
+    if (!hold) return Promise.reject(new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } }))
     return this.inTurn(hold, () => this.apply(hold, inputs, LegacyBrowsers.within(signal)))
   }
 
@@ -680,16 +776,21 @@ export class LegacyBrowsers {
     const typed = sent.input.kind === 'type' || sent.input.kind === 'paste'
     const mapped = this.mapped(sent.input, shown.viewport)
     if ('refusal' in mapped) return refused(seq, mapped.refusal, known?.focus)
-    if (!mapped.input) return { seq, status: 'applied', ...(known ? { focus: known.focus } : {}) }
+    if (!('navigate' in mapped) && !mapped.input) return { seq, status: 'applied', ...(known ? { focus: known.focus } : {}) }
     const version = shown.documentVersion
     const held = this.whileHeld(hold, control)
     if (held.signal.aborted) return refused(seq, 'not-held')
     try {
       // This adapter's own capture of the tab finishes first: the input never meets it as busy.
       await this.capturing.get(hold.tabId)?.catch(() => undefined)
-      const result = await source.input(hold.threadId, hold.tabId, version, mapped.input, AbortSignal.any([signal, held.signal, hold.owner.signal]),
+      if ('navigate' in mapped) {
+        await source.navigate!(hold.threadId, hold.tabId, version, mapped.navigate, AbortSignal.any([signal, held.signal, hold.owner.signal]))
+        return { seq, status: 'applied' }
+      }
+      const input = mapped.input!
+      const result = await source.input(hold.threadId, hold.tabId, version, input, AbortSignal.any([signal, held.signal, hold.owner.signal]),
         typed && sent.focus !== undefined ? sent.focus : undefined)
-      if (mapped.input.kind === 'pointer' && mapped.input.type !== 'up') hold.pressed = { x: mapped.input.x, y: mapped.input.y }
+      if (input.kind === 'pointer' && input.type !== 'up') hold.pressed = { x: input.x, y: input.y }
       // Applied: whatever moved since (the input's own navigation, say), it reached the page.
       if (result.focus) this.focused.set(hold.tabId, { documentVersion: result.documentVersion ?? version, focus: result.focus })
       return { seq, status: 'applied', ...(result.focus ? { focus: result.focus } : {}) }
@@ -709,10 +810,14 @@ export class LegacyBrowsers {
   }
 
   /** The pictures the views of a hold's device and view were sent. */
+  /**
+   * The pictures the hold's device was sent of this browser, in any of its views: a hold that moved to a restarted view
+   * still knows what the old one showed, and each is checked against the page as it is now. Another device's never.
+   */
   private picturesOf(hold: Hold): Map<number, Shown> {
     const pictures = new Map<number, Shown>()
     for (const view of this.views) {
-      if (view.node !== hold.node || view.scopeId !== hold.scopeId || view.viewId !== hold.viewId) continue
+      if (view.node !== hold.node || view.scopeId !== hold.scopeId) continue
       for (const [id, shown] of view.frames) pictures.set(id, shown)
     }
     return new Map([...pictures].sort(([a], [b]) => a - b))
@@ -722,7 +827,7 @@ export class LegacyBrowsers {
    * An input as the native browser takes it: a tap, a scroll, typed text or one of its keys, at the page's CSS pixels
    * made relative to the page. What it cannot do is refused in plain words, never faked. No input: nothing to do.
    */
-  private mapped(input: LegacyInput, viewport: BrowserHostViewport | undefined): { input?: BrowserHostInput } | { refusal: LegacyRefusal } {
+  private mapped(input: LegacyInput, viewport: BrowserHostViewport | undefined): { input?: BrowserHostInput } | { navigate: BrowserHostNavigateParams['to'] } | { refusal: LegacyRefusal } {
     const at = (): { x: number; y: number } | undefined => {
       const { x, y } = input
       if (!viewport || typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return undefined
@@ -761,6 +866,14 @@ export class LegacyBrowsers {
         if (input.type === 'move' && (typeof input.buttons !== 'number' || (input.buttons & 1) === 0)) return {}
         return { input: { kind: 'pointer', type: input.type, ...point } }
       }
+      // The address bar: an address of the web, or back, forward and reload, on the page the person saw.
+      case 'navigate':
+        if (typeof input.url !== 'string' || input.url.length > 8192 || !isWebUrl(input.url)) return { refusal: 'invalid' }
+        return this.options.source()?.navigate ? { navigate: { url: input.url } } : { refusal: 'failed' }
+      case 'back':
+      case 'forward':
+      case 'reload':
+        return this.options.source()?.navigate ? { navigate: { history: input.kind } } : { refusal: 'failed' }
       case 'key':
       case 'keys': {
         if (typeof input.key !== 'string') return { refusal: 'invalid' }
@@ -1159,7 +1272,9 @@ function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[
     allowed: (node, _caller, botId, wanted) => allowed(node, botId, wanted),
     present,
     ...(options.reach?.onChange ? { onChange: (listener: () => void) => options.reach!.onChange!(listener) } : {}),
-    empty: 'The bot has no page open.'
+    empty: 'The bot has no page open.',
+    // A bot's tabs are its own runs': a device shows one, or closes one (#3170); it opens none of its own.
+    tabOps: ['show', 'close']
   }
 }
 
@@ -1213,7 +1328,10 @@ export class LegacyThreadBrowsers extends LegacyBrowsers {
           passes(() => admitted(caller, threadId)) && (level === 'use' || passes(() => mayUse(caller))),
         present: shared,
         ...(onChange ? { onChange } : {}),
-        empty: 'The thread has no page open.'
+        empty: 'The thread has no page open.',
+        // A thread's tabs: show one, open one (at an address), close one, as its released phones offer them.
+        tabOps: ['show', 'new', 'close'],
+        opensIn: (threadId) => threadId
       }
     })
   }

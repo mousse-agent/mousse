@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { NativeBrowserHost, threadLookupRefusal } from '../src/main/browser/NativeBrowserHost'
+import { parseBrowserHostDownstreamMessage } from '../src/shared/browserHostTransport'
 import { browserPartition, type BrowserOwner } from '../src/main/browser/NativeTabs'
 import type { BrowserThreadFacts } from '../src/shared/nativeBrowser'
 
@@ -18,6 +19,7 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
   const erased: string[] = []
   const kept: string[] = []
   const letGo: string[] = []
+  const went: string[] = []
   let next = 0
   const page = { version: 1, onFocus: () => {} }
   const fakeTabs = {
@@ -43,7 +45,9 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     setLocked: () => undefined,
     isLocked: () => false,
     mountOf: () => ({ kind: 'hidden' }),
-    letGo: async (id: string) => { letGo.push(id) }
+    letGo: async (id: string) => { letGo.push(id) },
+    navigate: (id: string, url: string) => { went.push(`${id} ${url}`) },
+    go: (id: string, action: string) => { went.push(`${id} ${action}`) }
   }
   const window = { isDestroyed: () => false, webContents: { id: 1 } }
   const host = new NativeBrowserHost({
@@ -54,7 +58,7 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     erasePartition: async (partition) => { erased.push(partition); return true },
     keepPartition: (partition) => { kept.push(partition) }
   })
-  return { host, tabs, closedThreads, erased, kept, page, letGo }
+  return { host, tabs, closedThreads, erased, kept, page, letGo, went }
 }
 
 describe('a thread the service no longer lists', () => {
@@ -165,6 +169,29 @@ describe('a button remote input pressed and never let go', () => {
     // Handed back to the agent.
     control(5, 'agent')
     expect(letGo).toEqual([tab.id, tab.id])
+    host.dispose()
+  })
+})
+
+describe('a person at another device moving a tab of a thread on', () => {
+  it('goes to a web address, back or reload only in that thread’s tab, and only on the page they saw', async () => {
+    const { host, page, went } = setup({ id: 't-1' })
+    const tab = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' } }, context) as { id: string }
+    const go = (params: Record<string, unknown>) => {
+      const message = parseBrowserHostDownstreamMessage({ kind: 'request', hostSessionId: 'bh_abcdefghijklmnop', requestId: 'br_test_1234', op: 'navigate', params })
+      return message && message.kind === 'request' && message.op === 'navigate' ? message.params : null
+    }
+    const url = go({ threadId: 't-1', tabId: tab.id, documentVersion: page.version, to: { url: 'https://example.org/next' } })!
+    await host.background.navigate(url, context)
+    await host.background.navigate(go({ threadId: 't-1', tabId: tab.id, documentVersion: page.version, to: { history: 'back' } })!, context)
+    expect(went).toEqual([`${tab.id} https://example.org/next`, `${tab.id} back`])
+    // Not a web address, or not one of these moves: never a request.
+    expect(go({ threadId: 't-1', tabId: tab.id, documentVersion: 1, to: { url: 'file:///etc/passwd' } })).toBeNull()
+    expect(go({ threadId: 't-1', tabId: tab.id, documentVersion: 1, to: { history: 'home' } })).toBeNull()
+    // The page moved on since; another thread's tab is not this thread's.
+    await expect(async () => host.background.navigate({ threadId: 't-1', tabId: tab.id, documentVersion: page.version + 1, to: { history: 'reload' } }, context)).rejects.toMatchObject({ code: 'stale_document' })
+    await expect(async () => host.background.navigate({ threadId: 't-2', tabId: tab.id, documentVersion: page.version, to: { history: 'reload' } }, context)).rejects.toMatchObject({ code: 'unauthorized_thread' })
+    expect(went).toHaveLength(2)
     host.dispose()
   })
 })

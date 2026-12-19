@@ -161,6 +161,17 @@ export interface BrowserHostCloseTabParams {
   tabId: string
 }
 
+/**
+ * A person at another device goes to an address in a tab they hold, or back, forward or reloads it (`navigate`): only
+ * on the page they saw (`documentVersion`), and only a web address.
+ */
+export interface BrowserHostNavigateParams {
+  threadId: string
+  tabId: string
+  documentVersion: number
+  to: { url: string } | { history: 'back' | 'forward' | 'reload' }
+}
+
 /** A bot's browser session (shared by its threads) or a thread's own, by what names its partition. */
 export type BrowserHostForgottenSession = { kind: 'bot'; botId: string } | { kind: 'thread'; threadId: string }
 
@@ -190,6 +201,10 @@ export interface BrowserHostRequestMap {
   closeTab: {
     params: BrowserHostCloseTabParams
     result: { closed: { tabId: string } }
+  }
+  navigate: {
+    params: BrowserHostNavigateParams
+    result: { navigated: { tabId: string } }
   }
   forgetSession: {
     params: BrowserHostForgetSessionParams
@@ -693,6 +708,25 @@ const OP_PARSERS: OpParsers = {
       if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['closed']) || !isPlainRecord(raw.closed)) return null
       if (!hasOnlyKeys(raw.closed, ['tabId']) || !isValidBrowserTabId(raw.closed.tabId)) return null
       return { closed: { tabId: raw.closed.tabId } }
+    }
+  },
+  navigate: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId', 'documentVersion', 'to']) || !isPlainRecord(raw.to)) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId) || !isValidDocumentVersion(raw.documentVersion)) return null
+      const to = raw.to
+      if (hasOnlyKeys(to, ['url']) && typeof to.url === 'string' && to.url.length <= BROWSER_HOST_MAX_URL_LENGTH && isWebUrl(to.url))
+        return { threadId: raw.threadId, tabId: raw.tabId, documentVersion: raw.documentVersion, to: { url: to.url } }
+      if (hasOnlyKeys(to, ['history']) && (to.history === 'back' || to.history === 'forward' || to.history === 'reload'))
+        return { threadId: raw.threadId, tabId: raw.tabId, documentVersion: raw.documentVersion, to: { history: to.history } }
+      return null
+    },
+    resultKey: 'navigated',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['navigated']) || !isPlainRecord(raw.navigated)) return null
+      if (!hasOnlyKeys(raw.navigated, ['tabId']) || !isValidBrowserTabId(raw.navigated.tabId)) return null
+      return { navigated: { tabId: raw.navigated.tabId } }
     }
   },
   forgetSession: {

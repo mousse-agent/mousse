@@ -243,6 +243,16 @@ export class NativeBrowserHost {
       if (!inScope(owner, { profileId, threadId })) throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
       this.tabs.close(tabId)
     },
+    navigate: ({ threadId, tabId, documentVersion, to }, { profileId, signal }) => {
+      signal.throwIfAborted()
+      const registry = this.registry
+      const owner = registry?.ownerOf(tabId)
+      if (!registry || !owner || !inScope(owner, { profileId, threadId })) throw new BrowserHostTransportError('unauthorized_thread', 'Browser tab is not in this thread')
+      // Only from the page the person saw: one that moved on since is theirs to look at again first.
+      if (registry.documentVersion(tabId) !== documentVersion) throw new BrowserHostTransportError('stale_document', 'Document changed. Capture a fresh frame.')
+      if ('url' in to) registry.navigate(tabId, to.url)
+      else registry.go(tabId, to.history)
+    },
     forgetSession: async ({ session, erase }, { profileId, signal }) => {
       signal.throwIfAborted()
       return this.forget(profileId, session, erase)

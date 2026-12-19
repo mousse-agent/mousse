@@ -283,7 +283,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
       // The pointer input is the old phone apps' alone (`bots.browser.send`); this row takes what it always took.
       ok(p.op === 'input' ? parseBrowserHostInput(p.input) !== null && parseBrowserHostInput(p.input)!.kind !== 'pointer' :
-        (p.op === 'take' || p.op === 'release') && !Object.hasOwn(p, 'input'))
+        (p.op === 'take' || p.op === 'release' || p.op === 'close') && !Object.hasOwn(p, 'input'))
       ok(whole(p.epoch, 1) && whole(p.documentVersion, 1))
       break
     case 'bots.browser.view':
@@ -1525,7 +1525,7 @@ export function remoteBotMethods(options: {
       const id = botId(p)
       return botBrowserControl(options.browser, id, {
         tabId: p.tabId as string,
-        ...(p.op === 'input' ? { op: 'input' as const, input: p.input as BrowserHostInput } : { op: p.op as 'take' | 'release' }),
+        ...(p.op === 'input' ? { op: 'input' as const, input: p.input as BrowserHostInput } : { op: p.op as 'take' | 'release' | 'close' }),
         epoch: p.epoch as number, documentVersion: p.documentVersion as number
       }, context, () => {
         admit(context.caller.node, 'bots.browser.control')

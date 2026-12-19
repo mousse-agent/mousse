@@ -28,8 +28,30 @@ export function nativeHost() {
   const gate: { held?: Promise<void>; release?: () => void; inFlight: number; navigates?: boolean | 'fails'; inPage?: boolean } = { inFlight: 0 }
   /** An input held on its way until let through; another input meanwhile meets it as busy (one per tab, as main). */
   const typing: { held?: Promise<void>; through?: () => void; inFlight: number } = { inFlight: 0 }
+  /** The tab operations and address bar the host carried out, in order. */
+  const done: string[] = []
+  let opened = 0
   const source: LegacyBotBrowserSource = {
     controls,
+    open: async (threadId, url) => {
+      const page: Page = { id: `tab-new-${++opened}`, threadId, url: url ?? '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, picture: `new-${opened}`, focus: { kind: 'none', generation: 1 } }
+      pages.push(page)
+      done.push(`open ${threadId} ${url ?? ''}`.trim())
+      const { picture: _picture, focus: _focus, ...tab } = page
+      return tab
+    },
+    close: async (threadId, tabId) => {
+      const at = pages.findIndex((page) => page.id === tabId && page.threadId === threadId)
+      if (at >= 0) pages.splice(at, 1)
+      done.push(`close ${tabId}`)
+    },
+    navigate: async (threadId, tabId, version, to) => {
+      const page = pages.find((tab) => tab.id === tabId && tab.threadId === threadId)!
+      if (version !== page.documentVersion) throw new BrowserHostTransportError('stale_document', 'Document changed')
+      done.push(`navigate ${tabId} ${'url' in to ? to.url : to.history}`)
+      page.documentVersion += 1
+      if ('url' in to) page.url = to.url
+    },
     list: async () => {
       const live = pages.map(({ picture: _picture, focus: _focus, ...tab }) => ({ ...tab }))
       controls.reconcile(live)
@@ -88,6 +110,6 @@ export function nativeHost() {
   }
   const hold = () => { gate.held = new Promise((resolve) => { gate.release = () => { gate.held = undefined; resolve() } }) }
   const holdInput = () => { typing.held = new Promise((resolve) => { typing.through = () => { typing.held = undefined; resolve() } }) }
-  return { pages, controls, typed, captures, source, gate, hold, holdInput, typing }
+  return { pages, controls, typed, captures, source, gate, hold, holdInput, typing, done }
 }
 

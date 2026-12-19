@@ -13,12 +13,15 @@ import {
   type RemoteBotBrowserTab,
   type RemoteBotBrowserViewResult
 } from '../../../shared/bots/personal/remoteBrowser'
-import { RefreshCw } from '../../lib/icons'
+import { RefreshCw, X } from '../../lib/icons'
 import { botsClient } from '../../stores/botsStore'
 import './botRemoteBrowser.css'
 
-/** Pause after a displayed frame before requesting the next. */
-export const REMOTE_BROWSER_FRAME_GAP_MS = 400
+/**
+ * Pause after a displayed frame before requesting the next: at most 10 pictures a second, as a released phone is sent.
+ * One request at a time, and only after the last picture showed, so requests never pile up behind a slow link.
+ */
+export const REMOTE_BROWSER_FRAME_GAP_MS = 100
 /** Pause before asking again when the remote bot has no open tabs. */
 export const REMOTE_BROWSER_IDLE_GAP_MS = 2000
 /** Pause before asking again when the remote computer was busy. */
@@ -336,7 +339,7 @@ export function useBotRemoteBrowser(
   const inControl = holds(frame, taken)
   const ready = run && decoded && inControl && fresh && !sending && state.status === 'live'
 
-  const control = useCallback(async (op: 'take' | 'release' | 'input', input?: RemoteBotBrowserInput) => {
+  const control = useCallback(async (op: 'take' | 'release' | 'input' | 'close', input?: RemoteBotBrowserInput) => {
     const epoch = op === 'input' ? taken?.epoch : frame?.control?.epoch
     if (!frame || epoch === undefined || sendingRef.current || state.status !== 'live' || !fresh) return
     if (op === 'input' && (!ready || !input)) return
@@ -346,7 +349,7 @@ export function useBotRemoteBrowser(
     setSending(true)
     setNotice(undefined)
     try {
-      const action: RemoteBotBrowserControlAction = op === 'input' && input ? { op: 'input', input } : { op: op === 'release' ? 'release' : 'take' }
+      const action: RemoteBotBrowserControlAction = op === 'input' && input ? { op: 'input', input } : { op: op === 'release' ? 'release' : op === 'close' ? 'close' : 'take' }
       const result = await exclusive(lane, async () => {
         if (scope.current !== mine) return undefined
         try {
@@ -371,7 +374,11 @@ export function useBotRemoteBrowser(
         }
       })
       if (!result || scope.current !== mine) return
-      if (op === 'take' && result.held) {
+      // The tab it showed closed: the view follows the browser again, and control of that tab went with it.
+      if (op === 'close') {
+        if (taken?.tabId === frame.tabId) dropControl()
+        setSelected(undefined)
+      } else if (op === 'take' && result.held) {
         setSelected(frame.tabId)
         setTaken({ tabId: frame.tabId, epoch: result.epoch })
       } else if (op === 'release' || !result.held || result.epoch !== epoch) {
@@ -551,6 +558,18 @@ function RemoteBrowser({
             </button>
           ))}
         </div>
+        {frame?.control && status === 'live' && (
+          <button
+            type="button"
+            className="remote-browser-icon-btn"
+            title="Close tab"
+            aria-label={`Close ${showing?.title || 'this tab'}`}
+            disabled={sending}
+            onClick={() => void control('close')}
+          >
+            <X size={14} />
+          </button>
+        )}
         <button
           type="button"
           className="remote-browser-icon-btn"

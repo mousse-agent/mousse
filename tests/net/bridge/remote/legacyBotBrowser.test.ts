@@ -173,7 +173,9 @@ describe('the rows of the phone apps released before the native browser', () => 
     // Files come from the computer's own file dialog alone.
     bad('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [{ seq: 1, input: { kind: 'files', token: 'files_abcdefgh' } }] })
     expect(validateRemoteBotParams('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-a' } }).request).toEqual({ op: 'show', tabId: 'tab-a' })
-    bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', platform: 'other' } })
+    expect(validateRemoteBotParams('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-a' } }).request).toEqual({ op: 'close', tabId: 'tab-a' })
+    bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'steal', tabId: 'tab-a' } })
+    bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', url: 'javascript:alert(1)' } })
   })
 
   it('answers get with the bot’s own tabs only, in the old view’s shape', async () => {
@@ -183,7 +185,7 @@ describe('the rows of the phone apps released before the native browser', () => 
       open: true, control: 'bot', holder: 'bot', tabId: 'tab-a',
       tab: { url: 'https://example.org/a', title: 'A', pageKey: 'tab-a.3' },
       tabs: [{ id: 'tab-a', url: 'https://example.org/a', title: 'A' }],
-      tabOperations: ['show'], loading: false, windowed: false, activations: []
+      tabOperations: ['show', 'close'], loading: false, windowed: false, activations: []
     })
   })
 
@@ -322,19 +324,21 @@ describe('a hold and its input', () => {
     expect(await send([{ seq: 2, skip: true }])).toEqual({ acks: [{ seq: 2, status: 'refused', reason: 'skipped', text: 'Skipped' }], lastSeq: 2 })
   })
 
-  it('scrolls and types, and refuses what the native browser cannot do instead of faking it', async () => {
+  it('scrolls, types and goes to an address, and refuses what the native browser cannot do instead of faking it', async () => {
     const { c, picture, send } = await held()
     const { acks } = await send([
       { seq: 1, picture, input: { kind: 'scroll', x: 200, y: 150, deltaX: 0, deltaY: 240.4 } },
       { seq: 2, focus: 7, input: { kind: 'type', text: 'hello' } },
       { seq: 3, input: { kind: 'keys', type: 'down', key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0 } },
       { seq: 4, input: { kind: 'keys', type: 'up', key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0 } },
-      { seq: 5, input: { kind: 'navigate', url: 'https://example.com/' } }
+      { seq: 5, input: { kind: 'navigate', url: 'https://example.com/' } },
+      { seq: 6, input: { kind: 'dialog', accept: true } }
     ])
     expect(acks.map((ack) => [ack.seq, ack.status, ack.reason])).toEqual([
       [1, 'applied', undefined], [2, 'applied', undefined], [3, 'applied', undefined], [4, 'applied', undefined],
-      [5, 'refused', 'failed']
+      [5, 'applied', undefined], [6, 'refused', 'failed']
     ])
+    expect(c.host.done).toEqual(['navigate tab-a https://example.com/'])
     expect(c.host.typed.map((entry) => entry.input)).toEqual([
       { kind: 'wheel', x: 0.5, y: 0.5, deltaX: 0, deltaY: 240 },
       { kind: 'text', text: 'hello' },
@@ -531,6 +535,46 @@ describe('a hold and its input', () => {
     expect(c.host.typed.map((entry) => entry.input.kind === 'pointer' ? entry.input.type : entry.input.kind)).toEqual(['down', 'up'])
   })
 
+  it('keeps the hold when the phone restarts its view (keyboard, rotation): the new view types on with it, the old one’s leftovers apply once', async () => {
+    const { c, phone, view, taken, picture, send } = await held()
+    expect((await send([{ seq: 1, picture, input: { kind: 'click', x: 100, y: 150 } }])).acks[0]).toMatchObject({ status: 'applied' })
+    // The keyboard opens: rc.10 watches again from a new view, takes again (no force), and the old view gives back as it closes.
+    const restarted = phoneView(phone.link, { viewId: 'v2' })
+    open.push(restarted)
+    restarted.watch()
+    await vi.waitFor(() => expect(restarted.pictures().length).toBeGreaterThan(0))
+    const again = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', platform: 'other' } }, phone.node) as { hold: { id: string; lastSeq: number } }
+    expect(again.hold).toMatchObject({ id: taken.hold.id, lastSeq: 1 })
+    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken.hold.id } }, phone.node)
+    expect(c.host.controls.get('tab-a')!.current.kind).toBe('human')
+    view.close()
+    // The old view's input still on its way is the same number: a duplicate, never applied twice.
+    expect((await send([{ seq: 1, picture, input: { kind: 'click', x: 100, y: 150 } }])).acks).toEqual([{ seq: 1, status: 'duplicate' }])
+    // Typing from the new view lands, on the hold's id.
+    const typed = await call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v2', holdId: taken.hold.id, inputs: [{ seq: 2, focus: 7, input: { kind: 'type', text: 'hi' } }] }, phone.node) as { acks: Array<Record<string, unknown>> }
+    expect(typed.acks[0]).toMatchObject({ seq: 2, status: 'applied' })
+    expect(c.host.typed.map((entry) => entry.input)).toEqual([{ kind: 'click', x: 0.25, y: 0.5 }, { kind: 'text', text: 'hi' }])
+    // Another device never carries it, even with its id.
+    const laptop = c.device()
+    expect(await refusal(call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v2', holdId: taken.hold.id, inputs: [{ seq: 3, input: { kind: 'type', text: 'x' } }] }, laptop.node)))
+      .toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
+    expect(c.host.typed).toHaveLength(2)
+  })
+
+  it('keeps the hold when the phone watches again after its view stream dropped, and types on with it', async () => {
+    const { c, phone, view, taken } = await held()
+    view.close()
+    const back = phoneView(phone.link, { viewId: 'v3' })
+    open.push(back)
+    back.watch()
+    await vi.waitFor(() => expect(back.pictures().length).toBeGreaterThan(0))
+    const again = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v3', request: { op: 'take', platform: 'other' } }, phone.node) as { hold: { id: string } }
+    expect(again.hold.id).toBe(taken.hold.id)
+    const typed = await call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v3', holdId: again.hold.id, inputs: [{ seq: 1, focus: 7, input: { kind: 'type', text: 'ok' } }] }, phone.node) as { acks: Array<Record<string, unknown>> }
+    expect(typed.acks[0]).toMatchObject({ status: 'applied' })
+    expect(c.host.typed.map((entry) => entry.input)).toEqual([{ kind: 'text', text: 'ok' }])
+  })
+
   it('refuses a stale hold: renew and send after release answer hold_ended, and the tab is the bot’s again', async () => {
     const { c, phone, taken, send } = await held()
     const renewed = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone.node) as { hold: { id: string } }
@@ -559,6 +603,17 @@ describe('a hold and its input', () => {
     expect(c.host.controls.get('tab-a')!.current.kind).toBe('human')
     releaseUnservedViews(phone.node, false, { botViews: c.views, threadViews: { releaseNode: () => undefined } } as never)
     expect(c.host.controls.get('tab-a')!.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
+  })
+
+  it('closes one of the bot’s tabs from another device (#3170), never another bot’s, and opens none', async () => {
+    const c = computer()
+    c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', url: 'https://example.org/b', picture: 'bbb' })
+    const closed = await call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-b' } }, 'phone') as { browser: Record<string, unknown> }
+    expect(c.host.done).toEqual(['close tab-b'])
+    expect(closed.browser).toMatchObject({ tabs: [{ id: 'tab-a' }], tabOperations: ['show', 'close'] })
+    expect(await refusal(call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-x' } }, 'phone'))).toMatchObject({ code: 'conflict' })
+    expect(await refusal(call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', platform: 'other' } }, 'phone'))).toMatchObject({ code: 'conflict' })
+    expect(c.host.done).toEqual(['close tab-b'])
   })
 
   it('shows another of the bot’s tabs only: never another bot’s', async () => {

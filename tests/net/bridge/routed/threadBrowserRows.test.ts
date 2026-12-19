@@ -34,7 +34,7 @@ describe("the rows of a thread's browser", () => {
   it('answer with the thread’s own tabs only, take its tab for the calling device and give it back', async () => {
     const { t, host, thread } = await owner()
     const got = await t.ok('browser.view.get', { threadId: thread.id, viewId: 'view-1' }) as { browser: Record<string, unknown> }
-    expect(got.browser).toMatchObject({ open: true, control: 'bot', holder: 'bot', tabId: 'tab-a', tab: { pageKey: 'tab-a.3' }, tabOperations: ['show'] })
+    expect(got.browser).toMatchObject({ open: true, control: 'bot', holder: 'bot', tabId: 'tab-a', tab: { pageKey: 'tab-a.3' }, tabOperations: ['show', 'new', 'close'] })
     expect(got.browser.tabs).toEqual([{ id: 'tab-a', url: 'https://example.org/a', title: 'A' }])
     const taken = await t.ok('browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take', platform: 'other' } }) as { hold: { id: string }; browser: Record<string, unknown> }
     expect(taken.browser).toMatchObject({ control: 'owner', holder: 'this-view' })
@@ -56,7 +56,7 @@ describe("the rows of a thread's browser", () => {
     const { t, thread, host } = await owner()
     for (const [method, params] of [
       ['browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'steal' } }],
-      ['browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab-a' } }],
+      ['browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'javascript:alert(1)' } }],
       ['browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'files', token: 'files_abcdefgh' } }] }],
       ['browser.view.send', { threadId: thread.id, viewId: 'view 1', holdId: 'hold_1', inputs: [] }]
     ] as const) expect(await t.call(method, params), method).toMatchObject({ ok: false, error: { code: 'invalid_params' } })

@@ -16,6 +16,7 @@ import {
   parseBrowserHostInput,
   type BrowserHostAttachResult,
   type BrowserHostControlParams,
+  type BrowserHostNavigateParams,
   type BrowserHostControlResult,
   type BrowserHostDownstreamMessage,
   type BrowserHostErrorCode,
@@ -496,6 +497,18 @@ export class BrowserHostTransport {
     this.authorizeLocalThread(threadId)
     await this.dispatchRequest(this.requireActiveSession(), 'closeTab', { threadId, tabId }, options, {
       accept: (r) => 'closed' in r && r.closed.tabId === tabId
+    })
+  }
+
+  /** Goes to a web address in one tab of an authorized thread, or back, forward or reloads it, on the page seen. */
+  async navigate(threadId: string, tabId: string, documentVersion: number, to: BrowserHostNavigateParams['to'], options: BrowserHostRequestOptions = {}): Promise<void> {
+    if (!isValidBrowserTabId(tabId)) throw new BrowserHostTransportError('invalid_request', 'Invalid browser tab')
+    if ('url' in to && (to.url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(to.url))) throw new BrowserHostTransportError('invalid_request', 'Only web addresses open in the browser')
+    this.authorizeLocalThread(threadId)
+    await this.dispatchRequest(this.requireActiveSession(), 'navigate', { threadId, tabId, documentVersion, to }, options, {
+      accept: (r) => 'navigated' in r && r.navigated.tabId === tabId,
+      exclusiveKey: `input:${tabId}`,
+      busyMessage: 'Input is already in flight for this tab'
     })
   }
 

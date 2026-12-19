@@ -12,6 +12,7 @@ import {
   type BrowserHostAttachResult,
   type BrowserHostCaptureFrameParams,
   type BrowserHostCloseTabParams,
+  type BrowserHostNavigateParams,
   type BrowserHostForgetSessionParams,
   type BrowserHostControlParams,
   type BrowserHostControlResult,
@@ -62,6 +63,7 @@ export interface BrowserHostHandler {
   ): Promise<BrowserHostSendInputResult> | BrowserHostSendInputResult
   /** Closes one tab of the thread (an agent's tab its ended run opened). */
   closeTab(params: BrowserHostCloseTabParams, context: BrowserHostRequestContext): Promise<void> | void
+  navigate(params: BrowserHostNavigateParams, context: BrowserHostRequestContext): Promise<void> | void
   /** Closes the tabs of a bot's or thread's session, and with `erase` erases its site data. Answers how many tabs closed. */
   forgetSession(params: BrowserHostForgetSessionParams, context: BrowserHostRequestContext): Promise<number> | number
 }
@@ -391,6 +393,10 @@ export class BrowserHostClient {
         case 'closeTab':
           await this.opts.handler.closeTab(message.params, context)
           result = { closed: { tabId: message.params.tabId } }
+          break
+        case 'navigate':
+          await this.opts.handler.navigate(message.params, context)
+          result = { navigated: { tabId: message.params.tabId } }
           break
         case 'forgetSession':
           result = { forgotten: { tabs: await this.opts.handler.forgetSession(message.params, context) } }

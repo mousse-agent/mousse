@@ -36,6 +36,8 @@ const HOLD_RENEW_MS = 20_000
 const IDLE_MS = 20_000
 const FIRST_PICTURE_MS = 10_000
 const NEXT_PICTURE_MS = 2_000
+/** Pictures a second a window asks for, as a released phone is sent at most (`LEGACY_VIEW_MAX_FPS`). */
+const VIEW_FPS = 10
 /** The page size a window asks for: the other computer lays a browser out at it where it can. */
 const PAGE = { width: 1280, height: 800 }
 
@@ -134,6 +136,11 @@ export class RemoteThreadBrowsers {
       if (!hold || typeof hold.id !== 'string') throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
       view.hold = { id: hold.id }
       view.seq = typeof hold.lastSeq === 'number' ? hold.lastSeq : 0
+      this.told(view, answer)
+      return this.controlOf(view)
+    }
+    if (params.op === 'close') {
+      const answer = await this.options.call(node, 'browser.view.tab', { threadId, viewId: view.viewId, request: { op: 'close', tabId: params.tabId } }, signal)
       this.told(view, answer)
       return this.controlOf(view)
     }
@@ -242,7 +249,7 @@ export class RemoteThreadBrowsers {
     const send = (): void => {
       if (view.ended) return
       try {
-        view.channel.send({ t: THREAD_VIEW_WATCH, threadId, watchId: view.watchId, width: PAGE.width, fps: 4, viewId: view.viewId, page: PAGE, acks: 1 })
+        view.channel.send({ t: THREAD_VIEW_WATCH, threadId, watchId: view.watchId, width: PAGE.width, fps: VIEW_FPS, viewId: view.viewId, page: PAGE, acks: 1 })
       } catch {
         this.end(view, new DomainRpcError('computer_offline', 'The other computer is not connected.'))
       }
