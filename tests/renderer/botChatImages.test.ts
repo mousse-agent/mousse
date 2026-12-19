@@ -134,6 +134,27 @@ describe('image files read again', () => {
     await after
     expect(stamped).toHaveBeenCalledTimes(4)
   })
+
+  it('reads a file once for a hash asked for twice at once, and keeps a hash whose read failed until a read for it succeeds', async () => {
+    const { loadFileImage } = await import('../../src/renderer/components/bots/fileImageCache')
+    const assetStamp = vi.fn(async () => ({ size: 3, mtimeMs: 1 }))
+    const stamped = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3, mtimeMs: 1 }))
+    installPreload(fake, { fs: { readAsset: stamped, assetStamp } })
+    const path = '/home/me/shots/panel.png'
+    await loadFileImage(path, 'a')
+    // Two messages naming the same new hash at once share one read.
+    await Promise.all([loadFileImage(path, 'b'), loadFileImage(path, 'b')])
+    expect(stamped).toHaveBeenCalledTimes(2)
+    // Written again within the same write time, and the first read for the new hash fails: the retry still reads the
+    // file itself, though its size and write time look the same.
+    stamped.mockRejectedValueOnce(new Error('busy'))
+    await loadFileImage(path, 'c')
+    expect(stamped).toHaveBeenCalledTimes(3)
+    await loadFileImage(path)
+    expect(stamped).toHaveBeenCalledTimes(4)
+    await loadFileImage(path, 'c')
+    expect(stamped).toHaveBeenCalledTimes(4)
+  })
 })
 
 describe('image sources', () => {

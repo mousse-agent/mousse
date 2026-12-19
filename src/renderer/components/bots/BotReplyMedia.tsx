@@ -56,7 +56,8 @@ export function BotPictureActions({ image }: { image: LightboxImage }) {
 }
 
 /** Where the menu opens, and for which picture. */
-type MenuAt = { image: ReplyImage; url?: string; x: number; y: number }
+/** `open`: opens the picture in the preview as a click on it does (the menu's Open). */
+type MenuAt = { image: ReplyImage; url?: string; x: number; y: number; open(): void }
 
 /** The right-click menu on a picture: the chat's one file menu (`BotFileMenu`), at the pointer. */
 function PictureMenu({ at, onOpen, onClose }: { at: MenuAt; onOpen(): void; onClose(): void }) {
@@ -137,12 +138,12 @@ function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, ur
     const set = lightboxSet(images, botId, infoOf)
     gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, info) }, set.length ? set : undefined)
   }
-  const menu = (event: MouseEvent<HTMLElement>) => { event.preventDefault(); onMenu({ image, url, x: event.clientX, y: event.clientY }) }
+  const menu = (event: MouseEvent<HTMLElement>) => { event.preventDefault(); onMenu({ image, url, x: event.clientX, y: event.clientY, open }) }
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
     event.preventDefault()
     const box = event.currentTarget.getBoundingClientRect()
-    onMenu({ image, url, x: box.left + 12, y: box.top + 12 })
+    onMenu({ image, url, x: box.left + 12, y: box.top + 12, open })
   }
   if (hidden) return null
   const box = pictureBoxStyle(shape, single)
@@ -236,18 +237,10 @@ function Carousel({ images, menuOpen = false, children }: { images: readonly Rep
  */
 export function BotReplyMedia({ images, pictures, onMenuOpen }: { images: readonly ReplyImage[]; pictures?: BotChatMessage['pictures']; onMenuOpen?: (open: boolean) => void }) {
   const [menu, setMenu] = useState<MenuAt | null>(null)
-  const gallery = useImageGallery()
-  const botId = useBotFiles()?.botId
   const closeMenu = useCallback(() => setMenu(null), [])
   const menuOpen = menu !== null
   useEffect(() => { onMenuOpen?.(menuOpen) }, [menuOpen, onMenuOpen])
   if (!images.length) return null
-  const openFromMenu = () => {
-    if (!menu || !gallery) return
-    const set = lightboxSet(images, botId, infoOf)
-    const shown = set.find((image) => image.id === menu.image.key)
-    if (shown) gallery.open(shown, set)
-  }
   // What the message says each picture is, by the file's path here or its place on the bot's computer.
   const infoOf = (image: ReplyImage) => asPictureInfo(pictures?.[image.remote ?? image.place ?? image.path ?? ''])
   const shown = images.map((image) => image.remote
@@ -255,6 +248,6 @@ export function BotReplyMedia({ images, pictures, onMenuOpen }: { images: readon
     : <Picture key={image.key} image={image} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />)
   return <div className="bot-reply-media">
     {images.length === 1 ? shown : <Carousel images={images} menuOpen={menuOpen}>{shown}</Carousel>}
-    {menu && <PictureMenu at={menu} onOpen={openFromMenu} onClose={closeMenu} />}
+    {menu && <PictureMenu at={menu} onOpen={menu.open} onClose={closeMenu} />}
   </div>
 }

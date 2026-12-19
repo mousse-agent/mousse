@@ -30,6 +30,8 @@ export const fileImages = new Map<string, FileImage>()
 const loading = new Map<string, Promise<void>>()
 /** Content hashes asked for at each path and not read for yet: the next read there reads the file itself for them. */
 const asking = new Map<string, Set<string>>()
+/** The hashes the read under way at each path reads for: asked for again meanwhile, they join it. */
+const readingFor = new Map<string, ReadonlySet<string>>()
 export const listeners = new Set<() => void>()
 
 /** A read that failed is tried again after these waits (the file may be still being written, or the daemon busy). */
@@ -55,6 +57,7 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
   const known = loading.get(path)
   // A read under way that began before this hash was asked for may have the older bytes: the one after it reads again.
   if (known) return version && asking.get(path)?.has(version) ? known.then(() => loading.get(path)) : known
+  let failed = false
   const done = (image: FileImage) => {
     const was = fileImages.get(path)
     fileImages.set(path, image)
@@ -75,8 +78,9 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
       }
     }
     // The hashes this read is for: those asked for from here on wait for the next one.
-    const asked = asking.get(path) ?? new Set<string>()
+    const asked: ReadonlySet<string> = asking.get(path) ?? new Set<string>()
     asking.delete(path)
+    readingFor.set(path, asked)
     try {
       const asset = await window.mousse.fs.readAsset(at.path, undefined, null, at.root)
       const stamp = stampOf(asset)
@@ -89,7 +93,12 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
       retries.delete(path)
       done({ url: URL.createObjectURL(new Blob([bytes.buffer], { type: asset.mimeType })), stamp, ...extra })
     } catch {
-      // Not read for those hashes after all, so none is kept as read: the next look that gives one reads for it again.
+      // Not read for those hashes after all: they wait for the next read (a retry, or the next look), which reads the
+      // file itself for them.
+      failed = true
+      const waiting = asking.get(path) ?? new Set<string>()
+      for (const version of asked) waiting.add(version)
+      if (waiting.size) asking.set(path, waiting)
       // A picture already shown stays when the file can't be read again (gone, or the read failed); its name shows
       // otherwise. Either way it is tried again a few times, and on each new look.
       if (!was?.url) done({ failed: true })
@@ -97,8 +106,10 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
     }
   })().finally(() => {
     loading.delete(path)
-    // Hashes asked for while it was read, that it did not read for: read for them now.
-    if (asking.get(path)?.size) void loadFileImage(path)
+    readingFor.delete(path)
+    // Hashes asked for while it was read, that it did not read for: read for them now. After a failure the retries
+    // (`retryLater`) and the next look read for them instead.
+    if (!failed && asking.get(path)?.size) void loadFileImage(path)
   })
   loading.set(path, read)
   return read
@@ -109,7 +120,7 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
  * the file reads it itself for that hash (`loadFileImage`). A hash already read for is left.
  */
 export function askFileImageVersion(path: string, version: string): void {
-  if (fileImages.get(path)?.versions?.has(version)) return
+  if (fileImages.get(path)?.versions?.has(version) || readingFor.get(path)?.has(version)) return
   const waiting = asking.get(path) ?? new Set<string>()
   waiting.add(version)
   asking.set(path, waiting)
@@ -157,5 +168,6 @@ export function resetBotFileImages(): void {
   fileImages.clear()
   loading.clear()
   asking.clear()
+  readingFor.clear()
   retries.clear()
 }
