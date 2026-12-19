@@ -28,6 +28,7 @@ const CAPS = [
   'groups.channels.info',
   'groups.open',
   'groups.send',
+  'groups.join',
   'groups.create',
   'groups.create.status',
   'groups.pass.supply',
@@ -317,6 +318,94 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     atomicWriteFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'A', displayName: 'M', devicePublicKey: DEVICE, spaceId: SPACE, state: 'created', groupId: GROUP, channelId: CHANNEL } } }))
     expect(await groups.call('groups.list', {})).toEqual({ groups: [] })
     await vi.waitFor(() => expect(child.ops()).toContain('groups.pass.supply'))
+  })
+
+  it('joins a hosted Group: a join pass bound to the child key and invitation, supplied under the join operation', async () => {
+    const JOIN = 'e'.repeat(32)
+    const INVITE = 'f'.repeat(32)
+    const APPLICANT = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+      if (req.op !== 'groups.join') return { error: 'unsupported' }
+      if (!supplied)
+        return {
+          events: [{ ev: 'pass.needed', purpose: 'join', joinOpId: JOIN, spaceId: SPACE, devicePublicKey: APPLICANT, inviteId: INVITE }],
+          error: 'pass_required'
+        }
+      return { result: { operationId: JOIN, state: 'pending', comparison: 'ab12', expires: 42 } }
+    })
+    const result = await groups.call('groups.join', { operationId: JOIN, locator: 'mousse://join', displayName: 'Mina' })
+    expect(result).toEqual({ operationId: JOIN, state: 'pending', comparison: 'ab12', expires: 42 })
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
+    expect(resolve.get(4)).toBe('join')
+    expect(Buffer.from(resolve.get(3) as Uint8Array).toString('hex')).toBe(APPLICANT)
+    expect(Buffer.from(resolve.get(7) as Uint8Array).toString('hex')).toBe(INVITE)
+    expect(resolve.has(5)).toBe(false)
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!.input
+    expect(supply).toMatchObject({ spaceId: SPACE, purpose: 'join', joinOpId: JOIN, pass: PASS })
+    expect(supply).not.toHaveProperty('creationOpId')
+  })
+
+  it('recovers an approved hosted join with an open pass when Plus answers conflict to the join pass', async () => {
+    const JOIN = 'e'.repeat(32)
+    const INVITE = 'f'.repeat(32)
+    const APPLICANT = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup(
+      (req) => {
+        if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+        if (req.op !== 'groups.join') return { error: 'unsupported' }
+        if (!supplied)
+          return {
+            events: [{ ev: 'pass.needed', purpose: 'join', joinOpId: JOIN, spaceId: SPACE, devicePublicKey: APPLICANT, inviteId: INVITE }],
+            error: 'pass_required'
+          }
+        return { result: { operationId: JOIN, state: 'joined', groupId: GROUP, memberId: '7'.repeat(32), channelId: CHANNEL } }
+      },
+      { resolve: (purpose) => (purpose === 'join' ? 409 : 200) }
+    )
+    const result = await groups.call('groups.join', { operationId: JOIN, locator: 'mousse://join', displayName: 'Mina' })
+    expect(result).toEqual({ operationId: JOIN, state: 'joined', groupId: GROUP, memberId: '7'.repeat(32), channelId: CHANNEL })
+    const resolves = plus.posted.filter((p) => p.route === 'resolve')
+    expect(resolves.map((p) => p.body.get(4))).toEqual(['join', 'open'])
+    expect(resolves[1].body.has(7)).toBe(false)
+    expect(Buffer.from(resolves[1].body.get(3) as Uint8Array).toString('hex')).toBe(APPLICANT)
+    expect(child.requests.find((r) => r.op === 'groups.pass.supply')!.input).toMatchObject({
+      spaceId: SPACE,
+      purpose: 'open',
+      joinOpId: JOIN,
+      pass: PASS
+    })
+  })
+
+  it('opens a joined Group with an open pass for the key the child names, with no creation in the journal', async () => {
+    const MEMBER = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+      if (!supplied)
+        return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: MEMBER }], error: 'pass_required' }
+      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+    })
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).resolves.toMatchObject({ head: '0' })
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
+    expect(resolve.get(4)).toBe('open')
+    expect(Buffer.from(resolve.get(3) as Uint8Array).toString('hex')).toBe(MEMBER)
+    expect(resolve.has(7)).toBe(false)
+    expect(child.requests.find((r) => r.op === 'groups.pass.supply')!.input).not.toHaveProperty('joinOpId')
+  })
+
+  it.each([
+    ['a join without its invitation', { purpose: 'join', joinOpId: 'e'.repeat(32), spaceId: SPACE, devicePublicKey: DEVICE }],
+    ['a join without its key', { purpose: 'join', joinOpId: 'e'.repeat(32), spaceId: SPACE, inviteId: 'f'.repeat(32) }],
+    ['a join open without its key', { purpose: 'open', joinOpId: 'e'.repeat(32), spaceId: SPACE }],
+    ['an open with an invitation', { purpose: 'open', spaceId: SPACE, devicePublicKey: DEVICE, inviteId: 'f'.repeat(32) }],
+    ['a creation open with a member key', { purpose: 'open', creationOpId: OP, spaceId: SPACE, devicePublicKey: DEVICE }]
+  ])('asks Plus for nothing on %s', async (_name, event) => {
+    const { plus, groups } = setup(() => ({ events: [{ ev: 'pass.needed', ...event }], error: 'pass_required' }))
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toEqual([])
   })
 
   it('a pass_required with no pass to give fails with that code and no event details', async () => {

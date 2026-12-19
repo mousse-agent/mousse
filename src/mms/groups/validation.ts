@@ -79,8 +79,6 @@ const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.t
 const locator: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,4096}$/.test(v)
 const hex: Rule = (v) => typeof v === 'string' && /^(?:[a-f0-9]{2}){1,64}$/.test(v)
 const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
-// Recognized on the child pipe only. A desktop window can still preview only private invitations.
-export const managedJoinPreview = exact({ kind: (v) => v === 'managed', expires: millis })
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
@@ -147,10 +145,14 @@ const editOutputs = {
   'groups.channels.mute': muteState,
   'groups.leave': revision,
   'groups.delete': revision,
-  'groups.join.preview': exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis }),
+  // A Mousse Plus invitation names no server: Plus finds its node when the join asks for a pass.
+  'groups.join.preview': (v) =>
+    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis })(v) ||
+    exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).
-  'groups.join.status': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v),
+  // `replay`: a hosted application whose reply was lost before any receipt; only applying again can send it.
+  'groups.join.status': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' || s === 'replay' })(v),
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 

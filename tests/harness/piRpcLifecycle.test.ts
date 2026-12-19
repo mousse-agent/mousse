@@ -372,7 +372,7 @@ const promptsIn = (cwd: string) => stubLog(cwd).flatMap((entry) => (entry.comman
 const firstAt = (cwd: string, match: (entry: StubLog) => boolean) => stubLog(cwd).find(match)?.at
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 /** A tool step whose `turn_end` releases a steer held during it as Pi's native steer. */
-const toolStep = (runMs = 300) => ({ tools: [{ name: 'bash', args: { command: 'sleep 1' }, runMs }] })
+const toolStep = (runMs = 300) => ({ tools: [{ name: 'bash', args: { command: 'npm test' }, runMs }] })
 /**
  * A tool step whose `turn_end` comes 600 ms after the tool's result. A person's steer sent in that gap does not cut
  * (the step's end is a moment away): it goes in natively at `turn_end`, so its release machinery runs (§3.2).
@@ -673,7 +673,7 @@ describe('Pi cuts in (stub Pi)', () => {
 
   it('Send now during a running tool cuts it at once', async () => {
     const { engine, project } = setup()
-    const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [{ name: 'bash', args: { command: 'sleep 60' }, runMs: 60_000 }] }], [{ text: 'answered' }]] })
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [{ name: 'bash', args: { command: 'npm run build' }, runMs: 60_000 }] }], [{ text: 'answered' }]] })
     const t = turn(cwd)
     const h = onHold(t)
     const pending = run(engine, t)

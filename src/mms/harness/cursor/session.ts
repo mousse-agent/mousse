@@ -808,7 +808,7 @@ export class CursorSessions {
         // The server queued it as a follow-up run: the turn goes on with that run once this one ends.
         if (!ack.runId) return delivery.consumed(batch.token)
         followUps.push({ runId: ack.runId, token: batch.token })
-        return delivery.providerOwned(batch.token)
+        return delivery.providerOwned(batch.token, { until: 'turn_end' })
       }
       // `revert_to_followup`, or a run that cannot be steered: it goes as the next run, at this one's end.
       delivery.rejected(batch.token, { until: 'turn_end' })

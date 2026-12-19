@@ -2406,7 +2406,8 @@ export class AcpSessions {
           // One second prompt at a time: a batch that comes while one rides goes with the prompt after it.
           if (riding) {
             pendingSteers.push(entry)
-            input.delivery?.providerOwned(batch.token)
+            // Read only with the prompt after the riding one: it still waits, as a queued message does.
+            input.delivery?.providerOwned(batch.token, { until: 'turn_end' })
             return
           }
           if (native()) {
