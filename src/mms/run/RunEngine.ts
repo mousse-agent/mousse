@@ -13,7 +13,7 @@ import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } f
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
-import { DIRECT_FORK_DELEGATION_PREFIX, TAKEAWAY_KIND } from './delegation/forkedSubagent'
+import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
 import { RemoteExpiryRecords } from './delegation/remoteExpiry'
@@ -204,6 +204,11 @@ export interface SendDelegation {
   provider?: string | null
   model?: string | null
   effort?: string
+  /**
+   * A person's follow-up on a review they started from the app (issue #3456): the task is marked as the review's first
+   * one was (`delegation/forkedSubagent.ts`), so it never reaches, wakes or holds the parent either.
+   */
+  directFork?: true
 }
 
 export type CommandResult =
@@ -2641,7 +2646,8 @@ un_time_limits). */
       role: first.role,
       provider: first.provider,
       model: first.model,
-      effort: first.effort
+      effort: first.effort,
+      ...(isDirectForkDelegation(first.delegationId) ? { directFork: true as const } : {})
     }
   }
 
@@ -2715,6 +2721,7 @@ un_time_limits). */
         // Whatever the caller recorded, the row is never wider than any earlier task of this thread.
         const accessLevel = narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(command.threadId)))
         this.delegations.create({
+          ...(tracked.directFork ? { delegationId: `${DIRECT_FORK_DELEGATION_PREFIX}${randomUUID()}` } : {}),
           parentRunId: tracked.parentRunId,
           parentThreadId: tracked.parentThreadId,
           childThreadId: command.threadId,

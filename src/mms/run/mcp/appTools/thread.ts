@@ -23,6 +23,7 @@ import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { RESTART_CHOICE_MESSAGE } from '../../../../shared/bots/personal/questions'
+import { isDirectReviewWork } from '../../delegation/forkedSubagent'
 import { BOT_WORK_LEVELS } from '../../../../shared/bots/personal/definition'
 import { workLevelOf } from '../../../../shared/bots/personal/modelSlots'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
@@ -1373,6 +1374,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const maxChars = messageMaxChars()
     const tooLong = () => new Error(`A message to your parent is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent. Keep it to what it must know now: details go in your final answer.`)
     const parent = ctx.turn.bot ? undefined : messageParentOf(ctx.caller.threadId)
+    // A review a person started from the app reports to that person only: its parent's agent is never messaged.
+    if (parent && 'threadId' in parent && isDirectReviewWork(engine.delegations.listForChildThread(ctx.caller.threadId).filter((task) => task.parentThreadId === parent.threadId)))
+      throw new McpToolError('mousse_scope_denied', 'You are a review the user started: nothing you write reaches the thread\'s agent. Put it in your final answer, which the user reads, or ask the user with question_ask.')
     if (!parent) {
       if (content.length > maxChars) throw tooLong()
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread) or a thread a personal bot started (to that bot) has one. Ask the user with question_ask instead.')

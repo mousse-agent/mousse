@@ -180,7 +180,7 @@ import { acknowledgeRows } from '../run/terminal'
 import { cancelQueuedWakes, deliverAtToolBoundary, pendingWakeEffects, releaseToolBoundary, wakeThreads } from '../run/delegation/wake'
 import { isBotParentRow, withoutBotParentRows } from '../run/delegation/botPort'
 import { taskCheckpoint } from '../run/delegation/checkpoint'
-import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
+import { forkedReviewPreamble, remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type RemoteTarget, type RemoteUncertain } from './RemoteLaunchedThreads'
@@ -201,7 +201,7 @@ import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationFork, DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
 import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
 import { buildSubagentForkPrompt, resolveForkPoint, takeawayBlock } from './subagentFork'
-import { forkOriginOf, isTakeawayTransfer, subagentForkOf, takeawayOf } from '../run/delegation/forkedSubagent'
+import { forkOriginOf, isDirectForkDelegation, isDirectReviewWork, isTakeawayTransfer, subagentForkOf, takeawayOf } from '../run/delegation/forkedSubagent'
 import { nestedUnderSubagentOrBackground, stoppedReplyText, TranscriptAssembler, unshownReplyText } from '../run/transcript/TranscriptAssembler'
 import { forkStrategy, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
 import {
@@ -3892,7 +3892,7 @@ export class OrchestratorService extends EventEmitter {
         runId: childRunId,
         threadId: childThreadId,
         // The subagent is told where its result goes, then its task. A read-only child is held by its binding, not a mode.
-        input: { content: `${subagentPreamble(this.titleOf(request.parentThreadId), request.parentThreadId)}\n\n${prompt}`, mode: 'agent' },
+        input: { content: `${(request.fork?.origin === 'direct' ? forkedReviewPreamble : subagentPreamble)(this.titleOf(request.parentThreadId), request.parentThreadId)}\n\n${prompt}`, mode: 'agent' },
         reuseLastUser: false,
         displayUserMessage: true,
         source: 'delegation',
@@ -3925,8 +3925,9 @@ export class OrchestratorService extends EventEmitter {
       }
       // Running delegated tasks wake the parent when they finish; until then its thread is Waiting.
       if (event.type === 'delegation.status') {
+        // A review a person started is not one: it never wakes the parent (`delegation/forkedSubagent.ts`).
         this.runtimeManager?.setPendingDelegations(event.threadId,
-          engine.delegations.listForParentThread(event.threadId).some((delegation) => delegation.status === 'running'))
+          engine.delegations.listForParentThread(event.threadId).some((delegation) => delegation.status === 'running' && !isDirectForkDelegation(delegation.delegationId)))
         // A remote subagent's task that was cancelled here tells its computer at once, not on the next pass.
         if (engine.remoteSubagents.hasOpen()) this.remoteSubagents?.kick()
       }
@@ -4564,7 +4565,10 @@ export class OrchestratorService extends EventEmitter {
       try {
         const lineage = engine.delegations.getLineage(event.threadId)
         if (!lineage || lineage.relationship !== 'subagent' || this.titleOf(lineage.parentThreadId) === undefined) return
-        const task = engine.delegations.listForChildThread(event.threadId).filter((entry) => entry.parentThreadId === lineage.parentThreadId && entry.status === 'running').at(-1)
+        const tasks = engine.delegations.listForChildThread(event.threadId).filter((entry) => entry.parentThreadId === lineage.parentThreadId)
+        // A person's review asks the person only: its parent's agent is never told (`delegation/forkedSubagent.ts`).
+        if (isDirectReviewWork(tasks)) return
+        const task = tasks.filter((entry) => entry.status === 'running').at(-1)
         const payload: ChildQuestionPayload = {
           kind: 'child_question',
           childThreadId: event.threadId,
@@ -9940,7 +9944,10 @@ export class OrchestratorService extends EventEmitter {
    */
   private reportSubagentLacks(report: LacksReport): void {
     const engine = this.runEngine
-    const task = engine.delegations.listForChildThread(report.threadId).filter((entry) => entry.parentThreadId === report.parentThreadId && entry.status === 'running').at(-1)
+    const tasks = engine.delegations.listForChildThread(report.threadId).filter((entry) => entry.parentThreadId === report.parentThreadId)
+    // A person's review reports to the person only, never to its parent or the root of its tree.
+    if (isDirectReviewWork(tasks)) return
+    const task = tasks.filter((entry) => entry.status === 'running').at(-1)
     const key = `${report.threadId}\u0000${task?.delegationId ?? report.runId}\u0000${report.lacks}`
     if (this.reportedLacks.has(key)) return
     const target = report.to === 'parent' ? report.parentThreadId : this.subagentRootOf(report.threadId)
@@ -10859,15 +10866,19 @@ export class OrchestratorService extends EventEmitter {
     let model = input.model
     let effort = input.effort
     if (!instanceId || !model) {
+      let own: { instanceId: string; model: string; effort?: string }
       try {
-        const own = this.resolvedForThread(parentThreadId)
-        instanceId ??= own.instanceId
-        if (!model) {
-          model = own.model
-          effort ??= own.effort
-        }
+        own = this.resolvedForThread(parentThreadId)
       } catch {
         return { ok: false, code: 'instance_unavailable', message: 'This thread has no agent and model to fork with: name instanceId and model.' }
+      }
+      // The thread's own model goes only with its own agent: another agent's is named, never guessed.
+      if (instanceId && instanceId !== own.instanceId)
+        return { ok: false, code: 'model_not_offered', message: `Name the model to fork with on ${instanceId} (model_list lists its models): this thread's model is ${own.instanceId}'s. Nothing was started.` }
+      instanceId ??= own.instanceId
+      if (!model) {
+        model = own.model
+        effort ??= own.effort
       }
     }
     const limitedUntil = this.usageLimits().limitUntil(instanceId!, model)
@@ -18432,7 +18443,7 @@ export class OrchestratorService extends EventEmitter {
       // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
-      const transferMode = transferModeOf(opts?.source)
+      const transferMode = transferModeOf(opts?.source, { continuationOf: this.runEngine.getRun(engineRunId ?? '')?.outcome?.continuationOf })
       preparedTransfers = await this.prepareTurnTransfers({
         session, runId: engineRunId, attemptId: activeAttemptId, mode: transferMode,
         resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning

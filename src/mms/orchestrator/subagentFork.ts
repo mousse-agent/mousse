@@ -62,10 +62,14 @@ export function resolveForkPoint(input: {
     run = [...input.runs].sort((a, b) => b.ordinal - a.ordinal).find((entry) => FORKABLE_RUN_STATUSES.has(entry.status))
     if (!run) return { ok: false, code: 'no_forkable_run', message: 'This thread has no finished turn to fork after yet.' }
   }
+  const through = messagesThroughRun(input.messages, byId, run.ordinal)
+  // The head the run's attempt committed, while the model still has it: still in the transcript, a message the model
+  // was given, and not wiped by a `/clear` since (a clear is a row of no run, so it never moves the run's head).
   const committed = input.committedHead?.(run.runId)
-  if (committed && input.messages.some((message) => message.id === committed))
-    return { ok: true, sourceRunId: run.runId, sourceRunOrdinal: run.ordinal, headEntryId: committed }
-  return { ok: true, sourceRunId: run.runId, sourceRunOrdinal: run.ordinal, headEntryId: latestModelHeadEntryId(messagesThroughRun(input.messages, byId, run.ordinal)) }
+  const at = committed ? through.findIndex((message) => message.id === committed) : -1
+  if (at >= 0 && isModelDeliveredMessage(through[at]!) && !through.slice(at + 1).some((message) => message.kind === 'context_cleared'))
+    return { ok: true, sourceRunId: run.runId, sourceRunOrdinal: run.ordinal, headEntryId: committed! }
+  return { ok: true, sourceRunId: run.runId, sourceRunOrdinal: run.ordinal, headEntryId: latestModelHeadEntryId(through) }
 }
 
 /** The transcript up to the end of run `ordinal`: messages of later runs are left out (one with no run stays). */

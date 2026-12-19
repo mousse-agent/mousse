@@ -57,9 +57,18 @@ describe('resolveForkPoint', () => {
     expect(resolveForkPoint(input)).toEqual(expected)
   })
 
-  it('a run that ended with /clear forks with an empty copy', () => {
-    const cleared = msg('assistant', 'Context cleared', 'r2', { kind: 'context_cleared' })
-    expect(resolveForkPoint({ runs: runs.slice(0, 2), messages: [q1, a1, cleared] })).toMatchObject({ ok: true, sourceRunOrdinal: 2, headEntryId: null })
+  // `/clear` adds a row of no run and starts no run, so the latest finished run's committed head is still the message
+  // before it: a fork after it must still copy nothing.
+  it('a /clear after the latest finished run forks with an empty copy, whatever that run committed', () => {
+    const cleared = { ...msg('assistant', 'Context cleared', 'r1', { kind: 'context_cleared' }), turnId: undefined } as ChatMessage
+    const point = resolveForkPoint({ runs: runs.slice(0, 1), messages: [q1, a1, cleared], committedHead: () => a1.id })
+    expect(point).toMatchObject({ ok: true, sourceRunOrdinal: 1, headEntryId: null })
+    const built = buildSubagentForkPrompt({ messages: [q1, a1, cleared], headEntryId: point.ok ? point.headEntryId : 'x', budgetChars: 10_000, sourceLabel: 'T' })
+    expect(built.promptBlock).toBe('')
+  })
+
+  it('a committed head the model no longer sees (hidden since) gives way to the run\'s latest model message', () => {
+    expect(resolveForkPoint({ runs, messages: transcript, committedHead: () => hiddenA2.id })).toMatchObject({ ok: true, sourceRunOrdinal: 2, headEntryId: a2.id })
   })
 })
 

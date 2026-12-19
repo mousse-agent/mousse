@@ -1,5 +1,5 @@
 import type { SubagentForkOrigin, SubagentTakeaway } from '../../../shared/subagents'
-import type { TransferRecord } from '../types'
+import type { DelegationRecord, TransferRecord } from '../types'
 
 /**
  * Forked subagents (issue #3456) in the run database. A forked subagent is an ordinary subagent whose delegation wrote a
@@ -59,4 +59,14 @@ export const DIRECT_FORK_ROW_SQL = `substr(delegation_id, 1, ${DIRECT_FORK_DELEG
 
 export function isDirectForkDelegation(delegationId: string): boolean {
   return delegationId.startsWith(DIRECT_FORK_DELEGATION_PREFIX)
+}
+
+/**
+ * Whether what a subagent does now is a person's review (`tasks`: its delegations, oldest first): its latest running
+ * task is a direct fork's, or, with none running, its first task was. Such work asks the person, never its parent: its
+ * questions, notes and missing capabilities are not delivered to the parent's agent.
+ */
+export function isDirectReviewWork(tasks: readonly Pick<DelegationRecord, 'delegationId' | 'status'>[]): boolean {
+  const current = tasks.filter((task) => task.status === 'running').at(-1) ?? tasks[0]
+  return current !== undefined && isDirectForkDelegation(current.delegationId)
 }

@@ -112,6 +112,32 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     }
   })
 
+  it('a person\'s follow-up on their review in its side panel is a review task too: it never reaches or holds the parent', async () => {
+    f = delegationFixture()
+    // The parent is a subagent of `root` whose task is held by a helper of its own, as above.
+    const root = await f.runningRun('root')
+    const parentTask = await f.delegate(root.runId, 'call-parent')
+    f.engine.markStarting(parentTask.childRunId)
+    const parentRun = f.engine.markRunning(parentTask.childRunId)
+    const helper = await f.delegate(parentTask.childRunId, 'call-helper')
+    f.finish(parentTask.childRunId, 'parent result')
+    const review = await f.engine.requestDelegation({
+      parentThreadId: parentTask.childThreadId, parentRunId: parentTask.childRunId, clientRequestId: 'fork-direct', prompt: 'Review', workspace: 'shared', wake: 'always',
+      fork: { ...fork(parentTask.childRunId, parentRun.ordinal), sourceThreadId: parentTask.childThreadId }
+    })
+    f.finish(review.childRunId, 'first review')
+    // The person asks the review more from its side panel.
+    const sent = await f.engine.dispatch({ kind: 'send', threadId: review.childThreadId, clientRequestId: 'side-panel-1', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    const followUp = f.engine.delegations.listForChildThread(review.childThreadId).find((task) => task.childRunId === sent.runId)!
+    expect(followUp.delegationId.startsWith(DIRECT_FORK_DELEGATION_PREFIX)).toBe(true)
+    await f.engine.cancelDelegation(helper.delegationId)
+    expect(f.engine.delegations.get(parentTask.delegationId)!.status).toBe('result_available')
+    f.finish(sent.runId, 'second review')
+    expect(f.engine.delegations.get(followUp.delegationId)!.status).toBe('acknowledged')
+    expect(f.engine.inbox.listForThread(parentTask.childThreadId)).toEqual([])
+  })
+
   it('a takeaway waits for the parent\'s next sent message, leaves its queue open, and is taken once', async () => {
     f = delegationFixture()
     const parent = await finishedParent(f)
@@ -150,8 +176,12 @@ describe('forked subagents in the run engine (issue #3456)', () => {
   it.each([
     ['gui', 'submit'], ['cli', 'submit'], ['remote', 'submit'], ['delegation', 'submit'], ['schedule', 'submit'],
     ['resume', 'continue'], ['resume_now', 'continue'],
-    ['wake', 'join'], ['steer-late', 'join'], ['provider-continuation', 'join'], ['goal', 'join'], ['thread-notice', 'join']
+    ['wake', 'join'], ['steer-late', 'join'], ['steer-followup', 'join'], ['provider-continuation', 'join'], ['goal', 'join'], ['thread-notice', 'join']
   ] as const)('a turn of source %s claims transfers as %s', (source, mode) => {
     expect(transferModeOf(source)).toBe(mode)
+  })
+
+  it.each(['gui', 'cli', 'internal'])('a Continue after a restart or an approval (%s, continuing a run) leaves transfers', (source) => {
+    expect(transferModeOf(source, { continuationOf: 'run:thread:t:ordinal:3' })).toBe('continue')
   })
 })
