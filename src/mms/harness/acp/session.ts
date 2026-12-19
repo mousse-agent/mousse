@@ -1752,6 +1752,9 @@ export class AcpSessions {
     const mcpToken = input.mcp?.token ?? null
     // A new relay catalogue reopens the session too: an agent reads its tool lists when the session opens.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
+    if (!claimedContinuation && !active && saved && !botStale && saved.historyKey !== historyKey) {
+      recordSessionReplaced({ provider: label, threadId: input.threadId, reason: 'head_mismatch', previousSessionId: saved.sessionId })
+    }
     if (!claimedContinuation && active && (botStale || active.connection.signal.aborted || active.generation !== this.options.launchGeneration() || active.cwd !== input.cwd || saved?.historyKey !== historyKey || (active.mcpToken ?? null) !== mcpToken || (active.relayKey ?? null) !== relayKey || (active.instanceId ?? this.options.defaultInstanceId) !== instanceId)) {
       if (!botStale) {
         const reason = saved?.historyKey !== historyKey

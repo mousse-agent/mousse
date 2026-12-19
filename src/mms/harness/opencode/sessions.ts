@@ -402,6 +402,7 @@ export class OpencodeSessions {
           sessionId = saved.sessionId
         } catch (error) {
           if (!isNotFound(error)) throw error
+          recordSessionReplaced({ provider: 'opencode', threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: saved.sessionId })
           saved = undefined
         }
       }

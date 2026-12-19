@@ -642,6 +642,7 @@ export class CursorSessions {
         if (error instanceof CursorHostCallError && error.auth) throw this.failure(error)
         if (error instanceof CursorHostExitedError) throw error
         // A resume that failed or missed the deadline: the history goes to a new agent instead.
+        recordSessionReplaced({ provider: label, threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: saved.agentId })
         if (error instanceof SessionLoadTimeoutError) this.abandon(resuming, { prune: false })
         this.options.notice?.(input.threadId, `${label} could not reopen this chat's agent, so the chat history was handed to a new one.`)
       } finally {
