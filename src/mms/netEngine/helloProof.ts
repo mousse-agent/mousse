@@ -49,7 +49,14 @@ export function helloProofPort(options: {
       )
       if (outcome === 'taken') return 'computer_taken'
       if (outcome === 'changed' || outcome === 'not_serving') return 'computer_changed'
-      if (options.peers.get(pairing)?.proofRefused) options.peers.update(pairing, { proofRefused: null })
+      const row = options.peers.get(pairing)
+      if (row) {
+        const trimmed = name?.trim()
+        const changes: { proofRefused?: null; name?: string } = {}
+        if (row.proofRefused) changes.proofRefused = null
+        if (trimmed && row.source === 'account' && row.name !== trimmed) changes.name = trimmed
+        if (changes.proofRefused !== undefined || changes.name !== undefined) options.peers.update(pairing, changes)
+      }
       return undefined
     },
     refused: (pairing, reason, computer) => {
