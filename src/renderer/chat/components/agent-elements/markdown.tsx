@@ -72,6 +72,35 @@ export function restoreMousseHref(href: string): string {
  */
 const THREAD_ADDRESS = /(\]\(\s*<?|<|\[)?mousse:\/\/thread\/([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)\/?(>)?/gi;
 
+/** Run `transform` on text outside CommonMark inline-code spans (matching backtick runs). */
+function mapOutsideCodeSpans(text: string, transform: (piece: string) => string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\\" && i + 1 < text.length) { i += 2; continue; }
+    if (text[i] !== "`") { i++; continue; }
+    let run = 1;
+    while (text[i + run] === "`") run++;
+    let close = -1;
+    let j = i + run;
+    while (j < text.length) {
+      if (text[j] !== "`") { j++; continue; }
+      let len = 1;
+      while (text[j + len] === "`") len++;
+      if (len === run) { close = j; break; }
+      j += len;
+    }
+    if (close === -1) { i += run; continue; }
+    if (i > cursor) parts.push(transform(text.slice(cursor, i)));
+    parts.push(text.slice(i, close + run));
+    cursor = close + run;
+    i = cursor;
+  }
+  if (cursor < text.length) parts.push(transform(text.slice(cursor)));
+  return parts.join("");
+}
+
 /**
  * A thread's address (`mousse://thread/<id>`) becomes a link to the thread's marker, which the anchor restores: in a
  * link's target, and written bare or as `<…>`, where its text stays the address (the anchor labels it with the
@@ -80,15 +109,14 @@ const THREAD_ADDRESS = /(\]\(\s*<?|<|\[)?mousse:\/\/thread\/([A-Za-z0-9_-]+(?::[
  */
 function linkThreadAddresses(text: string): string {
   if (!/mousse:\/\/thread\//i.test(text)) return text;
-  return text
-    .split(/(`[^`\n]*`)/g)
-    .map((piece, index) => index % 2 === 1 ? piece : piece.replace(THREAD_ADDRESS, (match, before: string | undefined, id: string, after: string | undefined) => {
+  return mapOutsideCodeSpans(text, (piece) =>
+    piece.replace(THREAD_ADDRESS, (match, before: string | undefined, id: string, after: string | undefined) => {
       if (before?.startsWith("]")) return `${before}${MOUSSE_THREAD_MARKER}${id}${after ?? ""}`;
       if (before === "[") return match;
       const link = `[${THREAD_LINK_PREFIX}${id}](${MOUSSE_THREAD_MARKER}${id})`;
       return before === "<" && after === ">" ? link : `${before ?? ""}${link}${after ?? ""}`;
-    }))
-    .join("");
+    }),
+  );
 }
 
 /**
