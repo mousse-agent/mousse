@@ -11,9 +11,10 @@ import { cancelBotNavigation } from './botMessageNavigation'
  * - `anchored`: a row the reader is looking at (or, inside a row taller than the view, the first direct child of it that
  *   shows) keeps its distance from the transcript's top through every change above or below it.
  * A landing (`beginLanding`) holds the chat anchored while it draws and scrolls to a message, and nothing follows the end
- * until it is over. Any scroll input of the reader's (wheel, touch, the scrollbar, the keyboard) ends a programmatic
- * scroll on its way (Go to latest, a landing) at once: the landing is cancelled and the chat goes where they take it. The browser's own scroll anchoring is off for the transcript (bots.css), so it
- * never moves the chat a second time.
+ * until it is over; a landing that leaves the chat at its end (or fails there) lets it follow the end again. Any scroll
+ * input of the reader's (wheel, touch, the scrollbar, the keyboard) ends a programmatic scroll on its way (Go to
+ * latest, a landing) at once: the landing is cancelled and the chat goes where they take it. The browser's own scroll
+ * anchoring is off for the transcript (bots.css), so it never moves the chat a second time.
  */
 
 /** Space kept above a message the chat lands on or stops at. */
@@ -308,8 +309,10 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         end: () => {
           if (!isCurrent()) return
           endLandingNow(false)
+          // Where it left the chat counts as the reader's place: at the end (a message already in view there, or a
+          // landing that failed) the chat follows the end again; higher up it holds what shows.
           const now = lane()
-          if (now) s.anchor = capture(now) ?? s.anchor
+          if (now) readPlace(now)
           sync()
         }
       }

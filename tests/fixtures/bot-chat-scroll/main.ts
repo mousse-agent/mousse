@@ -138,10 +138,29 @@ await execute('qa.scroll(1500)')
     await settle()
     const windowed = await view()
 
+    // At the end, a landing on the newest message (already in view) and one on a message that is gone leave the chat
+    // following its end: no Go to latest, and the next reply is followed.
+    await execute('qa.open("m162")')
+    await until('qa.view().lit.length > 0', 'the newest message lit')
+    await settle()
+    const landedAtEnd = await view()
+    await execute('qa.reply(163)')
+    await until('Boolean(document.querySelector(\'[data-message-id="m163"]\'))', 'the next reply was drawn')
+    await settle()
+    const followedAfterLanding = await view()
+    await execute('qa.open("m9999")')
+    await delay(1500)
+    await settle()
+    const failedAtEnd = await view()
+    await execute('qa.reply(164)')
+    await until('Boolean(document.querySelector(\'[data-message-id="m164"]\'))', 'the reply after the failed landing was drawn')
+    await settle()
+    const followedAfterFailed = await view()
+
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()
