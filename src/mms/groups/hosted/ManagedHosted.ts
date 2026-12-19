@@ -398,6 +398,8 @@ export class ManagedHosted {
       }
       return
     }
+    if (event.devicePublicKey) return this.supplyMember(event)
+    if (event.purpose === 'join') throw new SpacesTransportError('invalid')
     const { spaceId, devicePublicKey, opId } = this.deviceFor(event)
     let purpose = event.purpose
     if (event.creationOpId && opId && purpose === 'open') {
@@ -435,6 +437,35 @@ export class ManagedHosted {
     }
   }
 
+  /**
+   * A pass for a joined or joining device: the child names its own key, which this journal does not hold. A join pass
+   * binds the invitation; an open pass for a joining operation proves an approval whose reply was lost. Plus and the
+   * node decide whether that key may join or open; the child checks the pass against its journaled operation.
+   */
+  private async supplyMember(event: PassNeeded): Promise<void> {
+    const { purpose, spaceId, devicePublicKey, joinOpId, inviteId } = event
+    if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
+      throw new SpacesTransportError('invalid')
+    if (purpose === 'join' && (!joinOpId || !inviteId)) throw new SpacesTransportError('invalid')
+    const pass = await this.resolve(spaceId, devicePublicKey, purpose, undefined, purpose === 'join' ? inviteId : undefined)
+    const supply = () =>
+      this.call('groups.pass.supply', {
+        spaceId,
+        purpose,
+        ...(joinOpId ? { joinOpId } : {}),
+        origin: pass.origin,
+        serverKey: pass.serverKey,
+        pass: pass.pass,
+        expires: pass.expires
+      })
+    try {
+      await supply()
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== 'pass_invalid' || !(await this.refreshIssuers())) throw error
+      await supply()
+    }
+  }
+
   /** Fetches Plus's keys and pushes them when their generation is new. True when the child got new keys. */
   private async refreshIssuers(): Promise<boolean> {
     if (!this.issuers) return false
@@ -451,8 +482,10 @@ export class ManagedHosted {
   private async resolve(
     spaceId: string,
     devicePublicKey: string,
-    purpose: 'open' | 'initialize' | 'bot',
-    creationOpId?: string
+    purpose: 'open' | 'initialize' | 'bot' | 'join',
+    creationOpId?: string,
+    /** `join` only: the invitation the pass binds. */
+    inviteId?: string
   ): Promise<Pass> {
     const request = new Map<number, CborValue>([
       [1, randomBytes(16)],
@@ -461,6 +494,7 @@ export class ManagedHosted {
       [4, purpose]
     ])
     if (creationOpId) request.set(5, bytes(creationOpId))
+    if (inviteId) request.set(7, bytes(inviteId))
     const reply = await this.transport.post('resolve', encodeCbor(request))
     const body = map(reply)
     if (reply.status !== 200 || !body)

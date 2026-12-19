@@ -105,7 +105,12 @@ export type ChildJoinResult =
   | { operationId: string; state: 'cancelled' }
   /** Status or cancel only: the server holds no request for a join whose reply was lost. Join again. */
   | { operationId: string; state: 'retry' }
-export type ChildJoinPreview = { kind: 'standalone'; host: string; fingerprint: string; expires: number }
+  /** Status only, for a hosted join: the application's reply was lost before any receipt. Only joining again sends it. */
+  | { operationId: string; state: 'replay' }
+/** A private server's invitation names it; a Mousse Plus one names no server. */
+export type ChildJoinPreview =
+  | { kind: 'standalone'; host: string; fingerprint: string; expires: number }
+  | { kind: 'managed'; expires: number }
 export type ChannelEditInput = ChannelEdit
 export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
 export type PendingDecision = Edit & { requestId: string; approve: boolean }
