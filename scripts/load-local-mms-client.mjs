@@ -1,6 +1,7 @@
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Load the production client from the checkout being exercised, independently of its built CLI. */
 export async function loadLocalMmsClient(projectRoot = root) {
