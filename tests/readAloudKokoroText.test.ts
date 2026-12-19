@@ -121,6 +121,18 @@ const MISAKI: Array<[rule: string, text: string, american: string, british: stri
     'She’s typing in the chat… and it’s 50% done.',
     'ʃˌiz tˈIpɪŋ ɪn ðə ʧˈæt… ænd ɪts fˈɪfti pəɹsˈɛnt dˈʌn.',
     'ʃˌiːz tˈIpɪŋ ɪn ðə ʧˈat… and ɪts fˈɪfti pəsˈɛnt dˈʌn.'
+  ],
+  [
+    'the s of a number is part of the word',
+    'In the 80s and 2020s, wait 5s.',
+    'ɪn ði ˈATiz ænd twˈɛnti twˈɛntiz, wˈAt fˈIvz.',
+    'ɪn ði ˈAtiz and twˈɛnti twˈɛntiz, wˈAt fˈIvz.'
+  ],
+  [
+    'symbols are read',
+    'C# and F# == cool; 2*3=6, MP3s.',
+    'sˈi hˈæʃ ænd ˈɛf hˈæʃ ˈikwᵊlzˌikwᵊlz kˈul; tˈu ˈæstəɹɹˌɪsk θɹˈi ˈikwᵊlz sˈɪks, ˌɛmpˈi θɹˈiz.',
+    'sˈiː hˈaʃ and ˈɛf hˈaʃ ˈiːkwᵊlzˌiːkwᵊlz kˈuːl; tˈuː ˈastəɹˌɪsk θɹˈiː ˈiːkwᵊlz sˈɪks, ˌɛmpˈiː θɹˈiːz.'
   ]
 ]
 

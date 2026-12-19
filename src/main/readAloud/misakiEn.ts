@@ -385,7 +385,8 @@ const E2M: Array<[RegExp, string]> = [
 
 /** espeak-ng's phonemes for one word in Misaki's spelling (`EspeakFallback.__call__`). */
 export function espeakToMisaki(espeak: string, british: boolean): string {
-  let ps = espeak.trim()
+  // espeak-ng says the `s` of `80s` or `MP3s` as a word of its own (`ˈeɪɾi z`).
+  let ps = espeak.trim().replace(/ ([zs]|[ᵻɪ]z)$/, '$1')
   for (const [from, to] of E2M) ps = ps.replace(from, to)
   ps = ps.replace(/(\S)\u0329/g, 'ᵊ$1').replaceAll('\u0329', '')
   if (british) {
@@ -416,7 +417,7 @@ const BRACKETS: Record<string, string> = { '[': '(', ']': ')', '{': '(', '}': ')
  * and spaces. Anything else is dropped.
  */
 const TOKEN =
-  /(?<word>(?:[A-Za-z]\.){2,}|[\p{L}\p{N}]+(?:['’‘][\p{L}\p{N}]+)*(?:[-_][\p{L}\p{N}]+(?:['’‘][\p{L}\p{N}]+)*)*(?:(?<=s)')?)|(?<ellipsis>\.{3,})|(?<punctuation>[;:,.!?—…“”()[\]{}"])|(?<dash>[-–])|(?<symbol>[%&+@/])|(?<space>\s+)/gu
+  /(?<word>(?:[A-Za-z]\.){2,}|[\p{L}\p{N}]+(?:['’‘][\p{L}\p{N}]+)*(?:[-_][\p{L}\p{N}]+(?:['’‘][\p{L}\p{N}]+)*)*(?:(?<=s)')?)|(?<ellipsis>\.{3,})|(?<punctuation>[;:,.!?—…“”()[\]{}"])|(?<dash>[-–])|(?<symbol>[%&+@/]|[#*=]+)|(?<space>\s+)/gu
 
 interface Token {
   text: string
@@ -441,7 +442,8 @@ function tokenize(text: string): Token[] {
     if (word !== undefined) {
       tokens.push({ text: word, isWord: true, tag: null, space: false })
     } else if (symbol !== undefined) {
-      // Read as a word of its own: `50%`, `C++`, `Ctrl/Cmd`.
+      // Read as a word of its own: `50%`, `C++`, `Ctrl/Cmd`, `C#`, `2*3=6`. The lexicon reads
+      // `%&+@/`; espeak-ng reads the rest.
       if (before) before.space = true
       tokens.push({ text: symbol, isWord: true, tag: null, space: true })
     } else if (ellipsis !== undefined) {
