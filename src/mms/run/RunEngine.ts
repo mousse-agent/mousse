@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import type { SQLOutputValue } from 'node:sqlite'
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
@@ -1258,27 +1259,17 @@ un_time_limits). */
    * `restart.note.delivered` or another run's `starting` status follows it. Taking it appends
    * `restart.note.delivered`. `currentRunId` is the run that is starting now; its own `starting`
    * status does not make the note stale.
+   *
+   * Every turn start calls this and almost no thread has a note waiting, so the check runs first
+   * outside a write transaction (an idle turn start never takes BEGIN IMMEDIATE). A note it finds is
+   * checked again inside the transaction that records its delivery, so two callers never both take it.
    */
   takeRestartNote(threadId: string, currentRunId?: string): RestartNote | null {
+    if (!this.store.db.inTransaction && !this.undeliveredRestartNote(threadId, currentRunId)) return null
     return this.store.db.transaction((): RestartNote | null => {
-      const note = this.store.db
-        .statement(
-          `SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = 'restart.note'
-           ORDER BY seq DESC LIMIT 1`
-        )
-        .get(threadId)
+      const note = this.undeliveredRestartNote(threadId, currentRunId)
       if (!note) return null
       const seq = Number(note.seq)
-      const otherRun = currentRunId === undefined ? '' : 'AND run_id IS NOT ?'
-      const superseded = this.store.db
-        .statement(
-          `SELECT 1 FROM thread_events WHERE thread_id = ? AND seq > ?
-             AND (type = 'restart.note.delivered'
-               OR (type = 'run.status' AND json_extract(payload, '$.status') = 'starting' ${otherRun}))
-           LIMIT 1`
-        )
-        .get(threadId, seq, ...(currentRunId === undefined ? [] : [currentRunId]))
-      if (superseded) return null
       this.store.appendEvent({
         threadId,
         runId: currentRunId ?? null,
@@ -1287,6 +1278,27 @@ un_time_limits). */
       })
       return JSON.parse(String(note.payload)) as RestartNote
     })
+  }
+
+  /**
+   * The thread's latest `restart.note` row when nothing after it makes it stale, read in one statement
+   * (one snapshot). `+seq` keeps SQLite on `thread_events_thread_type_run`, which finds the thread's
+   * few notes directly; ordering by plain `seq` walks `thread_events_thread_seq` through every event
+   * of the thread instead.
+   */
+  private undeliveredRestartNote(threadId: string, currentRunId?: string): Record<string, SQLOutputValue> | undefined {
+    const otherRun = currentRunId === undefined ? '' : 'AND later.run_id IS NOT ?'
+    return this.store.db
+      .statement(
+        `SELECT note.seq, note.payload FROM
+           (SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = 'restart.note'
+            ORDER BY +seq DESC LIMIT 1) AS note
+         WHERE NOT EXISTS (
+           SELECT 1 FROM thread_events AS later WHERE later.thread_id = ? AND later.seq > note.seq
+             AND (later.type = 'restart.note.delivered'
+               OR (later.type = 'run.status' AND json_extract(later.payload, '$.status') = 'starting' ${otherRun})))`
+      )
+      .get(threadId, threadId, ...(currentRunId === undefined ? [] : [currentRunId]))
   }
 
   /** The thread owner's callbacks for creating child threads and their turns (SPEC §14). */
