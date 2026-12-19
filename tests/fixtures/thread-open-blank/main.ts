@@ -38,9 +38,10 @@ async function main() {
     const newestPartOpening = await execute('qa.openNewestPart("newest-opening", 120, 40, true)')
     const subagent = await execute('qa.openSubagent()')
     const panelOpenClose = await execute('qa.panelOpenClose("panel", 20)')
+    const panelOpenCloseQueued = await execute('qa.panelOpenClose("panel-queued", 20, true)')
     if (process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE) writeFileSync(process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE, (await window.webContents.capturePage()).toPNG())
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, newestPart, newestPartOpening, subagent, panelOpenClose, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, newestPart, newestPartOpening, subagent, panelOpenClose, panelOpenCloseQueued, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()

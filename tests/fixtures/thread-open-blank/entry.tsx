@@ -6,6 +6,8 @@ import { MessageList } from '../../../src/renderer/chat/components/agent-element
 import { useAppStore } from '../../../src/renderer/stores/appStore'
 import '../../../src/renderer/styles/app.css'
 import { setReplyPacing } from '../../../src/renderer/lib/replyPacingSetting'
+import { QueuedMessages } from '../../../src/renderer/components/QueuedMessages'
+import type { ThreadQueue } from '../../../src/renderer/hooks/useThreadQueue'
 
 // Streamed text shows as it arrives: the reply's line is read on the first frames.
 setReplyPacing(false)
@@ -78,11 +80,50 @@ function view() {
   return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded }
 }
 
-function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }) {
+/** A queue holding one long message, as the composer queues a follow-up while the turn runs. */
+function queueOf(name: string): ThreadQueue {
+  const noop = () => {}
+  const later = async () => {}
+  return {
+    threadId: name,
+    items: [{
+      id: `${name}-queued`,
+      threadId: name,
+      content: 'A follow-up queued while the reply runs, long enough to wrap onto several lines. '.repeat(8),
+      enqueuedAt: new Date(0).toISOString(),
+      order: 0,
+      intent: 'normal',
+      state: 'pending',
+    }],
+    opening: null,
+    busyIds: {},
+    error: null,
+    clearError: noop,
+    notice: null,
+    clearNotice: noop,
+    draftMoved: false,
+    dismissDraftMoved: noop,
+    editDraft: null,
+    startEdit: noop,
+    updateEdit: noop,
+    closeEdit: noop,
+    hold: null,
+    steer: later,
+    beginComposerSteer: () => null,
+    endComposerSteer: noop,
+    steersOnTheWay: [],
+    sendingNext: new Set(),
+    remove: later,
+    reorder: later,
+    edit: async () => 'saved',
+  } as ThreadQueue
+}
+
+function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }, queue?: ThreadQueue) {
   flushSync(() =>
     root.render(
       <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
-        <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} />
+        <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} afterTurns={queue ? <QueuedMessages queue={queue} /> : undefined} />
       </div>,
     ),
   )
@@ -130,20 +171,21 @@ async function sampleFrames(frames: number) {
   /**
    * Opens running thread `name` with a long reply, narrows it as the side panel opening beside it does, then widens it
    * back as the panel closes: the reply wraps onto fewer lines and the content gets shorter. Samples every frame after
-   * the panel closes.
+   * the panel closes. With `queued`, a long message waits in the queue under the reply and wraps again too.
    */
-  panelOpenClose: async (name: string, frames: number) => {
+  panelOpenClose: async (name: string, frames: number, queued = false) => {
     const paragraph = 'The reply wraps onto more lines while the side panel takes room beside the conversation. '.repeat(6)
     const messages = thread(name, 3).map((message) =>
       message.id === `${name}-a-live`
         ? ({ ...message, parts: [{ type: 'text', text: `${Array.from({ length: 12 }, () => paragraph).join('\n\n')}\n\nWorking on it: live-reply-sentinel` }] } as UIMessage)
         : message,
     )
-    render(name, messages, 900)
+    const queue = queued ? queueOf(name) : undefined
+    render(name, messages, 900, undefined, queue)
     for (let index = 0; index < 10; index++) await frame()
-    render(name, messages, 440)
+    render(name, messages, 440, undefined, queue)
     for (let index = 0; index < 10; index++) await frame()
-    render(name, messages, 900)
+    render(name, messages, 900, undefined, queue)
     return sampleFrames(frames)
   },
   openSubagent: async () => {
