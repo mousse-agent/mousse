@@ -13,6 +13,12 @@ export function SubagentSidePanel() {
   const parentId = useAppStore((state) => state.activeThreadId)
   const parentName = useAppStore((state) => state.threads.find((entry) => entry.id === state.activeThreadId)?.name.trim())
   const open = useOpenSubagent(parentId)
+  // A forked subagent (a review) shows where it came from and offers its takeaway; any other shows neither.
+  const forkedSubagent = useAppStore((state) => {
+    if (!parentId || !open) return undefined
+    const row = state.subagentsByParent[parentId]?.find((entry) => entry.childThreadId === open.id)
+    return row?.forkedFrom ? row : undefined
+  })
   if (!parentId || !open) return null
 
   const close = () => closeSubagentSideTab(parentId)
@@ -32,6 +38,7 @@ export function SubagentSidePanel() {
         subtitle={parentName ? `Subagent of ${parentName}` : 'Subagent'}
         onOpenFull={popOut}
         onClose={close}
+        {...(forkedSubagent ? { forked: { parentThreadId: parentId, subagent: forkedSubagent } } : {})}
       />
     </div>
   )

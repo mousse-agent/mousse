@@ -81,6 +81,7 @@ import { countRender } from '../chat/components/agent-elements/render-counts'
 import { SubagentParentBar } from './SubagentParentBar'
 import { findSubagentEntry, isSubagentStartingOptimistically } from './subagentStatus'
 import { useSubagents } from '../hooks/useSubagents'
+import { ComposerTakeaways } from './ComposerTakeaways'
 import { useBackgroundWork } from '../hooks/useBackgroundWork'
 import { BackgroundWorkRow } from './BackgroundWorkRow'
 import { hasStoppableWork } from '../../shared/backgroundWork'
@@ -3073,6 +3074,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
+                {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
