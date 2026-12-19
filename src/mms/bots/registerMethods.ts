@@ -308,7 +308,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.delete': return bots.delete(botId)
     case 'bots.chat.list': return bots.chatListShown(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
     case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}) })
-    case 'bots.chat.stop': return bots.chatStop(botId)
+    case 'bots.chat.stop': return bots.chatStop(botId, typeof p.activationId === 'string' ? p.activationId : undefined)
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string)
     case 'bots.reminders.snooze': return bots.reminderSnooze(botId, p.messageId as string, p.choice as import('../../shared/bots/personal/chat').BotSnoozeChoice)
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)

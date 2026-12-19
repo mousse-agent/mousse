@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { runProjectGitTool } from '../../../git/scopedRead'
 import type { AgentRuntimePolicy } from '../../../../shared/agents/execution'
 import { parseQualifiedId } from '../../../../shared/threadRef'

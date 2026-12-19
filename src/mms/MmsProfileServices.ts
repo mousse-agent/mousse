@@ -2342,7 +2342,7 @@ export class MmsProfileServices {
       {
         orchestrator: this.orchestrator,
         runEngine: this.runEngine,
-        pendingQueueLength: (id) => listPendingQueue(this.threads.loadMessageQueue(id)).length,
+        pendingQueueLength: (id) => listPendingQueue(this.runEngine.queue.list(id)).length,
         questions: this.questions,
         ptyManager: this.ptyManager,
         threadRuntimes: this.threadRuntimes,
@@ -4082,7 +4082,7 @@ export class MmsProfileServices {
   /**
    * Persist orchestrator messages + native context for a thread.
    * Merges existing agents, tasks, and Mousse-agent sessions from disk.
-   * Never passes messageQueue — queue persistence is exclusively via saveMessageQueue.
+   * Never passes messageQueue — the queue lives in the run database (`MessageQueue`).
    *
    * Missing/deleted threads are a safe no-op. Real I/O/persistence failures propagate
    * so queue acceptance cannot complete a claim after a silent write failure.
@@ -4118,8 +4118,11 @@ export class MmsProfileServices {
   }
 
   /**
-   * `persistOrchestratorThread` for the timed save, which nothing waits on: the database worker writes it while the
-   * event loop runs on (`ThreadDataStore.mutateThreadDataInBackground`). Same checks, same data, same failures.
+   * `persistOrchestratorThread` without making the event loop wait: the database worker writes it while the loop runs on
+   * (`ThreadDataStore.mutateThreadDataInBackground`). Used by the timed save and by `OrchestratorService.persistDurable`,
+   * whose caller awaits it. Same checks, same data, same failures: a missing, deleted or released thread is a no-op, as
+   * in the synchronous save (asked again when the save starts; a release saves the thread itself before it lets go), and
+   * a failed write or a lifecycle gate's refusal rejects the returned promise once the save is known not to be on disk.
    */
   private async persistOrchestratorThreadInBackground(id: string): Promise<void> {
     const owed = (): boolean => Boolean(this.threads.getThread(id)) && this.orchestrator.hasSession(id)

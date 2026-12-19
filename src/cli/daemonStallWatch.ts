@@ -1,5 +1,6 @@
 import { url as inspectorUrl } from 'node:inspector'
 import { Worker } from 'node:worker_threads'
+import { mainThreadBeat, mainThreadBeatStopped } from '../mms/diagnostics/mainThreadHeld'
 
 /**
  * Names what holds the daemon's main thread when it stops answering. A window replaces a service that answers nothing
@@ -27,6 +28,9 @@ import { Worker } from 'node:worker_threads'
  * A shorter hold, from `noteMs` up to `thresholdMs`, gets one line when it ends, with its length and `busyMs` and no
  * stack, so a freeze of a second or so in the service is in the log and is not taken for the network. At most
  * `maxNotesPerHour` of those an hour; the rest are counted on the next one.
+ *
+ * Each stamp also adds how late it came to the process's held time (`mainThreadHeld.ts`), which a turn's boundary reads
+ * per phase (`turnBoundary.ts`).
  */
 
 export interface DaemonStallWatchOptions {
@@ -255,7 +259,9 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
   const beatBuffer = new SharedArrayBuffer(2 * BigInt64Array.BYTES_PER_ELEMENT)
   const beat = new BigInt64Array(beatBuffer)
   const threadCpu = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage.bind(process) : null
+  const heartbeatMs = opts.heartbeatMs ?? 250
   const stamp = (): void => {
+    mainThreadBeat(heartbeatMs)
     const cpu = threadCpu?.()
     // The CPU time first: a thread that reads the new time then finds the CPU time of the same stamp.
     Atomics.store(beat, 1, cpu ? BigInt(cpu.user + cpu.system) : -1n)
@@ -264,7 +270,7 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
     Atomics.store(beat, 0, process.hrtime.bigint() / 1_000_000n)
   }
   stamp()
-  const heartbeat = setInterval(stamp, opts.heartbeatMs ?? 250)
+  const heartbeat = setInterval(stamp, heartbeatMs)
   heartbeat.unref()
   const worker = new Worker(STALL_WATCH_SOURCE, {
     eval: true,
@@ -285,7 +291,10 @@ export function startDaemonStallWatch(opts: DaemonStallWatchOptions): DaemonStal
   // Never keeps the process alive by itself.
   worker.unref()
   // A watch whose thread ended (or failed) stops stamping too: nothing is left running for it.
-  const end = (): void => clearInterval(heartbeat)
+  const end = (): void => {
+    clearInterval(heartbeat)
+    mainThreadBeatStopped()
+  }
   worker.on('error', end)
   worker.on('exit', end)
   return {

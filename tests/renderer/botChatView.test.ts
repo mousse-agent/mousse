@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createHash } from 'node:crypto'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
-import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
+import type { BotChatMessage, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import type { PendingUserQuestions } from '../../src/shared/types'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 import { threadInFilter } from '../../src/renderer/lib/threadFilter'
@@ -670,6 +670,184 @@ describe('the store behind the chats', () => {
   })
 })
 
+describe('landing on a message', () => {
+  const lit = () => [...transcript().querySelectorAll('.is-shown')].map((element) => element.getAttribute('data-turn-key') ?? element.querySelector('[data-message-id]')?.getAttribute('data-message-id'))
+  const quote = () => host.querySelector<HTMLButtonElement>('.bot-reply-quote')!
+  /** Holds every page of older messages asked for until `release` answers them (or `fail` rejects them). */
+  function holdOlderPages() {
+    const held: Array<{ answer(): void; reject(cause: Error): void }> = []
+    let holding = true
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation((botId, page) => (page?.beforeSeq === undefined || !holding
+      ? original(botId, page)
+      : new Promise((resolve, reject) => { held.push({ answer: () => resolve(original(botId, page)), reject }) })))
+    const finish = async (each: (call: (typeof held)[number]) => void) => {
+      holding = false
+      await act(async () => { for (const call of held.splice(0)) each(call) })
+      await settle()
+    }
+    return { release: () => finish((call) => call.answer()), fail: (cause: Error) => finish((call) => call.reject(cause)) }
+  }
+
+  it('says a message is gone only when the whole chat was read without it, never when a page failed', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = Array.from({ length: 60 }, (_, index) => message(index + 1))
+    await open()
+    // The older page fails: the message may still be there, so nothing says it is gone.
+    const failing = holdOlderPages()
+    await act(async () => { void openBotMessage('inbox', 'm404') })
+    await failing.fail(new Error('offline'))
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(await useBotsStore.getState().findMessage('inbox', 'm404')).toBe('gone')
+    // Read to its start without it: it is gone.
+    await act(async () => { void openBotMessage('inbox', 'm405') })
+    await settle()
+    expect(isToastShown('bot-message-gone')).toBe(true)
+    expect(useBotsStore.getState().chats.inbox).toMatchObject({ hasMore: false, loaded: true, stale: false })
+    expect(await useBotsStore.getState().loadOlder('inbox')).toBe('exhausted')
+  })
+
+  it('a chat that could not be read again does not call a newer message gone', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = [message(1), message(2)]
+    await open()
+    // A reply came while the chat was not read; reading it again fails as its link is opened.
+    fake.chats.inbox = [...fake.chats.inbox, message(3)]
+    vi.mocked(fake.client.messages).mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { await openBotMessage('inbox', 'm3') })
+    await settle()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(await useBotsStore.getState().findMessage('inbox', 'm3')).toBe('failed')
+    // Read again, it is there.
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    expect(useBotsStore.getState().chats.inbox).toMatchObject({ loaded: true })
+    expect(await useBotsStore.getState().findMessage('inbox', 'm3')).toBe('found')
+  })
+
+  it('one landing at a time: a newer one, or leaving the chat, stops one still loading, which neither lights nor says gone', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = [...Array.from({ length: 59 }, (_, index) => message(index + 1)), message(60, { author: 'owner', text: 'About that', replyTo: { id: 'm58', author: 'bot', text: 'Message 58' } })]
+    await open()
+    // Open in chat asks for a message older than what is held; the quote is clicked while that page is on its way.
+    const held = holdOlderPages()
+    await act(async () => { void openBotMessage('inbox', 'm404') })
+    await click(quote())
+    await settle()
+    expect(lit()).toEqual(['m58'])
+    await held.release()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(lit()).toEqual(['m58'])
+
+    // Leaving the chat while a page is on its way stops that landing too.
+    // Read again, the newest page is full: older history may exist again.
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    expect(useBotsStore.getState().chats.inbox!.hasMore).toBe(true)
+    const away = holdOlderPages()
+    fake.bots = [inbox, summary('garden', { name: 'Garden' })]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await act(async () => { void openBotMessage('inbox', 'm404') })
+    await act(async () => useChatsStore.getState().openBot('garden'))
+    await away.release()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+  })
+})
+
+describe('reply quotes', () => {
+  const quoted = () => [...transcript().querySelectorAll('.bot-reply-quote')].map((element) => element.closest('article')?.getAttribute('data-message-id'))
+
+  it("the owner's reply keeps its quote from sending to sent, even right under what it quotes; the bot's does not repeat the message above", async () => {
+    fake.chats.inbox = [message(1, { text: 'First' }), message(2, { text: 'Second' })]
+    await open()
+    let answer: ((row: BotChatMessage) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementation(() => new Promise<BotChatMessage>((resolve) => { answer = resolve }))
+    await act(async () => {
+      useBotsStore.getState().setReplyingTo('inbox', { id: 'm2', author: 'bot', text: 'Second' })
+      useBotsStore.getState().setDraft('inbox', 'About that')
+      void useBotsStore.getState().send('inbox')
+    })
+    await settle()
+    const key = vi.mocked(fake.client.send).mock.calls[0]![2]
+    expect(quoted()).toEqual([`pending:${key}`])
+
+    // Its saved copy comes as an event before the send's answer, then the answer: the quote stays on both.
+    const sent = message(3, { author: 'owner', text: 'About that', clientRequestId: key, replyTo: { id: 'm2', author: 'bot', text: 'Second' } })
+    await act(async () => { fake.emit.message('inbox', sent) })
+    expect(quoted()).toEqual(['m3'])
+    await act(async () => { answer!(sent) })
+    await settle()
+    expect(quoted()).toEqual(['m3'])
+
+    // Read again from history, with a reply of the owner's further down and two of the bot's: the bot's right under what
+    // it answers shows no quote, one further down does.
+    fake.chats.inbox = [
+      message(1, { text: 'First' }), message(2, { text: 'Second' }), sent,
+      message(4, { author: 'owner', text: 'And this', replyTo: { id: 'm1', author: 'bot', text: 'First' } }),
+      message(5, { text: 'Sure', replyTo: { id: 'm4', author: 'owner', text: 'And this' } }),
+      message(6, { text: 'Done', replyTo: { id: 'm3', author: 'owner', text: 'About that' } })
+    ]
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    await settle()
+    expect(quoted()).toEqual(['m3', 'm4', 'm6'])
+  })
+})
+
+describe('long replies', () => {
+  /** Makes every message whose words start with "Long" tall enough to fold, measured when `measure` runs. */
+  function tallLongMessages() {
+    const folds = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly measure: () => void) {}
+      observe(element: Element) { if (element.classList.contains('bot-message-fold-inner')) folds.set(element, this.measure) }
+      unobserve(element: Element) { folds.delete(element) }
+      disconnect() { for (const [element, measure] of folds) if (measure === this.measure) folds.delete(element) }
+    })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('bot-message-fold-inner') && this.textContent?.startsWith('Long') ? 2000 : 0
+    })
+    return async () => { await act(async () => { for (const measure of [...folds.values()]) measure() }) }
+  }
+  const expanded = (id: string) => transcript().querySelector(`[data-turn-key="${id}"] .bot-message-fold-toggle`)?.getAttribute('aria-expanded')
+
+  it('a long reply that arrives while the chat is open starts expanded, keeps a fold you chose, and folds when you come back', async () => {
+    const measure = tallLongMessages()
+    fake.chats.inbox = [message(1, { text: 'Long answer from before' }), message(2, { author: 'owner', text: 'And now?' })]
+    fake.bots = [inbox, summary('garden', { name: 'Garden' })]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await measure()
+    expect(expanded('m1')).toBe('false')
+    await act(async () => fake.emit.message('inbox', message(3, { text: 'Long answer just now' })))
+    await measure()
+    expect(expanded('m3')).toBe('true')
+    // Folded by hand, it stays folded as more arrives.
+    await click(transcript().querySelector('[data-turn-key="m3"] .bot-message-fold-toggle'))
+    await act(async () => fake.emit.message('inbox', message(4, { text: 'Long second answer' })))
+    await measure()
+    expect([expanded('m3'), expanded('m4')]).toEqual(['false', 'true'])
+    // Away and back, every long reply is folded.
+    await act(async () => useChatsStore.getState().openBot('garden'))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await measure()
+    expect([expanded('m1'), expanded('m3'), expanded('m4')]).toEqual(['false', 'false', 'false'])
+  })
+
+  it('the first long reply of an empty chat starts expanded', async () => {
+    const measure = tallLongMessages()
+    fake.chats.inbox = []
+    await open()
+    await act(async () => fake.emit.message('inbox', message(1, { text: 'Long first answer' })))
+    await measure()
+    expect(expanded('m1')).toBe('true')
+  })
+})
+
 describe('free while it works (docs/plans/bot-always-free.md)', () => {
   const working = summary('inbox', {
     name: 'Inbox helper', state: 'working', stateText: 'Working on Vacuum comparison',
@@ -737,6 +915,12 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(button('Stop run')).toBeDefined()
     await click(presence())
     expect(document.querySelectorAll('.bot-work-line')).toHaveLength(2)
+  })
+
+  it("a turn no person started (a wake-up, a thread's notice, another bot's message) has Stop too, which names that turn", async () => {
+    await open({ ...working, chat: { activationId: 'act_wake1', fromBot: true } })
+    await click(button('Stop run')!)
+    expect(fake.client.stop).toHaveBeenCalledWith('inbox', 'act_wake1')
   })
 
   describe('threads it started', () => {

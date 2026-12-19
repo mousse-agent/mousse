@@ -1,8 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
-import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
-import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
+import { turnBoundaryMark } from '../../../diagnostics/turnBoundary'
 import { recordSessionReplaced } from '../../sessionTelemetry'
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -3256,6 +3255,19 @@ export class ClaudeSubscriptionProviderService {
    * not the thread's. A `null` effort is the model's default; Ultracode runs at it with `ultracode` on, and leaving
    * Ultracode turns it off, since only a change of level does that by itself. Fast is turned on and off the same way.
    */
+  /**
+   * Switches a live process to the turn's permission mode. One that refuses, or names another mode as the one in effect,
+   * runs in a mode nobody chose: it is closed, so the turn fails and the next one starts a process in the mode asked for.
+   */
+  private async switchLivePermissionMode(live: LiveSession<TurnContext>, mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
+    try {
+      await live.setPermissionMode(mode)
+    } catch (error) {
+      this.closeLiveSession(live.threadId, live)
+      throw error
+    }
+  }
+
   private async switchLiveFlags(live: LiveSession<TurnContext>, flags: LiveFlags): Promise<boolean> {
     const previous = live.meta.flags as LiveFlags | undefined
     const settings: Parameters<Query['applyFlagSettings']>[0] = {
@@ -3602,7 +3614,7 @@ export class ClaudeSubscriptionProviderService {
    * prompt; a fork's first turn that cannot open its branch fails, and the resend forks again.
    */
   async chat(input: ClaudeSubscriptionChatInput): Promise<string> {
-    turnTimingMark(input.threadId, 'provider')
+    turnBoundaryMark(input.threadId, 'provider')
     try {
       return await this.chatTurn(input, true)
     } catch (error) {
@@ -4103,7 +4115,7 @@ export class ClaudeSubscriptionProviderService {
         if (cut) branch = { from: saved.sessionId, at: cut.at, id: randomUUID(), turns: cut.turns, fork: false }
       }
       metrics.beginQuery(resume ?? branch?.from, saved?.usageBaseline)
-      turnTimingMark(input.threadId, 'signIn')
+      turnBoundaryMark(input.threadId, 'signIn')
       controller.signal.throwIfAborted()
       input.signal?.throwIfAborted()
       const chosen = claudeSpeedOf(input.model)
@@ -4218,11 +4230,11 @@ export class ClaudeSubscriptionProviderService {
         this.mcpPolicyNoted.add(input.threadId)
         this.notifyHost(() => this.liveHost?.notice?.(input.threadId, claudeMcpPolicyText(names)))
       }
+      let framed = false
       const observe = (message: SDKMessage, measure = true): void => {
-        turnTimingMark(input.threadId, 'firstFrame')
+        if (!framed) { framed = true; turnBoundaryMark(input.threadId, 'firstFrame') }
         if (message.type === 'stream_event' && !message.parent_tool_use_id) {
-          if (message.event.type === 'message_start') turnTimingMark(input.threadId, 'messageStart')
-          else if (message.event.type === 'content_block_delta' && message.event.delta.type === 'text_delta') turnTimingFirstText(input.threadId)
+          if (message.event.type === 'message_start') turnBoundaryMark(input.threadId, 'messageStart')
         }
         if (userServers.size > 0) {
           const left = claudeMcpLeftOut(message, userServers)
@@ -4302,7 +4314,7 @@ export class ClaudeSubscriptionProviderService {
         // The user may have changed the thread's mode since the turn that left this work running: the
         // process must not carry on in the wider one. If it cannot be switched, the turn fails.
         if (live.meta.permissionMode !== permissionMode) {
-          await live.setPermissionMode(permissionMode)
+          await this.switchLivePermissionMode(live, permissionMode)
           live.meta.permissionMode = permissionMode
         }
         // The same for a model or effort changed since: the turn runs on the thread's current choice. Claude's own turn
@@ -4364,7 +4376,7 @@ export class ClaudeSubscriptionProviderService {
           }
           throw error
         }
-        if (live) turnTimingMark(input.threadId, live === reusable ? 'processWarm' : 'processNew')
+        if (live) turnBoundaryMark(input.threadId, live === reusable ? 'processWarm' : 'processNew')
         if (live && live === reusable) branch = undefined
         // The process found holding the conversation was replaced (its launch settings changed, or it could not switch
         // its model), or the turn runs as a one-shot query: the prompt carries what no resumed session does.
@@ -4377,7 +4389,7 @@ export class ClaudeSubscriptionProviderService {
             live.current = turn
             // The permission mode follows the composer: a live query switches it for this turn.
             if (live.meta.permissionMode !== permissionMode) {
-              await live.setPermissionMode(permissionMode)
+              await this.switchLivePermissionMode(live, permissionMode)
               live.meta.permissionMode = permissionMode
               controller.signal.throwIfAborted()
             }
@@ -4387,8 +4399,7 @@ export class ClaudeSubscriptionProviderService {
               try {
                 assertSignIn('live')
                 promptId = live.push(liveRun, userMessage(live.sessionId ?? resume ?? branch?.id ?? ''))
-                turnBoundaryPromptSent(input.threadId, 'prompt')
-                turnTimingMark(input.threadId, 'prompt')
+                turnBoundaryMark(input.threadId, 'prompt')
                 break
               } catch (error) {
                 if (!(error instanceof CancelInProgress)) throw error
@@ -4467,8 +4478,7 @@ export class ClaudeSubscriptionProviderService {
         const threadId = input.threadId
         let nextPrompt: AsyncIterable<SDKUserMessage> = (async function* (): AsyncGenerator<SDKUserMessage> {
           assertSignIn('fresh')
-          turnBoundaryPromptSent(threadId, 'prompt')
-          turnTimingMark(threadId, 'prompt')
+          turnBoundaryMark(threadId, 'prompt')
           yield* messages()
         })()
         /** The query that answered, still exiting (`awaitOneShotExit`). */
@@ -4644,7 +4654,6 @@ export class ClaudeSubscriptionProviderService {
       if (branch && !frames.text && cutRefused(error)) throw new CutRefused(error instanceof Error ? error.message : String(error), branch.fork)
       throw error
     } finally {
-      turnTimingEnd(input.threadId)
       // Only this turn's controller: a live query is not the turn's to abort.
       controller.abort()
       // Background helpers keep calling tools after the turn ended, or was cancelled: they are checked by

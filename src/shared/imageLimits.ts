@@ -26,8 +26,8 @@ export const MESSAGE_MAX_IMAGES = 16
 export const IMAGE_MAX_EDGE_PX = 8000
 /**
  * Base64 characters of images all of one thread's waiting messages hold together: one full message. Queued images are
- * kept in files beside `queue.json` (written once each), so a change to the queue writes only the small `queue.json`;
- * this bounds what a thread's queue holds on disk and in memory.
+ * kept in files in the thread's folder (written once each), not in the queue's rows; this bounds what a thread's queue
+ * holds on disk and in memory.
  */
 export const QUEUE_IMAGES_MAX_DATA_CHARS = MESSAGE_IMAGES_MAX_DATA_CHARS
 /**

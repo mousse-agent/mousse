@@ -18,7 +18,7 @@ export interface Decomposed {
   state: Map<string, unknown>
 }
 
-/** What `loadThreadData` returns besides the queue, which stays in `queue.json`. */
+/** What `loadThreadData` returns besides the queue, which is in the run database (`MessageQueue`). */
 export type StoredThreadData = Omit<ThreadData, 'messageQueue'>
 
 type Loose = Record<string, unknown>

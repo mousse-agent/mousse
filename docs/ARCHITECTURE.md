@@ -76,7 +76,7 @@ Production `src/main/**` never constructs or owns MMS. GUI quit disconnects the 
 | Data | Mechanism | Guarantees |
 |------|-----------|------------|
 | Messages / agents / tasks / llm / mousse sessions | `ThreadDataStore.mutateThreadData` under per-thread mutation lock | Atomic RMW; partial updaters cannot clobber each other |
-| Message queue | `queue.json` + queue mutation lock only | Never written by `saveThreadData` / `mutateThreadData` |
+| Message queue | `queue_messages` in the profile's run database (`MessageQueue`) | Never written by `saveThreadData` / `mutateThreadData`; images in the thread's `queue-images/` |
 | Pending user questions | Process memory | **Do not survive daemon restart**; marked interrupted, not answerable |
 | Non-reattachable agents/PTYs | Startup restore | Marked `interrupted` |
 | Scheduled jobs | Daemon services | Continue with zero clients |

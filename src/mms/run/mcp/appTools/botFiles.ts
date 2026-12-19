@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { fileWall, pathFormWall, runtimeExpandedPath } from '../../../bots/authority/botAuthority'
 import { BotFileAccessError, NO_FILE_SCOPE, listChecked, openReadChecked, withOwnFolders, writeChecked, type BotFileRefusal, type BotFileUnusable } from '../../../bots/files/BotFileAccess'
 import { localPathOf } from '../../../data/closedPlaces'

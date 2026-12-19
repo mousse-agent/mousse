@@ -7,7 +7,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Delegations } from '../../src/mms/run/Delegations'
-import { childBusy } from '../../src/mms/run/delegation/hold'
+import { childBusy, childBusyInputs, childHoldReasons, currentRun, pickCurrentRun } from '../../src/mms/run/delegation/hold'
+import { buildSubagentView, runStandingOf } from '../../src/mms/run/delegation/subagentView'
 import { MAX_INBOX_REDELIVERIES } from '../../src/mms/run/delegation/wake'
 import { EFFECT_LEASE_GRACE_MS } from '../../src/mms/run/EffectOutbox'
 import { EFFECT_KIND_SPEC, type ChildResultPayload } from '../../src/mms/run/types'
@@ -168,6 +169,74 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       background = false
       f.store.settleHold(pc.childThreadId)
       expect(task(pc.delegationId)).toMatchObject({ status: 'result_available', result: { text: 'turn text' } })
+    })
+
+    it('says every cause that holds C, where the busy inputs stop at the first, and the row and task_status name them', async () => {
+      const { pc } = await nested()
+      f!.store.setThreadBackgroundWork((id) => id === pc.childThreadId)
+      f!.store.setProviderBackgroundWork((id) => id === pc.childThreadId)
+      // The hold needs one cause, so it reads past the open subagent no further.
+      expect(childBusyInputs(f!.store, pc.childThreadId)).toMatchObject({ runningOutboundDelegation: true, threadBackgroundWork: false, providerBackgroundWork: false })
+      expect(childHoldReasons(f!.store, pc.childThreadId)).toEqual(['subagents', 'background_work', 'provider_background_work'])
+      const view = buildSubagentView({ delegations: f!.engine.delegations, inbox: f!.engine.inbox, store: f!.store, thread: (id) => ({ name: id }), hasPendingQuestion: () => false }, 'parent')
+      expect(view[0]).toMatchObject({
+        state: 'waiting',
+        holdReasons: ['subagents', 'background_work', 'provider_background_work'],
+        currentRun: { runId: pc.childRunId, status: 'completed' }
+      })
+      expect(view[0].tasks[0].outcome).toBe('waiting_for_subagents')
+      // Without its subagent it still waits, and says on what: a reading of the first cause alone would not.
+      f!.store.setThreadBackgroundWork(() => false)
+      expect(childHoldReasons(f!.store, pc.childThreadId)).toEqual(['subagents', 'provider_background_work'])
+      f!.store.setProviderBackgroundWork(() => false)
+      expect(childHoldReasons(f!.store, pc.childThreadId)).toEqual(['subagents'])
+    })
+
+    it('a run\'s standing says a pause, a continued run and why it failed or was interrupted, never from its age', () => {
+      const run = (status: string, outcome: object | null) => runStandingOf({ runId: 'r', status: status as never, outcome: outcome as never })
+      expect(run('paused', { pause: { reason: 'usage_limit', until: '2026-12-20T00:00:00.000Z', estimated: false, count: 1, autoResume: true } }))
+        .toEqual({ runId: 'r', status: 'paused', pausedUntil: '2026-12-20T00:00:00.000Z', autoResume: true })
+      expect(run('running', { continuationOf: 'r0', resumedFromPause: 'auto' })).toEqual({ runId: 'r', status: 'running', continues: 'r0', resumedBy: 'auto' })
+      expect(run('failed', { error: 'boom' }).endReason).toBe('boom')
+      expect(run('interrupted', { interruptedBy: 'daemon_restart', restartCause: 'crash' }).endReason).toBe('interrupted by a restart (crash)')
+      expect(run('interrupted', { interruptedBy: 'user' }).endReason).toBe('stopped by a person')
+      expect(run('completed', null)).toEqual({ runId: 'r', status: 'completed' })
+      expect(run('running', null)).toEqual({ runId: 'r', status: 'running' })
+    })
+
+    it('the current run is the one that executes, then a paused one, then the oldest queued, never just the oldest live', () => {
+      const run = (runId: string, ordinal: number, status: string) => ({ runId, ordinal, status: status as never })
+      // Resume now runs the continuation (3) ahead of a message held during the pause (2).
+      expect(pickCurrentRun([run('held', 2, 'queued'), run('continuation', 3, 'running'), run('paused', 1, 'interrupted')])?.runId).toBe('continuation')
+      expect(pickCurrentRun([run('held', 2, 'queued'), run('paused', 1, 'paused')])?.runId).toBe('paused')
+      expect(pickCurrentRun([run('second', 3, 'queued'), run('first', 2, 'queued'), run('done', 1, 'completed')])?.runId).toBe('first')
+      expect(pickCurrentRun([run('older', 1, 'failed'), run('latest', 2, 'completed')])?.runId).toBe('latest')
+      expect(pickCurrentRun([])).toBeUndefined()
+    })
+
+    it('the current run is picked in the query: only that run is loaded, however long the queue', async () => {
+      f = delegationFixture()
+      const working = await f.runningRun('busy')
+      for (let n = 0; n < 15; n += 1) f.store.createRun({ threadId: 'busy', source: 'gui', clientRequestId: `held-${n}` })
+      const loads = vi.spyOn(f.store, 'getRun')
+      expect(currentRun(f.store, 'busy')?.runId).toBe(working.runId)
+      expect(loads.mock.calls).toEqual([[working.runId]])
+      // A paused run comes before the queue, an older queued run before a newer one.
+      f.engine.pauseRun({ runId: working.runId, pause: { reason: 'usage_limit', until: '2026-12-20T00:00:00.000Z', estimated: false, count: 1, autoResume: false } })
+      loads.mockClear()
+      expect(currentRun(f.store, 'busy')).toMatchObject({ runId: working.runId, status: 'paused' })
+      expect(loads).toHaveBeenCalledTimes(1)
+      f.engine.endPause(working.runId, 'cancel')
+      const queued = f.store.listRuns('busy').filter((run) => run.status === 'queued').sort((a, b) => a.ordinal - b.ordinal)
+      expect(currentRun(f.store, 'busy')?.runId).toBe(queued[0]!.runId)
+      loads.mockRestore()
+    })
+
+    it('a run Resume now handed to its continuation did not fail: it has no end reason', () => {
+      const pause = { reason: 'usage_limit', until: '2026-12-20T00:00:00.000Z', estimated: false, count: 1, autoResume: true }
+      for (const endedBy of ['resume', 'resume_now'])
+        expect(runStandingOf({ runId: 'r', status: 'interrupted', outcome: { interruptedBy: 'provider', pause: { ...pause, endedBy } } as never })).toEqual({ runId: 'r', status: 'interrupted' })
+      expect(runStandingOf({ runId: 'r', status: 'interrupted', outcome: { interruptedBy: 'provider' } as never }).endReason).toBe('interrupted by its provider')
     })
 
     it('a provider callback that throws is no background work', async () => {

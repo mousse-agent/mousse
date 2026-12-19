@@ -1,0 +1,520 @@
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { motionOff } from '../../lib/motion'
+import { cancelBotNavigation } from './botMessageNavigation'
+
+/**
+ * The one place a bot chat's transcript is scrolled from. Everything that moves it (new messages and the live reply,
+ * the springs that grow a bubble, folds, pictures that load, the reader's own sends, Go to latest, a quote's or a find
+ * match's landing) goes through this controller, which is always in one of two modes:
+ * - `follow`: the end stays in view. A new reply taller than the view stops with its first line near the top (`followTo`)
+ *   and the chat is then anchored there; the live bubble keeps its element as it becomes the posted reply, so it holds.
+ * - `anchored`: a row the reader is looking at (or, inside a row taller than the view, the first direct child of it that
+ *   shows) keeps its distance from the transcript's top through every change above or below it.
+ * A landing (`beginLanding`) holds the chat anchored while it draws and scrolls to a message, and nothing follows the end
+ * until it is over; a landing that leaves the chat at its end (or fails there) lets it follow the end again. Any scroll
+ * input of the reader's (wheel, touch, the scrollbar, the keyboard) ends a programmatic scroll on its way (Go to
+ * latest, a landing) at once: the landing is cancelled and the chat goes where they take it. The browser's own scroll
+ * anchoring is off for the transcript (bots.css), so it never moves the chat a second time.
+ */
+
+/** Space kept above a message the chat lands on or stops at. */
+export const LANDING_MARGIN = 16
+/** Within this of its end, the transcript counts as at its end. */
+const END_SLACK = 40
+/** Keys that scroll the transcript when it, or something in it that is not a field, has the focus. */
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+
+/** One landing on a message: over once `end` is called, a newer one starts, or the reader scrolls. */
+export interface BotScrollLanding {
+  isCurrent(): boolean
+  end(): void
+}
+
+/** What scrolls a bot chat's transcript from outside the view (landings and folds), found by `botTranscriptScroll`. */
+export interface BotTranscriptScrollHandle {
+  /** Holds the chat for a landing: no following the end until it ends; the reader's scroll stops it. */
+  beginLanding(): BotScrollLanding
+  /** Scrolls to `top`, at once or smoothly (a landing's scroll). */
+  scrollTo(top: number, behavior: 'instant' | 'smooth'): void
+  /** Scrolls `element` to `margin` below the transcript's top and anchors the chat on it. */
+  place(element: HTMLElement, margin: number): void
+  /** The reader opens something: the chat holds what it shows now instead of following the end. */
+  holdPlace(): void
+  /** The reader opens or folds something at `element`: it stays where it is, or comes back into view when above it. */
+  foldAt(element: HTMLElement): void
+}
+
+const byLane = new WeakMap<Element, BotTranscriptScrollHandle>()
+const byBot = new Map<string, BotTranscriptScrollHandle>()
+
+/** The controller of the bot chat transcript `lane` (a `.chat-transcript`), if it is one. */
+export function botTranscriptScroll(lane: Element | null | undefined): BotTranscriptScrollHandle | undefined {
+  return lane ? byLane.get(lane) : undefined
+}
+
+/** The controller of `botId`'s open chat, if it is shown. */
+export function botTranscriptScrollOf(botId: string): BotTranscriptScrollHandle | undefined {
+  return byBot.get(botId)
+}
+
+interface Anchor {
+  element: HTMLElement
+  /** Its row's key, to find it again when the row was drawn anew; none for a block inside a row. */
+  key: string | null
+  /** Its top below the transcript's top, in px; negative when it starts above. */
+  offset: number
+  /** The rows after it that showed, with theirs: the first still drawn stands in when it goes (a passing line). */
+  next?: Array<{ element: HTMLElement; offset: number }>
+}
+
+interface State {
+  mode: 'follow' | 'anchored'
+  anchor?: Anchor
+  /** A programmatic scroll on its way: Go to latest's smooth scroll to the end, or a landing. */
+  moving?: 'end' | 'landing'
+  /** The current landing's number; a newer one, or the reader's scroll, moves it on. */
+  landing: number
+  /** A smooth scroll of ours is running (one the reader's own scroll stops). */
+  smooth: boolean
+  /** The reply the end follows, and stops at when it is taller than the view. */
+  followed: HTMLElement | null
+  /** Where our last write left the transcript: the scroll event it causes is ours, not the reader's. */
+  expected?: number
+  lastTop: number
+  unseen: boolean
+  /** The frames a fold the reader toggled takes to settle. */
+  folding: number
+  seen: { botId?: string; lastSeq?: number; sent: number }
+}
+
+const fromEnd = (lane: HTMLElement) => lane.scrollHeight - lane.scrollTop - lane.clientHeight
+const keyOf = (element: HTMLElement) => element.dataset.turnKey ?? element.dataset.messageId ?? null
+
+/**
+ * The row the reader is looking at: the first child of the transcript that shows below its top. When that row starts
+ * above the top (a long reply read part way), its first direct child that shows instead, so a change higher up in the
+ * same row is made up for too.
+ */
+function capture(lane: HTMLElement): Anchor | undefined {
+  const top = lane.getBoundingClientRect().top
+  const rows = Array.from(lane.children)
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]
+    if (!(row instanceof HTMLElement)) continue
+    const box = row.getBoundingClientRect()
+    if (box.height <= 0 || box.bottom <= top + 0.5) continue
+    const next: NonNullable<Anchor['next']> = []
+    for (const after of rows.slice(index + 1)) {
+      if (next.length >= 3) break
+      if (after instanceof HTMLElement && after.getBoundingClientRect().height > 0) next.push({ element: after, offset: after.getBoundingClientRect().top - top })
+    }
+    if (box.top < top) {
+      for (const child of Array.from(row.children)) {
+        if (!(child instanceof HTMLElement)) continue
+        const inner = child.getBoundingClientRect()
+        if (inner.height > 0 && inner.bottom > top + 0.5) return { element: child, key: null, offset: inner.top - top, next: [{ element: row, offset: box.top - top }, ...next] }
+      }
+    }
+    return { element: row, key: keyOf(row), offset: box.top - top, next }
+  }
+  return undefined
+}
+
+interface Options {
+  botId: string
+  /** The newest message's seq. */
+  lastSeq: number | undefined
+  /** The newest message's id while the bot wrote it (a reply), else undefined. */
+  newestReply: string | undefined
+  /** How many of the owner's messages are on their way: one more is a send from here. */
+  sent: number
+}
+
+export interface BotTranscriptScroll {
+  /** Scrolled away from the end: Go to latest shows. */
+  away: boolean
+  /** A reply came while away: Go to latest says New message. */
+  unseen: boolean
+  /** The transcript's `onScroll`: whether the chat follows its end now, and whether the scroll went down. */
+  onScroll(): { following: boolean; down: boolean }
+  /** A bubble grew (a spring's frame): the end follows it while the chat follows, never past its start. */
+  followEnd(article: HTMLElement | null): void
+  /** Go to latest: smoothly to the end (at once with motion off), and follows it from there. */
+  toEnd(): void
+  /** Find's landing on a match (`onNavigate`); `endLanding` once it is over (`onLanded`). */
+  beginLanding(): void
+  endLanding(): void
+}
+
+/** The transcript's scroll controller (see the top of this file). Every scroll of `transcript` goes through it. */
+export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | null>, options: Options): BotTranscriptScroll {
+  const [away, setAway] = useState(false)
+  const [unseen, setUnseen] = useState(false)
+  const botRef = useRef(options.botId)
+  botRef.current = options.botId
+  const state = useRef<State>({ mode: 'follow', landing: 0, smooth: false, followed: null, lastTop: 0, unseen: false, folding: 0, seen: { sent: 0 } })
+
+  const controller = useMemo(() => {
+    const s = state.current
+    const lane = () => transcript.current
+    const sync = () => {
+      setAway(s.mode !== 'follow' && s.moving !== 'end')
+      setUnseen(s.unseen)
+    }
+    const write = (element: HTMLElement, top: number) => {
+      if (Math.abs(top - element.scrollTop) < 0.5) return
+      element.scrollTop = top
+      s.expected = element.scrollTop
+      s.lastTop = s.expected
+    }
+    const anchorOn = (element: HTMLElement, offset: number) => {
+      s.mode = 'anchored'
+      s.anchor = { element, key: keyOf(element), offset }
+    }
+    /**
+     * The end follows, but never past the start of the reply it follows: a reply taller than the transcript stops with
+     * its first line near the top, as a messenger does, and the chat is anchored there. Never moves up to that start:
+     * a reader who scrolled past it on their own keeps the end. True when it stopped at the start.
+     */
+    const followTo = (element: HTMLElement): boolean => {
+      const article = s.followed?.isConnected ? s.followed : null
+      const end = element.scrollHeight - element.clientHeight
+      const start = article ? element.scrollTop + article.getBoundingClientRect().top - element.getBoundingClientRect().top - LANDING_MARGIN : Infinity
+      if (article && start < end - 0.5 && start >= element.scrollTop - 1) {
+        write(element, Math.max(0, start))
+        anchorOn(article, LANDING_MARGIN)
+        return true
+      }
+      if (end - element.scrollTop >= 0.5) write(element, element.scrollHeight)
+      return false
+    }
+    const restore = (element: HTMLElement) => {
+      let anchor = s.anchor
+      if (anchor && !anchor.element.isConnected && anchor.key) {
+        const again = element.querySelector<HTMLElement>(`:scope > [data-turn-key="${CSS.escape(anchor.key)}"]`)
+        if (again) anchor = s.anchor = { ...anchor, element: again }
+      }
+      if (anchor && !anchor.element.isConnected) {
+        // It went (the loading line above the rows): the next row that showed with it holds the place instead.
+        const stand = anchor.next?.find((row) => row.element.isConnected)
+        if (stand) anchor = s.anchor = { element: stand.element, key: keyOf(stand.element), offset: stand.offset, next: anchor.next!.filter((row) => row !== stand) }
+      }
+      if (!anchor || !anchor.element.isConnected) {
+        s.anchor = capture(element)
+        return
+      }
+      const offset = anchor.element.getBoundingClientRect().top - element.getBoundingClientRect().top
+      if (Math.abs(offset - anchor.offset) >= 0.5) write(element, element.scrollTop + offset - anchor.offset)
+    }
+    /**
+     * Puts the chat back as its mode says, after anything changed size or was drawn. From a ResizeObserver
+     * (`later`) its state is drawn on the next frame: drawn at once, Go to latest would resize the chat inside the
+     * observer's own delivery.
+     */
+    let syncing = 0
+    const settle = (later = false) => {
+      const element = lane()
+      if (!element || s.moving === 'end') return
+      if (s.mode === 'follow' && !s.moving) followTo(element)
+      // A landing's smooth scroll is left to run: its own scroll events move the anchor with it.
+      else if (s.mode === 'anchored' && !(s.moving === 'landing' && s.smooth)) restore(element)
+      if (!later) sync()
+      else if (!syncing) syncing = requestAnimationFrame(() => { syncing = 0; sync() })
+    }
+    /** Where the reader left the chat: at its end it follows, else it is anchored where it shows. */
+    const readPlace = (element: HTMLElement) => {
+      if (fromEnd(element) < END_SLACK) {
+        s.mode = 'follow'
+        s.unseen = false
+      } else {
+        s.mode = 'anchored'
+        s.anchor = capture(element)
+      }
+    }
+    const endLandingNow = (cancel: boolean) => {
+      if (s.moving !== 'landing') return
+      s.landing += 1
+      s.moving = undefined
+      if (cancel) cancelBotNavigation(botRef.current)
+    }
+    /**
+     * While a smooth scroll of ours runs, the reader's wheel stops it and turns the chat itself (`smoothWheel`): the
+     * browser carries such a scroll on through a wheel, and stopping it in a passive listener eats that turn. The
+     * listener is not passive, so it is only there for as long as the smooth scroll runs.
+     */
+    let wheelOn: HTMLElement | null = null
+    const smoothWheel = (event: WheelEvent) => {
+      const element = lane()
+      if (!element || !s.smooth) return
+      event.preventDefault()
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1
+      const top = element.scrollTop + event.deltaY * unit
+      interrupt(false)
+      element.scrollTo({ top, behavior: 'instant' })
+    }
+    const smoothOn = (element: HTMLElement) => {
+      s.smooth = true
+      if (wheelOn === element) return
+      wheelOn?.removeEventListener('wheel', smoothWheel)
+      wheelOn = element
+      element.addEventListener('wheel', smoothWheel, { passive: false })
+    }
+    const smoothOff = () => {
+      s.smooth = false
+      wheelOn?.removeEventListener('wheel', smoothWheel)
+      wheelOn = null
+    }
+    /**
+     * The reader took over: a landing is over and nothing of ours moves the chat any more. A smooth scroll of ours
+     * stops where it is (`stop`), before their own scroll (a key, touch, the scrollbar) starts.
+     */
+    const interrupt = (stop = true) => {
+      const element = lane()
+      if (!s.moving || !element) return
+      endLandingNow(true)
+      s.moving = undefined
+      if (stop && s.smooth && typeof element.scrollTo === 'function') {
+        element.scrollTo({ top: element.scrollTop, behavior: 'instant' })
+        s.expected = element.scrollTop
+      }
+      smoothOff()
+      readPlace(element)
+      sync()
+    }
+    /** A fold the reader toggled has drawn: one that left them at the end follows it again. */
+    const foldSettles = () => {
+      cancelAnimationFrame(s.folding)
+      s.folding = requestAnimationFrame(() => {
+        s.folding = requestAnimationFrame(() => {
+          s.folding = 0
+          const element = lane()
+          if (!element || s.moving || s.mode !== 'anchored' || fromEnd(element) >= END_SLACK) return
+          s.mode = 'follow'
+          s.unseen = false
+          sync()
+        })
+      })
+    }
+    const beginLanding = (): BotScrollLanding => {
+      const element = lane()
+      s.landing += 1
+      const own = s.landing
+      s.moving = 'landing'
+      s.mode = 'anchored'
+      if (element) s.anchor = capture(element) ?? s.anchor
+      sync()
+      const isCurrent = () => s.landing === own && s.moving === 'landing'
+      return {
+        isCurrent,
+        end: () => {
+          if (!isCurrent()) return
+          endLandingNow(false)
+          // Where it left the chat counts as the reader's place: at the end (a message already in view there, or a
+          // landing that failed) the chat follows the end again; higher up it holds what shows.
+          const now = lane()
+          if (now) readPlace(now)
+          sync()
+        }
+      }
+    }
+    const handle: BotTranscriptScrollHandle = {
+      beginLanding,
+      scrollTo(top, behavior) {
+        const element = lane()
+        if (!element) return
+        if (behavior === 'smooth' && typeof element.scrollTo === 'function') {
+          smoothOn(element)
+          element.scrollTo({ top, behavior: 'smooth' })
+          return
+        }
+        if (typeof element.scrollTo === 'function' && s.smooth) {
+          // Stops a smooth scroll of ours still on its way, which setting the position alone may not.
+          element.scrollTo({ top, behavior: 'instant' })
+          smoothOff()
+          s.expected = s.lastTop = element.scrollTop
+        } else write(element, top)
+        // The chat now holds where this put it, before anything is drawn or measured again.
+        if (s.mode === 'anchored') s.anchor = capture(element) ?? s.anchor
+      },
+      place(element, margin) {
+        const transcriptElement = lane()
+        if (!transcriptElement) return
+        const top = () => element.getBoundingClientRect().top - transcriptElement.getBoundingClientRect().top
+        write(transcriptElement, transcriptElement.scrollTop + top() - margin)
+        anchorOn(element, top())
+        sync()
+      },
+      holdPlace() {
+        const element = lane()
+        if (!element) return
+        interrupt()
+        s.mode = 'anchored'
+        s.anchor = capture(element) ?? s.anchor
+        foldSettles()
+        sync()
+      },
+      foldAt(element) {
+        const transcriptElement = lane()
+        if (!transcriptElement) return
+        interrupt()
+        const offset = element.getBoundingClientRect().top - transcriptElement.getBoundingClientRect().top
+        anchorOn(element, offset < 0 ? LANDING_MARGIN : offset)
+        foldSettles()
+        sync()
+      }
+    }
+    let findLanding: BotScrollLanding | undefined
+    return {
+      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff,
+      onScroll(): { following: boolean; down: boolean } {
+        const element = lane()
+        if (!element) return { following: s.mode === 'follow' && !s.moving, down: true }
+        const top = element.scrollTop
+        const down = top >= s.lastTop
+        const ours = s.expected !== undefined && Math.abs(top - s.expected) < 1
+        s.expected = undefined
+        if (ours && s.moving === 'landing') s.anchor = capture(element) ?? s.anchor
+        if (!ours) {
+          if (s.moving === 'end') {
+            // Reaching the end finishes the way there; a scroll back up is the reader taking over.
+            if (fromEnd(element) < 1) {
+              s.moving = undefined
+              smoothOff()
+            } else if (top < s.lastTop - 1) interrupt()
+          } else if (s.moving === 'landing') {
+            // The landing's own scroll: the chat holds wherever it takes the reader.
+            s.anchor = capture(element) ?? s.anchor
+          } else readPlace(element)
+        }
+        s.lastTop = top
+        sync()
+        return { following: s.mode === 'follow' && !s.moving, down }
+      },
+      followEnd(article: HTMLElement | null) {
+        const element = lane()
+        if (!element || s.mode !== 'follow' || s.moving) return
+        if (article) s.followed = article
+        followTo(element)
+        sync()
+      },
+      toEnd() {
+        const element = lane()
+        endLandingNow(true)
+        s.moving = undefined
+        s.mode = 'follow'
+        s.unseen = false
+        s.followed = null
+        if (element && fromEnd(element) >= 1) {
+          if (!motionOff() && typeof element.scrollTo === 'function') {
+            s.moving = 'end'
+            smoothOn(element)
+            element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+          } else write(element, element.scrollHeight)
+        }
+        sync()
+      },
+      beginLanding() { findLanding = beginLanding() },
+      endLanding() {
+        findLanding?.end()
+        findLanding = undefined
+      }
+    }
+  }, [transcript])
+
+  // After every draw of the chat: a send from here goes to the end; a reply is followed at the end and counted as unseen
+  // away from it; then the chat is put back as its mode says.
+  const { botId, lastSeq, newestReply, sent } = options
+  useLayoutEffect(() => {
+    const element = transcript.current
+    if (!element) return
+    const s = controller.s
+    if (s.seen.botId !== botId) {
+      // Another bot's chat in the same view: it opens at its end.
+      controller.endLandingNow(false)
+      controller.smoothOff()
+      Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, unseen: false })
+      s.seen = { botId, lastSeq: undefined, sent }
+    } else if (sent > s.seen.sent) {
+      controller.endLandingNow(true)
+      controller.smoothOff()
+      Object.assign(s, { mode: 'follow', moving: undefined, followed: null, unseen: false })
+    } else if (newestReply && s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {
+      const row = element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newestReply)}"]`)
+      const article = row?.closest<HTMLElement>('article') ?? row
+      if (s.mode === 'follow') s.followed = article ?? s.followed
+      // A reply the chat stopped at as it streamed, posted now, is the one the reader is looking at: not unseen.
+      else if (!article || s.anchor?.element !== article) s.unseen = true
+    }
+    s.seen = { botId, lastSeq, sent }
+    controller.settle()
+  })
+
+  // Anything that changes size after it is drawn (approval cards below the chat narrowing it, a picture or applet
+  // loading, a bubble growing) is put back as the mode says. A `details` fold the reader opens (expired action reviews)
+  // stays where they opened it. The reader's own scroll input stops a smooth scroll of ours.
+  useLayoutEffect(() => {
+    const element = transcript.current
+    if (!element) return
+    byLane.set(element, controller.handle)
+    const s = controller.s
+    const summary = (event: Event) => {
+      const target = event.target instanceof Element ? event.target.closest('summary') : null
+      if (target instanceof HTMLElement && element.contains(target)) controller.handle.foldAt(target)
+    }
+    // A wheel while a smooth scroll of ours runs is `smoothWheel`'s; any other ends what moves the chat.
+    const wheel = () => { if (!s.smooth) controller.interrupt() }
+    const input = () => controller.interrupt()
+    const pointer = (event: PointerEvent) => { if (event.target === element) controller.interrupt() }
+    const key = (event: KeyboardEvent) => {
+      const target = event.target
+      if (!SCROLL_KEYS.has(event.key) || (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)))) return
+      controller.interrupt()
+    }
+    const ended = () => {
+      controller.smoothOff()
+      if (s.moving !== 'end') return
+      // A smooth scroll to the end that stopped short of it (the chat grew on the way) finishes at once.
+      s.moving = undefined
+      controller.settle()
+    }
+    element.addEventListener('click', summary, true)
+    element.addEventListener('wheel', wheel, { passive: true })
+    element.addEventListener('touchstart', input, { passive: true })
+    element.addEventListener('pointerdown', pointer)
+    element.addEventListener('keydown', key)
+    element.addEventListener('scrollend', ended)
+    const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => controller.settle(true))
+    let rows: MutationObserver | undefined
+    if (sizes) {
+      sizes.observe(element)
+      for (const child of Array.from(element.children)) sizes.observe(child)
+      rows = new MutationObserver((changes) => {
+        for (const change of changes) {
+          change.addedNodes.forEach((node) => { if (node instanceof Element) sizes.observe(node) })
+          change.removedNodes.forEach((node) => { if (node instanceof Element) sizes.unobserve(node) })
+        }
+      })
+      rows.observe(element, { childList: true })
+    }
+    return () => {
+      byLane.delete(element)
+      element.removeEventListener('click', summary, true)
+      element.removeEventListener('wheel', wheel)
+      element.removeEventListener('touchstart', input)
+      element.removeEventListener('pointerdown', pointer)
+      element.removeEventListener('keydown', key)
+      element.removeEventListener('scrollend', ended)
+      cancelAnimationFrame(s.folding)
+      controller.smoothOff()
+      rows?.disconnect()
+      sizes?.disconnect()
+    }
+  }, [controller, transcript])
+
+  useLayoutEffect(() => {
+    byBot.set(botId, controller.handle)
+    return () => { if (byBot.get(botId) === controller.handle) byBot.delete(botId) }
+  }, [botId, controller])
+
+  return { away, unseen, onScroll: controller.onScroll, followEnd: controller.followEnd, toEnd: controller.toEnd, beginLanding: controller.beginLanding, endLanding: controller.endLanding }
+}

@@ -183,6 +183,21 @@ describe('work that asks', () => {
     expect(f.store.listActivations(botId).filter((row) => row.lane === 'chat')).toHaveLength(chatTurns + 1)
   })
 
+  it('a reply in the owner’s words on its nudge answers it, and quotes the nudge it was written on', async () => {
+    const { workId, work, bubble, questionId } = await workThatAsks()
+    await endTurn(work)
+    f.clock.now = Date.parse(f.store.question(questionId)!.nextAt!)
+    await f.bots.deliverDueReminders()
+    await flush()
+    const nudge = chatOf(f, botId).find((message) => message.question?.questionId === questionId && message.question.nudge)!
+    expect(nudge.id).not.toBe(bubble.id)
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Flat A, please', clientRequestId: 'typed-nudge', replyTo: nudge.id })
+    await flush()
+    expect(message).toMatchObject({ activationId: workId, answers: { questionId, tapped: false }, replyTo: { id: nudge.id } })
+    expect(f.store.message(message.id)?.replyTo).toBe(nudge.id)
+    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { text: 'Flat A, please', by: 'owner' } })
+  })
+
   it('answering one piece of work’s question carries on only that one', async () => {
     const flats = await workThatAsks('Flat hunt', 'w1')
     await endTurn(flats.work)
