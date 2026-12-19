@@ -233,6 +233,17 @@
       "expiresAt": "2026-12-19T07:30:21.870Z"
     },
     {
+      "task": "perf/thread-db-page-count-index",
+      "session": "animatrix-k-3e806e",
+      "machine": "animatrix-k",
+      "branch": "perf/thread-db-page-count-index",
+      "paths": [
+        "src/mms/data/threadDb/threadDbEngine.ts"
+      ],
+      "claimedAt": "2026-12-19T10:32:52.223Z",
+      "expiresAt": "2026-12-19T12:32:52.223Z"
+    },
+    {
       "task": "prompt-prefix-hygiene",
       "session": "animatrix-k-492823",
       "machine": "animatrix-k",
