@@ -537,7 +537,9 @@ describe('ACP sessions', () => {
       return { control, result, prompts, questions }
     }
 
-    it.each([["a person's", true], ["an agent's", false]] as const)("%s steer during a tool goes in as the next prompt when the prompt ends; nothing is cancelled", async (_name, person) => {
+    // A person's steer waits for the running tool only, then cancels the prompt (Interrupt & send's path, no click); an
+    // agent's note waits for the prompt's end, and nothing is cancelled for it.
+    it.each([["a person's", true], ["an agent's", false]] as const)("%s steer during a tool goes in as the next prompt once the tool (person) or the prompt (agent) ends", async (_name, person) => {
       const toolStarted = gate()
       const finish = gate()
       const agent = scriptedAgent({
@@ -561,9 +563,9 @@ describe('ACP sessions', () => {
       expect(turn.control.log).toEqual([])
       finish.open()
       expect((await turn.result).text).toBe('All 12 passed.\n\nthen Use pnpm, not npm')
-      expect(agent.cancels).toEqual([])
+      expect(agent.cancels).toEqual(person ? ['native-1'] : [])
       expect(turn.prompts()).toEqual(['work', STEER])
-      expect(turn.control.log.map(([event]) => event)).toEqual(['offer:boundary', 'providerOwned', 'consumed'])
+      expect(turn.control.log.map(([event]) => event)).toEqual([person ? 'offer:interrupt' : 'offer:boundary', 'providerOwned', 'consumed'])
       expect(turn.control.read).toEqual([STEER])
     })
 
@@ -1281,8 +1283,8 @@ describe('ACP rows keep the agent\'s words', () => {
     ])
   })
 
-  // Interrupt & send cuts the prompt; the next prompt carries the steer, and Mousse puts a blank line into the reply's
-  // text between the two prompts' words.
+  // Nothing runs, so the steer cuts the prompt by Interrupt & send's path with no click; the next prompt carries the
+  // steer, and Mousse puts a blank line into the reply's text between the two prompts' words.
   it.each([
     ['while the reply row is still open', false],
     ['sent now after a tool call, with a lone space written after it', true]
@@ -1308,9 +1310,8 @@ describe('ACP rows keep the agent\'s words', () => {
     const turn = savedTurn(agent)
     await steerable.opened
     turn.hold.steer('Use pnpm')
-    await vi.waitFor(() => expect(turn.hold.wait()?.reason.interruptible).toBe(true))
-    expect(turn.hold.interrupt()).toEqual({ ok: true })
     const result = await turn.result
+    expect(turn.hold.log.map(([event]) => event)).toEqual(['offer:interrupt', 'providerOwned', 'consumed'])
     expect(result.text).toBe(afterTool ? 'old \n\n    next' : 'old\n\n    next')
     expect(turn.hold.read).toEqual(['Use pnpm'])
     expect(turn.rows()).toEqual([

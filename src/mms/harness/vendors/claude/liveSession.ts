@@ -538,6 +538,12 @@ export interface SteerOptions {
   canProceed?: () => boolean
   /** Interrupt & send: the calls to stop, with the task each runs as when Claude Code reported one. */
   foreground?: () => ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>
+  /**
+   * The interrupt is Mousse's own (a steer while only reads or waits run), not a person's click: while background agents
+   * or tasks are live, the turn is never interrupted for it (that would stop them too). The steer, pushed `now`, is
+   * then taken once the calls end; a call Claude Code runs as a task is still stopped by its task.
+   */
+  automatic?: boolean
 }
 
 /** A push met a cancel in progress; the caller waits for `afterCancel()` and pushes again. */
@@ -1078,7 +1084,7 @@ export class LiveSession<Turn = unknown> {
       run.deferredResult = undefined
       run.steerIds.add(id)
       pushed?.(id)
-      if (options.interrupt) void this.stopForeground(run, query, id, options.foreground?.() ?? [], options.canProceed)
+      if (options.interrupt) void this.stopForeground(run, query, id, options.foreground?.() ?? [], options.canProceed, options.automatic)
       return id
     } finally {
       run.steerInFlight--
@@ -1095,10 +1101,10 @@ export class LiveSession<Turn = unknown> {
    * Interrupt & send for the steer `id` already pushed (`next`): the tools the turn waits for stop, as for a new one.
    * Resolves once the stop is settled: every `stopTask` answered, and the interrupt it falls back to sent or not.
    */
-  stopFor(run: LiveRun, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean): Promise<void> {
+  stopFor(run: LiveRun, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean, automatic = false): Promise<void> {
     const query = this.query
     if (!query || run.settled || run.abandoned || this.dead || run.read.has(id)) return Promise.resolve()
-    return this.stopForeground(run, query, id, calls, canProceed)
+    return this.stopForeground(run, query, id, calls, canProceed, automatic)
   }
 
   /** Moves the foreground subagent `callId` to the background. False: it could not be moved (it stays in the foreground). */
@@ -1131,7 +1137,7 @@ export class LiveSession<Turn = unknown> {
    *   own request, whose aborted result the run waits past (a steered run ends at the steer's own result), so the run
    *   would never end.
    */
-  private stopForeground(run: LiveRun, query: Query, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean): Promise<void> {
+  private stopForeground(run: LiveRun, query: Query, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean, automatic = false): Promise<void> {
     // WebFetch and WebSearch end at the push itself (spike S1): an interrupt would only stop background work too.
     const stoppable = calls.filter((call) => !call.toolName || !PUSH_ENDS_TOOLS.has(call.toolName))
     if (stoppable.length === 0) return Promise.resolve()
@@ -1142,6 +1148,8 @@ export class LiveSession<Turn = unknown> {
       if (interrupted || run.read.has(id) || run.settled || run.abandoned || this.dead || this.query !== query) return
       // The fallback comes later than the click: a question or a compaction since then keeps the turn running.
       if (canProceed && !canProceed()) return
+      // Mousse's own interrupt never stops the turn's background agents and tasks with it.
+      if (automatic && this.obligations.size > 0) return
       interrupted = true
       // An earlier Send now's interrupt is still landing: it ends the command, and this steer goes in with that one. A
       // second interrupt could abort the request that carries both, after the command's aborted result had cleared them.

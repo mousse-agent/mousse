@@ -3340,7 +3340,7 @@ export class OrchestratorService extends EventEmitter {
       queue: this.runEngine.queue,
       // A question Mousse itself asks (`question_ask`, an approval) holds the turn as a provider's does: the call that
       // asks is not a foreground tool, and `asking` holds what waits instead.
-      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}) })),
+      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.safeToStop ? { safeToStop: true as const } : {}) })),
       // While anyone asks the person something in this thread (the provider, Mousse, a turn another computer started),
       // nothing goes in: a message never answers a card.
       asking: () => awaiting.size > 0 || this.questions.listPendingForThread(threadId).length > 0,
@@ -18393,7 +18393,7 @@ export class OrchestratorService extends EventEmitter {
       const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
-        providerOwned: (token) => delivery.providerOwned(token),
+        providerOwned: (token, opts) => delivery.providerOwned(token, opts),
         consumed: (token) => delivery.consumed(token),
         rejected: (token, rejectOpts) => delivery.rejected(token, rejectOpts),
         uncertain: (token) => delivery.uncertain(token),
