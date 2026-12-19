@@ -108,6 +108,8 @@ export interface WindowTurnStatus extends ReadOrder {
    * to the mark of the transcript a window was last sent, the window holds the service's messages.
    */
   messagesMark?: string
+  /** A thread of another computer answered from the copy of its stream on this computer's disk: its turn is not now's. */
+  savedCopy?: true
 }
 
 /** Every thread's status through one window's connection (`activityForSender`). */
@@ -243,6 +245,8 @@ export interface ThreadSnapshotResult {
   activeTurn: { active: boolean; running: boolean }
   /** The service's state of the thread's turn (absent from an older service). */
   turnState?: unknown
+  /** A thread of another computer answered from the copy of its stream on this computer's disk, before the live one. */
+  savedCopy?: boolean
   connectionFailed: boolean
   /** A long transcript of another computer arrives as its newest part: the older messages are loaded from `before`. */
   earlier?: { before: string; count: number }
@@ -1177,7 +1181,7 @@ export class GuiMmsController extends EventEmitter {
     const needed = clearsGap && session.client.requiresResnapshot
     if (clearsGap) session.client.clearResnapshotFlag()
     const instance = session.client.hello?.instanceId
-    let status: { turnState?: TurnState; turnSnapshot?: unknown; turnHeld?: unknown; activeTurn?: { active?: boolean; running?: boolean }; activity?: string; revision?: number; messagesMark?: unknown }
+    let status: { turnState?: TurnState; turnSnapshot?: unknown; turnHeld?: unknown; activeTurn?: { active?: boolean; running?: boolean }; activity?: string; revision?: number; messagesMark?: unknown; savedCopy?: unknown }
     try {
       // `statusOnly` builds just these fields; a service that does not know it answers in full, without the transcript.
       // A thread on another computer is asked as before: its router passes on only the keys it knows.
@@ -1196,6 +1200,7 @@ export class GuiMmsController extends EventEmitter {
           ? { turnHeld: Object.prototype.hasOwnProperty.call(status.turnSnapshot, threadId) }
           : {}),
       ...(typeof status?.messagesMark === 'string' ? { messagesMark: status.messagesMark } : {}),
+      ...(status?.savedCopy === true ? { savedCopy: true } : {}),
       ...readOrder(instance, threadId, status?.revision)
     }
   }

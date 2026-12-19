@@ -31,7 +31,7 @@ import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
 import type { ViewedPullRequest } from '../../shared/pullRequests'
 import type { ChatMode } from '../../shared/types'
-import { DEFAULT_CHAT_MODE } from '../../shared/types'
+import { DEFAULT_CHAT_MODE, isTurnStoppable } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
@@ -769,6 +769,12 @@ export interface AppState {
   setTurnState: (state: TurnState) => void
   setTurnSnapshot: (snap: TurnStateSnapshot) => void
   /**
+   * A thread is being opened: a turn held for it that has ended may be old (main's `forgetEndedTurn` says why), so it
+   * is not shown until the thread's read says what its turn is now. A turn held as running, and a Stop this window is
+   * still waiting on, stay.
+   */
+  forgetEndedTurn: (threadId: string) => void
+  /**
    * Shows the thread's turn stopped at once, until the daemon confirms or contradicts it. Returns the request's
    * `requestedAt`, or undefined when nothing runs.
    */
@@ -1251,6 +1257,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       if (s.openingThreadId) set({ openingThreadId: null })
       return false
     }
+    // Its ended turn, if one is held, shows only once its read says so.
+    get().forgetEndedTurn(id)
     if (s.turnStates[id]?.phase === 'queued') {
       set((current) => ({ ...workspace, ...switchPatch(current, id) }))
       return false
@@ -1648,6 +1656,13 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const sharedStops = sharedEntries(s.stopRequests, stopRequests)
     if (sharedTurns === s.turnStates && sharedStops === s.stopRequests) return s
     return { turnStates: sharedTurns, stopRequests: sharedStops }
+  }),
+  forgetEndedTurn: (threadId) => set((s) => {
+    const held = s.turnStates[threadId]
+    if (!held || isTurnStoppable(held) || s.stopRequests[threadId]) return s
+    const turnStates = { ...s.turnStates }
+    delete turnStates[threadId]
+    return { turnStates }
   }),
   markStopRequested: (threadId) => {
     const current = get().turnStates[threadId]
