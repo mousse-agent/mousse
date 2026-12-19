@@ -4373,6 +4373,9 @@ export class OrchestratorService extends EventEmitter {
       .then((result) => {
         if (result.status !== 'accepted') throw new Error(result.reason)
         recordedRunId = result.runId
+        // The thread's admission is this run's from now on: a steer sent before its turn starts joins it (`steerTarget`),
+        // not the run that ended before Claude started this turn.
+        if (reserved && session.turnAdmitted && !session.activeTurn && session.admissionRunId === undefined) this.publishTurnAdmission(session, result.runId)
         const backgroundNotice = backgroundNoticeOf(info)
         const payload: ContinuationTurnPayload = { kind: 'continuation', threadId, runId: result.runId, continuationId: info.id, note, ...(backgroundNotice.length ? { backgroundNotice } : {}) }
         engine.outbox.enqueue({ effectId: `effect:${result.runId}:turn.start:1`, threadId, runId: result.runId, kind: 'turn.start', payload })
@@ -16531,9 +16534,28 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * The run a steer sent now joins: the turn that runs, or the run that holds the thread's admission (a turn being set
+   * up, a turn Claude started itself whose run is made). Never a run that is over: a turn state left from a completed,
+   * failed or stopped run names no target, and the steer then waits first in the queue.
+   */
   private steerTarget(session: ThreadSession): string | undefined {
     if (!session.isTurnRunning()) return undefined
-    return session.activeTurn?.runId ?? session.admissionRunId ?? this.turnStates.get(session.threadId)?.turnId ?? undefined
+    const runId = session.activeTurn?.runId ?? session.admissionRunId ?? this.turnStates.get(session.threadId)?.turnId ?? undefined
+    if (!runId) return undefined
+    let run: RunRecord | null | undefined
+    try {
+      run = this.runEngine.getRun(runId)
+    } catch {
+      run = undefined
+    }
+    if (run && TERMINAL_RUN_STATUSES.has(run.status)) return undefined
+    if (!session.activeTurn && session.admissionRunId !== runId) {
+      // Only the turn state names it: it must still be a live turn.
+      const phase = this.turnStates.get(session.threadId)?.phase
+      if (!run || !phase || !holdsSteerPhase(phase)) return undefined
+    }
+    return runId
   }
 
   private async sendOwned(
