@@ -1416,16 +1416,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channels: info.channels
       }
       checkSummary(summary)
+      const detail = await port['groups.channels.info']({ groupId, channelId: general.channelId })
+      if (!valid()) return false
       const upsert = (list: GroupSummary[]) => {
         const existing = list.find((g) => g.groupId === groupId)
         const next: GroupSummary = existing?.hosted ? { ...summary, hosted: true } : summary
         return existing ? list.map((g) => (g.groupId === groupId ? next : g)) : [...list, next]
       }
-      // Show the newly created/joined Group in the sidebar right away while checking #general.
-      set({ groups: upsert(get().groups), refreshing: false })
-      const detail = await port['groups.channels.info']({ groupId, channelId: general.channelId })
-      if (!valid()) return false
-      const currentSummary = upsert(get().groups).find((g) => g.groupId === groupId)!
+      const groups = upsert(get().groups)
+      const currentSummary = groups.find((g) => g.groupId === groupId)!
       const view = checkDetails(currentSummary, general.channelId, info, detail)
       const target = { groupId, channelId: general.channelId }
       resetRetry()
@@ -1434,7 +1433,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       read++
       prefs().last.set(groupId, general.channelId)
       expand(groupId, true)
-      const groups = upsert(get().groups)
       set({
         groups,
         invitationOps: retainedInvitations(groups),

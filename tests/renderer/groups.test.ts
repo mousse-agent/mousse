@@ -502,3 +502,39 @@ it('shows and opens a newly created Group immediately via groups.info without bl
   expect(state().target).toEqual({ groupId: 'created-1', channelId: 'gen-1' })
   void bgRefresh
 })
+
+it('does not insert an unverified Group when openReceipt fails on groups.channels.info, and keeps refreshing true until it commits', async () => {
+  const api = atlas()
+  state().activate('receipt-fail')
+  await state().connect('receipt-fail', api)
+  const newGroup = {
+    ...api.group,
+    groupId: 'created-2',
+    name: 'PendingGroup',
+    revision: '1',
+    channels: [{ channelId: 'gen-2', name: 'general', isGeneral: true, unread: 0 }]
+  }
+  const origInfo = api['groups.info']
+  const origDetail = api['groups.channels.info']
+  api['groups.info'] = async (input) => (input.groupId === 'created-2' ? newGroup : origInfo(input))
+  const heldDetail = Promise.withResolvers<never>()
+  api['groups.channels.info'] = async (input) =>
+    input.groupId === 'created-2' ? heldDetail.promise : origDetail(input)
+
+  const heldList = Promise.withResolvers<{ groups: typeof api.group[] }>()
+  vi.spyOn(api, 'groups.list').mockImplementationOnce(() => heldList.promise)
+  const bgRefresh = state().refresh()
+  const opening = state().openReceipt('created-2', 'gen-2', () => true)
+  await Promise.resolve()
+  expect(state().refreshing).toBe(true)
+  expect(state().groups.map((g) => g.groupId)).not.toContain('created-2')
+
+  heldDetail.reject(Object.assign(new Error('boom'), { code: 'unavailable' }))
+  await expect(opening).rejects.toMatchObject({ code: 'unavailable' })
+  expect(state().groups.map((g) => g.groupId)).not.toContain('created-2')
+  expect(state().refreshing).toBe(true)
+
+  heldList.resolve({ groups: [api.group, api.other] })
+  await bgRefresh
+  expect(state().refreshing).toBe(false)
+})
