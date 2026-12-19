@@ -18,6 +18,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Typing in a bot chat no longer lags in long chats.
 - Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
 - Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
+- The model you ask for a review now sits in your message where you typed it, so Backspace removes it, and you can pick how hard it thinks.
+- Reviews by Antigravity now start read-only instead of failing, and an agent that cannot be kept read-only reviews in a copy of its own.
 - A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.

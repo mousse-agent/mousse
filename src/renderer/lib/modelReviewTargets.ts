@@ -28,7 +28,9 @@ export interface ReviewInstanceInput {
   status: ReviewAccountStatus
   /** Why it is not ready, in a few words ("Signed out"). */
   statusText?: string
-  models: ReadonlyArray<{ id: string; label: string; favorite?: boolean; older?: boolean }>
+  /** Set when the entry cannot hold a review read-only (`childPolicy: 'isolated_only'`): its reviews run isolated. */
+  readOnly?: false
+  models: ReadonlyArray<{ id: string; label: string; favorite?: boolean; older?: boolean; efforts?: readonly string[]; defaultEffort?: string }>
 }
 
 export interface ReviewAccount {
@@ -40,6 +42,12 @@ export interface ReviewAccount {
   favorite: boolean
   /** When this account last ran this model in a thread or a review (ms), if it has. */
   lastUsedAt?: number
+  /** The reasoning levels this account runs the model at, lowest first, as its agent reports them; empty: no choice. */
+  efforts: string[]
+  /** The level its agent runs the model at when none is asked for, when it says. */
+  defaultEffort?: string
+  /** Whether its agent can be held read-only; when not, a review on it runs in a workspace of its own instead. */
+  supportsReadOnly: boolean
 }
 
 export type ReviewModelRank = 'favorite' | 'recent' | 'catalog'
@@ -67,7 +75,10 @@ export interface ReviewPick {
   modelLabel: string
   /** The account's name, shown beside the model only when several accounts offer it. */
   accountLabel?: string
+  /** The reasoning level, one the account offers for the model; absent: the model's own default. */
   effort?: string
+  /** The account cannot hold a review read-only, so the review runs in a workspace of its own (`Isolated review`). */
+  isolated?: true
 }
 
 /** A model last used on an account at a time: a thread's model, or a review started with it. */
@@ -169,7 +180,10 @@ export function collectReviewModels(input: {
         status: limited ? 'limited' : instance.status,
         statusText: limited ? limited.text : instance.status === 'ready' ? '' : instance.statusText ?? statusWord(instance.status),
         favorite: Boolean(entry.favorite),
-        ...(lastUsedAt !== undefined ? { lastUsedAt } : {})
+        ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+        efforts: [...(entry.efforts ?? [])],
+        ...(entry.defaultEffort && entry.efforts?.includes(entry.defaultEffort) ? { defaultEffort: entry.defaultEffort } : {}),
+        supportsReadOnly: instance.readOnly !== false
       })
     }
   }
@@ -204,10 +218,18 @@ function statusWord(status: ReviewAccountStatus): string {
   return status === 'signed_out' ? 'Signed out' : status === 'limited' ? 'At its usage limit' : status === 'unavailable' ? 'Unavailable' : ''
 }
 
-/** A row of a model search: the model, and the account the query named, if it named one. */
+/** A row of a model search: the model, and the account and reasoning level the query named, if it named them. */
 export interface ReviewMatch {
   model: ReviewModel
   account?: ReviewAccount
+  effort?: string
+}
+
+/** The level of `levels` a typed word names: the whole level (`xhigh`), else the first that starts with it (`xh`). */
+function effortMatching(levels: readonly string[], typed: string, whole = false): string | undefined {
+  const wanted = typed.trim().toLowerCase()
+  if (!wanted) return undefined
+  return levels.find((level) => level === wanted) ?? (whole ? undefined : levels.find((level) => level.startsWith(wanted)))
 }
 
 function accountMatches(account: ReviewAccount, wanted: string): boolean {
@@ -226,8 +248,8 @@ function modelMatchScore(model: ReviewModel, wanted: string): number {
 
 /**
  * The models a typed query names, best first (ties keep the ranking): `neon` or `gemini neon` by name or short name,
- * `neon:agy2` for that model on that account, and an account name alone (`agy2`, `antigravity-2`) for the models it
- * offers on it. An empty query lists them all.
+ * `neon:agy2` for that model on that account, `opus:xh` or `neon:agy2:high` at a reasoning level, and an account name
+ * alone (`agy2`, `antigravity-2`) for the models it offers on it. An empty query lists them all.
  */
 export function matchReviewModels(models: readonly ReviewModel[], query: string, limit = Infinity): ReviewMatch[] {
   const wanted = query.trim()
@@ -235,16 +257,11 @@ export function matchReviewModels(models: readonly ReviewModel[], query: string,
   const scored: Array<{ match: ReviewMatch; score: number; index: number }> = []
   models.forEach((model, index) => {
     if (colon >= 0) {
-      const modelPart = wanted.slice(0, colon).trim()
-      const accountPart = wanted.slice(colon + 1).trim()
+      const [modelPart = '', second = '', third] = wanted.split(':').map((part) => part.trim())
       const score = modelMatchScore(model, modelPart)
       if (!score) return
-      if (!accountPart) {
-        scored.push({ match: { model }, score, index })
-        return
-      }
-      const account = model.accounts.find((entry) => accountMatches(entry, accountPart))
-      if (account) scored.push({ match: { model, account }, score, index })
+      const named = namedAccountAndEffort(model, second, third)
+      if (named) scored.push({ match: { model, ...named }, score, index })
       return
     }
     const score = modelMatchScore(model, wanted)
@@ -262,28 +279,83 @@ export function matchReviewModels(models: readonly ReviewModel[], query: string,
 }
 
 /**
- * The model one typed word names exactly (`neon`, `opus`, `neon:agy2`), or null: what "ask <model> …" resolves. Only a
- * whole short name or name counts, never a prefix, so ordinary prose ("ask him") never turns into a review.
+ * What follows a model's name after `:` (`neon:agy2`, `opus:xhigh`, `neon:agy2:high`): an account, else a reasoning
+ * level of its default account; with a third part, the account and then the level. Null when they name neither.
+ * `whole` takes only a whole level, never the start of one.
+ */
+function namedAccountAndEffort(model: ReviewModel, second: string, third: string | undefined, whole = false): Omit<ReviewMatch, 'model'> | null {
+  const account = second ? model.accounts.find((entry) => accountMatches(entry, second)) : undefined
+  if (third !== undefined) {
+    if (second && !account) return null
+    const effort = effortMatching((account ?? model.defaultAccount).efforts, third, whole)
+    if (third && !effort) return null
+    return { ...(account ? { account } : {}), ...(effort ? { effort } : {}) }
+  }
+  if (!second || account) return account ? { account } : {}
+  const effort = effortMatching(model.defaultAccount.efforts, second, whole)
+  return effort ? { effort } : null
+}
+
+/**
+ * The model one typed word names exactly (`neon`, `opus`, `neon:agy2`, `opus:xhigh`), or null: what "ask <model> …"
+ * resolves. Only a whole short name, name or level counts, never a prefix, so ordinary prose ("ask him") never turns
+ * into a review.
  */
 export function findReviewModel(models: readonly ReviewModel[], word: string): ReviewMatch | null {
-  const [modelPart = '', accountPart] = word.toLowerCase().split(':', 2)
+  const [modelPart = '', second, third] = word.toLowerCase().split(':', 3)
   if (!modelPart) return null
   const model = models.find((entry) => entry.aliases.includes(modelPart) || squeeze(entry.label) === squeeze(modelPart) || entry.model.toLowerCase() === modelPart)
   if (!model) return null
-  if (accountPart === undefined) return { model }
-  const account = model.accounts.find((entry) => accountMatches(entry, accountPart))
-  return account ? { model, account } : null
+  if (second === undefined) return { model }
+  if (!second && third === undefined) return null
+  const named = namedAccountAndEffort(model, second, third, true)
+  return named ? { model, ...named } : null
 }
 
-/** What a pick of `match` runs on: the account named, else the model's default account. */
+/**
+ * What a pick of `match` runs on: the account named, else the model's default account, at its level
+ * (`reviewEffortFor`), isolated when that account cannot be held read-only.
+ */
 export function reviewPickOf(match: ReviewMatch): ReviewPick {
   const account = match.account ?? match.model.defaultAccount
+  const effort = reviewEffortFor(account, match.model.model, match.effort)
   return {
     instanceId: account.instanceId,
     model: match.model.model,
     modelLabel: match.model.label,
-    ...(match.model.accounts.length > 1 ? { accountLabel: account.label } : {})
+    ...(match.model.accounts.length > 1 ? { accountLabel: account.label } : {}),
+    ...(effort ? { effort } : {}),
+    ...(account.supportsReadOnly ? {} : { isolated: true as const })
   }
+}
+
+/** The model and account `pick` names among `models`, if they still offer it. */
+export function reviewAccountOf(models: readonly ReviewModel[], pick: Pick<ReviewPick, 'instanceId' | 'model'>): { model: ReviewModel; account: ReviewAccount } | undefined {
+  for (const model of models) {
+    if (model.model !== pick.model) continue
+    const account = model.accounts.find((entry) => entry.instanceId === pick.instanceId)
+    if (account) return { model, account }
+  }
+  return undefined
+}
+
+/**
+ * The pick for a model and account named without a level (a chip brought back by Undo, a draft kept across a restart):
+ * the names and level as they are now. A model no longer offered keeps what it was named, and a review of it is refused.
+ */
+export function reviewPickFor(models: readonly ReviewModel[], pick: ReviewPick): ReviewPick {
+  const found = reviewAccountOf(models, pick)
+  return found ? reviewPickOf({ model: found.model, account: found.account, ...(pick.effort ? { effort: pick.effort } : {}) }) : pick
+}
+
+/**
+ * The level a review of `model` on `account` runs at: `wanted` when the account offers it, else the level last picked
+ * for this model and account, else the level its agent runs it at by default; none when it offers no levels, or names no
+ * default (the agent then runs its own).
+ */
+export function reviewEffortFor(account: Pick<ReviewAccount, 'instanceId' | 'efforts' | 'defaultEffort'>, model: string, wanted?: string): string | undefined {
+  const offered = (level: string | undefined) => (level && account.efforts.includes(level) ? level : undefined)
+  return offered(wanted) ?? offered(rememberedReviewEffort(account.instanceId, model)) ?? offered(account.defaultEffort)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -304,7 +376,15 @@ export function reviewInstancesFromSnapshots(snapshots: readonly InstanceSnapsho
       label: snapshot.displayName,
       status,
       ...(statusText ? { statusText } : {}),
-      models: models.map((model) => ({ id: model.id, label: model.label, favorite: model.favorite, ...(model.older ? { older: true } : {}) }))
+      ...(snapshot.caps?.childPolicy === 'isolated_only' ? { readOnly: false as const } : {}),
+      models: models.map((model) => ({
+        id: model.id,
+        label: model.label,
+        favorite: model.favorite,
+        ...(model.older ? { older: true } : {}),
+        ...(model.capabilities.efforts.length ? { efforts: model.capabilities.efforts } : {}),
+        ...(model.capabilities.defaultEffort ? { defaultEffort: model.capabilities.defaultEffort } : {})
+      }))
     })
   }
   return instances
@@ -350,6 +430,10 @@ const usageLimits = new Map<string, { account?: Limit; pools: Array<{ name: stri
 const RECENT_KEY = 'mousse.reviewTargets.recent'
 const RECENT_KEPT = 30
 let recentReviews: ReviewUse[] | null = null
+const EFFORTS_KEY = 'mousse.reviewTargets.efforts'
+const EFFORTS_KEPT = 50
+/** The level last picked for each model and account, newest first. */
+let pickedEfforts: Array<{ instanceId: string; model: string; effort: string }> | null = null
 let version = 0
 const listeners = new Set<() => void>()
 let watchingUsage = false
@@ -501,11 +585,44 @@ export function noteReviewStarted(instanceId: string, model: string, at: number)
   changed()
 }
 
-/** For tests: forgets limits and recent reviews. */
+function savedEfforts(): Array<{ instanceId: string; model: string; effort: string }> {
+  if (pickedEfforts) return pickedEfforts
+  pickedEfforts = []
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(EFFORTS_KEY) ?? '[]') as unknown
+    if (Array.isArray(saved)) {
+      for (const entry of saved as Array<Partial<{ instanceId: string; model: string; effort: string }>>) {
+        if (typeof entry?.instanceId === 'string' && typeof entry.model === 'string' && typeof entry.effort === 'string') pickedEfforts.push({ instanceId: entry.instanceId, model: entry.model, effort: entry.effort })
+      }
+    }
+  } catch {
+    // A broken saved list starts empty: reviews then run at each model's default level.
+  }
+  return pickedEfforts
+}
+
+/** The level last picked for a review of `model` on `instanceId`, if one was. */
+export function rememberedReviewEffort(instanceId: string, model: string): string | undefined {
+  return savedEfforts().find((entry) => entry.instanceId === instanceId && entry.model === model)?.effort
+}
+
+/** A level picked for reviews of `model` on `instanceId`: the next pick of them runs at it while it is offered. */
+export function noteReviewEffort(instanceId: string, model: string, effort: string): void {
+  const kept = [{ instanceId, model, effort }, ...savedEfforts().filter((entry) => entry.instanceId !== instanceId || entry.model !== model)].slice(0, EFFORTS_KEPT)
+  pickedEfforts = kept
+  try {
+    globalThis.localStorage?.setItem(EFFORTS_KEY, JSON.stringify(kept))
+  } catch {
+    // Storage full or unavailable: the level holds until the app closes.
+  }
+}
+
+/** For tests: forgets limits, recent reviews and picked levels. */
 export function resetReviewTargetsForTest(): void {
   refusedLimits.clear()
   usageLimits.clear()
   recentReviews = null
+  pickedEfforts = null
   changed()
 }
 
