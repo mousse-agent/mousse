@@ -1,4 +1,5 @@
 import type {
+  AssistantMessage,
   ImageContent,
   Message,
   TextContent,
@@ -17,7 +18,16 @@ import { contextCompactionPoint, DEFAULT_COMPACTION_RESERVE_TOKENS } from '../..
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from './steer'
 import { estimateMessageTokens, MESSAGE_OVERHEAD, withoutMissingImages } from './contextEstimate'
 import { isMousseContext } from '../../shared/mousseContext'
-import { nativeAgentAssistantMessage } from '../providers/nativeAgentHistory'
+
+/** Preserve native transport text and available provider usage in the canonical transcript. */
+export function nativeAgentAssistantMessage(text: string, model: string, provider: string, usage?: AssistantMessage['usage'] | null): AssistantMessage {
+  return {
+    role: 'assistant', content: [{ type: 'text', text }], provider, model,
+    api: 'openai-completions', stopReason: 'stop', timestamp: Date.now(),
+    usage: usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+  }
+}
 
 // Shared with Settings, which shows where a thread compacts.
 export { DEFAULT_COMPACTION_RESERVE_TOKENS, EXACT_COMPACTION_USAGE_RATIO } from '../../shared/settings'

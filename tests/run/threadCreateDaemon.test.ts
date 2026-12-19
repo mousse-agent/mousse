@@ -82,7 +82,7 @@ class VendorAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host, this)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,

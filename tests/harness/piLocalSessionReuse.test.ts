@@ -40,7 +40,7 @@ class PiTurns implements ProviderAdapter {
     this.turns.push(input)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    host.context.nativeHistoryAfterTurn('ok')
+    host.context.headEntryIdAfterTurn('ok')
     return { text: 'ok', aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef }
   }
 

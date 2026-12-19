@@ -145,26 +145,44 @@ export interface TurnInput {
    */
   appletInstructions?: string
   /**
-   * Prior turns serialised for prompt injection (`nativeAgentHistory`, ending before the admitted
-   * user message).
+   * Immutable `ChatMessage.id` of the latest model-delivered entry strictly before this turn
+   * (`latestModelHeadEntryId`), or `null` when none exists (fresh chat or right after `/clear`).
+   * Runtimes match their saved native session against this cursor instead of hashing transcript text.
    */
-  nativeHistory?: string
+  headEntryId?: string | null
+  /**
+   * Bounded cold-restore prompt preamble (`sliceRecentExchanges`) used only when a runtime starts a
+   * fresh session instead of resuming an existing one. Empty when none exists or when
+   * `historyHandedOver` already prepended a transfer block to `prompt`.
+   */
+  priorHistory?: string
+  /**
+   * Latest durable attempt checkpoint for `(threadId, instanceId)` from `RunEngine.latestCheckpoint`,
+   * so a runtime adopts a compacted replacement session ID published in SQLite even after a restart.
+   */
+  priorCheckpoint?: {
+    sessionId?: string
+    headEntryId?: string
+    runtimeKey?: string
+    nativeCutId?: string
+    runStatus: 'completed' | 'interrupted' | 'uncertain'
+  }
   /**
    * The orchestrator handed history over in the prompt this turn (a provider switch's handover,
-   * which then stands in for the transcript and leaves `nativeHistory` empty, or a fork's portable
+   * which then stands in for the transcript and leaves `priorHistory` empty, or a fork's portable
    * handover of its parent): no native session the runtime kept for the thread may be resumed in
    * its place.
    */
   historyHandedOver?: boolean
   /**
-   * Planning this turn's handoffs failed, so the turn carries its raw history only: whether a native
+   * Planning this turn's transfers failed, so the turn carries its raw history only: whether a native
    * session the runtime kept for the thread is still current (a fork's branch, with turns elsewhere
    * since) is unknown, and such a session is not resumed.
    */
   handoffUnplanned?: boolean
   /**
    * `ephemeral`: the turn runs in a session of its own, made for this turn and not kept for the
-   * thread (an agent definition's turn, PR 4 §6); `messages` and `nativeHistory` carry its whole
+   * thread (an agent definition's turn, PR 4 §6); `messages` and `priorHistory` carry its whole
    * conversation. Only an `exact` runtime is given one (`TurnSpec.session`).
    */
   session?: 'thread' | 'ephemeral'
@@ -376,7 +394,7 @@ export interface TurnResult {
   contextModelKey?: string
   /**
    * Complete native active transcript after the turn. Empty for prompt-injected runtimes: their
-   * reply reaches the canonical transcript through `AdapterHost.context.nativeHistoryAfterTurn`.
+   * reply reaches the canonical transcript through `AdapterHost.context.headEntryIdAfterTurn`.
    */
   nativeMessages: Message[]
   providerRef: ProviderRef
@@ -518,17 +536,15 @@ export interface AdapterHost {
   prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
   context: {
     /**
-     * Appends the turn's reply (with the metrics reported through `TurnSink.providerMetrics`) to
-     * the canonical transcript, once, persists it and returns the serialised history the runtime
-     * fingerprints for session resume (`commitConversation`).
+     * Commits the turn's reply (with metrics reported through `TurnSink.providerMetrics`) and
+     * returns the immutable `ChatMessage.id` head cursor that the runtime stores for session resume.
      */
-    nativeHistoryAfterTurn(text: string): string
+    headEntryIdAfterTurn(text: string, options?: { noReply?: boolean }): string | null
     /**
-     * The serialised canonical history as the next turn will see it, without appending a reply. A
-     * runtime that resumes a native session fingerprints it after a stopped turn, so the next turn
-     * can resume.
+     * The current immutable `ChatMessage.id` head cursor without appending a reply. A runtime that
+     * keeps its session after a stopped or failed turn records this cursor so the next turn resumes.
      */
-    nativeHistoryNow?(): string
+    headEntryIdNow?(): string | null
   }
 }
 

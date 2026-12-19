@@ -40,7 +40,7 @@ import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnS
 import { mcpAttachable, type ChildPreflight, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
 import type { McpAttachmentProvider } from '../run/mcp/MousseMcpServer'
 import type { TurnSettlement } from '../run/mcp/McpCredentials'
-import type { ProviderRef } from '../run/types'
+import type { ProviderCheckpoint, ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -299,9 +299,10 @@ export interface HarnessGateway {
   canCompactConversation(instanceId: string): boolean
   /**
    * `/compact` on the instance a thread runs on: its own compaction of the thread's native session.
-   * False when it has none or compacted nothing (`DriverRuntime.compactConversation`).
+   * Returns the resulting `ProviderCheckpoint` for durable publication, or `null` when it has none
+   * or compacted nothing (`DriverRuntime.compactConversation`).
    */
-  compactConversation(request: NativeCompactRequest): Promise<boolean>
+  compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
   /**
    * Drops the thread's native session on `instanceId`, so its next turn starts a new one with the full history
    * (a runtime compaction whose result Mousse did not take).
@@ -2382,10 +2383,10 @@ export class Harness implements HarnessGateway {
     return Boolean(this.recordOrUndefined(instanceId)?.runtime.compactConversation)
   }
 
-  async compactConversation(request: NativeCompactRequest): Promise<boolean> {
+  async compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null> {
     const record = this.recordOrUndefined(request.instanceId)
     const runtime = record?.runtime
-    return runtime?.compactConversation ? runtime.compactConversation(request) : false
+    return runtime?.compactConversation ? runtime.compactConversation(request) : null
   }
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {

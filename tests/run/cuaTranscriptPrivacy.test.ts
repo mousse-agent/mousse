@@ -84,7 +84,7 @@ function turnInput(overrides: Partial<TurnInput> = {}): TurnInput {
 const host = (): AdapterHost => ({
   tools: {},
   bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text: string) => text }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text: string) => text }
 } as unknown as AdapterHost)
 const control = (): TurnControl => ({ drainSteer: () => undefined, heartbeat: () => {} })
 
@@ -215,7 +215,7 @@ async function cursorRows() {
     input: { threadId: 'thread', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'Fill the note', cwd: home, nativeHistory: '', signal: new AbortController().signal } as unknown as TurnInput,
     sink: { ...transcript.sink, text: () => {}, thinking: () => {} } as unknown as TurnSpec['sink'],
     control: { drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    host: { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
   }
   await (await harness.startTurn(spec)).result
   return transcript

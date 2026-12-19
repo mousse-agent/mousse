@@ -134,7 +134,7 @@ describe('a secret given through the card', () => {
       sink.providerRef({ provider: input.llmProvider, model: input.model })
       if (agentToolResult) {
         // A later turn: what the runtime is sent again (the history, the prompt) is kept to be checked.
-        laterTurnInputs.push(JSON.stringify({ messages: input.messages, nativeHistory: input.nativeHistory, prompt: input.prompt }))
+        laterTurnInputs.push(JSON.stringify({ messages: input.messages, priorHistory: input.priorHistory, prompt: input.prompt }))
         sink.text({ phase: 'complete', content: 'ok', contentIndex: 0 })
         return { text: 'ok', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef: { provider: input.llmProvider, model: input.model } }
       }

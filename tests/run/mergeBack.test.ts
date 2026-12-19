@@ -66,7 +66,7 @@ describe('merge-back (SPEC §16.2)', () => {
     const turn = pi.turns.at(-1)!
     expect(turn.threadId).toBe(parent.id)
     // The parent keeps its own history and receives the fork's runs 1–2 before the new message.
-    expect(turn.nativeHistory).toContain('Design the API')
+    expect(turn.priorHistory).toContain('Design the API')
     expect(turn.prompt.startsWith('<transfer label="merge-back (runs 1-2)">')).toBe(true)
     expect(turn.prompt).toContain('Try variant B')
     expect(turn.prompt).toContain('reply to Polish variant B')

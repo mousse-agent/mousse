@@ -39,9 +39,9 @@ export function withClosure(event: AcpToolEvent, aborted: boolean): AcpToolEvent
 /** The slice of an ACP agent's runtime a turn drives. */
 export interface AcpTurnClient {
   chat(input: AcpChatInput): Promise<string>
-  commitConversation(threadId: string, history: string): void
-  /** A turn that did not finish: the history it left, so the next turn may resume the agent's session (`AcpSessions.commitInterrupted`). */
-  commitInterrupted?(threadId: string, history: string): void
+  commitConversation(threadId: string, headEntryId: string | null): void
+  /** A turn that did not finish: the head cursor it left, so the next turn may resume (`AcpSessions.commitInterrupted`). */
+  commitInterrupted?(threadId: string, headEntryId: string | null): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
   configured(): boolean
@@ -136,7 +136,8 @@ export class AcpAdapter implements ProviderAdapter {
         images: input.images,
         signal: input.signal,
         turnPreamble: host.bridge?.turnPreamble || undefined,
-        history: input.nativeHistory,
+        headEntryId: input.headEntryId ?? null,
+        history: input.priorHistory,
         // SPEC §15.2: the Mousse MCP server in the ACP session (HTTP, or the stdio bridge when the
         // agent does not advertise HTTP) and the session instructions in the session's first prompt.
         mcp: host.bridge?.mcp ?? null,
@@ -210,9 +211,8 @@ export class AcpAdapter implements ProviderAdapter {
         }
       })
     } catch (error) {
-      // A stopped or failed turn, or one a usage limit ended: the history it left (its request, no reply), so the next
-      // turn resumes the agent's session where the runtime judged that safe, instead of handing the history over again.
-      if (host.context.nativeHistoryNow) client.commitInterrupted?.(input.threadId, host.context.nativeHistoryNow())
+      // A stopped or failed turn, or one a usage limit ended: record the head cursor it left.
+      if (host.context.headEntryIdNow) client.commitInterrupted?.(input.threadId, host.context.headEntryIdNow())
       throw error
     } finally {
       acceptingContext = false
@@ -241,7 +241,7 @@ export class AcpAdapter implements ProviderAdapter {
       })
       sink.usage(usage)
     }
-    client.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(text))
+    client.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text))
     streams.thinking.complete()
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`

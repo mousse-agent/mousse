@@ -228,8 +228,9 @@ export class CodexAdapter implements ProviderAdapter {
     const bot = host.bot
     // A bot's turn works in its files folder: what Codex runs there without asking stays the bot's own.
     const cwd = (bot ? bot.workspace?.files ?? bot.workspace?.scratch : undefined) ?? input.cwd ?? service.standaloneWorkspace(input.threadId)
-    const history = input.nativeHistory
-    if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, history ?? '')
+    const headEntryId = input.headEntryId ?? null
+    const history = input.priorHistory
+    if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, headEntryId)
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
@@ -253,6 +254,7 @@ export class CodexAdapter implements ProviderAdapter {
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      headEntryId,
       history,
       // SPEC §15.2/§15.3: the Mousse MCP server in the thread's config, the session instructions as
       // developer instructions.
@@ -332,7 +334,7 @@ export class CodexAdapter implements ProviderAdapter {
       // A stopped turn, and one a usage limit ended, keep their Codex thread: the next turn resumes it (the request is in it).
       // A turn that failed otherwise leaves the record as it was.
       const limited = readUsageLimit(error) !== undefined
-      if ((input.signal.aborted || limited) && host.context.nativeHistoryNow) service.commitInterrupted?.(input.threadId, host.context.nativeHistoryNow())
+      if ((input.signal.aborted || limited) && host.context.headEntryIdNow) service.commitInterrupted?.(input.threadId, host.context.headEntryIdNow())
       // A turn that failed otherwise keeps its Codex thread only for a turn that continues it (`continuesFailedRequest`):
       // the next turn of the thread still starts a fresh one, as before.
       else if (!input.signal.aborted && service.failedThreadKept?.(input.threadId)) sink.sessionKept?.()
@@ -381,7 +383,7 @@ export class CodexAdapter implements ProviderAdapter {
       sink.usage(sinkUsage(result.usage))
     } else sink.providerMetrics({ realModelName, totalResponseTimeMs, ...(result.resumeLost ? { resumeLost: true } : {}) })
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(result.text))
+    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(result.text))
     streams.text.complete(result.text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {

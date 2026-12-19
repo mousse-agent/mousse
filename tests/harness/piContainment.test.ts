@@ -88,7 +88,7 @@ function turn(project: string, mcp: Recorder, overrides: Partial<TurnInput> = {}
     // The parent's writer is refused: every mutation-class call must be denied at the gate.
     tools: refuseWriter ? { toolAccess: { execute: async () => { throw new Error('mousse_writer_refused') } } as never } : {},
     bridge: { mcp: { url: `${mcp.url}/mcp`, token: 'fake-mcp-bearer' }, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy' },
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => `user: Say hello\nassistant: ${text}` }
+    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => `user: Say hello\nassistant: ${text}` }
   }
   return { input, sink, ctl: { drainSteer: () => undefined, heartbeat: noop }, host, tools }
 }

@@ -43,7 +43,8 @@ export interface SeenTurn {
   threadId: string
   prompt: string
   messages: Array<{ role: string; content: unknown }>
-  nativeHistory?: string
+  headEntryId?: string | null
+  priorHistory?: string
   cwd: string | null
 }
 
@@ -73,7 +74,8 @@ export class ScriptedAdapter implements ProviderAdapter {
       threadId: input.threadId,
       prompt: input.prompt,
       messages: input.messages.map((message) => ({ role: message.role, content: message.content })),
-      nativeHistory: input.nativeHistory,
+      headEntryId: input.headEntryId,
+      priorHistory: input.priorHistory,
       cwd: input.cwd
     })
     const providerRef: ProviderRef = { instanceId: input.instanceId, provider: input.llmProvider, model: input.model, ...(this.sessionId ? { sessionId: this.sessionId } : {}) }
@@ -85,7 +87,7 @@ export class ScriptedAdapter implements ProviderAdapter {
     }
     const text = await this.script(input)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,

@@ -720,14 +720,14 @@ export class AntigravityProviderService {
     return this.signInCheck
   }
 
-  /** Record only the canonical history that the owning turn durably committed. */
-  commitConversation(threadId: string, history: string): void {
-    this.acp.commitConversation(threadId, history)
+  /** Record the committed head entry cursor for the owning turn. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
+    this.acp.commitConversation(threadId, headEntryId)
   }
 
-  /** The history a turn that did not finish left: its session may be resumed from it (`AcpSessions.commitInterrupted`). */
-  commitInterrupted(threadId: string, history: string): void {
-    this.acp.commitInterrupted(threadId, history)
+  /** The head cursor a turn that did not finish left (`AcpSessions.commitInterrupted`). */
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
+    this.acp.commitInterrupted(threadId, headEntryId)
   }
 
   /** Per-thread private working directory for standalone ("No Project") chats. */

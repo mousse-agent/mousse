@@ -178,7 +178,7 @@ describe('a saved secret the owner allowed secret_read to show', () => {
           toolCallId: 'c', signal: new AbortController().signal, transport: 'mcp'
         })
         reply = `Here is your key: ${VALUE}`
-      } else laterInputs.push(JSON.stringify({ messages: input.messages, nativeHistory: input.nativeHistory, prompt: input.prompt }))
+      } else laterInputs.push(JSON.stringify({ messages: input.messages, priorHistory: input.priorHistory, prompt: input.prompt }))
       sink.text({ phase: 'complete', content: reply, contentIndex: 0 })
       return { text: reply, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef: { provider: input.llmProvider, model: input.model } }
     }

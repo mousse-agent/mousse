@@ -148,7 +148,7 @@ class SteeringAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text,
@@ -838,7 +838,7 @@ class ManualSteerAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text, aborted, modelName: 'Scripted', totalResponseTimeMs: 1,
@@ -1064,7 +1064,7 @@ class HoldingAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return { text, aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }

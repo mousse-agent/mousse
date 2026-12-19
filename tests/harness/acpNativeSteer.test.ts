@@ -148,7 +148,7 @@ function agyTurn(agent: ReturnType<typeof agyAgent>, options: { promptSilenceMs?
   const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 't', instanceId: 'antigravity', llmProvider: '', model: 'fast', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
   let settled = false
-  const result = adapter.startTurn(input, sink, hold.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
   void result.then(() => { settled = true }, () => { settled = true })
   const events = () => hold.log.map(([event, detail]) => `${event}:${detail}`)
   return { hold, sessions, result, events, settled: () => settled }
