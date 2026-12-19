@@ -60,7 +60,7 @@ try {
           setModel:async(id,modelOverride)=>{fixture.models.push([id,modelOverride]);if(fixture.modelError) throw new Error('Unable to save model');return {...useAppStore.getState().threads.find(t=>t.id===id),modelOverride}}
         },
         queue:{list:async()=>[],onUpdated:subscription},
-        orchestrator:{onTurnSteered:subscription,onQuestionsPending:subscription,onQuestionsCleared:subscription,
+        orchestrator:{onQuestionsPending:subscription,onQuestionsCleared:subscription,
           onConnectionFailed:subscription,isTurnActive:async()=>Boolean(fixture.turnRunning),getContextUsage:async()=>usage,
           abort:async(id)=>{fixture.calls.push(['abort',id]);fixture.turnRunning=false},
           sendToThread:async(id,request)=>{fixture.calls.push(['send',id,request.content]);if(fixture.pendingSend && fixture.turnRunning)return {queued:true};if(fixture.pendingSend){fixture.turnRunning=true;await new Promise(resolve=>fixture.resumeSend=()=>{fixture.sendResolved=true;fixture.turnRunning=false;resolve()})}return fixture.sendError ? {requestAcknowledged:false,error:{code:'delivery_rejected',message:'Delivery rejected'}} : {queued:false}}

@@ -136,6 +136,8 @@ const PROJECT_THREAD_PREVIEW_LIMIT = 5
 /** How long rows take to fold away on Show less (threads-sidebar.css, `.threads-sidebar-thread-list`). */
 const SHOW_LESS_MOTION_MS = 350
 const FEED_LIST_CLASS = 'threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-feed-list'
+/** Lists that draw only the cards in view (`ArchivedList`): the Threads tab's and Archived. */
+const WINDOWED_LIST_CLASSES = ['threads-sidebar-feed-list', 'threads-sidebar-archived-list']
 /** How long the pointer rests on a thread before its card opens. */
 const HOVER_CARD_DELAY_MS = 500
 // "No project", the last group of the Projects tree, opens, closes and clips like a project under this id,
@@ -1355,18 +1357,21 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   }
 
-  // The row of a thread a send is starting is scrolled into view in the frame that lists it.
-  const scrolledPendingRow = useRef<string | null>(null)
+  // The open thread's row (its parent's for a subagent) is scrolled into view once per thread, in the list the sidebar
+  // shows, in the frame that lists it: a thread opened from a link, or one a send is starting. A row already in view
+  // does not move the list. The Threads tab's list and Archived draw only the cards in view and reveal the open row
+  // themselves (`ArchivedList` `revealId`), so their rows are left to them.
+  const scrolledRow = useRef<string | null>(null)
   useLayoutEffect(() => {
-    const id = activeThreadId
-    if (!id || scrolledPendingRow.current === id || !pendingRows.some((row) => row.key === id)) return
+    const id = openSubagentParentId ?? activeThreadId
+    if (!id || scrolledRow.current === id) return
     const scroller = scrollRef.current
-    const row = scroller ? [...scroller.querySelectorAll<HTMLElement>('.threads-sidebar-thread[data-thread-id]')].find((item) => item.dataset.threadId === id && item.offsetParent !== null) : undefined
+    const row = scroller ? [...scroller.querySelectorAll<HTMLElement>('.threads-sidebar-thread[data-thread-id]')].find((item) => item.dataset.threadId === id && item.offsetParent !== null && !item.closest(`.${WINDOWED_LIST_CLASSES.join(', .')}`)) : undefined
     if (!scroller || !row) return
-    scrolledPendingRow.current = id
+    scrolledRow.current = id
     const delta = revealDelta(scroller.getBoundingClientRect(), row.getBoundingClientRect())
     if (delta) scroller.scrollTop += delta
-  }, [activeThreadId, pendingRows, expandedProjects, expandedProjectThreadLists])
+  }, [activeThreadId, openSubagentParentId, pendingRows, expandedProjects, expandedProjectThreadLists, archivedExpanded, sidebarView])
 
   // A project opened by the person shows its first rows, even under a tall "Needs me".
   useEffect(() => {
@@ -2561,6 +2566,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             renderRow={(thread) => renderThreadRow(thread, { root: true, layout: 'card' })}
             scrollRef={scrollRef}
             keepIds={feedKeepIds}
+            revealId={heldOpenId ?? undefined}
             className={FEED_LIST_CLASS}
             listProps={feedListProps}
           />

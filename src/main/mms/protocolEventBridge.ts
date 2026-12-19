@@ -464,11 +464,8 @@ export function bridgeProtocolEvent(
       console.error(`[title] generation failed for ${threadId}: ${err}`)
       return true
     }
-    case 'turn.steered': {
-      const text = (event.data as { text?: string })?.text ?? ''
-      broadcast('orchestrator:turn-steered', { threadId, text })
-      return true
-    }
+    // A steer shows in the transcript from the queue (`withPendingSteers`); the event is for protocol clients.
+    case 'turn.steered':
     case 'turn-steered':
     case 'server.shutdown':
       return true

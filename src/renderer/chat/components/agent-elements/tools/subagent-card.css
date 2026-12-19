@@ -520,3 +520,92 @@ button.subagent-notice-row:disabled {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
+
+/*
+ * A forked review (issue #3456): the same row, a ↗ that opens it beside the chat, and once it is done its reply
+ * opened under the row on one barely lifted surface. A click on the row folds it back to the row.
+ */
+.subagent-card-review {
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.subagent-card-review[data-open] {
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  box-shadow: inset 0 1px 0 var(--specular-top, transparent);
+}
+
+.subagent-card-review-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.subagent-card-review-row > .subagent-card {
+  flex: 1 1 auto;
+}
+
+.subagent-card-review .subagent-card-chevron {
+  --ui-collapse-chevron-turn: 180deg;
+}
+
+.subagent-card-open {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-faint);
+  cursor: pointer;
+}
+
+.subagent-card-open:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.subagent-card-open:focus-visible,
+.subagent-card-review-more:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.subagent-card-review-body {
+  padding: 0 12px 8px 42px;
+}
+
+.subagent-card-review-reply {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* A long reply opens cut to a few lines that fade out; the side panel has the rest. */
+.subagent-card-review-reply[data-capped] {
+  max-height: 280px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+
+.subagent-card-review-more {
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.subagent-card-review-more:hover {
+  color: var(--text-primary);
+}

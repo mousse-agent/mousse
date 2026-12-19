@@ -176,7 +176,7 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
         </nav>
       )}
       <header className="native-subagent-header">
-        <SubagentAvatar providerId={subagentIconId(card?.provider, inheritedProvider)} tone={tone} size={15} chip />
+        <SubagentAvatar providerId={subagentIconId({ provider: card?.provider, native: true }, inheritedProvider)} tone={tone} size={15} chip />
         <div className="native-subagent-heading">
           <h2 className="native-subagent-title">{title}</h2>
           <span className="native-subagent-meta">

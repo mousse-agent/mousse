@@ -104,7 +104,9 @@ function sample() {
       composer: rect(chat.querySelector('.chat-input-area')),
       turns: [...list.querySelectorAll('[data-turn-key]')].map(turn => Math.round(turn.getBoundingClientRect().top * 10) / 10),
       table: rect(list.querySelector('table')),
-      text: (list.textContent ?? '').length
+      // The messages' text, not the hover toolbars': a live reply's toolbar offers actions the warm view has none of
+      // (Review with…), hidden until hover and taking no room in the column.
+      text: (list.textContent ?? '').length - [...list.querySelectorAll('.chat-message-toolbar')].reduce((sum, bar) => sum + (bar.textContent ?? '').length, 0)
     })
   }
   if (sampling) requestAnimationFrame(sample)

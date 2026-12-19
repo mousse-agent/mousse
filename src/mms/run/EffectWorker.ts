@@ -9,8 +9,8 @@ export type EffectExecutor = (
 /**
  * Fibres per lane class (SPEC §12.3) for the effects that are not turns: `control` fibres claim only interrupts,
  * steers and answers, so a Stop reaches a live turn however many turns run; `replaySafe` fibres claim the replay-safe
- * kinds. `turn.start` has no fibres: one claimer starts turns as they come due, up to `maxTurns` at once
- * (`EffectWorkerOptions.maxTurns`).
+ * kinds. `turn.start` has no fibres: one claimer starts turns as they come due; only the start's backlog waits for
+ * the turn limit (`EffectWorkerOptions.maxTurns`).
  */
 export interface EffectWorkerFibres {
   control: number
@@ -33,25 +33,33 @@ export interface EffectWorkerOptions {
   /** Safety poll. Default 30 s. */
   pollMs?: number
   /**
-   * How many turns run at once across the service; more wait as `pending` rows, in order, and start as turns end.
-   * A person's new message may use one more (`INTERACTIVE_TURN_SQL`) and is always claimed first. Default 4.
+   * The turn limit for the start's backlog: a turn enqueued before the worker started or within `startupMs` of it (a
+   * resumed turn, a wake or a bot run the restart left) starts only while fewer than this many turns run; the rest wait
+   * as `pending` rows, in order, and start as turns end. Every turn enqueued later starts at once, as does a person's
+   * new or queued message (`INTERACTIVE_TURN_SQL`), which is also claimed first. Default 4.
    */
   maxTurns?: number
+  /**
+   * How long after the worker starts a newly enqueued turn still counts as the start's backlog: the start's recovery
+   * enqueues its wakes, bot runs and queued sends in the first seconds. Default 60 s.
+   */
+  startupMs?: number
   /**
    * A turn whose thread waits on a person (a question or approval) does not count toward `maxTurns`. `subscribe` is
    * called with a wake for when a thread starts waiting (the claimer may then start a turn); it returns its removal.
    */
   personWaits?: { waiting: (threadId: string) => boolean; subscribe: (onChange: () => void) => () => void }
   /**
-   * While turns are held at the limit, one more starts after this long, so turns that wait on each other (a parent on
-   * its subagent) or run for hours never hold the rest back for good. Default 30 s.
+   * While backlog turns are held at the limit, one more starts after this long, so turns that wait on each other (a
+   * parent on its subagent) or run for hours never hold the rest back for good. Default 30 s.
    */
   overflowEveryMs?: number
 }
 
 const DEFAULT_POLL_MS = 30_000
-/** Service-wide turn limit: a restart used to start ~18 resumed turns together (a 1.1 GB spike). */
+/** Turn limit for the start's backlog: a restart used to start ~18 resumed turns together (a 1.1 GB spike). */
 export const DEFAULT_MAX_TURNS = 4
+const DEFAULT_STARTUP_MS = 60_000
 const DEFAULT_OVERFLOW_EVERY_MS = 30_000
 
 /**
@@ -116,6 +124,9 @@ export class EffectWorker {
   private readonly overflowEveryMs: number
   /** When the worker started: a turn enqueued before it is a resumed one, never a person's new message. */
   private startedAt = ''
+  /** A turn enqueued before this is the start's backlog and waits for the turn limit; one enqueued after never does. */
+  private backlogUntil = ''
+  private readonly startupMs: number
   /** When the claimer last started a turn past the limit (or first found itself held at it). */
   private heldSince: number | null = null
   /** The thread of each turn the claimer started that has not settled. */
@@ -146,6 +157,7 @@ export class EffectWorker {
     this.maxTurns = Math.max(1, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
     this.personWaits = options.personWaits
     this.overflowEveryMs = Math.max(1, options.overflowEveryMs ?? DEFAULT_OVERFLOW_EVERY_MS)
+    this.startupMs = Math.max(0, options.startupMs ?? DEFAULT_STARTUP_MS)
   }
 
   get signal(): AbortSignal | undefined {
@@ -157,6 +169,7 @@ export class EffectWorker {
     const controller = new AbortController()
     this.stopController = controller
     this.startedAt = this.now()
+    this.backlogUntil = addMs(this.startedAt, this.startupMs)
     this.unsubscribe = this.outbox.subscribe(() => this.notify())
     this.unsubscribePersonWaits = this.personWaits?.subscribe(() => this.notify()) ?? null
     const lanes = Object.keys(this.fibres) as Array<keyof EffectWorkerFibres>
@@ -229,10 +242,10 @@ export class EffectWorker {
   }
 
   /**
-   * Claims due `turn.start`s and starts each without waiting for it to end, up to `maxTurns` running at once; a person's
-   * new message is claimed first and may use one turn more. The rest stay `pending`, in order, and are claimed as turns
-   * end; while held at the limit one more starts every `overflowEveryMs`. A turn also waits for its own thread's lane
-   * (one turn per thread at a time).
+   * Claims due `turn.start`s and starts each without waiting for it to end; a person's new or queued message is claimed
+   * first. A turn of the start's backlog (enqueued before `backlogUntil`) starts only while fewer than `maxTurns` run;
+   * held, it stays `pending`, in order, and is claimed as turns end, and one more starts every `overflowEveryMs`. Every
+   * other turn starts at once, however many run. A turn also waits for its own thread's lane (one turn per thread).
    */
   private async turnLoop(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
@@ -247,12 +260,9 @@ export class EffectWorker {
       }
       let effect: EffectRecord | null
       try {
-        effect =
-          active < this.maxTurns || overflow
-            ? this.outbox.claimNext(this.owner, now, { lanes: ['turn'], interactiveSince: this.startedAt })
-            : active < this.maxTurns + 1
-              ? this.outbox.claimNext(this.owner, now, { lanes: ['turn'], interactiveSince: this.startedAt, interactiveOnly: true })
-              : null
+        // At the limit only the backlog waits: a later turn or a person's message never waits for the overflow's tick.
+        const held = active >= this.maxTurns && !overflow
+        effect = this.outbox.claimNext(this.owner, now, { lanes: ['turn'], interactiveSince: this.startedAt, ...(held ? { enqueuedSince: this.backlogUntil } : {}) })
       } catch (error) {
         console.warn(`[effect-worker] claim failed: ${messageOf(error)}`)
         await this.idle(signal, generation, this.pollMs)
@@ -263,10 +273,10 @@ export class EffectWorker {
         this.startTurn(effect, signal)
         continue
       }
-      // Held at the limit: a turn's end wakes the claimer (`startTurn`); so do the overflow timer and the poll.
-      // After an overflow claim found nothing, nothing is due: wait as an idle claimer does.
+      // Held at the limit: a turn's end wakes the claimer (`startTurn`); so do the overflow timer, a turn coming due
+      // and the poll. After an overflow claim found nothing, nothing is due: wait as an idle claimer does.
       const held = active >= this.maxTurns && !overflow
-      const delay = held ? Math.min(this.pollMs, Math.max(1, this.overflowEveryMs - (Date.now() - (this.heldSince ?? Date.now())))) : this.idleDelay(now)
+      const delay = held ? Math.min(this.idleDelay(now), Math.max(1, this.overflowEveryMs - (Date.now() - (this.heldSince ?? Date.now())))) : this.idleDelay(now)
       await this.idle(signal, generation, delay)
     }
   }

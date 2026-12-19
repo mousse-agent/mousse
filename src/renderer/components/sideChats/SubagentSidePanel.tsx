@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+import type { SubagentSummary } from '../../../shared/subagents'
 import { useAppStore } from '../../stores/appStore'
 import { useOpenSubagent } from '../../stores/sideThreadStore'
 import { openThread } from '../../lib/openThread'
@@ -15,6 +17,15 @@ export function SubagentSidePanel() {
   const parentId = useAppStore((state) => state.activeThreadId)
   const parentName = useAppStore((state) => state.threads.find((entry) => entry.id === state.activeThreadId)?.name.trim())
   const open = useOpenSubagent(parentId)
+  // A forked subagent (a review) shows where it came from and offers its takeaway; any other shows neither. Read as
+  // its row's text, so a list update that changes only its siblings (each pushed row is a new object) draws nothing.
+  const forkedRow = useAppStore((state) => {
+    if (!parentId || !open) return undefined
+    const row = state.subagentsByParent[parentId]?.find((entry) => entry.childThreadId === open.id)
+    return row?.forkedFrom ? JSON.stringify(row) : undefined
+  })
+  const forkedSubagent = useMemo(() => (forkedRow ? (JSON.parse(forkedRow) as SubagentSummary) : undefined), [forkedRow])
+  const forked = useMemo(() => (parentId && forkedSubagent ? { parentThreadId: parentId, subagent: forkedSubagent } : undefined), [parentId, forkedSubagent])
   if (!parentId || !open) return null
   if (open.native) return <div className="side-chats-panel"><NativeSubagentPanel threadId={parentId} view={open.native} /></div>
 
@@ -35,6 +46,7 @@ export function SubagentSidePanel() {
         subtitle={parentName ? `Subagent of ${parentName}` : 'Subagent'}
         onOpenFull={popOut}
         onClose={close}
+        {...(forked ? { forked } : {})}
       />
     </div>
   )

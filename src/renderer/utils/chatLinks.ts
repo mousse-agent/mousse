@@ -220,10 +220,10 @@ export function openLinkedThread(linked: string): void {
     void readUnlistedThread(threadId).then((thread) => (thread === null ? missing(threadId) : unreachable(threadId)), () => unreachable(threadId))
   }
   const open = (threadId: string): void => {
-    // The sidebar shows Projects for now, keeping the saved list view. selectThread sets it with the switch out of Chats,
-    // after the navigation guards agree and together with the thread it opens, so a cancelled link changes nothing and
-    // the history records that thread and not the one the workspace showed before (see trackThreadHistory).
-    void selectThread(threadId, { reveal: 'projects' }).catch(() => failed(threadId))
+    // The sidebar keeps the list the person picked (out of Chats: the one used last) and shows the thread's row there.
+    // selectThread leaves Chats only after the navigation guards agree and together with the thread it opens, so a
+    // cancelled link changes nothing and the history records that thread, not the one shown before (trackThreadHistory).
+    void selectThread(threadId).catch(() => failed(threadId))
   }
   // Still the click that counts: the same profile, nothing else shown since, and no newer link clicked.
   const current = (): boolean => click === linkClicks && sameProfile() && navigationMark() === shown

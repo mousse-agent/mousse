@@ -7,13 +7,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
+- Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
+- The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
+- A long message sent into a running reply no longer leaves the chat on blank space when it folds.
+- Typing in a bot chat no longer lags in long chats.
+- Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
 - Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
+- A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.
 - A file a reply on another computer handed you now opens in the Files side panel instead of a popup.
 - A bot's picture saved again under the same name now shows the new version instead of the old one.
+- Opening a thread from a link now keeps the sidebar on the list you picked and scrolls to that thread.
+- Subagents keep the icon and model they ran on after you switch the parent thread's model.
 - The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
 - The sidebar keeps the list you picked (Projects or Threads) after a project path, a bot's "See all" or a thread link shows another one.
 - Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
