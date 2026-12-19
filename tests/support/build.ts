@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -8,13 +8,10 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, version as esbuildVersion, type BuildOptions } from 'esbuild'
@@ -25,11 +22,12 @@ import { buildPackagedNativeReader } from '../../scripts/build-net-native-reader
 /**
  * Test bundles built once per source state and shared by every test file and worker.
  *
- * Artifacts live under the temp directory, keyed by a digest of everything that can change
- * the output (source contents, build configuration, lockfile, Node and esbuild versions).
- * A directory lock serializes concurrent builders; a finished artifact is published by one
- * atomic rename, so readers never observe a partial build. Unchanged sources therefore cost
- * one digest pass instead of a bundle per test file, within a run and across runs.
+ * Artifacts live under this checkout's `node_modules/.cache/mousse-test-builds`, keyed by a
+ * digest of everything that can change the output (source contents, build configuration,
+ * lockfile, Node and esbuild versions). A directory lock serializes concurrent builders; a
+ * finished artifact is published by one atomic rename, so readers never observe a partial
+ * build. Unchanged sources therefore cost one digest pass instead of a bundle per test file,
+ * within a run and across runs.
  */
 
 const CACHE_VERSION = 1
@@ -83,47 +81,34 @@ function sourceTreeDigest(): string {
   return hash.digest('hex')
 }
 
-/**
- * Points the link `modules` at `target`. A link left pointing elsewhere, or at an installation since removed (a
- * dangling link, which `existsSync` reports as missing), is replaced: bundles beside it would not find their imports.
- */
-function linkModules(modules: string, target: string): void {
-  let current: string | undefined
-  try {
-    current = realpathSync(modules)
-  } catch {
-    current = undefined
-  }
-  if (current === target) return
-  const type = process.platform === 'win32' ? 'junction' : 'dir'
-  if (process.platform === 'win32') {
-    // A junction cannot be renamed over another: remove the stale one (`rmdirSync` never follows it), then link.
-    if (lstatSync(modules, { throwIfNoEntry: false })) rmdirSync(modules)
-    try {
-      symlinkSync(target, modules, type)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    }
-    return
-  }
-  // Another worker may be linking at once: each makes its own link and renames it into place.
-  const fresh = `${modules}.${process.pid}`
-  rmSync(fresh, { force: true })
-  symlinkSync(target, fresh, type)
-  renameSync(fresh, modules)
-}
-
-let cacheRootPath: string | undefined
 function cacheRoot(): string {
-  if (cacheRootPath) return cacheRootPath
-  // One folder per checkout: its bundles resolve that checkout's own installation, never another's.
-  const root = join(realpathSync(tmpdir()), 'mousse-test-builds', sha256(projectRoot).slice(0, 16))
-  mkdirSync(root, { recursive: true })
-  // Bundles keep runtime dependencies external, so they resolve from the real installation.
-  linkModules(join(root, 'node_modules'), realpathSync(join(projectRoot, 'node_modules')))
+  // Keep bundles inside this checkout's node_modules so external imports resolve natively without linking.
+  let root = projectRoot
+  for (const part of ['node_modules', '.cache', 'mousse-test-builds']) {
+    root = join(root, part)
+    let info = lstatSync(root, { throwIfNoEntry: false })
+    if (!info && part !== 'node_modules') {
+      mkdirSync(root, { recursive: true })
+      info = lstatSync(root, { throwIfNoEntry: false })
+    }
+    if (!info?.isDirectory()) {
+      throw new Error(`${root} must be a real directory (not missing or linked); run npm ci in this checkout`)
+    }
+  }
   const manifest = join(root, 'package.json')
-  if (!existsSync(manifest)) writeFileSync(manifest, JSON.stringify({ type: 'module' }) + '\n')
-  cacheRootPath = root
+  const info = lstatSync(manifest, { throwIfNoEntry: false })
+  if (info?.isFile()) return root
+  if (info) throw new Error(`${manifest} is not a real file; refusing to use it for the test build cache`)
+  const temporary = `${manifest}.${process.pid}.${randomUUID()}.tmp`
+  let created = false
+  try {
+    writeFileSync(temporary, JSON.stringify({ type: 'module' }) + '\n', { flag: 'wx' })
+    created = true
+    renameSync(temporary, manifest)
+  } catch (error) {
+    if (created) rmSync(temporary, { force: true })
+    if (!lstatSync(manifest, { throwIfNoEntry: false })?.isFile()) throw error
+  }
   return root
 }
 
@@ -356,7 +341,6 @@ async function productEntry(root: string, productName: string, source: string, r
       logLevel: 'silent',
       metafile: true
     })
-    // An input on another drive (node_modules linked from one) is recorded by its absolute path, so it is resolved, not joined.
     const inputs: Record<string, string> = {}
     for (const input of Object.keys(result.metafile.inputs)) {
       const path = resolve(projectRoot, input)
