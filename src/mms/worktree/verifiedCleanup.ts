@@ -684,8 +684,9 @@ async function finishCleanupAsync(home: string, record: CleanupRecord, beforeRem
     nextProof = reproved.proof
   }
   if (toRemove.length) {
+    if (!await sameFolderAsync(record)) return stop(`Cleanup stopped: ${record.deletingPath} is no longer the folder it renamed`, true)
     try { await removeRebuildableFoldersAsync(record.deletingPath, toRemove) }
-    catch (error) { return stop(`Cleanup stopped: a folder that can be rebuilt could not be deleted (${firstLine(error)})`, true) }
+    catch (error) { return stop(`Cleanup stopped: a folder that can be rebuilt could not be deleted (${firstLine(error)})`, false) }
   }
   record.proof = nextProof
   delete record.stopped

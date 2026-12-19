@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Cleaning up a finished worktree now discards ignored build and dependency folders instead of failing on size limits, while keeping other ignored files.
+
 - Computers can reconnect when their clocks differ by up to 30 seconds.
 - Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
 - In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.

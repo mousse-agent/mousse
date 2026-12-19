@@ -331,6 +331,7 @@ describe('rebuildable folder guards on cleanup and resume', () => {
 
     const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
     expect(result).toMatchObject({ success: false, kept: { code: 'cleanup_stopped', reason: expect.stringMatching(/another repository/) } })
+    expect(result.kept!.reason).not.toContain('was touched')
     const left = result.kept!.path!
     expect(existsSync(join(left, '.git'))).toBe(true)
     expect(existsSync(join(left, 'node_modules', 'mirror.git', 'HEAD'))).toBe(true)
@@ -379,5 +380,48 @@ describe('rebuildable folder guards on cleanup and resume', () => {
     expect(result).toMatchObject({ success: true, copy: { files: 1 } })
     expect(existsSync(info.path)).toBe(false)
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('target intact\n')
+  })
+
+  it('preserves and counts build/.env when .gitignore only ignores .env, and keeps explicit build/ disposable', async () => {
+    const f = setup()
+    writeFileSync(join(f.cwd, '.gitignore'), '.env\n')
+    git(f.cwd, 'add', '.gitignore'); git(f.cwd, 'commit', '-qm', 'ignore .env only')
+    const secret = Buffer.from('API_KEY=only-in-build-env\n')
+    const info = await f.manager.createWorktree('proof-build-env-only', f.cwd)
+    mkdirSync(join(info.path, 'build')); writeFileSync(join(info.path, 'build', '.env'), secret)
+
+    const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
+    expect(result).toMatchObject({ success: true, copy: { files: 1 } })
+    expect(existsSync(info.path)).toBe(false)
+    expect(restored(f.cwd, result.copy!.ref, 'build/.env').equals(secret)).toBe(true)
+
+    const f2 = setup()
+    writeFileSync(join(f2.cwd, '.gitignore'), 'build/\n')
+    git(f2.cwd, 'add', '.gitignore'); git(f2.cwd, 'commit', '-qm', 'ignore build explicitly')
+    const info2 = await f2.manager.createWorktree('proof-build-explicit', f2.cwd)
+    mkdirSync(join(info2.path, 'build')); writeFileSync(join(info2.path, 'build', 'app.js'), 'console.log(1)\n')
+
+    const result2 = await f2.manager.cleanupValidatedAgentWorktree(info2, { safeCheckout: true, keepIgnored: { owner: f2.owner } })
+    expect(result2.success).toBe(true)
+    expect(result2.copy).toBeUndefined()
+    expect(existsSync(info2.path)).toBe(false)
+  })
+
+  it('on resume, preserves build/.env when .gitignore switches from build/ to .env only', async () => {
+    const f = setup()
+    writeFileSync(join(f.cwd, '.gitignore'), 'ignored/\nbuild/\n')
+    git(f.cwd, 'add', '.gitignore'); git(f.cwd, 'commit', '-qm', 'ignore build')
+    const { info, deleting } = await crashed(f, 'proof-resume-build-env', {
+      prepare: (worktree) => { mkdirSync(join(worktree, 'build')); writeFileSync(join(worktree, 'build', 'old.js'), 'old\n') }
+    })
+    const secret = Buffer.from('SECRET=resume-env-only\n')
+    mkdirSync(join(deleting, 'build'), { recursive: true })
+    writeFileSync(join(deleting, 'build', '.env'), secret)
+    writeFileSync(join(deleting, '.gitignore'), 'ignored/\n.env\n')
+
+    const result = await f.manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: f.cwd }, { safeCheckout: true })
+    expect(result.success).toBe(true)
+    expect(existsSync(deleting)).toBe(false)
+    expect(result.late!.some((copy) => { try { return restored(f.cwd, copy.ref, 'build/.env').equals(secret) } catch { return false } })).toBe(true)
   })
 })
