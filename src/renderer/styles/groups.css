@@ -234,6 +234,9 @@
 .group-details .settings-item-control {
   text-transform: capitalize;
 }
+.group-details .group-retention-value {
+  text-transform: none;
+}
 .group-dialog [role='alert'],
 .group-workspace [role='alert'] {
   color: var(--danger);
