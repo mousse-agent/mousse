@@ -43,7 +43,7 @@ export function collectNeedingInput(
           via,
           under: under ?? subagent.childThreadId,
           ...(subagent.provider ? { provider: subagent.provider } : {}),
-          ...(subagent.computer ? { computer: subagent.computer.name } : {})
+          ...(subagent.computer && !subagent.computer.local ? { computer: subagent.computer.name } : {})
         })
       }
       if (depth < maxDepth && isRunningSubagent(subagent) && !visited.has(subagent.childThreadId)) {
