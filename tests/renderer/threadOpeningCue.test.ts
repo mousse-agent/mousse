@@ -5,8 +5,8 @@
  * - a switch that finishes within OPENING_CUE_MS shows no cue;
  * - a thread still opening after it shows the cue in the title, without renaming the thread still shown, and no ring on
  *   its row or card;
- * - a thread of another computer with nothing here is shown then, not held a second, with no ring over the transcript
- *   and no "Connecting…" in its composer (that means the app lost its own service);
+ * - a thread of another computer with nothing here is shown then, not held a second, with a quiet inline loading cue
+ *   in the empty transcript (no "Connecting…" in its composer, and never competing with Syncing… or Working);
  * - the thread before's Stop and approval never show under the new thread;
  * - a transcript that cannot be read says "Couldn't reach <computer>" with Retry, never the new-thread page, also for a
  *   thread that showed no messages before;
@@ -272,5 +272,53 @@ describe('opening a thread that is slow to show', () => {
     expect(shownThread()).toBe(WITH_MEDIA)
     expect(shellRenders.filter((render) => render.threadId === WITH_MEDIA).length).toBeGreaterThan(0)
     expect(shellRenders.filter((render) => render.threadId === WITH_MEDIA && render.files > 0)).toEqual([])
+  })
+
+  it('shows a quiet loading cue while an empty thread waits for its messages, and hides it for failure, offline, or active turn', async () => {
+    const useAppStore = await store()
+    await mount()
+
+    // Slow remote open: past OPENING_CUE_MS, switches to the empty thread and shows the inline loader (not composer Connecting…).
+    await click(REMOTE)
+    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
+    await wait(OPENING_CUE_MS + 30)
+    expect(shownThread()).toBe(REMOTE)
+    expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
+    expect(host.querySelector('.titlebar-path-opening')).toBeNull()
+    expect(host.querySelector('.chat')?.textContent ?? '').not.toContain('Connecting')
+
+    // Active turn suppresses the centered loader so Working is the only indicator.
+    await act(async () => {
+      useAppStore.getState().setTurnState({ threadId: REMOTE, turnId: 'run-r', phase: 'streaming', updatedAt: now })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
+
+    // Clear active turn: loader returns while still pending.
+    await act(async () => {
+      useAppStore.setState({ turnStates: {} })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
+
+    // Unreachable computer takes precedence over the loader (shows failure view with Retry).
+    await withStatus('offline')
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
+    expect(host.querySelector('.thread-opening-retry')).not.toBeNull()
+
+    // Back online, then messages arrive: loader clears immediately.
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    await act(async () => {
+      useComputersStore.setState({ byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } as never } })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
+
+    await act(async () => {
+      useAppStore.getState().applyThreadView({ threadId: REMOTE, messages: [message('r-1', 'Loaded reply')] as never })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
   })
 })
