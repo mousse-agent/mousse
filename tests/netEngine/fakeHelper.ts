@@ -2178,6 +2178,8 @@ export class FakeHelper {
               (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
             )
             for (const route of routes) {
+              // Direct QUIC: a way with no address, as the helper writes it.
+              if (route === 'quic://direct') continue
               const parsed = parseRoute(route)
               const loopback = parsed?.literal && isLoopbackIp(parsed.host)
               if (!parsed || parsed.kind === 'ssh' || (routeClass(parsed) === 'forbidden' && !loopback))

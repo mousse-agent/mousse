@@ -1,6 +1,6 @@
 import type { NetEngineDevice, NetEngineDirectMiss, NetEngineRelayKind, NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRelayDestination, parseRoute, relayLabel, relayName, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
+import { parseRelayDestination, parseRoute, relayLabel, relayName, relayText, routeClass, routeText, QUIC_ROUTE } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /**
@@ -633,8 +633,8 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   })
   for (const address of device.addresses ?? []) {
     routes.push(
-      address === 'quic'
-        ? { key: 'quic', cls: 'quic', state: 'available', remove: remove('quic') }
+      address === QUIC_ROUTE
+        ? { key: 'quic', cls: 'quic', state: 'available', remove: remove(QUIC_ROUTE) }
         : {
             key: address,
             cls: classOf(address) ?? 'public',

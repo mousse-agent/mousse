@@ -19,6 +19,10 @@ const HINT = `relay://relay.example.net:443/${ID}/${'B'.repeat(43)}`
 const identity = (name: string) => Buffer.from(`endpoint-${name}`).toString('hex')
 const relays = (): FakeRelays => ({ available: true, relays: [], peers: new Map(), grants: new Map() })
 
+/** Marks `node` on `on` as a computer on the owner's Mousse ID account (Plus): only its managed relay is automatic. */
+const asPlus = (on: Computer, node: string) =>
+  (on.mms.netEngine as unknown as { started: { peers: { update(node: string, change: { source: 'account' }): unknown } } }).started.peers.update(node, { source: 'account' })
+
 describe('relays (Phase 3)', () => {
   const fabric = new Fabric()
   let a: Computer, b: Computer, c: Computer
@@ -356,6 +360,7 @@ describe('relays trusted without asking', () => {
     // Signed in, blocks held, nothing paired: not in use.
     expect(h.mms.netEngine.status().plus?.relayInUse).toBeUndefined()
     ;({ ownerOnCaller: hOnG } = await fabric.pair(h, g))
+    asPlus(g, hOnG)
     // G's dial to H comes up on the Mousse relay: H's own inbound session runs through it.
     await eventually(() => expect(h.mms.netEngine.status().plus?.relayInUse).toBe(true))
     await eventually(() => expect(device(g, hOnG)).toMatchObject({ route: 'relay', viaKind: 'mousse' }))
@@ -364,6 +369,7 @@ describe('relays trusted without asking', () => {
   it('allows the Mousse relay without asking, asks about a relay never trusted here, and never takes back Not now', async () => {
     // Paired here when this test runs alone.
     if (!hOnG) ({ ownerOnCaller: hOnG } = await fabric.pair(h, g))
+    asPlus(g, hOnG)
     // The stranger lists the hosted relay's id beside its own address: the id is its word, and trusts nothing.
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks })
     const route = (destination: string, relay: string) => ({ destination, relay, from: 'manifest', approved: false, source: null })
@@ -459,6 +465,7 @@ describe('removing a relay route', () => {
 
   it('sends the helper the real destination for the window’s key, and keeps the no across a restart', async () => {
     const { ownerOnCaller: hOnG } = await fabric.pair(h, g)
+    asPlus(g, hOnG)
     const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: { state: 'funded', bytes_left: 5000, lasts_secs: 7200 } })
     const manifest = { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false }

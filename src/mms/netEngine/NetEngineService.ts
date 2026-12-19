@@ -41,7 +41,7 @@ import {
   routeClass,
   routeText,
   ticketDestinations,
-  type RouteClass
+  type RouteClass, QUIC_ROUTE
 } from '../../shared/netEngine/routes'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
@@ -1974,7 +1974,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
     // Direct QUIC is a way with no address: the helper refuses it without a relay route, and says why.
-    const route = address.trim().toLowerCase() === 'quic' ? 'quic' : this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
+    const route = address.trim().toLowerCase() === 'quic' || address.trim() === QUIC_ROUTE ? QUIC_ROUTE : this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
     if (!route)
       throw new NetError(
         'bad_request',

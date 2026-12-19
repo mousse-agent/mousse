@@ -651,7 +651,7 @@ describe('Settings → Devices, new networking', () => {
           node: 'n1',
           route: 'relay',
           online: true,
-          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic'],
+          addresses: ['wss://studio.example.com/mousse-net/1', 'tcp://100.101.7.9:47100', 'quic://direct'],
           relay: { allowed: ['relay://relay.example.net:443'] }
         })
       ]
@@ -1941,7 +1941,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           viaDestination: DESTINATION,
           transport: 'relay',
           relay: { allowed: [DESTINATION] },
-          addresses: ['quic'],
+          addresses: ['quic://direct'],
           directMisses: [{ kind: 'quic', why: 'no_answer', reason: 'no direct path: Deadline', at: 1 }]
         })
       ]

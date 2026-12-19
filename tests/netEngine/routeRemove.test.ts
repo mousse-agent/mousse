@@ -48,4 +48,18 @@ describe('removing a pairing’s own route', () => {
     await eventually(() => expect(device()?.addresses ?? []).not.toContain(OTHER))
     expect(device()?.approvedAddresses ?? []).not.toContain(OTHER)
   }, 120_000)
+
+  it('drops a removed Direct QUIC route by the helper’s name for it', async () => {
+    const hOnG = g.mms.netEngine.status().devices[0]!.node
+    const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
+    await g.dispatch('netEngine.address.add', { node: hOnG, address: 'quic' }, true)
+    expect(device()?.addresses).toContain('quic://direct')
+    // The helper removed it; this profile stopped before writing that down.
+    const known = fabric.network.knownFor(g.endpoint, h.endpoint)
+    known.owner = known.owner.filter((route) => route !== 'quic://direct')
+    known.approved.delete('quic://direct')
+    known.removed.add('quic://direct')
+    await fabric.restartEngine(g)
+    await eventually(() => expect(device()?.addresses ?? []).not.toContain('quic://direct'))
+  }, 120_000)
 })

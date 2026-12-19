@@ -33,6 +33,9 @@ export interface ParsedRoute {
 }
 
 export const WS_PATH_SUFFIX = '/mousse-net/1'
+
+/** How an added Direct QUIC route is written, by the helper and here: a way with no address of its own. */
+export const QUIC_ROUTE = 'quic://direct'
 const PATH_MAX_BYTES = 200
 
 // ---------------------------------------------------------------- addresses
