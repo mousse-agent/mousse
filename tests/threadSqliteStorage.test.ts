@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -278,24 +278,33 @@ describe('lifecycle records read off the event loop', () => {
     expect(reads).toEqual({ sync: 0, async: 0 })
   })
 
-  it('refuses a thread folder swapped for a link to itself while its records were read', async () => {
+  // Where the thread folder's link points once it is swapped mid-read: each must refuse, not read through the link.
+  it.each([
+    // The database stays the same file, so its own lstat and stamp still match the read.
+    { swappedTo: 'itself, database and all', blocker: /thread\.db#agents\.json: Lifecycle path is a link/, target: (dir: string) => `${dir}-real` },
+    // No database there, so the records are read as JSON files: the folders checked before the wait are checked again.
+    { swappedTo: 'a folder of JSON records without a database', blocker: /\/agents\.json: Lifecycle path is a link/, target: (dir: string) => {
+      mkdirSync(`${dir}-legacy`)
+      writeFileSync(join(`${dir}-legacy`, 'agents.json'), JSON.stringify([{ id: 'linked', status: 'done' }]))
+      return `${dir}-legacy`
+    } },
+  ])('refuses a thread folder swapped for a link to $swappedTo while its records were read', async ({ blocker, target }) => {
     const { store, ids } = profile(1)
     const dir = store.require(ids[0]!).location
     const client = sharedThreadDbClient()
     const call = client.call.bind(client)
-    // The database stays the same file, so its own lstat and stamp still match the read.
     vi.spyOn(client, 'call').mockImplementation((async (op: string, ...args: unknown[]) => {
       const answer = await (call as (op: string, ...args: unknown[]) => Promise<unknown>)(op, ...args)
       if (op === 'readLifecycleRecords') {
         renameSync(dir, `${dir}-real`)
-        symlinkSync(`${dir}-real`, dir)
+        symlinkSync(target(dir), dir)
       }
       return answer
     }) as typeof client.call)
     const callSync = vi.spyOn(client, 'callSync')
     const inventory = await buildResourceInventory(store, store.require(ids[0]!), {})
-    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(/thread\.db#agents\.json: Lifecycle path is a link/)]))
-    expect(inventory.resources.some((resource) => resource.kind === 'agent-session')).toBe(false)
+    expect(inventory.blockers).toEqual(expect.arrayContaining([expect.stringMatching(blocker)]))
+    expect(inventory.resources.filter((resource) => resource.kind === 'agent-session')).toEqual([])
     expect(callSync.mock.calls.filter(([op]) => op === 'readLifecycleRecords')).toHaveLength(0)
   })
 

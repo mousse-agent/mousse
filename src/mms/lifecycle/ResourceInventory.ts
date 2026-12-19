@@ -720,16 +720,16 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
       }
     } catch { /* The checks below fail the same way and say why. */ }
     if (ahead) yield ahead
+    // While the read was waited for, any folder this pass checked before may have been swapped for a link: from here
+    // every folder up to the profile is checked again, whichever kind of record the thread turns out to have.
+    if (ahead?.waited) currentLifecyclePassScope()?.verified.clear()
     noteThreadDatabase(task.location)
     if (existsSync(dbFile)) {
       const agentsPath = `${dbFile}#agents.json`
       const sessionsPath = threadRecordPath(task.location, DURABLE_SESSION_RECORD)
       const messagesPath = `${dbFile}#messages.json`
       try {
-        // After waiting for the read, every folder up to the profile is checked again, not taken from this pass's
-        // checks before the wait: one swapped for a link to the same database meanwhile still refuses.
-        if (ahead?.waited) withLifecyclePassScope(new LifecyclePassScope(currentLifecyclePassScope()?.reads), checkDatabase)
-        else checkDatabase()
+        checkDatabase()
         const loaded = readThreadLifecycleRecordsSync(task.location, ahead?.prefetched)
         preloadedSources.set(agentsPath, loaded.agents)
         preloadedSources.set(sessionsPath, loaded.sessions)
