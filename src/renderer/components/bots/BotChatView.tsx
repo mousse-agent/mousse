@@ -1410,6 +1410,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
+  // A web link in the chat opens in the bot's own browser, whichever browser the panel showed.
+  const openBrowser = useCallback(() => showSide('browser'), [showSide])
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
@@ -1753,7 +1755,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(shownRow(message, answering), remote, bot.id) }))), [messages, remote, bot.id, answering])
   const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
 
-  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} openBrowser={openBrowser} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}

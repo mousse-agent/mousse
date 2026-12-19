@@ -24,7 +24,6 @@ import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/thread
 import { parseRef } from '../../../shared/ref'
 import { useAppStore } from '../../stores/appStore'
 import { useBotsStore } from '../../stores/botsStore'
-import { useBotBrowserStore } from '../../stores/botBrowserStore'
 import { botIdHere, useSelfNode } from '../../lib/computers'
 import { openBotMessage } from '../../lib/botMessageLink'
 import { botFileKind } from './botFileKinds'
@@ -36,8 +35,8 @@ import { botFileKind } from './botFileKinds'
 
 export { reason, useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
+export function BotFilesProvider({ botId, open, failed, openBrowser, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
+  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(openBrowser ? { openBrowser } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
@@ -187,14 +186,12 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   if (route.kind === 'web') {
     const open = (event: MouseEvent<HTMLAnchorElement>) => {
       event.preventDefault()
-      if (!event.metaKey && !event.ctrlKey && host?.botId && !host.remote) {
+      if (!event.metaKey && !event.ctrlKey && host?.openBrowser && !host.remote) {
         const homeThreadId = useBotsStore.getState().bots.find((entry) => entry.id === host.botId)?.homeThreadId
         if (homeThreadId) {
           const app = useAppStore.getState()
-          const tabId = app.addBrowserTab(homeThreadId, { bot: true })
-          app.updateBrowserTab(tabId, { url: route.url, title: route.url })
-          app.setActiveBrowserTab(homeThreadId, tabId)
-          useBotBrowserStore.getState().openPane(host.botId)
+          app.updateBrowserTab(app.addBrowserTab(homeThreadId, { bot: true }), { url: route.url, title: route.url })
+          host.openBrowser()
           return
         }
       }
