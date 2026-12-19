@@ -1849,6 +1849,8 @@ describe('CodexAdapter', () => {
      */
     /** Mousse's own questions asked in the thread (`ask` cue), as its MCP server's `question_ask` asks them. */
     const asked: Array<Promise<unknown>> = []
+    /** What the `beforeCut` cue runs (set by a test). */
+    let beforeCut: () => void = () => {}
     const cues = (hold: HoldControl) => async (frame: unknown) => {
       const action = frame as { action: string; text?: string }
       if (action.action === 'ask') {
@@ -1865,9 +1867,11 @@ describe('CodexAdapter', () => {
         expect(hold.drained()).not.toContain(action.text ?? STEER)
       } else if (action.action === 'drained') await vi.waitFor(() => expect(hold.drained()).toContain(action.text ?? STEER))
       else if (action.action === 'now') hold.sendNow()
+      // Runs right before the next check at dispatch: something that changes between the drain and the cut going out.
+      else if (action.action === 'beforeCut') hold.beforeMayCut = beforeCut
       else throw new Error(`unknown cue ${JSON.stringify(frame)}`)
     }
-    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number; steerNote?: (token: string) => string | undefined } = {}) => {
+    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number; steerNote?: (token: string) => string | undefined; drainNote?: string } = {}) => {
       // As in the orchestrator: a question pending in the thread means the turn waits for a person.
       const hold = holdControl(CODEX_CAPS, { ...options, questions: { pending: () => questions.listPendingForThread('thread-1').length > 0 } })
       const transcript = frames === 'fixture'
@@ -1932,20 +1936,27 @@ describe('CodexAdapter', () => {
       expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
     })
 
-    it('Send now: the cut carries the note of the moment it goes out (`TurnControl.steerNote`), not one taken at the drain', async () => {
-      const NOTE = '[Mousse: note at the cut]'
+    it('Send now: the cut carries the note of the moment it goes out (`TurnControl.steerNote`), in place of the one taken at the drain', async () => {
+      // The drain's text ends with the note of its own moment; the calls change before the cut goes out.
+      const AT_DRAIN = '[Mousse: note at the drain]'
+      let current = '[Mousse: note between the drain and the cut]'
+      const AT_CUT = '[Mousse: note as the cut goes out]'
+      beforeCut = () => { current = AT_CUT }
       const { events } = await run([
         ...head(),
         started('cmd-1', 'sleep 20'),
         cue({ action: 'steer' }),
         cue({ action: 'held' }),
+        cue({ action: 'beforeCut' }),
         cue({ action: 'now' }),
         interrupt(6),
         inn({ id: 6, result: {} }),
         completed('interrupted'),
-        ...answers(7, `${STEER}\n\n${NOTE}`)
-      ], { steerNote: () => NOTE })
-      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}\n\n${NOTE}@drain-1`])
+        // Only the note of the cut's moment: the drain's own note is replaced, not kept beside it.
+        ...answers(7, `${STEER}\n\n${AT_CUT}`)
+      ], { steerNote: () => current, drainNote: AT_DRAIN })
+      beforeCut = () => {}
+      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}\n\n${AT_CUT}@drain-1`])
     })
 
     it('the boundary ends when the next server turn starts: a steer before that turn writes anything cuts it', async () => {
