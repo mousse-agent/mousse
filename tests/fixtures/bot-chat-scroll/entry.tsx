@@ -115,6 +115,8 @@ let live: Element | null = null
     for (const done of held.splice(0)) done()
   },
   open: (id: string) => { void openBotMessage('alpha', id) },
+  /** A new reply from the bot, a few lines long. */
+  reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
   speed: (speed: 'off' | 'normal') => setAnimationSpeed(speed),
   /** Where the chat is: its scroll, how far from its end, the Go to latest button's words, rows drawn and the lit message. */
   view: () => {
