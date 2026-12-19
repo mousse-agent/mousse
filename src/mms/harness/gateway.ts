@@ -33,7 +33,7 @@ import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEnt
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
 import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
-import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
+import { parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
 import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
@@ -253,6 +253,11 @@ export interface HarnessGateway {
    * model offers it or lists no levels, else the default its agent reports. Undefined when neither is known.
    */
   reasoningLevel(instanceId: string, model: string, effort?: string): string | undefined
+  /**
+   * The level a spoken turn on a model runs at instead (`spokenReasoningLevel`): the lowest the model offers, never above
+   * `reasoningLevel`. Undefined when the turn keeps its level.
+   */
+  spokenReasoningLevel(instanceId: string, model: string, effort?: string): string | undefined
   /** The name of the agent a model runs on, as Mousse shows it (an instance id, or a provider name): Claude Code, Codex, a Pi provider's name. */
   providerName(instanceId: string): string
   /**
@@ -2563,6 +2568,11 @@ export class Harness implements HarnessGateway {
     const levels = listed?.efforts ?? []
     if (effort && (effort === 'off' || !levels.length || levels.includes(effort))) return effort
     return listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined
+  }
+
+  spokenReasoningLevel(instanceId: string, model: string, effort?: string): string | undefined {
+    const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
+    return spokenReasoningLevel(listed?.efforts ?? [], this.reasoningLevel(instanceId, model, effort))
   }
 
   providerName(instanceId: string): string {

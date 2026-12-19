@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
 - Selecting text shows only Read aloud and Reply, Review with… in a message footer is now an icon button, and message timestamps and actions always sit below their message.
 - A message you send while Claude starts a turn by itself, after a background task, now goes into that turn instead of waiting until it ends.
 - A device paired with IP now connects right away instead of showing offline until Mousse restarts.

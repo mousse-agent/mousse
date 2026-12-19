@@ -5662,13 +5662,14 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string> }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
     const relayRead = this.mcpManager ? this.relayForTurn(registered) : Promise.resolve(undefined)
-    // What already runs for the turn's folder, read now: the agent reuses a running server instead of starting another.
-    const runningRead = this.runningNoteFor(registered).finally(() => turnBoundaryMark(registered.threadId, 'running'))
+    // What already runs for the turn's folder (`running`, read since the turn registered): the agent reuses a running
+    // server instead of starting another. A definition's turn has none.
+    const runningRead = (input.running ?? Promise.resolve('')).finally(() => turnBoundaryMark(registered.threadId, 'running'))
     let skills: SkillsContext = { enabledSkills: [], loadedSkills: [] }
     try {
       skills = await prepareSkills({
@@ -17872,6 +17873,9 @@ export class OrchestratorService extends EventEmitter {
     // The turn's app-tool context (PR 2 §2), registered before the run is active so a call a runtime made
     // while the run was started finds it; the executor completes it before the gateway starts the turn.
     const appTurn = this.registerAppTurn(session, engineRunId, mode, opts?.source === 'provider-continuation', opts?.bot)
+    // What already runs for the turn's folder is listed from now on (a process listing, a tenth of a second to a second
+    // and more), beside the turn's setup instead of after it; `completeAppTurn` waits for it.
+    const runningNote = this.runningNoteFor(appTurn.turn)
     this.markRun(engineRunId, (engine, id) => engine.markRunning(id))
     // The run is active: Mousse tool calls Claude made while it was being started act as it.
     if (opts?.continuationId) this.endContinuationHold(opts.continuationId, false, engineRunId)
@@ -18113,13 +18117,21 @@ export class OrchestratorService extends EventEmitter {
     const turnAwaitingPerson = new Set<string>()
     // The hosting run as its native helpers' mirror threads follow it; absent on a runtime Mousse does not mirror.
     let mirroredRun: MirroredRun | undefined
+    // A spoken turn: the person talks with the agent (voice mode, a bot's voice chat). The reply is read aloud.
+    const spokenTurn = (request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && opts?.source !== 'provider-continuation') || opts?.bot?.spoken === true
     try {
+      // A spoken turn runs at the model's lowest reasoning level, so its reply starts sooner. Only this turn's binding
+      // carries it: the saved choice and the transcript keep the chosen level, so moving between typed and spoken turns
+      // adds no marker, and a warm process switches its level in place.
       // Instance id → driver → adapter; an unknown or disabled instance, or a blank explicit
       // override, fails the turn here.
-      const instance = this.harness.resolveStored(selectedModel, {
+      const resolved = this.harness.resolveStored(selectedModel, {
         purpose: 'turn',
         scope: this.threadScope(session.threadId)
       })
+      // Read from the model the turn resolved to: a moved entry may land on another model, with other levels.
+      const spokenLevel = spokenTurn ? this.harness.spokenReasoningLevel(resolved.instanceId, resolved.model, resolved.effort) : undefined
+      const instance = spokenLevel ? { ...resolved, effort: spokenLevel } : resolved
       promptCacheInstanceId = instance.instanceId
       // Issue #142: a read-only child is checked on every turn, not only when it was created. Its
       // provider may have been switched, or the user's setup changed, since then. A binding written after the session
@@ -18415,11 +18427,12 @@ export class OrchestratorService extends EventEmitter {
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
-        ...((request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && !turnInput.continuation) || opts?.bot?.spoken ? { spoken: true } : {}),
+        ...(spokenTurn ? { spoken: true } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
-        ...(opts?.schedule ? { automationRun: true as const } : {})
+        ...(opts?.schedule ? { automationRun: true as const } : {}),
+        running: runningNote
       })
       turnBoundaryMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {
