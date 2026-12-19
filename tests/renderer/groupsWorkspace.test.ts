@@ -3358,3 +3358,42 @@ it.each([
   expect(create).not.toHaveBeenCalled()
 })
 
+it('keeps the Group listed and shows a plain-word retry state instead of "No groups" when opening a channel fails', async () => {
+  const { request } = profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  const detail = api['groups.channels.info']
+  vi.spyOn(api, 'groups.channels.info')
+    .mockRejectedValueOnce(Object.assign(new Error('trust_failed'), { code: 'trust_failed' }))
+    .mockImplementationOnce(detail)
+  await click('Open #design')
+  expect(host.textContent).toContain('Atlas')
+  expect(host.textContent).not.toContain('No groups')
+  expect(host.textContent).not.toContain('Could not open this channel. Refresh Groups.')
+  expect(host.textContent).toContain("Could not verify this Group's server. Check that your computer's clock is accurate.")
+  await click('Retry')
+  expect(host.textContent).toContain('Notes for design')
+  expect(request).toHaveBeenCalled()
+})
+
+it('does not show "No groups" while refreshing or when the Groups refresh failed', async () => {
+  profileClient()
+  vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [] })
+  await mount('profile')
+  expect(host.textContent).toContain('No groups')
+
+  const held = Promise.withResolvers<{ groups: [] }>()
+  vi.spyOn(api, 'groups.list').mockImplementationOnce(() => held.promise)
+  let refreshPromise!: Promise<void>
+  await act(async () => {
+    refreshPromise = useGroupsStore.getState().refresh()
+  })
+  expect(host.textContent).not.toContain('No groups')
+  await act(async () => {
+    held.reject(Object.assign(new Error('offline'), { code: 'unavailable' }))
+    await refreshPromise
+  })
+  expect(host.textContent).toContain('Could not refresh Groups. Try again.')
+  expect(host.textContent).not.toContain('No groups')
+})
+

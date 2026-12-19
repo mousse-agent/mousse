@@ -16,12 +16,12 @@ async function disconnected() {
   await state().refresh()
   expect(state()).toMatchObject({
     online: false,
-    groups: [],
     target: null,
     panel: null,
     view: null,
     busy: false
   })
+  expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
   api.online = () => true
   return api
 }
@@ -359,4 +359,146 @@ it('drops an old session even after switching back to the same profile', async (
   await old
   expect(state().groups).toEqual([])
   expect(state().connected).toBe(false)
+})
+
+it('keeps the last good Groups list during an in-flight refresh and after a failed refresh, while clearing on access_denied or an authoritative empty list', async () => {
+  const api = atlas()
+  state().activate('keep-list')
+  await state().connect('keep-list', api)
+  expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+
+  const held = Promise.withResolvers<{ groups: typeof api.group[] }>()
+  vi.spyOn(api, 'groups.list').mockImplementationOnce(() => held.promise)
+  const pending = state().refresh()
+  expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+  held.reject(Object.assign(new Error('offline'), { code: 'unavailable' }))
+  await pending
+  expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+  expect(state().error).toBeTruthy()
+
+  // An authoritative empty list still removes every Group.
+  vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [] })
+  await state().refresh()
+  expect(state().groups).toEqual([])
+
+  // Restore, then verify access_denied clears the list.
+  vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [api.group, api.other] })
+  await state().refresh()
+  expect(state().groups).toHaveLength(2)
+  vi.spyOn(api, 'groups.list').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'access_denied' }))
+  await state().refresh()
+  expect(state().groups).toEqual([])
+})
+
+it.each([
+  ['unavailable', "Could not reach this Group's server right now.", true],
+  ['trust_failed', "Could not verify this Group's server. Check that your computer's clock is accurate.", true],
+  ['pass_required', 'Could not confirm access to this Group right now.', true],
+  ['busy', 'The Group server is busy right now.', true],
+  ['storage_unavailable', 'Local Group storage is unavailable right now.', true],
+  ['update_required', 'This Group needs a newer version of Mousse.', false]
+] as const)(
+  'keeps a Group listed when opening a channel fails with %s, explains why, and auto-retries only transient errors',
+  async (code, expectedMessage, shouldRetry) => {
+    vi.useFakeTimers()
+    try {
+      const api = atlas()
+      state().activate('channel-fail-' + code)
+      await state().connect('channel-fail-' + code, api)
+      const detail = api['groups.channels.info']
+      const spy = vi
+        .spyOn(api, 'groups.channels.info')
+        .mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+        .mockImplementationOnce(detail)
+
+      await state().open('atlas', 'design')
+      expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+      expect(state().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+      expect(state().view).toBeNull()
+      expect(state().error).toBe(expectedMessage)
+      expect(state().error).not.toBe('Could not open this channel. Refresh Groups.')
+
+      await vi.advanceTimersByTimeAsync(1500)
+      if (shouldRetry) {
+        expect(spy).toHaveBeenCalledTimes(2)
+        expect(state().view?.channel.channelId).toBe('design')
+        expect(state().error).toBeNull()
+      } else {
+        expect(spy).toHaveBeenCalledTimes(1)
+        expect(state().view).toBeNull()
+      }
+    } finally {
+      state().activate(null)
+      vi.useRealTimers()
+    }
+  }
+)
+
+it('keeps previously listed Groups when a partial refresh reports chatUnavailable or a save fails unexpectedly', async () => {
+  const api = atlas()
+  state().activate('partial-keep')
+  await state().connect('partial-keep', api)
+  await state().open('atlas', 'design')
+
+  vi.spyOn(api, 'groups.list').mockResolvedValueOnce({ groups: [api.other], chatUnavailable: true })
+  await state().refresh()
+  expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+  expect(state().error).toBe('Some Groups could not be loaded. Try again.')
+
+  await state().open('atlas', 'design')
+  vi.spyOn(api, 'groups.channels.posting').mockRejectedValueOnce(
+    Object.assign(new Error('weird'), { code: 'unsupported' })
+  )
+  const held = Promise.withResolvers<{ groups: typeof api.group[] }>()
+  vi.spyOn(api, 'groups.list').mockImplementationOnce(() => held.promise)
+  const saving = state().save(state().view!, { kind: 'posting', adminsOnly: true })
+  await Promise.resolve()
+  expect(state().groups.map((g) => g.groupId)).toContain('atlas')
+  held.resolve({ groups: [api.group, api.other] })
+  await saving
+})
+
+it('shows and opens a newly created Group immediately via groups.info without blocking on groups.list', async () => {
+  const api = atlas()
+  state().activate('fast-receipt')
+  await state().connect('fast-receipt', api)
+  const newGroup = {
+    ...api.group,
+    groupId: 'created-1',
+    name: 'NewGroup',
+    revision: '1',
+    channels: [{ channelId: 'gen-1', name: 'general', isGeneral: true, unread: 0 }]
+  }
+  const origInfo = api['groups.info']
+  const origDetail = api['groups.channels.info']
+  api['groups.info'] = async (input) => (input.groupId === 'created-1' ? newGroup : origInfo(input))
+  api['groups.channels.info'] = async (input) =>
+    input.groupId === 'created-1'
+      ? {
+          groupId: 'created-1',
+          channelId: 'gen-1',
+          name: 'general',
+          isGeneral: true,
+          unread: 0,
+          revision: '1',
+          memberIds: newGroup.members.map((m) => m.memberId),
+          botIds: newGroup.bots.map((b) => b.botId),
+          canManage: false,
+          adminsOnly: false,
+          muted: false
+        }
+      : origDetail(input)
+
+  // Hold groups.list forever so openReceipt must not depend on it.
+  const listSpy = vi
+    .spyOn(api, 'groups.list')
+    .mockImplementation(() => new Promise(() => undefined))
+  const bgRefresh = state().refresh()
+  const opened = await state().openReceipt('created-1', 'gen-1', () => true)
+  expect(opened).toBe(true)
+  expect(listSpy).toHaveBeenCalledTimes(1)
+  expect(state().groups.map((g) => g.groupId)).toContain('created-1')
+  expect(state().view?.group.name).toBe('NewGroup')
+  expect(state().target).toEqual({ groupId: 'created-1', channelId: 'gen-1' })
+  void bgRefresh
 })
