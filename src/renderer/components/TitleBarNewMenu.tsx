@@ -73,7 +73,7 @@ export function TitleBarNewMenu() {
   }
   const close = (refocus = false) => {
     clearHover()
-    longPressed.current = false
+    clearPress()
     setOpenedBy(null)
     if (refocus) {
       refocusing.current = true
@@ -87,17 +87,28 @@ export function TitleBarNewMenu() {
     setOpenedBy((current) => (current && by === 'hover' ? current : by))
   }
 
-  useEffect(() => () => {
-    window.clearTimeout(hoverTimer.current)
-    window.clearTimeout(pressTimer.current)
+  useEffect(() => {
+    // Switching apps closes the menu, and a pending hover or press does not open it in a window in the background.
+    const leave = () => {
+      window.clearTimeout(hoverTimer.current)
+      window.clearTimeout(pressTimer.current)
+      hoverTimer.current = pressTimer.current = undefined
+      setOpenedBy(null)
+    }
+    window.addEventListener('blur', leave)
+    return () => {
+      window.removeEventListener('blur', leave)
+      window.clearTimeout(hoverTimer.current)
+      window.clearTimeout(pressTimer.current)
+    }
   }, [])
 
   useEffect(() => {
     if (!open) return
     const dismiss = () => {
       window.clearTimeout(hoverTimer.current)
-      hoverTimer.current = undefined
-      longPressed.current = false
+      window.clearTimeout(pressTimer.current)
+      hoverTimer.current = pressTimer.current = undefined
       setOpenedBy(null)
     }
     const outside = (event: PointerEvent) => {
@@ -113,12 +124,9 @@ export function TitleBarNewMenu() {
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
-    // Switching apps closes it, as other title bar menus do.
-    window.addEventListener('blur', dismiss)
     return () => {
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape)
-      window.removeEventListener('blur', dismiss)
     }
   }, [open])
 
@@ -203,6 +211,15 @@ export function TitleBarNewMenu() {
             pressTimer.current = undefined
             longPressed.current = true
             openWith('press')
+            // The press ends wherever the pointer is let go. The click that release makes on the pencil comes first and
+            // starts nothing; after it, a click or a key on the pencil starts a thread again.
+            const released = () => {
+              window.removeEventListener('pointerup', released, true)
+              window.removeEventListener('pointercancel', released, true)
+              window.setTimeout(() => { longPressed.current = false })
+            }
+            window.addEventListener('pointerup', released, true)
+            window.addEventListener('pointercancel', released, true)
           }, LONG_PRESS_MS)
         }}
         onPointerUp={clearPress}

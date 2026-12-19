@@ -215,9 +215,17 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
  * project is opened again only while it is on that model; otherwise a new one is made, which the service starts on it.
  */
 export async function createAndSelectQuickChat(): Promise<void> {
+  const { profileId } = useAppStore.getState()
   const settings = await window.mousse.settings.get().catch(() => null)
+  if (useAppStore.getState().profileId !== profileId) return
   const lastUsed = settings ? lastUsedChatModel(settings) : undefined
-  await openNoProjectThread((thread) => sameModel(thread.modelOverride, lastUsed))
+  // The model its composer would send on (a pick not yet saved wins), and only a draft still set to run here with no
+  // project: one whose composer picked a project or another computer is left as it is.
+  const { composerWorkspaceDrafts } = useAppStore.getState()
+  await openNoProjectThread((thread) => {
+    const staged = composerWorkspaceDrafts[thread.id]
+    return !staged?.projectId && !staged?.node && sameModel(staged?.model ?? thread.modelOverride, lastUsed)
+  })
 }
 
 function sameModel(a: ModelOverride | undefined, b: ModelOverride | undefined): boolean {

@@ -89,8 +89,13 @@ describe('Quick chat', () => {
     const otherModel = { id: 'other-model', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, modelOverride: opus }
     const otherEffort = { id: 'other-effort', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, modelOverride: { ...sonnet, effort: 'low' } }
     const inProject = { id: 'in-project', name: 'New Chat', projectId: 'p', createdAt: '', updatedAt: '', order: 0, modelOverride: sonnet }
+    // On the right model, but its composer picked another model, or a project, before a send: left as they are.
+    const pickedOpus = { id: 'picked-opus', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, modelOverride: sonnet }
+    const pickedProject = { id: 'picked-project', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, modelOverride: sonnet }
+    const staged = { 'picked-opus': { worktreeEnabled: false, model: opus }, 'picked-project': { projectId: 'p', worktreeEnabled: false } }
     useAppStore.setState({
-      profileId: 'default', threads: [otherModel, otherEffort, inProject] as never, activeThreadId: null, composerDrafts: {},
+      profileId: 'default', threads: [otherModel, otherEffort, inProject, pickedOpus, pickedProject] as never, activeThreadId: null, composerDrafts: {},
+      composerWorkspaceDrafts: staged,
       lastNewThreadProjectId: 'p', projects: [{ id: 'p', name: 'p', path: '/p', createdAt: '', order: 0 }]
     })
     usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
@@ -102,6 +107,7 @@ describe('Quick chat', () => {
     expect(create).toHaveBeenCalledExactlyOnceWith()
     expect(useAppStore.getState().activeThreadId).toBe('made')
     expect(useAppStore.getState().lastNewThreadProjectId).toBe('p')
+    expect(useAppStore.getState().composerWorkspaceDrafts['picked-project']).toEqual(staged['picked-project'])
 
     useAppStore.setState({ activeThreadId: null })
     await createAndSelectQuickChat()
