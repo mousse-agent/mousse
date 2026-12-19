@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { UIMessage } from "ai";
-import { useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
+import { useFoldLayout, useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
 import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
@@ -325,6 +325,7 @@ export const UserMessage = memo(function UserMessage({
   const botColour = botLook ? BOT_COLOUR_HEX[normalizeBotLook(botLook).colour] : undefined;
   const foldable = useTallEnoughToFold(textRef, text, agent ? AGENT_FOLD_HEIGHT : PROMPT_FOLD_HEIGHT);
   const folded = foldable && !expanded;
+  const foldLayout = useFoldLayout();
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
   const revealOnFind = useCallback(() => setExpanded(true), []);
   useRevealFoldOnFind(textRef, folded, revealOnFind);
@@ -500,7 +501,11 @@ export const UserMessage = memo(function UserMessage({
           type="button"
           className="chat-user-fold"
           aria-expanded={expanded}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={() => {
+            // Show less near the end of a running reply: the view lands on the new end, over no held space.
+            if (expanded) foldLayout.closing();
+            setExpanded(!expanded);
+          }}
         >
           {expanded ? "Show less" : "Show full message"}
         </button>
