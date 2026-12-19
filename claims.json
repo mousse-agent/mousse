@@ -193,6 +193,20 @@
       "expiresAt": "2026-12-19T06:28:08.003Z"
     },
     {
+      "task": "issue-3439-thread-db-async-saves",
+      "session": "animatrix-k-19a562",
+      "machine": "animatrix-k",
+      "branch": "mousse/mousse-linux-lag-fsync-verdict",
+      "paths": [
+        "src/mms/data/threadDb/threadDbStore.ts",
+        "src/mms/data/ThreadDataStore.ts",
+        "src/mms/MmsProfileServices.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-19T11:00:46.513Z",
+      "expiresAt": "2026-12-19T13:00:46.513Z"
+    },
+    {
       "task": "mousse/animatrix-k-event-loop-freeze-fix",
       "session": "animatrix-k-6a400f",
       "machine": "animatrix-k",
