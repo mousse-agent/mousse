@@ -434,6 +434,11 @@ export class GroupService {
     return this.installed() && this.provisioned(this.home)
   }
 
+  /** Whether this app ships the chat Group client, whether or not this profile has a chat profile yet. */
+  clientShipped(): boolean {
+    return this.installed()
+  }
+
   private readonly changed = (reason: 'send' | 'open' | 'disconnect' = 'disconnect') => {
     try {
       this.invalidate(reason)

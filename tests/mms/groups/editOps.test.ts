@@ -392,6 +392,31 @@ describe('Groups version 2 dispatch', () => {
     await expect(domains.dispatch({ ...context(), routedAgent: true } as HandlerContext, 'groups.capabilities', {})).rejects.toMatchObject({ code: 'access_denied' })
   })
 
+  it('gives a signed-in profile with no chat profile a hosted-only one before listing, so it can join', async () => {
+    const domains = new DomainHandlerRegistry()
+    let provisioned = false
+    const child = new Child()
+    const service = new GroupService('one', '/home', vi.fn(), () => child, () => true, () => provisioned)
+    const provision = vi.fn(async () => {
+      provisioned = true
+    })
+    registerGroupCapabilities(domains, async () => service, async () => ({ provision }))
+    const listed = domains.dispatch(context(), 'groups.capabilities', {})
+    await vi.waitFor(() => expect(child.requests).toHaveLength(1))
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.pass.supply'] } })
+    await expect(listed).resolves.toEqual({ capabilities: expect.arrayContaining(['groups.join.preview', 'groups.join']) })
+    expect(provision).toHaveBeenCalledTimes(1)
+    await service.close()
+  })
+
+  it('provisions nothing and starts nothing when the app has no client', async () => {
+    const domains = new DomainHandlerRegistry()
+    const provision = vi.fn(async () => {})
+    registerGroupCapabilities(domains, async () => new GroupService('one', '', vi.fn(), vi.fn(), () => false), async () => ({ provision }))
+    await expect(domains.dispatch(context(), 'groups.capabilities', {})).resolves.toEqual({ capabilities: [] })
+    expect(provision).not.toHaveBeenCalled()
+  })
+
   it('reports no capabilities without starting anything when the app has no client', async () => {
     const domains = new DomainHandlerRegistry()
     const start = vi.fn(() => undefined)
