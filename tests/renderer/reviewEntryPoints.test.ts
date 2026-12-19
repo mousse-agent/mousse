@@ -5,14 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageToolbar } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { TurnActionsContext, type TurnActions } from '../../src/renderer/chat/components/agent-elements/turn-actions'
 import { ReviewModelMenu, ReviewModelRowContent } from '../../src/renderer/components/ReviewModelMenu'
-import { reviewableReplyOf } from '../../src/renderer/components/SelectionReplyButton'
 import { collectReviewModels, type ReviewInstanceInput, type ReviewPick } from '../../src/renderer/lib/modelReviewTargets'
 
 /**
- * Review with… where it opens (issue #3456): a finished reply's toolbar, text selected in a reply, and the model list
- * itself. Inputs that change the outcome:
+ * Review with… where it opens (issue #3456): a finished reply's toolbar and the model list itself,
+ * and confirming the selected-text bar stays Read aloud | Reply only.
+ * Inputs that change the outcome:
  * - toolbar: hovered or not, the list open or closed
- * - selection: within one text part, across two parts of one reply, across two replies, in a turn still running
  * - list keys: typing through an input method, Left/Right with the caret mid-text or at its end, an empty search
  */
 
@@ -55,42 +54,23 @@ afterEach(() => {
 const mount = (node: ReactNode) => act(() => root.render(node))
 
 describe('the reply toolbar', () => {
-  it('stays shown while Review with… is open, though the pointer has left and focus is in the list', () => {
+  it('renders Review with… as an icon-only button with tooltip and stays shown while its menu is open', () => {
     const actions = { reviewWith: vi.fn() } as unknown as TurnActions
     mount(createElement(TurnActionsContext.Provider, { value: actions },
       createElement(MessageToolbar, { heightClass: '', hoverClass: '', alignClass: '', isVisible: false, reviewTarget: { messageId: 'm1', text: 'reply' } })))
     const toolbar = host.querySelector<HTMLElement>('.chat-message-toolbar')!
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Review with…"]')!
+    expect(button).not.toBeNull()
+    expect(button.getAttribute('title')).toBe('Review with…')
+    expect(button.textContent).toBe('')
+    expect(button.className).toContain('size-6')
     expect(toolbar.dataset.pinned).toBeUndefined()
-    act(() => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Review with…')!.click())
+    act(() => button.click())
     act(() => document.querySelector<HTMLInputElement>('.review-menu input')!.focus())
     expect(toolbar.dataset.pinned).toBe('true')
     expect(toolbar.className).toContain('opacity-100')
-    act(() => [...document.querySelectorAll('.review-menu button')].find((button) => button.textContent === 'Close')!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+    act(() => [...document.querySelectorAll('.review-menu button')].find((b) => b.textContent === 'Close')!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
     expect(toolbar.dataset.pinned).toBeUndefined()
-  })
-})
-
-describe('text selected in a reply', () => {
-  function conversation(options: { live?: boolean } = {}) {
-    host.innerHTML = `
-      <div data-mousse="assistant-message" ${options.live ? 'data-live="true"' : ''}>
-        <div data-message-id="m1"><p id="a">First part of the reply.</p></div>
-        <div data-message-id="m1"><p id="b">Second part of the same reply.</p></div>
-        <div data-message-id="m2"><p id="c">Another reply.</p></div>
-      </div>`
-    const text = (id: string) => host.querySelector(`#${id}`)!.firstChild!
-    return (from: string, to: string) => reviewableReplyOf({ startContainer: text(from), endContainer: text(to) })
-  }
-
-  it('offers the reply when both ends are in it, across its text parts too', () => {
-    const select = conversation()
-    expect(select('a', 'a')).toBe('m1')
-    expect(select('a', 'b')).toBe('m1')
-  })
-
-  it('offers nothing across two replies, or in a turn still running', () => {
-    expect(conversation()('b', 'c')).toBeNull()
-    expect(conversation({ live: true })('a', 'a')).toBeNull()
   })
 })
 
@@ -148,7 +128,7 @@ describe('the model list', () => {
 })
 
 describe('the selected-text bar', () => {
-  it('closes with Review with… when the list is closed again, though the list\'s search took the selection away', async () => {
+  it('offers only Read aloud and Reply, even on a finished reply with a review-enabled composer', async () => {
     const { SelectionReplyButton, QUOTE_SOURCE_ATTRIBUTE } = await import('../../src/renderer/components/SelectionReplyButton')
     const { REVIEW_COMPOSER_ATTRIBUTE } = await import('../../src/renderer/lib/composerReview')
     vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { run(0); return 1 })
@@ -172,13 +152,8 @@ describe('the selected-text bar', () => {
       window.getSelection()!.addRange(range)
       document.dispatchEvent(new Event('selectionchange'))
     })
-    const reviewButton = () => [...document.querySelectorAll<HTMLButtonElement>('.selection-actions button')].find((button) => button.textContent?.includes('Review with'))
-    expect(reviewButton()).toBeDefined()
-    act(() => reviewButton()!.click())
-    expect(document.querySelector('.review-menu')).not.toBeNull()
-    act(() => window.getSelection()!.removeAllRanges())
-    act(() => reviewButton()!.click())
-    expect(document.querySelector('.review-menu')).toBeNull()
-    expect(document.querySelector('.selection-actions')).toBeNull()
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.selection-actions button')]
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Read aloud', 'Reply to the selected text'])
+    expect(buttons.some((button) => button.textContent?.includes('Review'))).toBe(false)
   })
 })
