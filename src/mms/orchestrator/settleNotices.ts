@@ -11,17 +11,17 @@ import { RemoteSettleFollower, type RemoteNoticeDetails, type RemoteSettleHost }
 
 /** The longest a timer waits before it looks at the watches' expiry again (setTimeout holds 2^31 - 1 ms at most). */
 const EXPIRY_CHECK_MAX_MS = 60 * 60 * 1000
-/** A notice the sender's queue refused is offered again after this long, doubling each time up to the cap. */
+/**
+ * A notice the sender's queue refused is offered again after this long, doubling each time up to the cap, until the
+ * queue takes it, its watch no longer has it due, or the service stops.
+ */
 const DELIVERY_RETRY_FIRST_MS = 1_000
 const DELIVERY_RETRY_MAX_MS = 60_000
-/** Tries of one notice in this process (the first included); after them it waits, still due, for the next start. */
-const DELIVERY_RETRY_ATTEMPTS = 8
 
 /** How a notice the sender's queue refused is offered again (tests shorten it). */
 export interface SettleDeliveryRetry {
   firstMs?: number
   maxMs?: number
-  attempts?: number
 }
 
 /** A notice as it goes into the sender's queue. */
@@ -54,7 +54,7 @@ export interface SettleNoticeHost {
   delivered(watcherThreadId: string, item: Pick<SettleNoticeItem, 'watchId' | 'event'>): boolean
   /** Threads this computer's agents launched on other computers (issue #1160); without it only threads here are watched. */
   remote?: RemoteSettleHost
-  /** How a failed delivery is tried again in this process; defaults: 1 s doubling up to 60 s, 8 tries. */
+  /** How a failed delivery is tried again in this process; defaults: 1 s doubling up to 60 s. */
   deliveryRetry?: SettleDeliveryRetry
   now?(): Date
 }
@@ -229,8 +229,8 @@ export class SettleNotices {
   }
 
   /**
-   * Delivers what the watch decided and has not delivered yet. A failure is tried again here, backing off, a few times;
-   * after that it stays due for the next start.
+   * Delivers what the watch decided and has not delivered yet. A failure is tried again here, backing off; a restart
+   * delivers what is still due from the watch's row.
    */
   private deliverDue(watch: ThreadWatchRecord): void {
     if (watch.needsInput === 'due') this.deliverOne(watch, 'needs_input')
@@ -245,6 +245,12 @@ export class SettleNotices {
     if (waiting) clearTimeout(waiting)
     this.retries.delete(key)
     try {
+      // The work ended and the sender was told: "still waiting for a person" would now be wrong, so it is never sent.
+      if (which === 'needs_input' && watch.endNotice === 'sent') {
+        this.watches.markSent(watch.watchId, which)
+        this.remoteDetails.delete(key)
+        return
+      }
       // A sender that is gone hears nothing; the decision is settled so it is not tried again.
       if (!this.host.threadLive(watch.watcherThreadId) || this.host.delivered(watch.watcherThreadId, { watchId: watch.watchId, event })) {
         this.watches.markSent(watch.watchId, which)
@@ -263,18 +269,13 @@ export class SettleNotices {
 
   /**
    * Offers a notice whose delivery failed again after a backoff, reading its watch afresh then: a notice sent meanwhile,
-   * or a watch gone, ends the retries. The remote details stay until the notice is delivered or the tries run out.
+   * or a watch gone, ends the retries. The remote details stay until the notice is delivered or no longer due.
    */
   private retryLater(watchId: string, which: 'needs_input' | 'end', attempt: number): void {
     const key = `${watchId}:${which}`
     if (this.stopped) return
     const retry = this.host.deliveryRetry
-    if (attempt >= (retry?.attempts ?? DELIVERY_RETRY_ATTEMPTS)) {
-      // Still due in the watch's row: the next start delivers it, from the row alone.
-      this.remoteDetails.delete(key)
-      return
-    }
-    const wait = Math.min(retry?.maxMs ?? DELIVERY_RETRY_MAX_MS, (retry?.firstMs ?? DELIVERY_RETRY_FIRST_MS) * 2 ** (attempt - 1))
+    const wait = Math.min(retry?.maxMs ?? DELIVERY_RETRY_MAX_MS, (retry?.firstMs ?? DELIVERY_RETRY_FIRST_MS) * 2 ** Math.min(attempt - 1, 16))
     const timer = setTimeout(() => {
       if (this.retries.get(key) !== timer) return
       this.retries.delete(key)

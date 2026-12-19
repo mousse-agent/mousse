@@ -3,8 +3,9 @@
  * few times, instead of waiting for the next daemon start. Real watches (`thread_watches` in a profile database), a
  * scripted host and fake timers.
  *
- * Inputs: the queue refuses once then takes it, or always refuses; the notice reaches the queue another way meanwhile;
- * the service stops while a retry waits; a notice about a thread on another computer, whose reply is kept for the retry.
+ * Inputs: the queue refuses once then takes it, or refuses for a long time then recovers; the notice reaches the queue
+ * another way meanwhile; the work ends while a needs-input notice waits to be tried again; the service stops while a
+ * retry waits; a notice about a thread on another computer, whose reply is kept for the retry.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -56,7 +57,7 @@ describe('a settle notice whose delivery failed is tried again', () => {
       isSubagent: () => false,
       deliver,
       delivered,
-      deliveryRetry: { firstMs: 100, maxMs: 300, attempts: 4 },
+      deliveryRetry: { firstMs: 100, maxMs: 300 },
       ...extra
     }
     service = new SettleNotices(host)
@@ -97,18 +98,53 @@ describe('a settle notice whose delivery failed is tried again', () => {
     expect(new Set(deliver.mock.calls.map(([, notice]) => (notice as PlannedSettleNotice).text)).size).toBe(1)
   })
 
-  it('stops after its tries and leaves the notice due for the next start', async () => {
+  it('keeps trying at the capped wait until a queue that was down a long time takes the notice', async () => {
+    let broken = true
     const deliver = vi.fn(() => {
-      throw new Error('queue broken')
+      if (broken) throw new Error('queue broken')
     })
     const { service: s } = make(deliver)
     const watchId = endedWatch(s)
     s.start()
-    await vi.advanceTimersByTimeAsync(60_000)
-    // 100, 200, then the 300 ms cap: four tries in all.
-    expect(deliver).toHaveBeenCalledTimes(4)
-    expect(s.pendingRetries()).toEqual([])
+    // Tries at 0, 100 and 300 ms, then every 300 ms (the cap): 600, 900, ... 30,000.
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(deliver).toHaveBeenCalledTimes(3 + 99)
     expect(s.watches.get(watchId)).toMatchObject({ endNotice: 'due' })
+    expect(s.pendingRetries()).toEqual([`${watchId}:end`])
+    broken = false
+    await vi.advanceTimersByTimeAsync(299)
+    expect(deliver).toHaveBeenCalledTimes(102)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deliver).toHaveBeenCalledTimes(103)
+    expect(s.watches.get(watchId)).toMatchObject({ endNotice: 'sent' })
+    expect(s.pendingRetries()).toEqual([])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(deliver).toHaveBeenCalledTimes(103)
+  })
+
+  it('a needs-input notice still waiting to be tried again is never sent once the work\'s end was told', async () => {
+    const run = { runId: 'target-run', threadId: TARGET, status: 'running', ordinal: 1 }
+    let refuseNeedsInput = true
+    const deliver = vi.fn((_thread: string, notice: PlannedSettleNotice) => {
+      if (notice.item.event === 'needs_input' && refuseNeedsInput) throw new Error('queue busy')
+    })
+    const { service: s } = make(deliver, { target: { getRun: () => run as never, continuationOf: () => undefined, queueRun: () => undefined, queueItemForRun: () => undefined, queueItem: () => undefined, activeRun: () => run as never } })
+    const { watch } = s.watches.create({ messageKey: `m-${++seq}`, watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetThreadId: TARGET, runId: run.runId, ttlMs: 60_000 })
+    s.watches.markNeedsInput(watch.watchId)
+    s.start()
+    expect(deliver).toHaveBeenCalledTimes(1)
+    // The work ends there: its needs-input notice is refused again, its end notice is taken.
+    run.status = 'completed'
+    s.touch(TARGET)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deliver.mock.calls.map(([, notice]) => notice.item.event)).toEqual(['needs_input', 'needs_input', 'ended'])
+    expect(s.pendingRetries()).toEqual([`${watch.watchId}:needs_input`])
+    // The queue takes needs-input notices again before its retry fires: it is retired, not sent.
+    refuseNeedsInput = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(deliver).toHaveBeenCalledTimes(3)
+    expect(s.watches.get(watch.watchId)).toMatchObject({ needsInput: 'sent', endNotice: 'sent' })
+    expect(s.pendingRetries()).toEqual([])
   })
 
   it('a notice already in the sender\'s queue when the retry fires is marked sent and not delivered twice', async () => {
