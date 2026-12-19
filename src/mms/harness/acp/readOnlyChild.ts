@@ -5,9 +5,9 @@ import { AGY_MCP_CALL_TOOL, agyMcpCallOf } from './botApprovals'
 import type { ClassifiedOption, ClassifyOption } from './permissions'
 
 /**
- * A read-only subagent on an ACP agent that asks Mousse before every tool (Antigravity, `toolControl: 'approval_only'`):
- * its turn's permission requests are answered here, before the thread's permission mode or anyone is asked, so Full
- * access cannot widen it. It gets what a read-only Claude Code subagent gets (`claudeChildToolDenial`): reads, searches,
+ * A read-only subagent on an ACP agent that asks Mousse before it changes anything (Antigravity, `toolControl:
+ * 'approval_only'`): its turn's permission requests are answered here, before the thread's permission mode or anyone is
+ * asked, so Full access cannot widen it. It gets what a read-only Claude Code subagent gets (`claudeChildToolDenial`): reads, searches,
  * thinking, web fetches and searches, and Mousse's read-only tools. Everything else is refused: edits, deletes, moves,
  * commands, tools of other MCP servers (the relay included: Mousse cannot tell which of their tools write), and any call
  * it cannot name. Client file writes are refused where they arrive (`AcpSessions`). Mousse's MCP server also refuses a
@@ -67,7 +67,9 @@ export function answerReadOnlyChildPermission(
       ? pick('allow_once')
       : refuse('This subagent is read-only; this Mousse tool can change threads or the workspace.')
   }
-  if (name === AGY_MCP_CALL_TOOL) return refuse('This subagent is read-only; tools from other MCP servers are not available to it.')
+  // Any other MCP tool, whatever kind it reports (`mcp_<server>_<tool>`, `mcp__<server>__<tool>`): Mousse cannot tell
+  // which of another server's tools write, so a read-only Claude Code subagent is refused them too.
+  if (name === AGY_MCP_CALL_TOOL || name?.startsWith('mcp_')) return refuse('This subagent is read-only; tools from other MCP servers are not available to it.')
   if (call.kind && READ_ONLY_KINDS.has(call.kind)) return pick('allow_once')
   return refuse('This subagent is read-only; edits and shell commands are disabled.')
 }

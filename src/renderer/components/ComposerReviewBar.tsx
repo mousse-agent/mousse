@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { ChevronDown, Reply, X } from '../lib/icons'
 import { targetPick, type ComposerReviewTarget } from '../lib/composerReview'
 import { noteReviewEffort, reviewAccountOf, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
-import { formatEffortLabel } from '../../shared/modelVariants'
+import { reasoningLevelLabel } from '../../shared/modelVariants'
 import { ReviewEffortMenu, ReviewModelMenu } from './ReviewModelMenu'
 import '../styles/composerReview.css'
 
@@ -61,15 +61,16 @@ function AccountSwitch({ models, pick, onPick, label }: { models: readonly Revie
 
 /**
  * The reasoning level a review runs at, with a dropdown of the others its account offers for the model: shown only when
- * it offers some. A level picked is the one the next review of this model and account starts at too.
+ * it offers some. A level picked is the one the next review of this model and account starts at too. Picking one, or
+ * Escape in the list, gives focus back (`focusInput`), so typing goes on in the text box.
  */
-function EffortSwitch({ models, pick, onPick }: { models: readonly ReviewModel[]; pick: ReviewPick; onPick: (pick: ReviewPick) => void }) {
+function EffortSwitch({ models, pick, onPick, focusInput }: { models: readonly ReviewModel[]; pick: ReviewPick; onPick: (pick: ReviewPick) => void; focusInput?: () => void }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const account = reviewAccountOf(models, pick)?.account
   if (!account?.efforts.length) return null
   const current = pick.effort && account.efforts.includes(pick.effort) ? pick.effort : account.defaultEffort
-  const label = current ? formatEffortLabel(current) : 'Default'
+  const label = current ? reasoningLevelLabel(current) : 'Default'
   return (
     <>
       <span className="composer-review-sep" aria-hidden>·</span>
@@ -93,11 +94,13 @@ function EffortSwitch({ models, pick, onPick }: { models: readonly ReviewModel[]
           levels={account.efforts}
           {...(current ? { selected: current } : {})}
           label="Effort"
+          {...(focusInput ? { returnFocus: focusInput } : {})}
           onClose={() => setOpen(false)}
           onPick={(effort) => {
             setOpen(false)
             noteReviewEffort(pick.instanceId, pick.model, effort)
             onPick({ ...pick, effort })
+            focusInput?.()
           }}
         />
       )}
@@ -116,6 +119,8 @@ export interface ComposerReviewBarProps {
   onRemoveAnchor: () => void
   /** The refused review's way forward: run it without read-only. */
   onRunWithoutReadOnly: () => void
+  /** Focus back to the text box, after a level is picked or its list is closed with Escape. */
+  focusInput?: () => void
 }
 
 /** What the review starts, said on hover. */
@@ -130,7 +135,7 @@ function reviewLineTitle(target: ComposerReviewTarget): string {
  * the reasoning level (when it offers levels), then the reply or text it reviews, and why the last try was refused with
  * what can be done.
  */
-export function ComposerReviewBar({ target, models, onPick, onRemove, onRemoveAnchor, onRunWithoutReadOnly }: ComposerReviewBarProps) {
+export function ComposerReviewBar({ target, models, onPick, onRemove, onRemoveAnchor, onRunWithoutReadOnly, focusInput }: ComposerReviewBarProps) {
   const anchorText = target.excerpt?.text ?? target.anchor?.text
   const refusal = target.refusal
   const pick = targetPick(target)
@@ -140,7 +145,7 @@ export function ComposerReviewBar({ target, models, onPick, onRemove, onRemoveAn
         <span className="sr-only">Review with {target.modelLabel}</span>
         <span className="composer-review-note">{target.isolated ? 'Isolated review' : target.readOnly === false ? 'Review' : 'Read-only review'}</span>
         <AccountSwitch models={models} pick={pick} onPick={onPick} />
-        <EffortSwitch models={models} pick={pick} onPick={onPick} />
+        <EffortSwitch models={models} pick={pick} onPick={onPick} {...(focusInput ? { focusInput } : {})} />
         <span className="composer-review-spacer" />
         <button type="button" className="composer-review-remove" aria-label={`Remove ${target.modelLabel}`} title="Send to this thread instead" onClick={onRemove}>
           <X size={14} strokeWidth={2} aria-hidden />
@@ -187,7 +192,7 @@ export function ComposerAskHint({ pick, models, onAccept, onPickAccount, effort 
   return (
     <div className="composer-ask-hint" data-find-ignore>
       <button type="button" className="composer-ask-main" title="Ask directly (Tab)" onMouseDown={(event) => event.preventDefault()} onClick={onAccept}>
-        Ask <span className="composer-ask-model">{pick.modelLabel}{effort ? ` · ${formatEffortLabel(effort)}` : ''}</span> directly
+        Ask <span className="composer-ask-model">{pick.modelLabel}{effort ? ` · ${reasoningLevelLabel(effort)}` : ''}</span> directly
       </button>
       <AccountSwitch models={models} pick={pick} onPick={onPickAccount} />
       <span className="composer-review-spacer" />

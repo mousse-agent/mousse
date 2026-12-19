@@ -3,7 +3,7 @@ import { Check, ChevronDown, ChevronRight, Search } from '../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../lib/floatingLayer'
 import { ProviderIcon } from '../lib/providerIcons'
 import { matchReviewModels, reviewPickOf, useReviewModels, type ReviewAccount, type ReviewMatch, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
-import { formatEffortLabel } from '../../shared/modelVariants'
+import { reasoningLevelLabel } from '../../shared/modelVariants'
 import { MarkedText, markQuery } from './ComposerSuggestionList'
 import '../styles/composerReview.css'
 
@@ -67,7 +67,7 @@ function readyCount(model: ReviewModel): number {
 export function reviewModelDetail(match: ReviewMatch): string {
   const { model } = match
   const account = match.account ?? model.defaultAccount
-  const level = match.effort ? ` · ${formatEffortLabel(match.effort)}` : ''
+  const level = match.effort ? ` · ${reasoningLevelLabel(match.effort)}` : ''
   if (model.accounts.length === 1) return account.status === 'ready' ? `${account.label}${level}` : `${account.label} · ${account.statusText}`
   const ready = readyCount(model)
   return ready === 0 ? `No account ready · ${model.accounts.length} accounts` : `${account.label} · ${ready} of ${model.accounts.length} ready${level}`
@@ -309,13 +309,15 @@ export interface ReviewEffortMenuProps {
   onPick: (effort: string) => void
   onClose: () => void
   label: string
+  /** Where focus goes when Escape closes the list; the button that opened it otherwise. */
+  returnFocus?: () => void
 }
 
 /**
  * The floating list of a review model's reasoning levels, beside the review's account: Up and Down move, Enter picks,
  * Escape closes. It opens on the chosen level.
  */
-export function ReviewEffortMenu({ anchorRef, levels, selected, onPick, onClose, label }: ReviewEffortMenuProps) {
+export function ReviewEffortMenu({ anchorRef, levels, selected, onPick, onClose, label, returnFocus }: ReviewEffortMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(() => Math.max(0, selected ? levels.indexOf(selected) : 0))
   const style = useFloatingPosition({ open: true, anchorRef, contentRef: panelRef, placement: 'above-start', gap: 4, deps: [levels.length] })
@@ -350,7 +352,8 @@ export function ReviewEffortMenu({ anchorRef, levels, selected, onPick, onClose,
       event.preventDefault()
       event.stopPropagation()
       onClose()
-      anchorRef.current?.focus?.()
+      if (returnFocus) returnFocus()
+      else anchorRef.current?.focus?.()
     } else if (event.key === 'Tab') {
       onClose()
     }
@@ -382,7 +385,7 @@ export function ReviewEffortMenu({ anchorRef, levels, selected, onPick, onClose,
             onClick={() => onPick(level)}
           >
             <span className="review-account-row">
-              <span className="review-account-name">{formatEffortLabel(level)}</span>
+              <span className="review-account-name">{reasoningLevelLabel(level)}</span>
               {level === selected ? <Check size={14} className="review-account-check" aria-label="Chosen" /> : null}
             </span>
           </div>

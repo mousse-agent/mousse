@@ -337,10 +337,15 @@ describe('a read-only subagent on Antigravity', () => {
       { kind: 'read', name: 'mcp_mousse-relay_github__read' },
       // A relayed tool named as one of Mousse's read-only tools is still another server's.
       mcpCall('mousse-relay', 'thread_read'),
-      { kind: 'other', name: 'mcp_mousse-relay_thread_read' }
+      { kind: 'other', name: 'mcp_mousse-relay_thread_read' },
+      // Another server's tool that says it reads is still another server's, in either spelling.
+      { kind: 'read', name: 'mcp_other_read' },
+      { kind: 'fetch', name: 'mcp__other__search' },
+      // A name on Mousse's server that is no Mousse tool.
+      { kind: 'read', name: 'mcp_mousse_Not_A_Tool' }
     ])
     await readOnlyChildTurn(agent, cwd)
-    expect(agent.outcomes).toEqual(['yes', 'yes', 'no', 'no', 'no', 'no', 'yes', 'no', 'no', 'no'])
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'no', 'no', 'no', 'no', 'yes', 'no', 'no', 'no', 'no', 'no', 'no'])
   })
 
   it('is refused a client file write, and the file is not made', async () => {

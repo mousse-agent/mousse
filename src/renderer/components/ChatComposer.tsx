@@ -6,7 +6,7 @@ import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar
 import { ComposerAskHint, ComposerReviewBar } from './ComposerReviewBar'
 import { ReviewAccountRowContent, ReviewModelRowContent, reviewMenuRows, reviewRowPick, reviewRowPickable, reviewModelDetail, type ReviewMenuRow } from './ReviewModelMenu'
 import { COMPOSER_REVIEW_EVENT, REVIEW_COMPOSER_ATTRIBUTE, findModelMentionAtCaret, parseAskDraft, targetPick, type ComposerReviewDetail, type ComposerReviewTarget } from '../lib/composerReview'
-import { noteReviewEffort, reviewPickFor, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
+import { noteReviewEffort, reviewAccountOf, reviewPickFor, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
 import {
   REVIEW_CHIP_HEAD,
   findReviewChips,
@@ -957,7 +957,14 @@ export function ChatComposer({
   const askKey = askParsed ? `${draftKey ?? ''}\0${askParsed.word}` : null
   const [askDismissed, setAskDismissed] = useState<string | null>(null)
   const [askAccount, setAskAccount] = useState<{ key: string; pick: ReviewPick } | null>(null)
-  const askPick = askParsed ? (askAccount && askAccount.key === askKey ? askAccount.pick : askParsed.pick) : null
+  // A level typed after an account was picked still holds, where that account offers it.
+  const askPick = askParsed
+    ? askAccount && askAccount.key === askKey
+      ? askParsed.effort && reviewAccountOf(review?.models ?? [], askAccount.pick)?.account.efforts.includes(askParsed.effort)
+        ? { ...askAccount.pick, effort: askParsed.effort }
+        : askAccount.pick
+      : askParsed.pick
+    : null
   useEffect(() => {
     if (askAccount && askAccount.key !== askKey) setAskAccount(null)
   }, [askAccount, askKey])
@@ -1635,6 +1642,8 @@ export function ChatComposer({
     if (item.kind === 'model') {
       const pick = reviewRowPickable(item.row) ? reviewRowPick(item.row) : null
       if (!pick || !review) return
+      // A level named in the query (`@opus:xhigh`) is remembered as one picked from the level list is.
+      if (item.row.kind === 'model' && item.row.match.effort && pick.effort) noteReviewEffort(pick.instanceId, pick.model, pick.effort)
       const token = registerReviewChip(pick)
       const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
       let next = input.slice(0, range.index) + token + gap + input.slice(range.end)
@@ -2259,6 +2268,7 @@ export function ChatComposer({
             composerInputRef.current?.focus()
           }}
           onRunWithoutReadOnly={review.onRunWithoutReadOnly}
+          focusInput={() => composerInputRef.current?.focus()}
         />
       ) : review && askShown && askPick ? (
         <ComposerAskHint

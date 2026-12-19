@@ -201,7 +201,7 @@ describe('"ask <model> …" in the composer', () => {
 
   it('a level written after the model holds; with nothing more asked, one Backspace takes the chip and the review back', async () => {
     const { picks, onRemove } = render({ input: 'ask opus xhigh' })
-    expect(hint()?.textContent).toContain('XHigh')
+    expect(hint()?.textContent).toContain('Extra high')
     key({ key: 'Tab' })
     await frame()
     expect(picks.map((pick) => pick.effort)).toEqual(['xhigh'])
@@ -240,6 +240,16 @@ describe('the account picked from the "ask" hint', () => {
     expect(hint()?.textContent).toContain('agy2')
     key({ key: 'Tab' })
     expect(picks.map((pick) => pick.instanceId)).toEqual(['antigravity-2'])
+  })
+
+  it('takes a level typed after it was picked, where that account offers it', () => {
+    const { picks } = render({ input: '' })
+    typeAtEnd('ask neon high to check')
+    pickAccount('agy2')
+    typeAtEnd('ask neon medium to check')
+    expect(hint()?.textContent).toContain('Medium')
+    key({ key: 'Tab' })
+    expect(picks.map((pick) => `${pick.instanceId}:${pick.effort}`)).toEqual(['antigravity-2:medium'])
   })
 
   it('drops when the draft names another account, or the thread changes', () => {
@@ -380,14 +390,20 @@ describe('the @ list', () => {
     expect(reviewBar()?.textContent).toContain('Claude Opus 5.5')
   })
 
-  it('names the level with model:level, and the row says it', async () => {
+  it('names the level with model:level, the row says it, and it is where the next pick of the model starts', async () => {
     const { picks } = render({ input: '' })
     typeAtEnd('@opus:xh')
-    expect(rows()[0]?.textContent).toContain('XHigh')
+    expect(rows()[0]?.textContent).toContain('Extra high')
     key({ key: 'Enter' })
     await frame()
     expect(picks.map((pick) => pick.effort)).toEqual(['xhigh'])
-    expect(effortButton()?.textContent).toBe('XHigh')
+    expect(effortButton()?.textContent).toBe('Extra high')
+    act(() => host.querySelector<HTMLButtonElement>('.composer-review-remove')!.click())
+    await frame()
+    typeAtEnd('@opus')
+    key({ key: 'Enter' })
+    await frame()
+    expect(picks.at(-1)?.effort).toBe('xhigh')
   })
 
   it('a bot picked from it stays a chip in the text, not a reviewer', () => {
@@ -457,7 +473,7 @@ describe('the level beside the review', () => {
     expect(effortButton()?.textContent).toBe('High')
     act(() => effortButton()!.click())
     const options = [...document.querySelectorAll<HTMLElement>('.review-effort-menu [role="option"]')]
-    expect(options.map((option) => option.textContent)).toEqual(['Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultracode'])
+    expect(options.map((option) => option.textContent)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultracode'])
     act(() => options.find((option) => option.textContent === 'Max')!.click())
     expect(picks.at(-1)?.effort).toBe('max')
     expect(effortButton()?.textContent).toBe('Max')
@@ -468,19 +484,22 @@ describe('the level beside the review', () => {
     expect(picks.at(-1)?.effort).toBe('max')
   })
 
-  it('is picked from the keyboard: Down and Enter in its list, Escape closes it', async () => {
+  it('gives focus back to the text box once a level is picked from the keyboard, or its list is closed with Escape', async () => {
     const { picks } = render({ input: '' })
     await pickByAt('opus')
-    act(() => effortButton()!.click())
     const menu = () => document.querySelector<HTMLElement>('.review-effort-menu')
     const press = (name: string) => act(() => menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })))
+    act(() => effortButton()!.click())
+    expect(document.activeElement).toBe(menu())
     press('ArrowDown')
     press('Enter')
     expect(picks.at(-1)?.effort).toBe('xhigh')
+    expect(document.activeElement).toBe(box())
     act(() => effortButton()!.click())
+    expect(document.activeElement).toBe(menu())
     press('Escape')
     expect(menu()).toBeNull()
-    expect(picks.at(-1)?.effort).toBe('xhigh')
+    expect(document.activeElement).toBe(box())
   })
 
   it('is not offered for a model with no levels, nor sent', async () => {
