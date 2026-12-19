@@ -18140,13 +18140,15 @@ export class OrchestratorService extends EventEmitter {
       // A spoken turn runs at the model's lowest reasoning level, so its reply starts sooner. Only this turn's binding
       // carries it: the saved choice and the transcript keep the chosen level, so moving between typed and spoken turns
       // adds no marker, and a warm process switches its level in place.
-      const spokenLevel = spokenTurn ? this.harness.spokenReasoningLevel(selectedModel.instanceId, selectedModel.model, selectedModel.effort) : undefined
       // Instance id → driver → adapter; an unknown or disabled instance, or a blank explicit
       // override, fails the turn here.
-      const instance = this.harness.resolveStored(spokenLevel ? { ...selectedModel, effort: spokenLevel } : selectedModel, {
+      const resolved = this.harness.resolveStored(selectedModel, {
         purpose: 'turn',
         scope: this.threadScope(session.threadId)
       })
+      // Read from the model the turn resolved to: a moved entry may land on another model, with other levels.
+      const spokenLevel = spokenTurn ? this.harness.spokenReasoningLevel(resolved.instanceId, resolved.model, resolved.effort) : undefined
+      const instance = spokenLevel ? { ...resolved, effort: spokenLevel } : resolved
       promptCacheInstanceId = instance.instanceId
       // Issue #142: a read-only child is checked on every turn, not only when it was created. Its
       // provider may have been switched, or the user's setup changed, since then. A binding written after the session
