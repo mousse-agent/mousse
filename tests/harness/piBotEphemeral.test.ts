@@ -118,7 +118,7 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     expect(alive(b.spawned[0])).toBe(false)
 
     // The next turn of the same thread: a new process, the conversation so far in its prompt.
-    const second = harness(b.root, { cwd: b.scratch, runId: 'r2', attemptId: 'a2', prompt: 'And again', nativeHistory: 'user: Say hello\nassistant: hello' }, { bot: bot(b.root, b.scratch) })
+    const second = harness(b.root, { cwd: b.scratch, runId: 'r2', attemptId: 'a2', prompt: 'And again', priorHistory: 'user: Say hello\nassistant: hello' }, { bot: bot(b.root, b.scratch) })
     expect((await b.engine.startTurn(second.input, second.sink, second.ctl, second.host)).text).toBe('hello')
     expect(b.spawned).toHaveLength(2)
     expect(b.spawned[1]).not.toBe(b.spawned[0])

@@ -93,10 +93,14 @@ function light(lane: HTMLElement, element: HTMLElement): void {
   lit.set(lane, { element, timer })
 }
 
-/** Takes the reader to `element` of the transcript `lane` and lights it once the scroll has stopped. */
-export async function jumpToMessage(lane: HTMLElement, element: HTMLElement): Promise<void> {
+/**
+ * Takes the reader to `element` of the transcript `lane` and lights it once the scroll has stopped. A newer jump, or
+ * `isCurrent` turning false (a newer landing elsewhere in the chat, or the chat left), stops it before it lights.
+ */
+export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isCurrent: () => boolean = () => true): Promise<void> {
   const jump = ++jumpCount
   jumps.set(lane, jump)
+  const stale = () => jumps.get(lane) !== jump || !isCurrent()
   let target = centredTop(lane, element)
   if (Math.abs(target - lane.scrollTop) >= 1) {
     if (motionOff() || typeof lane.scrollTo !== 'function') {
@@ -106,7 +110,7 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement): Pr
       if (start !== null) {
         lane.scrollTop = start
         await nextFrame()
-        if (jumps.get(lane) !== jump || !element.isConnected) return
+        if (stale() || !element.isConnected) return
         // Rows drawn or measured after the hop can move the message.
         target = centredTop(lane, element)
       }
@@ -123,9 +127,9 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement): Pr
     const here = lane.scrollTop
     lane.scrollTo({ top: here, behavior: 'instant' })
     await nextFrame()
-    if (jumps.get(lane) !== jump) return
+    if (stale()) return
     lane.scrollTo({ top: here, behavior: 'instant' })
   }
-  if (jumps.get(lane) !== jump || !element.isConnected) return
+  if (stale() || !element.isConnected) return
   light(lane, element)
 }

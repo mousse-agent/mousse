@@ -319,7 +319,7 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       // The stopped continuation sent no request.
       expect(recorder.requests).toHaveLength(1)
       // The next turn resumes Pi's session when it was kept (same history), or hands the history over when it was not.
-      const next = harness(project, { nativeHistory: 'user: Say hello\nassistant: (stopped)', prompt: answered ? 'Carry on' : 'use pnpm' })
+      const next = harness(project, { headEntryId: 'user: Say hello\nassistant: (stopped)', priorHistory: 'user: Say hello\nassistant: (stopped)', prompt: answered ? 'Carry on' : 'use pnpm' })
       expect((await engine.startTurn(next.input, next.sink, next.ctl, next.host)).aborted).toBe(false)
       expect(userMessagesWith(recorder.requests.at(-1), 'use pnpm')).toBe(1)
       if (!answered) expect(spawned).toHaveLength(2)
