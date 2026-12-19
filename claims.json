@@ -185,6 +185,22 @@
       "expiresAt": "2026-12-18T05:54:19.291Z"
     },
     {
+      "task": "prompt-prefix-hygiene",
+      "session": "animatrix-k-492823",
+      "machine": "animatrix-k",
+      "branch": "prompt-prefix-hygiene",
+      "paths": [
+        "src/mms/run/mcp/MousseMcpServer.ts",
+        "src/mms/run/mcp/instructions.ts",
+        "src/mms/run/mcp/appTools/assemble.ts",
+        "src/mms/run/mcp/appTools/registry.ts",
+        "src/mms/run/mcp/appTools/threadCatalogue.ts",
+        "src/mms/running/RunningRegistry.ts"
+      ],
+      "claimedAt": "2026-12-19T05:19:22.201Z",
+      "expiresAt": "2026-12-19T07:19:22.201Z"
+    },
+    {
       "task": "remove-provider-compatibility",
       "session": "animatrix-k-167a12",
       "machine": "animatrix-k",
