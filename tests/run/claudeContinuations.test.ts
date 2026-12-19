@@ -202,6 +202,30 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(order).toEqual(['typed'])
   }, 30_000)
 
+  it('a Steer sent while the turn Claude started itself waits for its run reaches that turn while it still writes', async () => {
+    const s = await scene()
+    // Claude reads the helper's report and starts writing; the continuation's run is made but its turn waits in the lane.
+    const releaseLane = holdTurnStarts(s.d.engine, s.childThread)
+    s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
+    await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
+    const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
+    // The steer is the continuation's, not the run that ended before it.
+    const steered = s.d.orch.steerThreadOrEnqueueExternal(s.childThread, 'use pnpm')
+    expect(steered).toMatchObject({ steered: true })
+    expect(s.d.orch.listQueue(s.childThread).find((item) => item.id === steered.item!.id)).toMatchObject({ intent: 'steer', steerRunId: continuation.runId })
+    releaseLane()
+    // Pushed into Claude's turn while it still writes: no result has come yet.
+    const process = s.cli.last
+    await waitFor(() => process.inputs.some((_, index) => process.text(index).includes('use pnpm')), 'the steer to reach Claude\'s turn')
+    // Pushed into the turn Claude started (its own message), never as a prompt of a turn of its own.
+    const steerIndex = process.inputs.findIndex((_, index) => process.text(index).includes('use pnpm'))
+    expect(process.inputs[steerIndex]).toMatchObject({ priority: 'now' })
+    // Claude answers it in the same turn; nothing runs it again as a turn of its own.
+    await waitFor(() => s.d.engine.getRun(continuation.runId)?.status === 'completed', 'the continuation to complete')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(s.d.engine.listRuns(s.childThread).filter((run) => run.source !== 'provider-continuation' && run.startedAt! > continuation.startedAt!)).toEqual([])
+  }, 30_000)
+
   it('Stop aimed at a stale run id leaves the process alone when a continuation run is already claimed by the worker', async () => {
     const s = await scene()
     const [older] = s.d.engine.listRuns(s.childThread)
