@@ -1098,7 +1098,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       try {
-        const page = await bots().messages(botId, { limit: BOT_CHAT_PAGE })
+        // A bot of another computer names no limit: its computer still sends its newest page, and a copy here, read when
+        // it does not answer, comes whole, so a quote of any message the copy holds still lands.
+        const page = await bots().messages(botId, isRemoteBot(botId) ? {} : { limit: BOT_CHAT_PAGE })
         if (owner !== epoch) return
         if (!removed.has(botId)) handOverPreviews(botId, get().pending[botId] ?? [], page.messages)
         set((state) => {

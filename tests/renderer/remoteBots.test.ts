@@ -250,7 +250,7 @@ describe('the chat of a bot of another computer', () => {
   it('holds its chat stream while it shows, by its qualified id, and lets go when it closes', async () => {
     await open(remote())
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
-    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', { limit: 50 }])
+    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', {}])
     expect(transcript().textContent).toContain('Three new invoices.')
     act(() => root.unmount())
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', false])
@@ -739,7 +739,7 @@ describe('a bot whose computer is offline', () => {
     fake.calls.length = 0
     await act(async () => fake.emit.remote())
     await settle()
-    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', { limit: 50 }])
+    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', {}])
     expect(transcript().textContent).toContain('Came while it was away.')
     expect(fake.calls).toContainEqual(['markRead', 'n_laptop:b_inbox', 3])
     expect(box()).not.toBeNull()
@@ -840,8 +840,23 @@ describe('a page of its chat cut short to fit one reply', () => {
     expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
   })
 
+  it('a newest page from the copy holds all the copy has, so a quote of its oldest message still lands', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    // Its computer stops answering: the copy here holds 21-70 and 71, which quotes 21, as BotRouter answers from it.
+    const copy = [...Array.from({ length: 50 }, (_, index) => message(index + 21)), message(71, { author: 'owner', replyTo: { id: 'm21', author: 'bot', text: 'Message 21' } })]
+    vi.mocked(fake.client.messages).mockImplementation(async (_botId, page = {}) => {
+      let messages = page.beforeSeq === undefined ? copy : copy.filter((row) => row.seq < page.beforeSeq!)
+      if (page.limit !== undefined) messages = messages.slice(-page.limit)
+      return { messages, stale: true as const }
+    })
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(fake.client.messages).toHaveBeenLastCalledWith('n_laptop:b_inbox', {})
+    expect(await store().findMessage('n_laptop:b_inbox', 'm21')).toBe('found')
+  })
+
   it('an older page answered from a copy with nothing older leaves older history to ask for again', async () => {
-    await open(remote(), Array.from({ length: 60 }, (_, index) => message(index + 1)))
+    await open(remote(), Array.from({ length: 120 }, (_, index) => message(index + 1)))
     const original = vi.mocked(fake.client.messages).getMockImplementation()!
     vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => (page?.beforeSeq === undefined ? original(botId, page) : { messages: [], stale: true as const }))
     const store = useBotsStore.getState
