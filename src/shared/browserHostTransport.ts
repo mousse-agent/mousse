@@ -47,6 +47,12 @@ export const BROWSER_HOST_MAX_TITLE_LENGTH = 1024
 export const BROWSER_HOST_MAX_ERROR_MESSAGE_LENGTH = 1000
 export const BROWSER_HOST_MAX_INPUT_TEXT_LENGTH = 1024
 export const BROWSER_HOST_MAX_WHEEL_DELTA = 10_000
+/** Maximum size of one file downloaded by a native browser tab (50 MiB). */
+export const BROWSER_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
+/** Maximum recent download records carried in one frame/input metadata payload. */
+export const BROWSER_DOWNLOAD_MAX_RECORDS = 8
+/** Maximum character length of a saved download path in metadata. */
+export const BROWSER_DOWNLOAD_MAX_PATH_LENGTH = 4096
 
 export const BROWSER_HOST_INPUT_KEYS = [
   'Enter',
@@ -111,14 +117,32 @@ export interface BrowserHostFrame {
   viewport?: BrowserHostViewport
   /** Where the keyboard was as it was taken, when main could read it. */
   focus?: BrowserHostFocus
-  /** Downloads the page started, all refused (a tab never saves one): how many so far, and the last one's file name. */
-  downloads?: BrowserHostRefusedDownloads
+  /** Downloads the page started: how many so far, the last one's file name, and saved/failed details when available. */
+  downloads?: BrowserHostDownloads
 }
 
-export interface BrowserHostRefusedDownloads {
+export type BrowserHostDownloadStatus = 'saved' | 'cancelled' | 'failed'
+
+export interface BrowserHostDownloadRecord {
+  name: string
+  status: BrowserHostDownloadStatus
+  path?: string
+  size?: number
+  error?: string
+}
+
+export interface BrowserHostDownloads {
   count: number
   last: string
+  status?: BrowserHostDownloadStatus
+  path?: string
+  size?: number
+  error?: string
+  recent?: BrowserHostDownloadRecord[]
 }
+
+/** Backwards-compatible alias. */
+export type BrowserHostRefusedDownloads = BrowserHostDownloads
 
 export type BrowserHostListTabsParams = Record<string, never>
 
@@ -126,6 +150,8 @@ export interface BrowserHostOpenTabParams {
   threadId: string
   session: BrowserSession
   url?: string
+  /** Absolute directory on this computer where the tab saves downloads without a Save dialog. */
+  downloadDir?: string
 }
 
 export interface BrowserHostCaptureFrameParams {
@@ -154,6 +180,8 @@ export interface BrowserHostSendInputResult {
   documentVersion: number
   /** Where the keyboard is after the input, when main could read it. */
   focus?: BrowserHostFocus
+  /** Downloads the page started, if any. */
+  downloads?: BrowserHostDownloads
 }
 
 export interface BrowserHostCloseTabParams {
@@ -297,6 +325,8 @@ export type BrowserHostControlParams =
 
 export interface BrowserHostControlResult {
   control?: BrowserHostTabControl
+  /** Download folder for `op: 'open'`, resolved authoritatively by MMS. */
+  downloadDir?: string
 }
 
 export type BrowserHostRespondParams =
@@ -436,10 +466,54 @@ export function parseBrowserHostFocus(value: unknown): BrowserHostFocus | null {
   return { kind: value.kind as BrowserHostFocusKind, generation: value.generation }
 }
 
-function parseDownloads(value: unknown): BrowserHostRefusedDownloads | null {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['count', 'last'])) return null
+const DOWNLOAD_STATUSES: ReadonlySet<string> = new Set<BrowserHostDownloadStatus>(['saved', 'cancelled', 'failed'])
+
+function parseDownloadRecord(value: unknown): BrowserHostDownloadRecord | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['name', 'status', 'path', 'size', 'error'])) return null
+  if (typeof value.name !== 'string' || value.name.length > 255) return null
+  if (typeof value.status !== 'string' || !DOWNLOAD_STATUSES.has(value.status)) return null
+  if (value.path !== undefined && (typeof value.path !== 'string' || value.path.length === 0 || value.path.length > BROWSER_DOWNLOAD_MAX_PATH_LENGTH || value.path.includes('\0'))) return null
+  if (value.size !== undefined && (typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0)) return null
+  if (value.error !== undefined && (typeof value.error !== 'string' || value.error.length > 256)) return null
+  return {
+    name: value.name,
+    status: value.status as BrowserHostDownloadStatus,
+    ...(value.path !== undefined ? { path: value.path } : {}),
+    ...(value.size !== undefined ? { size: value.size } : {}),
+    ...(value.error !== undefined ? { error: value.error } : {})
+  }
+}
+
+function parseDownloads(value: unknown): BrowserHostDownloads | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['count', 'last', 'status', 'path', 'size', 'error', 'recent'])) return null
   if (!isPositiveInt(value.count) || typeof value.last !== 'string' || value.last.length > 255) return null
-  return { count: value.count, last: value.last }
+  if (value.status !== undefined && (typeof value.status !== 'string' || !DOWNLOAD_STATUSES.has(value.status))) return null
+  if (value.path !== undefined && (typeof value.path !== 'string' || value.path.length === 0 || value.path.length > BROWSER_DOWNLOAD_MAX_PATH_LENGTH || value.path.includes('\0'))) return null
+  if (value.size !== undefined && (typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0)) return null
+  if (value.error !== undefined && (typeof value.error !== 'string' || value.error.length > 256)) return null
+  let recent: BrowserHostDownloadRecord[] | undefined
+  if (value.recent !== undefined) {
+    if (!Array.isArray(value.recent) || value.recent.length > BROWSER_DOWNLOAD_MAX_RECORDS) return null
+    recent = []
+    for (const item of value.recent) {
+      const parsed = parseDownloadRecord(item)
+      if (!parsed) return null
+      recent.push(parsed)
+    }
+  }
+  return {
+    count: value.count,
+    last: value.last,
+    ...(value.status !== undefined ? { status: value.status as BrowserHostDownloadStatus } : {}),
+    ...(value.path !== undefined ? { path: value.path } : {}),
+    ...(value.size !== undefined ? { size: value.size } : {}),
+    ...(value.error !== undefined ? { error: value.error } : {}),
+    ...(recent ? { recent } : {})
+  }
+}
+
+function isValidDownloadDir(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= BROWSER_DOWNLOAD_MAX_PATH_LENGTH && !value.includes('\0')
 }
 
 function parseForgottenSession(value: unknown): BrowserHostForgottenSession | null {
@@ -623,7 +697,7 @@ const OP_PARSERS: OpParsers = {
   },
   openTab: {
     parseParams: (raw) => {
-      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'session', 'url'])) return null
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'session', 'url', 'downloadDir'])) return null
       if (!isValidLocalThreadId(raw.threadId) || !isPlainRecord(raw.session)) return null
       let session: BrowserSession
       if (raw.session.kind === 'thread' && hasOnlyKeys(raw.session, ['kind'])) session = { kind: 'thread' }
@@ -633,7 +707,13 @@ const OP_PARSERS: OpParsers = {
       if (raw.url !== undefined && (typeof raw.url !== 'string' || raw.url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(raw.url))) {
         return null
       }
-      return { threadId: raw.threadId, session, ...(raw.url !== undefined ? { url: raw.url } : {}) }
+      if (raw.downloadDir !== undefined && !isValidDownloadDir(raw.downloadDir)) return null
+      return {
+        threadId: raw.threadId,
+        session,
+        ...(raw.url !== undefined ? { url: raw.url } : {}),
+        ...(raw.downloadDir !== undefined ? { downloadDir: raw.downloadDir } : {})
+      }
     },
     resultKey: 'tab',
     maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
@@ -677,7 +757,7 @@ const OP_PARSERS: OpParsers = {
       if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['input']) || !isPlainRecord(raw.input)) return null
       const input = raw.input
       if (
-        !hasOnlyKeys(input, ['tabId', 'threadId', 'documentVersion', 'focus']) ||
+        !hasOnlyKeys(input, ['tabId', 'threadId', 'documentVersion', 'focus', 'downloads']) ||
         !isValidBrowserTabId(input.tabId) ||
         !isValidLocalThreadId(input.threadId) ||
         !isPositiveInt(input.documentVersion)
@@ -685,13 +765,15 @@ const OP_PARSERS: OpParsers = {
         return null
       }
       const focus = input.focus === undefined ? undefined : parseBrowserHostFocus(input.focus)
-      if (focus === null) return null
+      const downloads = input.downloads === undefined ? undefined : parseDownloads(input.downloads)
+      if (focus === null || downloads === null) return null
       return {
         input: {
           tabId: input.tabId,
           threadId: input.threadId,
           documentVersion: input.documentVersion,
-          ...(focus ? { focus } : {})
+          ...(focus ? { focus } : {}),
+          ...(downloads ? { downloads } : {})
         }
       }
     }

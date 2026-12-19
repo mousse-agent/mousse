@@ -263,8 +263,16 @@ describe('local MMS <-> Electron main browser host transport', () => {
       await mms.browserHost.openTab(bot.id)
       await mms.browserHost.openTab(independent.id)
       expect(received).toEqual([
-        { threadId: bot.id, session: { kind: 'bot', botId: 'bot-a' } },
-        { threadId: independent.id, session: { kind: 'thread' } }
+        {
+          threadId: bot.id,
+          session: { kind: 'bot', botId: 'bot-a' },
+          downloadDir: expect.stringMatching(/bots[\\/]files[\\/]bot-a[\\/]downloads$/)
+        },
+        {
+          threadId: independent.id,
+          session: { kind: 'thread' },
+          downloadDir: expect.stringMatching(new RegExp(`${independent.id}[\\\\/]downloads$`))
+        }
       ])
     } finally {
       lookup.mockRestore()

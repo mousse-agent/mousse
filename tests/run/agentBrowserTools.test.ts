@@ -31,7 +31,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   const events: string[] = []
   let listGate: Promise<void> | undefined = options.holdList ? new Promise((resolve) => { listRelease = resolve }) : undefined
   let forgetGate: Promise<void> | undefined
-  const downloads = new Map<string, { count: number; last: string }>()
+  const downloads = new Map<string, import('../../src/shared/browserHostTransport').BrowserHostDownloads>()
   let openGate: Promise<void> | undefined
   let holdInput: (() => void) | undefined
   let held: Promise<void> | undefined
@@ -93,7 +93,8 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           // As Electron main does: a cancelled input is never dispatched.
           if (cancels.includes(requestId)) return
           inputs.push({ tabId: tab.id, documentVersion: message.params.documentVersion, input: message.params.input, ...(message.params.signIn ? { signIn: message.params.signIn } : {}) })
-          ok({ input: { tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion } })
+          const dl = downloads.get(tab.id)
+          ok({ input: { tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion, ...(dl ? { downloads: dl } : {}) } })
         }
       }
     }
@@ -415,13 +416,16 @@ describe('agent browser tools', () => {
     expect(used).toEqual(['SITE_PW'])
   })
 
-  it('tells the agent once of a download its page started, which the browser cancelled', async () => {
+  it('tells the agent once of a saved or cancelled download in observe or act', async () => {
     const { ok, start, host } = await setup()
     await start('parent')
     await ok('parent', 'browser_open')
     expect((await ok('parent', 'browser_observe')).note).toBeUndefined()
-    host.downloads.set('tab-1', { count: 1, last: 'report.pdf' })
-    expect((await ok('parent', 'browser_observe')).note).toMatch(/download \(report\.pdf\).*cancelled/)
+    host.downloads.set('tab-1', { count: 1, last: 'statement.pdf', status: 'saved', path: '/tmp/bot-files/downloads/statement.pdf', size: 1234 })
+    expect((await ok('parent', 'browser_observe')).note).toMatch(/Downloaded statement\.pdf to \/tmp\/bot-files\/downloads\/statement\.pdf \(1234 bytes\)/)
+    expect((await ok('parent', 'browser_observe')).note).toBeUndefined()
+    host.downloads.set('tab-1', { count: 2, last: 'report.pdf', status: 'cancelled', error: 'Exceeds the 50 MB download limit.' })
+    expect((await ok('parent', 'browser_act', { action: 'click', x: 10, y: 10 })).note).toMatch(/download \(report\.pdf\).*cancelled.*50 MB/)
     expect((await ok('parent', 'browser_observe')).note).toBeUndefined()
   })
 

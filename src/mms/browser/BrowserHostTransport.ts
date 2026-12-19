@@ -48,6 +48,8 @@ export interface BrowserHostTransportOptions {
   readonly authorizeThread: (
     threadId: string
   ) => BrowserThreadFacts | null | undefined
+  /** Resolves the download folder for a thread/bot session (created if needed when a download starts). */
+  readonly downloadDir?: (threadId: string, session: ReturnType<typeof browserSessionOf>) => string | undefined
   readonly maxPendingRequests?: number
   readonly defaultTimeoutMs?: number
   /**
@@ -125,6 +127,7 @@ export class BrowserHostTransport {
    */
   private readonly endedLeases = new Set<string>()
   private readonly authorizeThread: BrowserHostTransportOptions['authorizeThread']
+  private readonly downloadDirOf: BrowserHostTransportOptions['downloadDir']
   private readonly maxPendingRequests: number
   private readonly defaultTimeoutMs: number
   private active: ActiveHostSession | null = null
@@ -145,6 +148,7 @@ export class BrowserHostTransport {
     this.profileId = options.profileId
     this.forgetQueueFile = options.forgetQueueFile
     this.authorizeThread = options.authorizeThread
+    this.downloadDirOf = options.downloadDir
     this.maxPendingRequests = Math.max(
       1,
       Math.floor(options.maxPendingRequests ?? BROWSER_HOST_MAX_PENDING_REQUESTS)
@@ -345,7 +349,8 @@ export class BrowserHostTransport {
         throw new DomainRpcError('browser_refused', `This browser's old data could not be erased, so no tab opened: ${error instanceof Error ? error.message : 'try again'}`)
       }
       if (!current()) throw new DomainRpcError('connection_closed', 'The browser host session changed')
-      return {}
+      const downloadDir = this.downloadDirOf?.(params.threadId, browserSessionOf(thread))
+      return downloadDir ? { downloadDir } : {}
     }
     const tabs = await this.readTabs()
     if (!current()) throw new DomainRpcError('connection_closed', 'The browser host session changed')
@@ -414,7 +419,8 @@ export class BrowserHostTransport {
     const session = browserSessionOf(thread)
     const erasing = this.eraseWaiting(threadId, session)
     if (erasing) await erasing
-    const params = { threadId, session, ...(url ? { url } : {}) }
+    const downloadDir = this.downloadDirOf?.(threadId, session)
+    const params = { threadId, session, ...(url ? { url } : {}), ...(downloadDir ? { downloadDir } : {}) }
     const result = await this.dispatchRequest(this.requireActiveSession(), 'openTab', params, options, {
       accept: (r) => 'tab' in r && r.tab.threadId === threadId
     })

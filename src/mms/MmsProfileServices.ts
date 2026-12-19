@@ -482,7 +482,11 @@ export class MmsProfileServices {
         const botId = this.personalBots?.liveBotOfThread(threadId)
         return { id: thread.id, archivedAt: thread.archivedAt, node: thread.node, runsOn: thread.runsOn,
           botOwned: thread.botOwned, ownerBot: botId ? { botId } : undefined }
-      }
+      },
+      downloadDir: (threadId, session) =>
+        session.kind === 'bot'
+          ? join(botFilesFolder(this.homeDir, session.botId), 'downloads')
+          : join(this.threads.getThreadDir(threadId), 'downloads')
     })
     return this.browserHostInstance
   }

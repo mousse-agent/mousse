@@ -225,11 +225,11 @@ export class NativeBrowserHost {
       return registry.threadsWithTabs(profileId).flatMap(threadId =>
         registry.list({ profileId, threadId }).map(tab => ({ ...tab, threadId, documentVersion: registry.documentVersion(tab.id) })))
     },
-    openTab: ({ threadId, session, url }, { profileId, signal }) => {
+    openTab: ({ threadId, session, url, downloadDir }, { profileId, signal }) => {
       signal.throwIfAborted()
       const owner = { profileId, threadId, session }
       this.makeRoom(owner)
-      const id = this.tabs.open(owner)
+      const id = this.tabs.open(owner, downloadDir ? { downloadDir } : undefined)
       this.agentOpened.add(id)
       this.keepPartition(owner)
       if (url) this.tabs.navigate(id, url)
@@ -298,7 +298,8 @@ export class NativeBrowserHost {
       // the page moved on is not of the document this input left.
       const focus = await registry.focus(tabId).catch(() => undefined)
       const same = registry.ownerOf(tabId) !== undefined && registry.documentVersion(tabId) === currentVersion
-      return { tabId, threadId, documentVersion: currentVersion, ...(focus && same ? { focus } : {}) }
+      const downloads = registry.downloads(tabId)
+      return { tabId, threadId, documentVersion: currentVersion, ...(focus && same ? { focus } : {}), ...(downloads ? { downloads } : {}) }
     }
   }
 
@@ -602,9 +603,11 @@ export class NativeBrowserHost {
     if (this.caller(caller) !== surface) refuse('The profile changed')
     // An erase a delete left for this bot's or thread's browser runs before any page opens on its old data; a failed
     // one, or no service to ask, refuses the open. (Absent: a fixture without MMS.)
+    let downloadDir: string | undefined
     if (this.deps.control) {
       try {
-        await this.deps.control(surface.profileId, { lease: surface.lease, op: 'open', threadId })
+        const opened = await this.deps.control(surface.profileId, { lease: surface.lease, op: 'open', threadId })
+        downloadDir = opened.downloadDir
       } catch (error) {
         const message = (error as { message?: unknown } | null)?.message
         refuse(typeof message === 'string' && message ? message : 'The browser is not ready. Try again.')
@@ -613,7 +616,7 @@ export class NativeBrowserHost {
     }
     // The session is the service's word: a bot's own thread uses its bot's, any other thread its own.
     const owner: BrowserOwner = { ...this.scope(surface, threadId), session: browserSessionOf(thread) }
-    const id = this.tabs.open(owner)
+    const id = this.tabs.open(owner, downloadDir ? { downloadDir } : undefined)
     this.keepPartition(owner)
     surface.selected.set(threadId, id)
     if (surface.placed?.threadId === threadId) this.show(surface)

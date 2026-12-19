@@ -199,7 +199,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
       handler: (args, ctx) => run(async () => {
         const action = actionOf(args)
         const done = await browser().act(caller(ctx), tabIdOf(args.tabId), action, ctx.signal)
-        return { text: JSON.stringify({ done: action.kind, tabId: done.tabId, next: 'Observe the tab to see the result.' }) }
+        return { text: JSON.stringify({ done: action.kind, tabId: done.tabId, ...(done.note ? { note: done.note } : {}), next: 'Observe the tab to see the result.' }) }
       })
     }
   ]

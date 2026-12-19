@@ -3,6 +3,7 @@ import {
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
   BROWSER_HOST_MAX_WHEEL_DELTA,
   BrowserHostTransportError,
+  type BrowserHostDownloads,
   type BrowserHostFrameMimeType,
   type BrowserHostInput,
   type BrowserHostInputKey,
@@ -116,7 +117,7 @@ export class AgentBrowser {
   private readonly runs = new Map<string, RunState>()
   private readonly ended = new Set<string>()
   private readonly targets = new Map<string, string>()
-  /** How many refused downloads of each tab its agents were told of. */
+  /** How many downloads of each tab its agents were told of. */
   private readonly downloadsTold = new Map<string, number>()
   private readonly listeners = new Set<(threadId: string, tabId: string | null) => void>()
 
@@ -210,14 +211,8 @@ export class AgentBrowser {
     const held = actionable ? undefined
       : !options.mayAct ? 'This turn only reads pages.'
       : holderNote(this.holder(caller, tab.id)) ?? 'The page changed while it was captured. Observe it again.'
-    // A download the page started is never saved: the agent hears of each one once.
-    const downloads = frame.downloads
-    const told = this.downloadsTold.get(tab.id) ?? 0
-    const refused = downloads && downloads.count > told
-      ? `The page started a download (${downloads.last}). This browser does not save downloads, so it was cancelled; fetch the file another way if you need it.`
-      : undefined
-    if (downloads) this.downloadsTold.set(tab.id, downloads.count)
-    const note = [held, refused].filter(Boolean).join(' ') || undefined
+    const downloadNote = this.takeDownloadNote(tab.id, frame.downloads)
+    const note = [held, downloadNote].filter(Boolean).join(' ') || undefined
     return {
       tab: this.describe(caller, tab),
       image: { mimeType: frame.mimeType, data: frame.data, width: frame.width, height: frame.height },
@@ -227,7 +222,7 @@ export class AgentBrowser {
   }
 
   /** One action on `tabId` (default: the target), measured against the run's last picture of it. Never retried. */
-  async act(caller: AgentBrowserCaller, tabId: string | undefined, action: AgentBrowserAction, signal: AbortSignal): Promise<{ tabId: string }> {
+  async act(caller: AgentBrowserCaller, tabId: string | undefined, action: AgentBrowserAction, signal: AbortSignal): Promise<{ tabId: string; note?: string }> {
     const run = this.run(caller)
     const id = tabId ?? this.targets.get(caller.threadId)
     if (!id) throw new AgentBrowserError('observe_first', 'No tab yet. Open one with browser_open, then observe it.')
@@ -260,8 +255,9 @@ export class AgentBrowser {
       throw this.changed(caller, id)
     }
     const ownership = held.signal
+    let inputResult
     try {
-      await hostCall(() => this.host.sendInput(tab.threadId, tab.id, seen.documentVersion, input,
+      inputResult = await hostCall(() => this.host.sendInput(tab.threadId, tab.id, seen.documentVersion, input,
         { signal: AbortSignal.any([signal, ownership]), ...(signIn ? { signIn: signIn.origin } : {}) }))
     } catch (error) {
       if (ownership.aborted) {
@@ -278,7 +274,8 @@ export class AgentBrowser {
       throw this.changed(caller, id)
     }
     signIn?.used()
-    return { tabId: id }
+    const note = this.takeDownloadNote(id, inputResult.downloads)
+    return { tabId: id, ...(note ? { note } : {}) }
   }
 
   /** The run is over: it gives back every tab it claimed. A person's paused takeover then hands back to no one. */
@@ -315,6 +312,26 @@ export class AgentBrowser {
   private claim(caller: AgentBrowserCaller, run: RunState, tabId: string, control: TabControl): void {
     control.claim(caller.runId)
     run.claimed.add(tabId)
+  }
+
+  private takeDownloadNote(tabId: string, downloads: BrowserHostDownloads | undefined): string | undefined {
+    if (!downloads) return undefined
+    const told = this.downloadsTold.get(tabId) ?? 0
+    if (downloads.count <= told) return undefined
+    this.downloadsTold.set(tabId, downloads.count)
+    const fresh = downloads.count - told
+    const entries = downloads.recent?.length
+      ? downloads.recent.slice(-Math.min(fresh, downloads.recent.length))
+      : [{ name: downloads.last, status: downloads.status ?? 'cancelled', ...(downloads.path !== undefined ? { path: downloads.path } : {}), ...(downloads.size !== undefined ? { size: downloads.size } : {}), ...(downloads.error !== undefined ? { error: downloads.error } : {}) }]
+    const parts = entries.map((entry) => {
+      if (entry.status === 'saved' && entry.path) {
+        const sizeText = entry.size !== undefined ? ` (${entry.size} bytes)` : ''
+        return `Downloaded ${entry.name} to ${entry.path}${sizeText}.`
+      }
+      const reason = entry.error ?? (entry.status === 'failed' ? 'Download failed.' : 'This browser did not save it.')
+      return `The page started a download (${entry.name}) that was ${entry.status === 'failed' ? 'not saved' : 'cancelled'}: ${reason}`
+    })
+    return parts.join(' ') || undefined
   }
 
   private async visible(caller: AgentBrowserCaller, signal: AbortSignal): Promise<BrowserHostLiveTab[]> {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import { app, BrowserWindow, session } from 'electron'
 import { AGENT_TABS_PER_BOT, AGENT_TABS_PER_THREAD, NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
 import { NativeTabs, TABS_PER_PROFILE, browserPartition } from '../../../src/main/browser/NativeTabs'
 import { browserPartitionDirectory, drainBrowserPartitionPurges, eraseBrowserPartition } from '../../../src/main/browser/partitionPurge'
+import { BROWSER_DOWNLOAD_MAX_BYTES } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 /**
@@ -30,8 +31,26 @@ app.whenReady().then(async () => {
       response.end('secret report')
       return
     }
+    if (request.url === '/traversal.txt') {
+      response.setHeader('Content-Type', 'application/octet-stream')
+      response.setHeader('Content-Disposition', 'attachment; filename="../../statement.pdf"')
+      response.end('statement bytes')
+      return
+    }
+    if (request.url === '/huge.bin') {
+      response.setHeader('Content-Type', 'application/octet-stream')
+      response.setHeader('Content-Disposition', 'attachment; filename="huge.bin"')
+      response.setHeader('Content-Length', String(BROWSER_DOWNLOAD_MAX_BYTES + 1))
+      response.flushHeaders()
+      const timer = setInterval(() => {
+        if (response.destroyed || response.writableEnded) clearInterval(timer)
+        else response.write(Buffer.alloc(64 * 1024))
+      }, 10)
+      request.once('close', () => clearInterval(timer))
+      return
+    }
     response.setHeader('Content-Type', 'text/html')
-    response.end('<title>Page</title><a id="get" href="/report.txt">get</a>')
+    response.end('<title>Page</title><a id="get" href="/report.txt">get</a><a id="trav" href="/traversal.txt">trav</a><a id="huge" href="/huge.bin">huge</a>')
   })
   site.listen(0, '127.0.0.1')
   await once(site, 'listening')
@@ -53,10 +72,10 @@ app.whenReady().then(async () => {
       return eraseBrowserPartition({ userDataPath: app.getPath('userData'), fromPartition: (name) => session.fromPartition(name) }, partition)
     }
   })
-  const open = (threadId: string, botId?: string) =>
-    host.background.openTab({ threadId, session: botId ? { kind: 'bot', botId } : { kind: 'thread' } }, context('br_open')) as ReturnType<NativeTabs['info']> & { id: string }
+  const open = (threadId: string, botId?: string, downloadDir?: string) =>
+    host.background.openTab({ threadId, session: botId ? { kind: 'bot', botId } : { kind: 'thread' }, ...(downloadDir ? { downloadDir } : {}) }, context('br_open')) as ReturnType<NativeTabs['info']> & { id: string }
 
-  // A download the page starts is refused: no Save dialog, nothing saved, and the tab counts it for its agent.
+  // Without a download folder, a download is cancelled: no Save dialog, nothing in OS Downloads, tab notified.
   const first = open('thread-a')
   const page = tabs.contents(first.id)
   const guarded = page.session
@@ -70,8 +89,55 @@ app.whenReady().then(async () => {
   await page.executeJavaScript(`document.getElementById('get').click()`)
   await refused
   await delay(100)
-  assert.deepEqual(tabs.downloads(first.id), { count: 1, last: 'report.txt' })
+  const refusedRecord = tabs.downloads(first.id)
+  assert.equal(refusedRecord?.count, 1)
+  assert.equal(refusedRecord?.last, 'report.txt')
+  assert.equal(refusedRecord?.status, 'cancelled')
   assert.equal(existsSync(join(app.getPath('downloads'), 'report.txt')), false)
+
+  // With a download folder, downloads save automatically with no Save dialog, sanitized names, and size cap.
+  const dlDir = join(process.env.TEST_BROWSER_HOME!, 'thread-dl')
+  mkdirSync(dlDir, { recursive: true })
+  const dlTab = open('thread-dl', undefined, dlDir)
+  const dlPage = tabs.contents(dlTab.id)
+  const dlLoaded = once(dlPage, 'did-finish-load')
+  tabs.navigate(dlTab.id, url)
+  await dlLoaded
+  const waitCount = async (expected: number): Promise<void> => {
+    const deadline = Date.now() + 3000
+    while ((tabs.downloads(dlTab.id)?.count ?? 0) < expected) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for download #${expected}, got ${JSON.stringify(tabs.downloads(dlTab.id))}`)
+      await delay(20)
+    }
+  }
+  await dlPage.executeJavaScript(`document.getElementById('get').click()`)
+  await waitCount(1)
+  const saved1 = tabs.downloads(dlTab.id)
+  assert.equal(saved1?.count, 1)
+  assert.equal(saved1?.status, 'saved')
+  assert.equal(saved1?.path, join(dlDir, 'report.txt'))
+  assert.equal(readFileSync(saved1!.path!, 'utf8'), 'secret report')
+  assert.equal(existsSync(join(app.getPath('downloads'), 'report.txt')), false)
+
+  await dlPage.executeJavaScript(`document.getElementById('trav').click()`)
+  await waitCount(2)
+  const saved2 = tabs.downloads(dlTab.id)
+  assert.equal(saved2?.count, 2)
+  assert.equal(saved2?.status, 'saved')
+  assert.ok(saved2?.path?.startsWith(dlDir + '/'), `saved inside thread folder: ${saved2?.path}`)
+  assert.ok(saved2?.path?.endsWith('statement.pdf'), `keeps file extension/name: ${saved2?.path}`)
+  assert.ok(!saved2!.path!.slice(dlDir.length + 1).includes('/'), 'no path traversal')
+  assert.equal(readFileSync(saved2!.path!, 'utf8'), 'statement bytes')
+
+  await dlPage.executeJavaScript(`document.getElementById('huge').click()`)
+  await waitCount(3)
+  const capped = tabs.downloads(dlTab.id)
+  assert.equal(capped?.count, 3)
+  assert.equal(capped?.status, 'cancelled')
+  assert.match(capped?.error ?? '', /50 MB/)
+  assert.equal(existsSync(join(dlDir, 'huge.bin')), false)
+  tabs.close(dlTab.id)
+  rmSync(dlDir, { recursive: true, force: true })
 
   // A tab closed while a hidden capture runs is never put back on the host.
   const racing = open('thread-a')

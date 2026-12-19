@@ -1,17 +1,22 @@
 import {
+  BROWSER_DOWNLOAD_MAX_BYTES,
+  BROWSER_DOWNLOAD_MAX_RECORDS,
   BROWSER_HOST_MAX_TABS,
   BrowserHostTransportError,
   parseBrowserHostFocus,
+  type BrowserHostDownloadRecord,
+  type BrowserHostDownloads,
   type BrowserHostFocus,
-  type BrowserHostRefusedDownloads,
   type BrowserHostInput,
   type BrowserHostInputKey,
   type BrowserHostViewport
 } from '../../shared/browserHostTransport'
 import { createHash, randomUUID } from 'node:crypto'
+import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
 import { focusKey } from './focusKey'
-import { BaseWindow, BrowserWindow, WebContentsView, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { BaseWindow, BrowserWindow, WebContentsView, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -43,8 +48,10 @@ type Tab = {
   shield?: { view: WebContentsView; parent: BrowserWindow }
   /** When it was last opened, shown, navigated, captured or given input (ms since the epoch). */
   usedAt: number
-  /** Downloads its page started, every one refused. */
-  downloads?: BrowserHostRefusedDownloads
+  /** Folder where downloads from this tab save automatically (no Save dialog). Absent: downloads are cancelled. */
+  downloadDir?: string
+  /** Downloads its page started (saved, cancelled or failed). */
+  downloads?: BrowserHostDownloads
   /** Where remote input pressed the left button and has not let go yet (a long press dragging), in 0..1 of the view. */
   pressed?: { x: number; y: number }
   /** Where the keyboard was at the last focus read, and how many times it moved in this document (`focus`). */
@@ -296,11 +303,12 @@ export function inScope(owner: BrowserOwner, scope: TabScope): boolean {
 const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write'])
 const guardedSessions = new WeakSet<Session>()
 /** Who hears of a download a tab's page started, by the page that started it. */
-const downloadListeners = new WeakMap<WebContents, (name: string) => void>()
+const downloadListeners = new WeakMap<WebContents, (item: DownloadItem) => void>()
 
 /**
  * Electron grants every permission by default and shows its own pickers and Save dialogs: a tab's session asks no one,
- * grants none of the others, picks no device, and saves no download (each is refused, and its tab told).
+ * grants none of the others, picks no device, and never shows a Save dialog (downloads save directly into the tab's
+ * owning folder or are cancelled).
  */
 function guardSession(session: Session): void {
   if (guardedSessions.has(session)) return
@@ -322,10 +330,13 @@ function guardSession(session: Session): void {
     callback()
   })
   session.on('will-download', (event, item, contents) => {
-    event.preventDefault()
-    const name = item.getFilename()
-    item.cancel()
-    if (contents) downloadListeners.get(contents)?.(name)
+    const listener = contents ? downloadListeners.get(contents) : undefined
+    if (!listener) {
+      event.preventDefault()
+      item.cancel()
+      return
+    }
+    listener(item)
   })
 }
 
@@ -359,16 +370,93 @@ export class NativeTabs {
 
   constructor(private readonly events: NativeTabEvents = {}) {}
 
-  open(owner: BrowserOwner): string {
+  open(owner: BrowserOwner, options?: { downloadDir?: string }): string {
     if (this.countIn(owner.profileId) >= TABS_PER_PROFILE) throw new BrowserHostTransportError('busy', 'Too many browser tabs are open')
     const view = new WebContentsView({
       webPreferences: { ...guestPreferences, partition: partition(owner) }
     })
     guardSession(view.webContents.session)
-    return this.register(view, copyOwner(owner))
+    return this.register(view, copyOwner(owner), undefined, options?.downloadDir)
   }
 
-  private register(view: WebContentsView, owner: BrowserOwner, openerId?: string): string {
+  private recordDownload(tab: Tab, record: BrowserHostDownloadRecord): void {
+    const count = (tab.downloads?.count ?? 0) + 1
+    const recent = [...(tab.downloads?.recent ?? []), record].slice(-BROWSER_DOWNLOAD_MAX_RECORDS)
+    tab.downloads = {
+      count,
+      last: record.name,
+      status: record.status,
+      ...(record.path !== undefined ? { path: record.path } : {}),
+      ...(record.size !== undefined ? { size: record.size } : {}),
+      ...(record.error !== undefined ? { error: record.error } : {}),
+      recent
+    }
+  }
+
+  private handleDownload(id: string, item: DownloadItem, changed: () => void): void {
+    const tab = this.tabs.get(id)
+    if (!tab) {
+      item.cancel()
+      return
+    }
+    const name = safeDownloadFilename(item.getFilename())
+    const fail = (status: 'cancelled' | 'failed', error: string): void => {
+      this.recordDownload(tab, { name, status, error })
+      changed()
+    }
+    const dir = tab.downloadDir ? ensureDownloadDir(tab.downloadDir) : null
+    if (!dir) {
+      item.cancel()
+      fail('cancelled', tab.downloadDir ? 'The download folder is unavailable.' : 'No download folder is configured for this tab.')
+      return
+    }
+    const knownTotal = item.getTotalBytes()
+    if (knownTotal > BROWSER_DOWNLOAD_MAX_BYTES) {
+      item.cancel()
+      fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
+      return
+    }
+    const savePath = pickDownloadPath(dir, name)
+    // Calling setSavePath synchronously suppresses Electron's Save dialog.
+    item.setSavePath(savePath)
+    let tooLarge = false
+    const onUpdated = () => {
+      if (tooLarge) return
+      if (item.getReceivedBytes() > BROWSER_DOWNLOAD_MAX_BYTES || item.getTotalBytes() > BROWSER_DOWNLOAD_MAX_BYTES) {
+        tooLarge = true
+        item.cancel()
+      }
+    }
+    item.on('updated', onUpdated)
+    item.once('done', (_event, state) => {
+      item.off('updated', onUpdated)
+      if (!this.tabs.get(id)) {
+        if (state !== 'completed') { try { rmSync(savePath, { force: true }) } catch { /* best-effort */ } }
+        return
+      }
+      if (tooLarge) {
+        try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
+        fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
+        return
+      }
+      if (state === 'completed') {
+        let size = item.getReceivedBytes()
+        try { size = statSync(savePath).size } catch { /* keep reported size */ }
+        if (size > BROWSER_DOWNLOAD_MAX_BYTES) {
+          try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
+          fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
+          return
+        }
+        this.recordDownload(tab, { name, status: 'saved', path: savePath, size })
+        changed()
+        return
+      }
+      try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
+      fail(state === 'cancelled' ? 'cancelled' : 'failed', state === 'cancelled' ? 'Download was cancelled.' : 'Download failed.')
+    })
+  }
+
+  private register(view: WebContentsView, owner: BrowserOwner, openerId?: string, downloadDir?: string): string {
     const id = randomUUID()
     const page = view.webContents
     const changed = () => {
@@ -398,12 +486,7 @@ export class NativeTabs {
       event.preventDefault()
       callback('')
     })
-    downloadListeners.set(page, (name) => {
-      const tab = this.tabs.get(id)
-      if (!tab) return
-      tab.downloads = { count: (tab.downloads?.count ?? 0) + 1, last: Array.from(name || 'download').slice(0, 255).join('') }
-      changed()
-    })
+    downloadListeners.set(page, (item) => this.handleDownload(id, item, changed))
     // A backstop for the shield: while the tab is locked its page never takes a person's keys, even when it kept focus.
     // Synthetic input reaches here too, so this holds only while the page has the window's focus, which the shield takes.
     // However the page gets the keyboard while locked (its own script, a window switch), the shield takes it back.
@@ -436,7 +519,7 @@ export class NativeTabs {
         createWindow: options => {
           // Adopt Electron's child so its opener, form submission and session survive.
           const child = new WebContentsView(options)
-          const childId = this.register(child, owner, id)
+          const childId = this.register(child, owner, id, this.tabs.get(id)?.downloadDir)
           this.events.popup?.(id, childId, { background: disposition === 'background-tab' })
           return child.webContents
         }
@@ -445,7 +528,16 @@ export class NativeTabs {
     page.once('destroyed', () => this.forget(id))
     this.host.contentView.addChildView(view)
     view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
-    this.tabs.set(id, { view, mount: { kind: 'hidden' }, owner, documentVersion: 1, locked: false, usedAt: Date.now(), ...(openerId ? { openerId } : {}) })
+    this.tabs.set(id, {
+      view,
+      mount: { kind: 'hidden' },
+      owner,
+      documentVersion: 1,
+      locked: false,
+      usedAt: Date.now(),
+      ...(openerId ? { openerId } : {}),
+      ...(downloadDir ? { downloadDir } : {})
+    })
     return id
   }
 
@@ -649,10 +741,10 @@ export class NativeTabs {
     return this.tabs.get(id)?.usedAt
   }
 
-  /** The downloads the tab's page started, all refused; undefined while it started none. */
-  downloads(id: string): BrowserHostRefusedDownloads | undefined {
+  /** The downloads the tab's page started (saved, cancelled or failed); undefined while it started none. */
+  downloads(id: string): BrowserHostDownloads | undefined {
     const downloads = this.tabs.get(id)?.downloads
-    return downloads && { ...downloads }
+    return downloads && { ...downloads, ...(downloads.recent ? { recent: downloads.recent.map((item) => ({ ...item })) } : {}) }
   }
 
   /** Every live tab's id with its owner. */
