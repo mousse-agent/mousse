@@ -125,8 +125,8 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
   const tone = card ? subagentBadgeTone(card) : 'running'
   const elapsed = card ? cardElapsedLabel(card, now) : null
   const report = card?.error ?? card?.native?.result ?? null
-  // Its last words are its report, shown below once it ends: not again as a note.
-  const shownNotes = useMemo(() => (notes ?? []).filter((entry) => entry.text.trim() !== report?.trim()), [notes, report])
+  // What it wrote after its last call is its report, shown below once it ends: not again as a note.
+  const shownNotes = useMemo(() => (notes ?? []).filter((entry) => !(entry.last && report?.trim() && !card?.error)), [notes, report, card?.error])
   const notesAfter = useMemo(() => {
     const byCall = new Map<string | null, string[]>()
     for (const entry of shownNotes) byCall.set(entry.after, [...(byCall.get(entry.after) ?? []), entry.text])
@@ -138,12 +138,13 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
       <Markdown key={`note:${after ?? ''}:${index}`} className="native-subagent-note" content={text} components={markdownWithPlainThreadLinks} />
     ))
   const listed = calls.length + shownNotes.length
-  // A note after a call the list leaves out (it has no row of its own) follows the last row.
-  const shownRows = new Set(calls.flatMap((part) => (part.toolCallId?.startsWith(`${rootId}:`) && toolRegistry[part.type] ? [part.toolCallId.slice(rootId.length + 1)] : [])))
-  const leftover = [...notesAfter.keys()].filter((after): after is string => after !== null && !shownRows.has(after))
+  // A note after a call the list does not hold (it has no row of its own) follows the last row.
+  const listedRows = new Set(calls.flatMap((part) => (part.toolCallId?.startsWith(`${rootId}:`) ? [part.toolCallId.slice(rootId.length + 1)] : [])))
+  const leftover = [...notesAfter.keys()].filter((after): after is string => after !== null && !listedRows.has(after))
 
-  // Focus on the page, so Escape goes back to the chat.
-  useEffect(() => { pageRef.current?.focus() }, [])
+  // Over the chat, focus is on the page, so Escape goes back to the chat; beside it, focus stays where it was.
+  const inPanel = Boolean(panel)
+  useEffect(() => { if (!inPanel) pageRef.current?.focus() }, [inPanel])
   // New calls keep the page at its end while the person reads there; scrolled up, it stays put.
   useLayoutEffect(() => {
     const scroller = scrollRef.current
@@ -223,18 +224,20 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
                 {noteRows(null)}
                 {calls.map((part, index) => {
                   const meta = toolRegistry[part.type]
-                  if (!meta) return null
-                  const { isPending, isError } = getToolStatus(part, chatStatus)
                   const row = part.toolCallId?.startsWith(`${rootId}:`) ? part.toolCallId.slice(rootId.length + 1) : null
+                  const status = meta ? getToolStatus(part, chatStatus) : null
+                  // A call with no row of its own still keeps the notes after it in their place.
                   return (
                     <Fragment key={part.toolCallId ?? index}>
-                      <GenericTool
-                        icon={meta.icon}
-                        title={meta.title(part)}
-                        subtitle={meta.subtitle?.(part)}
-                        isPending={isPending}
-                        isError={isError}
-                      />
+                      {meta && status && (
+                        <GenericTool
+                          icon={meta.icon}
+                          title={meta.title(part)}
+                          subtitle={meta.subtitle?.(part)}
+                          isPending={status.isPending}
+                          isError={status.isError}
+                        />
+                      )}
                       {row !== null && noteRows(row)}
                     </Fragment>
                   )
@@ -354,7 +357,6 @@ function lastSeenAt(rows: readonly ChatMessage[]): number | null {
  * Closes when the subagent is no longer in the transcript.
  */
 function NativeHelperPage({ view, panel, onBack }: NativeSubagentForProps) {
-  const close = useNativeSubagentViewStore((state) => state.close)
   const messages = useAppStore((s) => (s.activeThreadId === view.threadId ? s.messages : NO_MESSAGES))
   const turnState = useAppStore((s) => s.turnStates[view.threadId])
   const cards = useNativeSubagents(view.threadId)
@@ -394,9 +396,12 @@ function NativeHelperPage({ view, panel, onBack }: NativeSubagentForProps) {
   const ended = !running && log?.report ? log.report : null
   const shownCard = card && ended && !card.native?.result && !card.error ? { ...card, native: { ...card.native!, result: ended } } : card
 
+  // Gone from the transcript: it closes as its close button would (in the side panel, its tab with it).
+  const backRef = useRef(onBack)
+  backRef.current = onBack
   useEffect(() => {
-    if (gone) close()
-  }, [gone, close])
+    if (gone) backRef.current()
+  }, [gone])
 
   if (gone) return null
   return (
@@ -426,7 +431,8 @@ const WORKFLOW_AGENT_STATES: Record<AgentWorkflowAgent['state'], SubagentCardMod
  * it. Closes when another thread opens, or when the run's row is gone.
  */
 function WorkflowAgentPage({ view, panel, onBack }: NativeSubagentForProps & { view: WorkflowAgentView }) {
-  const close = useNativeSubagentViewStore((state) => state.close)
+  const backRef = useRef(onBack)
+  backRef.current = onBack
   const runs = useAgentWorkflows(view.threadId)
   const run = runs.find((entry) => entry.id === view.toolCallId)
   const listed = run?.agents.find((entry) => entry.id === view.workflowAgent.agentId)
@@ -457,8 +463,8 @@ function WorkflowAgentPage({ view, panel, onBack }: NativeSubagentForProps & { v
   const now = useNow(running)
   const gone = runs.length > 0 && !run
   useEffect(() => {
-    if (gone) close()
-  }, [gone, close])
+    if (gone) backRef.current()
+  }, [gone])
   if (gone) return null
 
   const started = agent?.startedAt ? Date.parse(agent.startedAt) : NaN

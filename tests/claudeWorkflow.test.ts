@@ -124,6 +124,11 @@ describe('a workflow agent\'s log', () => {
       [null, 'Starting with the store.'],
       ['wfagent-a1-toolu_r1', 'The store is fine; the feed next.']
     ])
+    expect(log.notes?.some((note) => note.last)).toBe(false)
+    // What it writes after its last call, once that call is answered, is its report: marked so it shows once.
+    const ended = workflowAgentLog([lines[0], said(0, 'Starting with the store.'), lines[2], lines[3], said(3, 'Done: keep it.')].join('\n'), 'wfagent-a1')
+    expect(ended.notes?.map((note) => [note.text, note.last ?? false])).toEqual([['Starting with the store.', false], ['Done: keep it.', true]])
+    expect(ended.report).toBe('Done: keep it.')
   })
 
   it('reports its structured output once it ends', () => {

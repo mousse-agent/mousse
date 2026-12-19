@@ -87,12 +87,19 @@ export async function readNativeAgentLogFile(outputFile: unknown, agentId: unkno
   return await readLogTail(target, rootId)
 }
 
+/** The last read of each log, kept while the file is unchanged: an open page reads it again every moment. */
+const lastReads = new Map<string, { mtimeMs: number; size: number; log: WorkflowAgentLog }>()
+const LAST_READS_KEPT = 16
+
 async function readLogTail(file: string, rootId: string): Promise<WorkflowAgentLog> {
   const empty = (): WorkflowAgentLog => ({ ...workflowAgentLog('', rootId), updatedAt: null })
   let handle: FileHandle | undefined
   try {
     const info = await lstat(file)
     if (!info.isFile()) return empty()
+    const key = `${file}\n${rootId}`
+    const kept = lastReads.get(key)
+    if (kept && kept.mtimeMs === info.mtimeMs && kept.size === info.size) return kept.log
     handle = await open(file, 'r')
     const size = (await handle.stat()).size
     const length = Math.min(size, WORKFLOW_AGENT_LOG_BYTES)
@@ -101,7 +108,14 @@ async function readLogTail(file: string, rootId: string): Promise<WorkflowAgentL
     let text = buffer.subarray(0, bytesRead).toString('utf8')
     // Read from inside the log: its first line is cut, so it is left out.
     if (size > length) text = text.slice(text.indexOf('\n') + 1)
-    return { ...workflowAgentLog(text, rootId), updatedAt: info.mtime.toISOString() }
+    const log = { ...workflowAgentLog(text, rootId), updatedAt: info.mtime.toISOString() }
+    lastReads.delete(key)
+    lastReads.set(key, { mtimeMs: info.mtimeMs, size: info.size, log })
+    for (const old of lastReads.keys()) {
+      if (lastReads.size <= LAST_READS_KEPT) break
+      lastReads.delete(old)
+    }
+    return log
   } catch {
     // Not written yet, or gone: an empty log.
     return empty()
@@ -177,6 +191,8 @@ export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog
       if (name === 'StructuredOutput') {
         // The agent's answer to the script: its report, not a call to show.
         structured = '```json\n' + JSON.stringify(input ?? {}, null, 2) + '\n```'
+        // What it wrote before this answer is not the answer.
+        lastCall = `${rootId}-${block.id}`
         continue
       }
       const start = claudeActivityStart(name, input, true) ?? { kind: 'generic' as const }
@@ -196,6 +212,9 @@ export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog
   }
   const calls = [...rows.values()]
   const open = calls.some((row) => row.activity?.status === 'running')
+  // What it wrote after its last call, once it has ended, is its report.
+  const final = notes.at(-1)
+  if (final && final.after === lastCall && !open) final.last = true
   const report = structured ?? lastWords
   const root: ChatMessage = {
     id: rootId,

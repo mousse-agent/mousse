@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { useAppStore } from './appStore'
 
 /** The native subagent whose live page covers a thread's chat: the thread and the call that started it. */
 export interface NativeSubagentView {
@@ -32,6 +33,11 @@ export const useNativeSubagentViewStore = create<NativeSubagentViewState>((set) 
   show: (view) => set({ open: view }),
   close: () => set({ open: null })
 }))
+
+// Switching profiles closes a native subagent open from the previous profile, as its side threads are.
+useAppStore.subscribe((state, previous) => {
+  if (state.profileId !== previous.profileId) useNativeSubagentViewStore.getState().close()
+})
 
 /** The native subagent open beside `threadId` in its side panel, if any. */
 export function nativeSubagentInPanel(open: NativeSubagentView | null, threadId: string | null): NativeSubagentView | null {

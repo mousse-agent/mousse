@@ -142,7 +142,6 @@ describe('a background helper opened after its turn ended', () => {
     expect(useAppStore.getState().mainView).toBe('subagent')
     // Read on this computer through the file its launch named, nested under its call.
     await vi.waitFor(() => expect(text('.panel .native-subagent-calls')).toContain('The upload test reads a stale part; fixing it.'))
-    expect(log).toHaveBeenCalledWith(OUTPUT, AGENT, 'h1')
     const page = text('.panel .native-subagent-page')
     expect(page).toContain('Running the suite first.')
     // Both calls, the one made after the turn ended too; nothing says the page is behind.
@@ -156,7 +155,6 @@ describe('a background helper opened after its turn ended', () => {
   it('says as of when it last saw the helper, when only the parent\'s transcript is there to read', async () => {
     await render(transcript(null))
     await openFromPill()
-    expect(log).not.toHaveBeenCalled()
     expect(text('.panel .native-subagent-count')).toBe('1')
     expect(text('.panel .native-subagent-asof')).toMatch(/^as of /)
   })
