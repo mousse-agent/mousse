@@ -2,11 +2,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { isTurnActivePhase } from '../../../shared/types'
 import { sideChatsOf } from '../../../shared/threadLineage'
 import { useAppStore } from '../../stores/appStore'
-import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
+import { sideChatTitle, startSideChat, useOpenSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
 import { MessagesSquare, Plus } from '../../lib/icons'
 import { formatAgo } from '../../lib/formatAgo'
-import { errorCodeOf } from '../../lib/threadSetup'
-import { sendErrorLine } from '../../lib/errorText'
+import { nothingToForkLine, sendErrorLine } from '../../lib/errorText'
 import { SideThreadColumn } from './SideThreadColumn'
 import '../sideCard/lineage.css'
 import './sideChats.css'
@@ -57,10 +56,9 @@ function SideChatList({ parentId }: { parentId: string }) {
     setCreating(true)
     setError(null)
     try {
-      const { threadId } = await window.mousse.threads.newSideChat(parentId)
-      if (useAppStore.getState().activeThreadId === parentId) useSideChatsStore.getState().open(parentId, threadId)
+      await startSideChat(parentId)
     } catch (caught) {
-      setError(errorCodeOf(caught) === 'no_forkable_run' ? 'Nothing to fork yet: send this thread a message first.' : sendErrorLine(caught))
+      setError(nothingToForkLine(caught) ?? sendErrorLine(caught))
     } finally {
       setCreating(false)
     }

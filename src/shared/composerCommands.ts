@@ -27,6 +27,7 @@ export const COMPOSER_COMMANDS: ComposerCommandDef[] = [
   { name: 'clear', description: 'Start a fresh session in this thread', category: 'Session', argument: 'none', desktopOnly: true },
   { name: 'compact', description: 'Summarize the context now', category: 'Session', argument: 'optional', argsHint: '[focus]', desktopOnly: true },
   { name: 'fork', description: 'Fork this thread into a new one', category: 'Session', argument: 'none', desktopOnly: true },
+  { name: 'sidechat', description: 'Ask on the side in a new side chat', category: 'Session', argument: 'optional', argsHint: '[question]', desktopOnly: true },
   { name: 'rename', description: 'Rename this thread', category: 'Session', argument: 'optional', argsHint: '<title>', desktopOnly: true },
   { name: 'usage', description: 'Open subscription usage', category: 'Info', argument: 'none' },
   { name: 'stop', description: 'Stop the running turn', category: 'Session', argument: 'optional' },
