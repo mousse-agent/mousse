@@ -4954,13 +4954,18 @@ export function registerGuiIpc(
     localTtsModels.readFile(modelId, path)
   )
   // Kokoro on the native voice engine, one process per model (see NativeTtsSlots). The text front
-  // end, with its espeak-ng, loads on the first segment.
+  // end, with its espeak-ng and Misaki's lexicon, loads on the first segment.
   const kokoroFrontEnds = new Map<string, Promise<KokoroFrontEnd>>()
   const kokoroFrontEnd = (model: KokoroTtsModel): Promise<KokoroFrontEnd> => {
     let frontEnd = kokoroFrontEnds.get(model.id)
     if (!frontEnd) {
-      frontEnd = import('../readAloud/kokoroText').then(
-        ({ KokoroFrontEnd }) => new KokoroFrontEnd(model, (path) => localTtsModels.readFile(model.id, path))
+      frontEnd = Promise.all([import('../readAloud/kokoroText'), import('../readAloud/misakiEn')]).then(
+        ([{ KokoroFrontEnd }, { misakiLexiconDir, readMisakiLexicon }]) =>
+          new KokoroFrontEnd(
+            model,
+            (path) => localTtsModels.readFile(model.id, path),
+            (british) => readMisakiLexicon(misakiLexiconDir(app), british)
+          )
       )
       kokoroFrontEnds.set(model.id, frontEnd)
     }

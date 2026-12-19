@@ -207,6 +207,10 @@
         "to": "voice-engine"
       },
       {
+        "from": "resources/misaki",
+        "to": "misaki"
+      },
+      {
         "from": "native/input-helper/target/package",
         "to": "input-helper"
       },
