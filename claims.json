@@ -53,6 +53,17 @@
       "expiresAt": "2026-12-18T20:32:52.913Z"
     },
     {
+      "task": "disposable-builds",
+      "session": "animatrix-k-773ce3",
+      "machine": "animatrix-k",
+      "branch": "disposable-builds",
+      "paths": [
+        "tests/support/build.ts"
+      ],
+      "claimedAt": "2026-12-19T04:42:50.231Z",
+      "expiresAt": "2026-12-19T06:42:50.231Z"
+    },
+    {
       "task": "empty-projects-direct-actions",
       "session": "animatrix-k-c74f28",
       "machine": "animatrix-k",
