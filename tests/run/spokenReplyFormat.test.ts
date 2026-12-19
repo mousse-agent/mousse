@@ -10,7 +10,7 @@ import type { AdapterHost, ProviderAdapter, TurnBridge, TurnControl, TurnInput, 
 import { systemClock } from '../../src/mms/net/clock'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
+import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../../src/mms/run/spokenReply'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import { newId, type NodeId } from '../../src/shared/net/ids'
 import type { Thread } from '../../src/shared/types'
@@ -66,6 +66,24 @@ function deferred<T = void>() {
   const promise = new Promise<T>((r) => { resolve = r })
   return { promise, resolve }
 }
+
+// The instruction as it was before it asked for spoken cadence. A steer queued under it before an
+// update must not leak the instruction into the transcript.
+const PREVIOUS_PREAMBLE =
+  'This message came from voice mode and your reply will be read aloud, so keep it short. Answer in one to three short spoken sentences, about 30 to 50 words, unless the user asks for more detail or a walkthrough. Lead with the answer itself: no filler intro, no recap of the steps or tools you used, no bulleted or numbered lists, and no sign-off. If you are about to run a slow search or tool and have said nothing yet, a few natural words first, like "Let me look that up.", are welcome. Avoid tables, code blocks, raw URLs, and heavy markdown. Write numbers and symbols the way they are spoken. When speaking English, write any non-English words phonetically in Latin letters, not in their own script. If there are longer details, briefly offer them as a follow-up instead of reading them out.'
+
+describe('stripSpokenSteerPreamble', () => {
+  it('strips the current and the previous read-aloud prefix, and nothing else', () => {
+    const rows: Array<[string, string, { text: string; spoken: boolean }]> = [
+      ['current prefix', withSpokenSteerPreamble('Keep it brief'), { text: 'Keep it brief', spoken: true }],
+      ['previous prefix', `${PREVIOUS_PREAMBLE}\n\nCurrent request:\n Keep it brief`, { text: ' Keep it brief', spoken: true }],
+      ['previous preamble without the request marker', `${PREVIOUS_PREAMBLE} Keep it brief`, { text: `${PREVIOUS_PREAMBLE} Keep it brief`, spoken: false }],
+      ['typed steer', 'Keep it brief', { text: 'Keep it brief', spoken: false }]
+    ]
+    for (const [name, input, expected] of rows) expect(stripSpokenSteerPreamble(input), name).toEqual(expected)
+    expect(SPOKEN_REPLY_PREAMBLE).not.toBe(PREVIOUS_PREAMBLE)
+  })
+})
 
 describe('read-aloud instruction for voice mode turns and steers', () => {
   let home: string

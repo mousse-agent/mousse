@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Read Aloud and voice replies sound calmer: natural pauses at commas, dashes, colons and sentence ends, and no clipped word endings.
 - Creating a Group no longer warns you to check its status when setup just takes a little longer.
 - Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
 - The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.

@@ -1,7 +1,7 @@
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
 import { useReadAloudStore, type StreamingReadOptions } from '../readAloud/readAloudStore'
-import { markdownToSpeechChunks, looksEnglish, splitSentences, type SpeechPiece } from '../readAloud/speechText'
+import { MIN_RAMP_BASE, RAMP_GROWTH, looksEnglish, markdownToSpeechSentences, type SpeechPiece } from '../readAloud/speechText'
 import { speakPiecesOnRemoteComputer } from '../speech/remoteSpeechClient'
 
 export interface StreamingSpeaker {
@@ -14,6 +14,12 @@ export interface StreamingSpeaker {
 
 const EARLY_CLAUSE_WORDS = 3
 const EARLY_WORDS = 6
+/**
+ * After the first sentence, pieces gather whole sentences up to about this many characters so the
+ * voice carries its tone across them. They grow toward it step by step, so each piece is ready
+ * before the one before it finishes playing.
+ */
+const LATER_PIECE_CHARS = 150
 
 /** First speakable clause of an unfinished opening sentence (only complete space-terminated words). */
 export function earlyOpening(tail: string): string | null {
@@ -25,6 +31,16 @@ export function earlyOpening(tail: string): string | null {
     if (count >= EARLY_WORDS) return tail.slice(0, end)
   }
   return null
+}
+
+/** Where the block after the last blank line outside a code fence starts in `markdown`, or -1. */
+function lastBlockBoundary(markdown: string): number {
+  let boundary = -1
+  for (const match of markdown.matchAll(/\n[ \t]*\n/g)) {
+    const fences = markdown.slice(0, match.index).match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
+    if (fences % 2 === 0) boundary = match.index + match[0].length
+  }
+  return boundary
 }
 
 /** Avoids speaking an unclosed code fence, table header, or half-typed inline link/code span. */
@@ -81,49 +97,63 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   if (!session) return null
 
   let markdown = ''
+  /** Start of the block being read in `markdown`; the blocks before it have been spoken in full. */
+  let blockStart = 0
+  /** Spoken text already sent for the block being read. */
   let emittedText = ''
+  /** Length of `markdown` at the last parse. */
+  let parsedTo = 0
   let finished = false
   let spokenAny = false
+  let sentenceSpoken = false
+  let lastPieceChars = 0
   let lockedEnglish: boolean | undefined
 
-  session.signal.addEventListener('abort', () => {
+  const restart = (): void => {
     markdown = ''
+    blockStart = 0
     emittedText = ''
+    parsedTo = 0
+    spokenAny = false
+    sentenceSpoken = false
+    lastPieceChars = 0
     lockedEnglish = undefined
+  }
+
+  session.signal.addEventListener('abort', () => {
+    restart()
     if (!stream.locked) void stream.cancel()
   }, { once: true })
 
+  /**
+   * Sends the finished sentences of one block's markdown not sent yet. `flush` means the block is
+   * complete, so its last sentence is finished too.
+   */
   const emitFrom = (raw: string, flush: boolean): void => {
     const safe = flush ? raw : safeStreamingSlice(raw)
     if (!safe.trim()) return
     if (lockedEnglish === undefined) lockedEnglish = looksEnglish(safe)
-    const chunks = markdownToSpeechChunks(safe, { fastStart: !spokenAny, english: lockedEnglish })
-    const full = chunks.map((c) => c.text).join(' ')
-    if (!full) return
-
-    if (flush) {
-      if (!full.startsWith(emittedText)) return
-      const rest = full.slice(emittedText.length).trim()
-      if (rest) {
-        spokenAny = true
-        output.enqueue({ text: rest })
-      }
-      emittedText = full
-      return
-    }
-
-    const complete = splitSentences(full, true)
-    const completeText = complete.join(' ')
-    if (completeText.length > emittedText.length && completeText.startsWith(emittedText)) {
-      const next = completeText.slice(emittedText.length).trim()
-      if (next) {
-        spokenAny = true
-        output.enqueue({ text: next })
-        emittedText = completeText
-      }
+    const sentences = markdownToSpeechSentences(safe, lockedEnglish)
+    const complete = flush ? sentences.length : sentences.length - 1
+    let text = ''
+    for (const [index, sentence] of sentences.entries()) {
+      text = text ? `${text} ${sentence.text}` : sentence.text
+      // Text already spoken that reads differently now (rare: markdown that changed meaning) is not spoken twice.
+      const same = Math.min(text.length, emittedText.length)
+      if (text.slice(0, same) !== emittedText.slice(0, same)) return
+      if (index >= complete || text.length <= emittedText.length) continue
+      const piece = text.slice(emittedText.length).trim()
+      const ramp = Math.min(LATER_PIECE_CHARS, Math.max(MIN_RAMP_BASE, lastPieceChars) * RAMP_GROWTH)
+      // The first sentence goes out alone; later ones wait for company, except at the end of a block.
+      if (sentenceSpoken && !sentence.endsBlock && piece.length < ramp) continue
+      spokenAny = true
+      sentenceSpoken = true
+      lastPieceChars = piece.length
+      emittedText = text
+      output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter })
     }
     if (!spokenAny) {
-      const opening = earlyOpening(full.slice(emittedText.length).trimStart())
+      const opening = earlyOpening(text.slice(emittedText.length).trimStart())
       if (opening) {
         spokenAny = true
         emittedText = emittedText ? `${emittedText} ${opening}` : opening
@@ -132,24 +162,39 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
     }
   }
 
+  /** Reads what is new: a block that ended is spoken in full, then the block still arriving. */
+  const read = (delta: string): void => {
+    if (delta.includes('\n')) {
+      const boundary = lastBlockBoundary(markdown.slice(blockStart))
+      if (boundary > 0) {
+        emitFrom(markdown.slice(blockStart, blockStart + boundary), true)
+        blockStart += boundary
+        emittedText = ''
+      }
+    }
+    // Until audio starts every delta may complete the opening; after that, parse again only when a
+    // sentence or line may have ended.
+    const fresh = markdown.slice(Math.max(blockStart, parsedTo - 8))
+    if (spokenAny && !/[.!?…]\S*\s|\n/.test(fresh)) return
+    parsedTo = markdown.length
+    emitFrom(markdown.slice(blockStart), false)
+  }
+
   return {
     append: (delta, kind = 'text') => {
       if (finished || session.signal.aborted) return
       if (kind === 'tool') {
-        emitFrom(markdown, true)
-        markdown = ''
-        emittedText = ''
-        spokenAny = false
-        lockedEnglish = undefined
+        emitFrom(markdown.slice(blockStart), true)
+        restart()
         return
       }
       markdown += delta
-      emitFrom(markdown, false)
+      read(delta)
     },
     finish: () => {
       if (finished || session.signal.aborted) return
       finished = true
-      emitFrom(markdown, true)
+      emitFrom(markdown.slice(blockStart), true)
       output.close()
     },
     abort: session.abort,
