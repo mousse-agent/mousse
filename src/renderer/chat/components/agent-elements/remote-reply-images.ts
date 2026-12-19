@@ -30,7 +30,7 @@ export function replyImageUrl(threadId: string, messageId: string, src: string):
 
 /**
  * The picture of `src` in a reply of another computer's thread, read once it is `near` the view, and checked again
- * when it comes near a view drawn after it was shown (its thread opened again, or scrolled back to).
+ * each time it comes near once shown (its thread opened again, or scrolled back to).
  */
 export function useReplyImage(threadId: string, messageId: string, src: string, near = true): PictureLoad {
   return usePicture(keyOf(threadId, messageId, src), reader(threadId, messageId, src), near, check(threadId, messageId, src));

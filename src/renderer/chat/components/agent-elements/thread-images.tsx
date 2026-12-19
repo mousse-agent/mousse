@@ -147,11 +147,11 @@ function replyPictureFailureLine(reason: PictureFailure, computer: string): stri
 
 /**
  * An image file of another computer's thread a reply shows: read from there once near the view. Its box is watched in
- * every state, so a picture already shown when the view is drawn is checked again once near it (`useReplyImage`).
+ * every state, leaving and coming back, so a shown picture is checked again each time it comes near (`useReplyImage`).
  */
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
-  const near = useNearViewport(box);
+  const near = useNearViewport(box, undefined, true);
   const frame = usePictureFrame(`${threadId}\n${messageId}\n${src}`);
   const image = useReplyImage(threadId, messageId, src, near);
   const computer = useComputer(parseQualifiedId(threadId)?.node)?.name ?? UNKNOWN_COMPUTER_NAME;

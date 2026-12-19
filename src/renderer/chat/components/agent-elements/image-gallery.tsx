@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { holdPictureUrls } from "../../../lib/remotePictures";
 import { ImageLightbox, type LightboxImage } from "./image-lightbox";
 import { indexInGallery } from "./image-sources";
 
@@ -27,12 +28,22 @@ export function ImageGalleryProvider({ images, actions, children }: { images: ()
   const imagesRef = useRef(images);
   imagesRef.current = images;
   const [shown, setShown] = useState<{ images: LightboxImage[]; index: number } | null>(null);
+  // The addresses the open preview shows stay readable until it closes, even when a newer read replaces one.
+  const releaseRef = useRef<(() => void) | null>(null);
   const open = useCallback((image: LightboxImage, given?: LightboxImage[]) => {
     const set = given ?? imagesRef.current();
     const index = indexInGallery(set, image);
-    setShown(index < 0 ? { images: [image], index: 0 } : { images: set, index });
+    const next = index < 0 ? { images: [image], index: 0 } : { images: set, index };
+    releaseRef.current?.();
+    releaseRef.current = holdPictureUrls(next.images.map((shownImage) => shownImage.url));
+    setShown(next);
   }, []);
-  const close = useCallback(() => setShown(null), []);
+  const close = useCallback(() => {
+    releaseRef.current?.();
+    releaseRef.current = null;
+    setShown(null);
+  }, []);
+  useEffect(() => () => releaseRef.current?.(), []);
   // The value never changes, so opening an image renders no message again.
   const value = useMemo(() => ({ open }), [open]);
   return (

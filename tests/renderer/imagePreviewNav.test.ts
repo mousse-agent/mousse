@@ -87,20 +87,39 @@ describe("an image file a reply of another computer's thread shows", () => {
   })
 })
 
-describe("an image file a reply of another computer's thread shows, when the thread is opened again", () => {
+describe("an image file a reply of another computer's thread shows, when it comes back into view", () => {
   const REMOTE = 'nod_1aj4yqjf4c1dce9m4hysce1c5h:thread-1'
-  const PATH = 'C:\\Users\\me\\shots\\page.png'
-  // The same picture twice, and one from the web: one key each.
-  const reply = [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text: `![page](${PATH}) again ![page](${PATH}) ![Ferry](https://example.com/ferry.jpg)` }] }] as unknown as UIMessage[]
+  const pathOf = (n: number) => `C:\\Users\\me\\shots\\p${n}.png`
+  const replyOf = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
   let replyImage: ReturnType<typeof vi.fn>
-  let file: { mtimeMs: number; size: number }
+  /** Each file's write time on the other computer; all start at 7. */
+  let mtimes: Map<string, number>
   let revoke: ReturnType<typeof vi.fn>
+  /** Whether what is drawn is in view, as the observers report it now and on each `scroll`. */
+  let inView = true
+  const observers = new Set<{ report: IntersectionObserverCallback; targets: Set<Element> }>()
+  const scroll = (shown: boolean) => act(async () => {
+    inView = shown
+    for (const observer of [...observers]) {
+      observer.report([...observer.targets].map((target) => ({ target, isIntersecting: shown }) as IntersectionObserverEntry), observer as unknown as IntersectionObserver)
+    }
+  })
 
   beforeEach(() => {
-    file = { mtimeMs: 7, size: 3 }
+    inView = true
+    observers.clear()
+    vi.stubGlobal('IntersectionObserver', class {
+      private readonly entry: { report: IntersectionObserverCallback; targets: Set<Element> }
+      constructor(report: IntersectionObserverCallback) { this.entry = { report, targets: new Set() }; observers.add(this.entry) }
+      observe(target: Element) { this.entry.targets.add(target); this.entry.report([{ target, isIntersecting: inView } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+      unobserve() {}
+      disconnect() { observers.delete(this.entry) }
+    })
+    mtimes = new Map()
     replyImage = vi.fn(async (_threadId: string, _messageId: string, src: string, known?: { size: number; mtimeMs?: number }) => {
-      if (known && known.size === file.size && known.mtimeMs === file.mtimeMs) return null
-      return { data: new Uint8Array([4, 5, 6]), mimeType: src.startsWith('https:') ? 'image/jpeg' : 'image/png', ...file }
+      const mtimeMs = mtimes.get(src) ?? 7
+      if (known && known.size === 3 && known.mtimeMs === mtimeMs) return null
+      return { data: new Uint8Array([4, 5, 6]), mimeType: src.startsWith('https:') ? 'image/jpeg' : 'image/png', size: 3, mtimeMs }
     })
     ;(window as unknown as { mousse: unknown }).mousse = { threads: { replyImage } }
     resetReplyImages()
@@ -112,36 +131,59 @@ describe("an image file a reply of another computer's thread shows, when the thr
 
   afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
 
-  const open = async () => {
-    await act(async () => root.render(createElement('div')))
-    await act(async () => root.render(createElement(MessageList, { messages: reply, status: 'ready', threadId: REMOTE })))
+  const draw = async (text: string) => {
+    await act(async () => root.render(createElement(MessageList, { messages: replyOf(text), status: 'ready', threadId: REMOTE })))
     await act(async () => {})
   }
-  const shown = () => [...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))
-  const fileCalls = () => replyImage.mock.calls.filter((call) => !String(call[2]).startsWith('https:'))
+  const shown = () => [...host.querySelectorAll('.an-message-list img')].map((image) => image.getAttribute('src'))
+  const change = (n: number) => mtimes.set(String(replyImage.mock.calls.find((call) => decodeURIComponent(String(call[2])).endsWith(`p${n}.png`))![2]), 8)
 
-  it('keeps the picture while its file is unchanged, shows the newer one once it changed, and never checks the web picture again', async () => {
-    await open()
-    const [first, web] = [shown()[0], shown()[2]]
+  it('is checked each time it is scrolled back to, kept while unchanged, and shown anew once changed; the web picture is never checked', async () => {
+    // The same picture twice, and one from the web: one key each.
+    await draw(`![p1](${pathOf(1)}) again ![p1](${pathOf(1)}) ![Ferry](https://example.com/ferry.jpg)`)
+    const [first, , web] = shown()
     expect(shown()).toEqual([first, first, web])
     expect(replyImage).toHaveBeenCalledTimes(2)
 
-    await open()
+    await scroll(false)
+    await scroll(true)
     // Both copies of the picture ask once, with what the file was; the web picture is not asked for again.
-    expect(fileCalls().slice(1).map((call) => call[3])).toEqual([{ size: 3, mtimeMs: 7 }])
-    expect(replyImage).toHaveBeenCalledTimes(3)
+    expect(replyImage.mock.calls.slice(2).map((call) => call[3])).toEqual([{ size: 3, mtimeMs: 7 }])
     expect(shown()).toEqual([first, first, web])
 
-    file = { mtimeMs: 8, size: 3 }
-    await open()
+    change(1)
+    await scroll(false)
+    await scroll(true)
     const newer = shown()[0]
     expect(newer).not.toBe(first)
     expect(shown()).toEqual([newer, newer, web])
-    click(host.querySelector('button[aria-label="Open image: page"]'))
+    expect(revoke.mock.calls).toEqual([[first]])
+    click(host.querySelector('button[aria-label="Open image: p1"]'))
     expect(shownSrc()).toBe(newer)
-    // The address replaced stays readable a while, for a preview opened before.
-    expect(revoke).not.toHaveBeenCalled()
     expect(replyImage).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps every address an open preview shows readable until it closes, however many are replaced', async () => {
+    const NINE = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    await draw(NINE.map((n) => `![p${n}](${pathOf(n)})`).join(' '))
+    const before = shown()
+    expect(new Set(before).size).toBe(9)
+    click(host.querySelector('button[aria-label="Open image: p1"]'))
+
+    for (const n of NINE) change(n)
+    await scroll(false)
+    await scroll(true)
+    await act(async () => {})
+    expect(shown().filter((url) => before.includes(url))).toEqual([])
+    expect(revoke).not.toHaveBeenCalled()
+    // The preview still steps through the addresses it opened with, all readable.
+    expect(shownSrc()).toBe(before[0])
+    for (const url of before.slice(1)) {
+      click(next())
+      expect(shownSrc()).toBe(url)
+    }
+    click(dialog()!.querySelector('button[aria-label="Close fullscreen (Esc)"]'))
+    expect(revoke.mock.calls.map(([url]) => url).sort()).toEqual([...before].sort())
   })
 })
 
