@@ -336,7 +336,9 @@ html.platform-darwin .titlebar-left {
   height: calc(var(--titlebar-height) * 0.32);
 }
 
-.icon-btn-titlebar:hover:not(:disabled) {
+/* A title bar button whose menu is open keeps its hover look while the pointer is on the menu. */
+.icon-btn-titlebar:hover:not(:disabled),
+.icon-btn-titlebar[aria-haspopup='menu'][aria-expanded='true'] {
   background: rgba(var(--accent-rgb), 0.16);
   color: var(--text-primary);
 }

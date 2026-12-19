@@ -22,6 +22,8 @@ import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope,
 import { holdModelPick, isSupersededModelPick, modelPickSaved, settleModelPick, withSavedModel } from './modelPicks'
 import { errorMessage } from './errorText'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
+import { lastUsedChatModel } from '../../shared/settings'
+import type { ModelOverride } from '../../shared/providerInstances'
 
 /**
  * How long a thread being opened waits for its view before it is shown without it. The service answers a thread's
@@ -207,9 +209,24 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
   await selectThread(thread.id)
 }
 
-async function openNoProjectThread(): Promise<void> {
+/**
+ * Quick chat: a thread with no project, so no Git, on the model the person used last. It is an ordinary thread (it can
+ * read and message other threads), and it leaves where the next New thread goes as it was. An empty thread with no
+ * project is opened again only while it is on that model; otherwise a new one is made, which the service starts on it.
+ */
+export async function createAndSelectQuickChat(): Promise<void> {
+  const settings = await window.mousse.settings.get().catch(() => null)
+  const lastUsed = settings ? lastUsedChatModel(settings) : undefined
+  await openNoProjectThread((thread) => sameModel(thread.modelOverride, lastUsed))
+}
+
+function sameModel(a: ModelOverride | undefined, b: ModelOverride | undefined): boolean {
+  return (a?.instanceId ?? '') === (b?.instanceId ?? '') && (a?.model ?? '') === (b?.model ?? '') && (a?.effort ?? '') === (b?.effort ?? '')
+}
+
+async function openNoProjectThread(reusable: (thread: Thread) => boolean = () => true): Promise<void> {
   const store = useAppStore.getState()
-  const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly))
+  const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && reusable(entry)))
   if (thread) {
     // An empty thread whose new chat was set to run on another computer, or in a project, runs here with none again.
     const draft = store.composerWorkspaceDrafts[thread.id]
