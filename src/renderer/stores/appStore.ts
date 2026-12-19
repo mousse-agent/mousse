@@ -538,7 +538,7 @@ export interface AppState {
   /** What the palette leads with: `messages` is Search everything, with commands last (the rail's search opens it so). Kept on close. */
   paletteMode: PaletteMode
   setPaletteOpen: (open: boolean, mode?: PaletteMode) => void
-  /** New project (the title bar's Add project): clone, make or add a project. Not persisted. */
+  /** New project (New project… under the title bar's pencil): clone, make or add a project. Not persisted. */
   newProjectOpen: boolean
   /** Starting mode when New project opens; unset shows all choices. */
   newProjectHint: 'clone' | 'new' | null

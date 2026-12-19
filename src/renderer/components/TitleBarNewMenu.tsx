@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Edit, FolderPlus, MessageSquarePlus, Zap, type LucideIcon } from '../lib/icons'
 import { formatBinding, type CommandId } from '../../shared/commands'
@@ -72,6 +73,7 @@ export function TitleBarNewMenu() {
   }
   const close = (refocus = false) => {
     clearHover()
+    longPressed.current = false
     setOpenedBy(null)
     if (refocus) {
       refocusing.current = true
@@ -92,15 +94,32 @@ export function TitleBarNewMenu() {
 
   useEffect(() => {
     if (!open) return
+    const dismiss = () => {
+      window.clearTimeout(hoverTimer.current)
+      hoverTimer.current = undefined
+      longPressed.current = false
+      setOpenedBy(null)
+    }
     const outside = (event: PointerEvent) => {
       const target = event.target as Node
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return
-      window.clearTimeout(hoverTimer.current)
-      hoverTimer.current = undefined
-      setOpenedBy(null)
+      dismiss()
+    }
+    // Escape closes it while focus is elsewhere (the composer); the pencil and the menu handle their own.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || menuRef.current?.contains(event.target as Node | null)) return
+      event.preventDefault()
+      dismiss()
     }
     document.addEventListener('pointerdown', outside)
-    return () => document.removeEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    // Switching apps closes it, as other title bar menus do.
+    window.addEventListener('blur', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+      window.removeEventListener('blur', dismiss)
+    }
   }, [open])
 
   useEffect(() => {
@@ -191,7 +210,8 @@ export function TitleBarNewMenu() {
         // A touch held down asks for the menu, not the system's own.
         onContextMenu={(event) => { if (longPressed.current || pressTimer.current !== undefined) event.preventDefault() }}
         onFocus={(event) => {
-          if (refocusing.current || open || !focusVisible(event.currentTarget)) return
+          // Only focus the keyboard moved here from another control: not the window coming back to the front.
+          if (refocusing.current || open || event.relatedTarget === null || !focusVisible(event.currentTarget)) return
           openWith('keyboard')
         }}
         onBlur={blurOut}
@@ -241,7 +261,8 @@ export function TitleBarNewMenu() {
           </div>
         </FloatingPortal>
       )}
-      <NewThreadPicker open={pickerOpen} onClose={() => setPickerOpen(false)} />
+      {/* Outside the title bar, whose drag area, user-select and theme rules are not the picker's. */}
+      {pickerOpen && createPortal(<NewThreadPicker open onClose={() => setPickerOpen(false)} />, document.body)}
     </>
   )
 }

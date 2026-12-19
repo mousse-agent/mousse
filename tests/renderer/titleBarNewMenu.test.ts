@@ -59,9 +59,11 @@ const pointer = (target: Element, type: string, init: PointerEventInit = {}) =>
 const key = (target: Element, name: string) =>
   act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
-/** Keyboard focus, as Tab gives it: focus a click gives does not open the menu. */
+/** Keyboard focus, as Tab from the sidebar toggle gives it: focus a click gives does not open the menu. */
 const tabTo = (target: HTMLElement) => act(() => {
-  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+  const from = host.querySelector<HTMLButtonElement>('.titlebar-sidebar-toggle')!
+  from.focus()
+  from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
   target.focus()
 })
 
