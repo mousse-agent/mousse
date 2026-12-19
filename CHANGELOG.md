@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Read Aloud and voice replies sound calmer: natural pauses at commas, dashes, colons and sentence ends, and no clipped word endings.
 - Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
 - Reading aloud with another computer's voice starts the next sentence sooner and keeps natural pauses.

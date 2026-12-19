@@ -38,14 +38,16 @@ export const FIRST_CHUNK_TARGET = 40
 export const FIRST_CHUNK_MAX = 60
 export const MAX_SEGMENT_CHARS = 220
 /** Ramp later chunks by at most 1.5x per step so RTF ~0.55 synthesis always finishes before playback drains. */
-const MIN_RAMP_BASE = 40
-const RAMP_GROWTH = 1.5
+export const MIN_RAMP_BASE = 40
+export const RAMP_GROWTH = 1.5
 
-const PAUSE_PARAGRAPH = 0.35
-const PAUSE_LIST_ITEM = 0.22
-const PAUSE_SENTENCE = 0.2
-const PAUSE_CLAUSE = 0.12
-const PAUSE_COMMA = 0.06
+/** Silence after a chunk, in seconds, close to the pauses of someone talking. */
+const PAUSE_PARAGRAPH = 0.75
+const PAUSE_LIST_ITEM = 0.4
+const PAUSE_SENTENCE = 0.5
+/** After an em dash, colon or semicolon. */
+const PAUSE_CLAUSE = 0.36
+const PAUSE_COMMA = 0.2
 
 const mdParser = unified().use(remarkParse).use(remarkGfm)
 
@@ -354,15 +356,19 @@ function cleanRawText(input: string): string {
     // digits, punctuation, #, /, ×, currency, and °. Espeak-only voices run espeakSafeText downstream.
     .replace(/[\u2100-\u214F]/g, ' ')
     .replace(/\p{Extended_Pictographic}/gu, ' ')
-    .replace(/[^\p{L}\p{M}\p{Number}\s.,;:!?'"‘’“”«»()[\]{}\-–—…&%$€£¥₹₩₿°×+#/]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{Number}\s.,;:!?'"‘’“”„«»()[\]{}\-–—…&%$€£¥₹₩₿°×+#/]/gu, ' ')
     // Replace leftover slashes not part of a numeric fraction.
     .replace(/(?<!\d)\s*\/\s*(?!\d)/g, ' ')
-    // Replace em/en dashes between words with comma pauses (leaving numeric ranges like 665–884 intact).
-    .replace(/(\D)\s*[—–]\s*(\D)/g, '$1, $2')
-    .replace(/\s+-\s+/g, ', ')
-    // Normalize quotes: keep apostrophes inside words, drop wrapping quotes.
-    .replace(/[“”"«»]/g, '')
-    .replace(/(?<!\p{L})['‘’]|['‘’](?!\p{L})/gu, '')
+    // A dash between two whole numbers is a range (`2—3`, `665–884`, `5 - 9`), read as "to" later.
+    // Any other em dash, en dash or spaced hyphen (`0.5 - 1.5`, `10:30 - 11:00`) is a spoken break,
+    // kept as one spaced em dash.
+    .replace(/(?<![\d.:,\-–/])(\d+)\s*(?:[—–]|\s-\s)\s*(?=\d+(?![\d\-–/]|[.,:]\d))/g, '$1–')
+    .replace(/\s*—\s*|(?<!\d)\s*–\s*|\s*–\s*(?!\d)|\s+-\s+/g, ' — ')
+    // Quotes: one straight double quote, which every voice's vocabulary has; apostrophes stay inside
+    // words, and wrapping single quotes go.
+    .replace(/[“”«»„]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/(?<!\p{L})'|'(?!\p{L})/gu, '')
     // Drop lone markdown decorators.
     .replace(/[*_~`^|\\]/g, ' ')
 }
@@ -401,13 +407,18 @@ function flattenBrackets(text: string): string {
 function tidyPunctuation(text: string): string {
   return text
     .normalize('NFC')
-    // Mid-sentence colons (not times like 10:30) become calm comma pauses.
-    .replace(/(?<!\d):(?!\d)/g, ',')
-    .replace(/;/g, ',')
     .replace(/\s+/g, ' ')
+    // Colons and semicolons stay for their pause; a word after one gets its space (not times like 10:30).
+    .replace(/(?<!\d)([:;])(?=\p{L})|([;])(?=\d)/gu, '$1$2 ')
+    // One spaced em dash, never next to a comma, colon or another dash, nor right before a sentence end.
+    .replace(/[\s,;:]*—[\s,;:—]*/g, ' — ')
+    .replace(/ — ([.!?…])/g, '$1')
+    .replace(/([.!?…]) — /g, '$1 ')
     .replace(/\s+([.,!?:;…])/g, '$1')
     .replace(/([.,!?:;…])(?:\s*[,;:])+/g, '$1')
     .replace(/,(\s*[.!?…])/g, '$1')
+    // A quoted part keeps its quotes only when it has something to say.
+    .replace(/"([^"]*)"/g, (pair, inner: string) => (hasSpokenContent(inner) ? pair : ' '))
     .replace(/^\s*[,:;.\-–—…]+\s*/, '')
     .replace(/\s*[,:;\-–—]+\s*$/, '')
     .replace(/\s{2,}/g, ' ')
@@ -517,8 +528,9 @@ function collectBlocks(nodes: readonly RootContent[], english: boolean, out: Spo
 
 const ABBREVIATIONS = new Set(['e.g', 'i.e', 'vs', 'cf', 'approx'])
 const TITLES = new Set(['Mr', 'Mrs', 'Ms', 'Dr', 'Prof'])
-const SENTENCE_MARK = /[.!?…]+(?=\s|$)/g
-const CLAUSE_BREAK = /[,—](?=\s)|\s(?=(?:and|but|or|so|because|which|while|when|where|although|though|unless|until|since|if)\s)/gi
+/** A sentence end, with a closing quote after it when there is one. */
+const SENTENCE_MARK = /[.!?…]+"?(?=\s|$)/g
+const CLAUSE_BREAK = /[,;:—](?=\s)|\s(?=(?:and|but|or|so|because|which|while|when|where|although|though|unless|until|since|if)\s)/gi
 
 function endsSentence(text: string, at: number, mark: string, completeOnly: boolean): boolean {
   if (!mark.startsWith('.') || mark.startsWith('..')) return true
@@ -547,7 +559,7 @@ export function splitSentences(text: string, completeOnly = false): string[] {
 }
 
 function clausePause(text: string): number {
-  const last = text.trimEnd().at(-1)
+  const last = text.trimEnd().replace(/"$/, '').at(-1)
   if (!last) return 0
   if (/[.!?…]/.test(last)) return PAUSE_SENTENCE
   if (last === ',') return PAUSE_COMMA
@@ -558,7 +570,7 @@ function clausePause(text: string): number {
 function ensureEndMark(text: string, endsMidSentence: boolean): string {
   const t = text.trim()
   if (!t || endsMidSentence) return t
-  return /[.!?…]$/.test(t) ? t : `${t}.`
+  return /[.!?…]"?$/.test(t) ? t : `${t}.`
 }
 
 const NUMBER_WORDS = new Set([
@@ -595,8 +607,16 @@ function bestCut(sentence: string, target: number, max: number): number | null {
   return spaces.reduce((best, at) => (Math.abs(at - target) < Math.abs(best - target) ? at : best))
 }
 
-function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CHARS, fastStart = true }: SpeechPipelineOptions): SpeechChunk[] {
-  const sentences: Array<{ text: string; endsBlock: boolean; pauseAfter: number }> = []
+/** One spoken sentence and the pause after it. */
+export interface SpeechSentence {
+  text: string
+  pauseAfter: number
+  /** Last sentence of its paragraph, heading, list item or table row. */
+  endsBlock: boolean
+}
+
+function blockSentences(blocks: readonly SpokenBlock[]): SpeechSentence[] {
+  const sentences: SpeechSentence[] = []
   for (const block of blocks) {
     const parts = splitSentences(block.text)
     parts.forEach((part, idx) => {
@@ -604,6 +624,11 @@ function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CH
       sentences.push({ text: ensureEndMark(part, false), endsBlock: last, pauseAfter: last ? block.pauseAfter : PAUSE_SENTENCE })
     })
   }
+  return sentences
+}
+
+function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CHARS, fastStart = true }: SpeechPipelineOptions): SpeechChunk[] {
+  const sentences = blockSentences(blocks)
 
   const chunks: SpeechChunk[] = []
   let rampBase = MIN_RAMP_BASE
@@ -678,14 +703,22 @@ function chunkBlocks(blocks: readonly SpokenBlock[], { maxChars = MAX_SEGMENT_CH
  * natural pause hints.
  */
 export function markdownToSpeechChunks(markdown: string, options: SpeechPipelineOptions = {}): SpeechChunk[] {
+  const blocks = spokenBlocks(markdown, options.english)
+  return blocks.length === 0 ? [] : chunkBlocks(blocks, options)
+}
+
+/** The spoken sentences of `markdown` in order, each with its pause, for a reply that is still streaming. */
+export function markdownToSpeechSentences(markdown: string, english?: boolean): SpeechSentence[] {
+  return blockSentences(spokenBlocks(markdown, english))
+}
+
+function spokenBlocks(markdown: string, english: boolean | undefined): SpokenBlock[] {
   const normalized = markdown.replace(/\r\n?/g, '\n')
   if (!normalized.trim()) return []
-  const english = options.english ?? looksEnglish(normalized)
   const tree = mdParser.parse(normalized)
   const blocks: SpokenBlock[] = []
-  collectBlocks(tree.children as RootContent[], english, blocks)
-  if (blocks.length === 0) return []
-  return chunkBlocks(blocks, options)
+  collectBlocks(tree.children as RootContent[], english ?? looksEnglish(normalized), blocks)
+  return blocks
 }
 
 /** Plain spoken text for preview/remote speech. Returns '' when nothing is speakable. */
