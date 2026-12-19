@@ -7,7 +7,6 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { appendNativeMessage, clearNativeContext, compactMessagesAtSafeBoundary, compactNativeContext, commitNativeMessages, createNativeContext, estimateMessagesTokens, getActiveMessages, userMessage } from '../src/mms/orchestrator/nativeContext'
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from '../src/mms/orchestrator/steer'
-import { nativeAgentHistory } from '../src/mms/providers/nativeAgentHistory'
 
 const usage = {
   input: 10, output: 5, cacheRead: 2, cacheWrite: 0, totalTokens: 17,
@@ -113,7 +112,6 @@ describe('Pi-native thread context', () => {
       { ...assistant('stop'), content: [{ type: 'text', text: 'final '.repeat(400) }], timestamp: 5 }
     ]
     const compacted = compactNativeContext(createNativeContext(messages), 500)
-    expect(nativeAgentHistory(compacted)).not.toBe('')
     const cleared = clearNativeContext(compacted)
 
     expect(cleared.messages).toEqual(messages)
@@ -122,9 +120,6 @@ describe('Pi-native thread context', () => {
     expect(cleared.compaction?.generation).toBe(compacted.compaction?.generation)
     expect(cleared.compaction?.summary).toBe('')
     expect(cleared.revision).toBe((compacted.revision ?? 0) + 1)
-    // The history every runtime fingerprints is empty: none resumes its old session.
-    expect(nativeAgentHistory(cleared)).toBe('')
-    expect(nativeAgentHistory(clearNativeContext(createNativeContext(messages)))).toBe('')
   })
 
   it('never brings cleared messages back into a later compaction', () => {

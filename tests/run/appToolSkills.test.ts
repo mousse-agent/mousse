@@ -229,7 +229,7 @@ function bridged(preamble: string, instructions: string, mcp: { url: string; tok
   return {
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: instructions, turnPreamble: preamble, userMcp: 'native' },
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (reply) => `history+${reply}` }
+    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (reply) => `history+${reply}` }
   }
 }
 

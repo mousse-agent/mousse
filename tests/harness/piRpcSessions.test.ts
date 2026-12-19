@@ -84,7 +84,7 @@ function harness(project: string, overrides: Partial<TurnInput> = {}) {
   const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: () => {} }
   const host: AdapterHost = {
     tools: {},
-    context: { nativeHistoryAfterTurn: (text) => `${input.nativeHistory ?? ''}\nuser: ${prompt}\nassistant: ${text}` }
+    context: { headEntryIdAfterTurn: (text) => `${input.headEntryId ?? ''}\nuser: ${prompt}\nassistant: ${text}` }
   }
   return { input, sink, ctl, host }
 }
@@ -121,7 +121,7 @@ describe('Pi RPC sessions with the real Pi child', () => {
     const { engine, recorder, project, stateDir, notices, scratch } = await setup()
     recorder.respond(replies(['First answer', 'Second answer', 'Fork of latest', 'Fork of first']))
     const first = await run(engine, harness(project))
-    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Second question', nativeHistory: `\nuser: Say hello\nassistant: First answer` }))
+    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Second question', headEntryId: `\nuser: Say hello\nassistant: First answer`, priorHistory: `\nuser: Say hello\nassistant: First answer` }))
     const source = second.providerRef as ProviderRef
     expect(source.sessionId).toBe(first.providerRef.sessionId)
 
@@ -158,9 +158,7 @@ describe('Pi RPC sessions with the real Pi child', () => {
     recorder.respond(replies(['First answer', 'Planned answer', 'Fork of first']))
     const first = await run(engine, harness(project))
     // A read-only turn offers no write tool, so the second turn's tool set differs from the first's.
-    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Plan it', child: { readOnly: true }, nativeHistory: `
-user: Say hello
-assistant: First answer` }))
+    const second = await run(engine, harness(project, { runId: 'r2', prompt: 'Plan it', child: { readOnly: true }, headEntryId: `\nuser: Say hello\nassistant: First answer`, priorHistory: `\nuser: Say hello\nassistant: First answer` }))
     const source = second.providerRef as ProviderRef
     expect(source.sessionId).toBe(first.providerRef.sessionId)
     const roles = (sessionMessages(stateDir, source.sessionId!) as Array<{ role: string }>).map((message) => message.role)
@@ -180,7 +178,7 @@ assistant: First answer` }))
   it('hands a thread’s prior history over in the prompt preamble when starting a fresh Pi session, and resumes it thereafter', async () => {
     const { engine, recorder, project, stateDir, notices } = await setup()
     recorder.respond(replies(['Preamble reply', 'Resumed reply']))
-    const turn = harness(project, { threadId: 'legacy', nativeHistory: 'user: Earlier question\nassistant: Earlier answer' })
+    const turn = harness(project, { threadId: 'legacy', headEntryId: 'user: Earlier question\nassistant: Earlier answer', priorHistory: 'user: Earlier question\nassistant: Earlier answer' })
     const result = await run(engine, turn)
     expect(result.text).toBe('Preamble reply')
     const messages = sent(recorder.requests.at(-1))
@@ -190,7 +188,7 @@ assistant: First answer` }))
     expect(notices).toEqual([{ threadId: 'legacy', code: 'history_injected', message: expect.stringContaining('history handed over') }])
     // The fresh session is the thread's from now on: the next turn resumes it with no notice.
     expect(savedThreads(stateDir).legacy.sessionId).toBe(result.providerRef.sessionId)
-    await run(engine, harness(project, { threadId: 'legacy', runId: 'r2', prompt: 'And then?', nativeHistory: `user: Earlier question\nassistant: Earlier answer\nuser: Say hello\nassistant: Preamble reply` }))
+    await run(engine, harness(project, { threadId: 'legacy', runId: 'r2', prompt: 'And then?', headEntryId: `user: Earlier question\nassistant: Earlier answer\nuser: Say hello\nassistant: Preamble reply`, priorHistory: `user: Earlier question\nassistant: Earlier answer\nuser: Say hello\nassistant: Preamble reply` }))
     expect(sent(recorder.requests.at(-1)).slice(-2)).toEqual(['assistant: Preamble reply', 'user: And then?'])
     expect(notices).toHaveLength(1)
   }, 120_000)

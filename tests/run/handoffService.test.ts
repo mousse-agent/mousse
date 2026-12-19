@@ -65,7 +65,7 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     await d.orch.send('Fresh request', false, { threadId: thread.id, clientRequestId: 'fresh-send' })
     expect(pi.turns).toHaveLength(1)
     expect(pi.turns[0].prompt).toContain('Fresh request')
-    expect(pi.turns[0].nativeHistory ?? '').not.toContain('Earlier request')
+    expect(pi.turns[0].priorHistory ?? '').not.toContain('Earlier request')
     expect(d.orch.getMessages(thread.id)).toContainEqual(original)
   })
 
@@ -101,7 +101,7 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     expect(response.message).toBe('Claude here.')
 
     const turn = claude.turns[0]
-    expect(turn.nativeHistory).toBe('')
+    expect(turn.priorHistory).toBe('')
     expect(turn.prompt).toBe(
       '<recent_conversation>\nUser: First question\n\nAssistant: pi answered: First question\n</recent_conversation>\n\n' +
       // The new model is told it is a different one, after the history and before the person's message.

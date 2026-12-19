@@ -73,7 +73,7 @@ function setup(options: { botAuthority?: boolean; gaps?: readonly string[]; defa
       input: { runId, attemptId: `${runId}-${attemptOrdinal ?? 1}`, threadId: 'thread-1', cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
       control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
       app: { turnToken: 'turn-token', mcpEligible: true, instructions: () => ({ sessionInstructions: 'S', turnPreamble: 'P' }), ...(binding.policy.authority?.kind === 'bot' ? { bot: APP_BOT } : {}) },
       ...(attemptOrdinal ? { attemptOrdinal } : {})
     }

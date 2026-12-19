@@ -115,7 +115,7 @@ describe('Cursor keys', () => {
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,
       { drainSteer: () => undefined, heartbeat: () => {} } as never,
-      { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+      { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
     )
     expect(host.calls('create')[0]).toMatchObject({ apiKey: 'user-key' })
   })
@@ -162,7 +162,7 @@ describe('Cursor keys', () => {
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,
       { drainSteer: () => undefined, heartbeat: () => {} } as never,
-      { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+      { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as never
     )).rejects.toThrow(/Sign in to Work/)
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/refused/) })
     expect(runtime.configured()).toBe(false)

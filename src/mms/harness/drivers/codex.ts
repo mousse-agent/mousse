@@ -455,7 +455,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       },
       forgetConversation: (threadId) => service.forgetConversation(threadId),
       // Codex compacts with no focus of its own.
-      compactConversation: (request) => service.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
+      compactConversation: (request) => service.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.signal),
       oneShotTransport: (spec) => service.oneShotTransport(spec),
       // Codex's app-server stays open between turns and holds codex.exe; an update needs it closed.
       releaseExecutable: () => service.stopAll('Codex is being updated.'),

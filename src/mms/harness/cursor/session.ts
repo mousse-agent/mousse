@@ -26,8 +26,8 @@ import { CursorHostCallError, CursorHostExitedError, type CursorHostClient, type
 export interface SavedCursorAgent {
   agentId: string
   cwd: string
-  /** Fingerprint of the committed history the agent holds; absent until a turn commits. */
-  historyKey?: string
+  /** Immutable head entry ID the agent holds; absent until a turn commits. */
+  headEntryId?: string | null
   /** Runs Mousse started on the agent for this thread (most recent last), for active-run recovery. */
   runIds: string[]
   /** Hash of the session instructions the agent was given in its first prompt. */
@@ -62,6 +62,7 @@ export interface CursorChatInput {
   prompt: string
   /** Prefixed to every prompt (skills, the mode's instructions, the applet catalogue, usable tools). */
   turnPreamble?: string
+  headEntryId?: string | null
   history?: string
   images?: ChatImageAttachment[]
   signal?: AbortSignal
@@ -428,21 +429,17 @@ export class CursorSessions {
     }
   }
 
-  private historyKey(history: string): string {
-    return createHash('sha256').update(history).digest('hex')
-  }
-
   private local(cwd: string) {
     return { cwd, storeDir: this.options.storeDir }
   }
 
-  /** Record only the history the owning turn durably committed. */
-  commitConversation(threadId: string, history: string): void {
+  /** Record the committed head entry cursor for the owning turn. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
     const saved = this.options.store.saved(threadId)
     const closedId = this.closedAfterTurn.get(threadId)
     this.closedAfterTurn.delete(threadId)
     if (!saved || (!this.live.has(threadId) && closedId !== saved.agentId)) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
   /** Drops the thread's agent; its next turn starts a new one with the history in the prompt. */
@@ -601,7 +598,7 @@ export class CursorSessions {
    * a new one. Every wait ends at Stop; an open that answers after it is closed again. The MCP
    * token is not part of the match: each send carries the current one.
    */
-  private async open(input: CursorChatInput, apiKey: string, historyKey: string, stop: AbortSignal): Promise<{ agentId: string; resumed: boolean }> {
+  private async open(input: CursorChatInput, apiKey: string, headEntryId: string | null, stop: AbortSignal): Promise<{ agentId: string; resumed: boolean }> {
     const { host, store, label } = this.options
     // A Stop that came first opens nothing (and starts no host).
     if (stop.aborted) throw new TurnStopped()
@@ -609,7 +606,7 @@ export class CursorSessions {
     const instructionsHash = input.orchestrationInstructions ? createHash('sha256').update(input.orchestrationInstructions).digest('hex').slice(0, 32) : undefined
     // An agent reads the instructions in its first prompt only: a bot's agent given other ones is replaced.
     const stale = input.bot === true && instructionsHash !== undefined && saved?.instructionsHash !== instructionsHash
-    const matches = saved?.cwd === input.cwd && saved.historyKey === historyKey && !stale
+    const matches = saved?.cwd === input.cwd && headEntryId !== null && saved.headEntryId === headEntryId && !stale
     if (saved && !matches) {
       const reason = stale ? 'bot_authority_changed' : saved.cwd !== input.cwd ? 'runtime_key_changed' : 'head_mismatch'
       recordSessionReplaced({ provider: label, threadId: input.threadId, reason, previousSessionId: saved.agentId })
@@ -740,7 +737,7 @@ export class CursorSessions {
     await stoppable(this.flushPrune(), stop)
     let open: { agentId: string; resumed: boolean }
     try {
-      open = await this.open(input, apiKey, this.historyKey(input.history ?? ''), stop)
+      open = await this.open(input, apiKey, input.headEntryId ?? null, stop)
     } catch (error) {
       if (error instanceof TurnStopped || error instanceof CursorHostExitedError) throw error
       throw this.failure(error)
@@ -831,10 +828,10 @@ export class CursorSessions {
         void active.cancel().catch(() => undefined)
         throw unsaved.error
       }
-      // An accepted prompt makes the history fingerprint stale until the turn commits.
+      // An accepted prompt makes the saved head cursor stale until the turn commits.
       const saved = store.saved(input.threadId)
       if (saved) {
-        const { historyKey: _stale, ...rest } = saved
+        const { headEntryId: _stale, ...rest } = saved
         store.setSaved(input.threadId, { ...rest, runIds: [...rest.runIds, runId].slice(-RECORDED_RUNS) })
       }
       // Each open call's title and name, so the run's end closes it as the call it was.

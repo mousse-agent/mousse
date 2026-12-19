@@ -142,7 +142,7 @@ async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, 
   const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as unknown as TurnSink)
   const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 'bot-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd, permissionMode: 'ask', signal: new AbortController().signal } as unknown as TurnInput
-  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(withMcp ? { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } } } : {}), context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = await adapter.startTurn(input, sink, hold.ctl, { bot, ...(withMcp ? { bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'test' } } } : {}), context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
   return { result, asked }
 }
 

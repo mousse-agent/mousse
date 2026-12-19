@@ -13,7 +13,7 @@ import type { AcpSource } from './acp/preset'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderAdapter } from './adapter'
 import type { McpTurnBinding } from '../run/mcp/appTools/registry'
-import type { ProviderRef } from '../run/types'
+import type { ProviderCheckpoint, ProviderRef } from '../run/types'
 import type { InstanceEnv } from './env'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import type { LatestVersionSource } from './latest'
@@ -305,11 +305,11 @@ export class ImageRequestError extends Error {
   }
 }
 
-/** What `/compact` asks a runtime: the thread, the history its native session must hold, and an optional focus. */
+/** What `/compact` asks a runtime: the thread, the conversation head its native session must match, and an optional focus. */
 export interface NativeCompactRequest {
   threadId: string
-  /** The thread's canonical history (`nativeAgentHistory`), as the last turn committed it. */
-  history: string
+  /** Immutable `ChatMessage.id` of the latest model-delivered entry (`latestModelHeadEntryId`), or `null`. */
+  headEntryId: string | null
   instanceId: string
   /** What the summary should keep, in the user's words. */
   focus?: string
@@ -497,10 +497,11 @@ export interface DriverRuntime {
    */
   warm?(threadId?: string): void
   /**
-   * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. False when no
-   * native session holds `history` or the runtime compacted nothing; Mousse then compacts its own copy.
+   * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. Returns
+   * the resulting `ProviderCheckpoint` (including any rotated `sessionId`) for `RunEngine.runCompaction`
+   * to publish atomically, or `null` when no native session matches `headEntryId` or nothing compacted.
    */
-  compactConversation?(request: NativeCompactRequest): Promise<boolean>
+  compactConversation?(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
   /**
    * Kills the processes serving `ref` (the whole tree). The gateway calls it when a native cancel
    * misses its deadline (`supervise.interruptWithDeadline`); the live turn then ends as interrupted.

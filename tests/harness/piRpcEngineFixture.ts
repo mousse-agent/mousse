@@ -148,7 +148,7 @@ export function harness(project: string, overrides: Partial<TurnInput> = {}, hos
   const committed: string[] = []
   const host: AdapterHost = {
     tools: {},
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => (committed.push(text), `user: Say hello\nassistant: ${text}`) },
+    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => (committed.push(text), `user: Say hello\nassistant: ${text}`) },
     ...hostOverrides
   }
   return { input, sink, ctl, host, events, controller, committed }

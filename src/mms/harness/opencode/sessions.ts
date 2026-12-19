@@ -26,8 +26,8 @@ import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
 export interface SavedOpencodeSession {
   sessionId: string
   cwd: string
-  /** The fingerprint of the thread's history the session last answered (`commitConversation`). */
-  historyKey?: string
+  /** The immutable head entry ID the session last answered (`commitConversation`). */
+  headEntryId?: string | null
   instanceId?: string
   /** Hash of the session instructions the session was given; changed ones are sent again on resume. */
   instructionsHash?: string
@@ -255,10 +255,6 @@ export class OpencodeSessions {
     for (const listener of [...this.listeners.values()]) listener({ type: 'server.ended', data: {} })
   }
 
-  private historyKey(history: string): string {
-    return hash(history)
-  }
-
   /**
    * OpenCode's models, as Mousse lists them. A server that just started lists none for a moment (its providers load in
    * the background), so an empty list is asked again for up to `MODEL_LIST_WAIT_MS`.
@@ -371,11 +367,11 @@ export class OpencodeSessions {
       const threadServer = await this.attachMcp(client, input)
       // A bot's turn offers only the tools its authority can check, each asking (`botApprovals.ts`).
       const rules = input.botAuthority ? botSessionRules(threadServer, Boolean(input.mcp?.relay)) : sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
-      const historyKey = this.historyKey(input.history ?? '')
+      const headNow = input.headEntryId ?? null
       const instanceId = input.instanceId ?? this.options.defaultInstanceId
       const instructionsHash = input.orchestrationInstructions ? hash(input.orchestrationInstructions, 32) : undefined
       const stored = store.saved(input.threadId)
-      let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && stored.historyKey === historyKey ? stored : undefined
+      let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId && stored.cwd === input.cwd && headNow !== null && stored.headEntryId === headNow ? stored : undefined
       if (stored && !saved) {
         const reason = (stored.instanceId ?? this.options.defaultInstanceId) !== instanceId
           ? 'provider_switched'
@@ -721,20 +717,20 @@ export class OpencodeSessions {
     })()
   }
 
-  /** Record the canonical history that the owning turn durably committed. */
-  commitConversation(threadId: string, history: string): void {
+  /** Record the committed head entry cursor for the owning turn. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
     const saved = this.options.store.saved(threadId)
     if (!saved) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
-  /** A turn that did not finish left its session resumable with the history it left. */
-  commitInterrupted(threadId: string, history: string): void {
+  /** A turn that did not finish left its session resumable with the head entry cursor it left. */
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     const sessionId = this.interrupted.get(threadId)
     this.interrupted.delete(threadId)
     const saved = this.options.store.saved(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
   /** Drops the thread's session; its next turn starts a new one with the history in the prompt. */

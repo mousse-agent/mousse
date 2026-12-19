@@ -97,7 +97,6 @@ import type { EffectiveAgentGrants } from '../../shared/agents/types'
 import { agentModelEntries, agentModelRefusal, botThreadModelChoice, type AgentModelEntry } from './agentModelOptions'
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import { EventEmitter } from 'events'
-import { nativeAgentAssistantMessage, nativeAgentHistory } from '../providers/nativeAgentHistory'
 import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
@@ -200,7 +199,7 @@ import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import { isRunningSubagent, isWorkingSubagent, type BackgroundTaskNoticeItem, type SubagentNoticeItem, type SubagentSummary } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
 import type { DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
-import { sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
+import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
 import { nestedUnderSubagentOrBackground, stoppedReplyText, TranscriptAssembler, unshownReplyText } from '../run/transcript/TranscriptAssembler'
 import { forkStrategy, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
 import {
@@ -462,6 +461,7 @@ import {
   getCompactionSummary,
   hasConversationHistory,
   NATIVE_HISTORY_UNAVAILABLE,
+  nativeAgentAssistantMessage,
   nativeContextFromTranscript,
   nextPromptCache,
   normalizeNativeContext,
@@ -2269,7 +2269,9 @@ export class OrchestratorService extends EventEmitter {
       const loadedSkills = this.appToolTurns.get(runId)?.loadedSkills ?? []
       const systemPrompt = [turn.systemPrompt, ...loadedSkills.map((skill) => `Granted skill ${skill.name}:\n${skill.content}`)].filter(Boolean).join('\n\n')
       // Prior turns only, as a runtime that takes history in its prompt reads them.
-      const preamble = turn.conversation.length ? nativeAgentHistory(createNativeContext(definitionMessages(turn.conversation, '').slice(0, -1))) : ''
+      const preamble = turn.conversation.length
+        ? turn.conversation.map((entry) => `${entry.role === 'user' ? 'User' : 'Assistant'}: ${entry.content}`).join('\n\n')
+        : ''
       const input: TurnInput = {
         runId,
         attemptId: engine.getRun(runId)?.activeAttemptId ?? runId,
@@ -2284,7 +2286,8 @@ export class OrchestratorService extends EventEmitter {
         permissionMode: binding.policy.permissionMode ?? 'ask',
         prompt: turn.userMessage,
         messages: definitionMessages(turn.conversation, turn.userMessage),
-        nativeHistory: preamble,
+        headEntryId: null,
+        priorHistory: preamble,
         signal
       }
       const sink: TurnSink = {
@@ -2331,8 +2334,8 @@ export class OrchestratorService extends EventEmitter {
           secretMasker: () => this.secretMaskerFor?.(threadId)
         },
         context: {
-          nativeHistoryAfterTurn: () => preamble,
-          nativeHistoryNow: () => preamble
+          headEntryIdAfterTurn: () => null,
+          headEntryIdNow: () => null
         }
       }
       if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
@@ -10307,6 +10310,32 @@ export class OrchestratorService extends EventEmitter {
     return null
   }
 
+  /** Publishes the durable `Attempt.providerRef` checkpoint with the finalized `headEntryId`. */
+  private publishAttemptCheckpoint(runId: string, attemptId: string, messages: readonly ChatMessage[]): void {
+    try {
+      const run = this.runEngine.getRun(runId)
+      const attempt = this.runEngine.store.getAttempt(attemptId)
+      const ref = attempt?.providerRef
+      if (!run || !ref?.sessionId || !ref.instanceId) return
+      const headEntryId = latestModelHeadEntryId(messages)
+      this.runEngine.publishCheckpoint({
+        runId,
+        attemptId,
+        expectedEpoch: run.epoch,
+        checkpoint: {
+          provider: ref.provider,
+          instanceId: ref.instanceId,
+          sessionId: ref.sessionId,
+          ...(ref.model ? { model: ref.model } : {}),
+          headEntryId,
+          ...(ref.nativeTurnId ? { nativeCutId: ref.nativeTurnId } : {})
+        }
+      })
+    } catch (error) {
+      logDebug('OrchestratorService', 'could not publish attempt checkpoint', error, { runId, attemptId })
+    }
+  }
+
   /**
    * Prepares fork, merge-back, and provider-switch transfers for a turn.
    * Claims eligible transfers via `RunEngine.claimPendingTransfers` (only `submit` turns claim;
@@ -15542,10 +15571,11 @@ export class OrchestratorService extends EventEmitter {
     subagentNotice?: SubagentNoticeItem[],
     steered?: boolean,
     origin?: AgentOrigin,
-    steerItemId?: string
+    steerItemId?: string,
+    explicitId?: string
   ): ChatMessage {
     const msg: ChatMessage = {
-      id: uuidv4(),
+      id: explicitId ?? uuidv4(),
       role,
       content,
       timestamp: new Date().toISOString(),
@@ -18262,6 +18292,7 @@ export class OrchestratorService extends EventEmitter {
     }
     // Context transfers prepared for this turn (provider switch, fork, merge-back).
     let preparedTransfers: Awaited<ReturnType<OrchestratorService['prepareTurnTransfers']>> = null
+    let reservedAssistantMessageId: string | undefined
     const activeAttemptId = this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId
     const onCompaction = (phase: 'start' | 'complete' | 'unchanged'): void => {
       if (phase === 'start') {
@@ -18387,9 +18418,29 @@ export class OrchestratorService extends EventEmitter {
       session.workspaceNoteGiven = folderNote ?? null
       const prompted = [modelNote, goalText, workspaceNote, userContent].filter(Boolean).join('\n\n')
       const activeMessages = getActiveMessages(this.nativeContext)
+      const priorMessages = session.messages.slice(0, turnPresentationStart)
+      const turnStartHeadEntryId = latestModelHeadEntryId(priorMessages)
+      const latestCp = this.runEngine.latestCheckpoint(session.threadId, instance.instanceId)
+      const priorCheckpoint = latestCp
+        ? {
+            ...(latestCp.providerRef.sessionId ? { sessionId: latestCp.providerRef.sessionId } : {}),
+            ...(latestCp.providerRef.headEntryId ? { headEntryId: latestCp.providerRef.headEntryId } : {}),
+            ...(latestCp.providerRef.runtimeKey ? { runtimeKey: latestCp.providerRef.runtimeKey } : {}),
+            ...(latestCp.providerRef.nativeCutId ? { nativeCutId: latestCp.providerRef.nativeCutId } : {}),
+            runStatus: (latestCp.runStatus === 'completed' ? 'completed' : latestCp.runStatus === 'interrupted' ? 'interrupted' : 'uncertain') as 'completed' | 'interrupted' | 'uncertain'
+          }
+        : undefined
+      const capacity = this.nativeContext.nativeProviderModel
+      const modelWindow = capacity?.selectedModel === binding.model ? capacity?.contextWindow : undefined
+      const coldBudgetChars = modelWindow && Number.isFinite(modelWindow) && modelWindow > 0
+        ? Math.max(8_000, Math.min(Math.floor(modelWindow * 0.4), 60_000) * 4)
+        : 96_000
+      const priorHistory = preparedTransfers?.replaceHistory
+        ? ''
+        : sliceRecentExchanges({ messages: priorMessages, budgetChars: coldBudgetChars }).promptBlock
       const turnInput: TurnInput = {
         runId: engineRunId,
-        attemptId: this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId,
+        attemptId: activeAttemptId,
         threadId: session.threadId,
         // A bot works in its activation's private scratch folder, never a root or a project folder.
         cwd: opts?.bot ? opts.bot.scratch : session.projectCwd ?? null,
@@ -18412,7 +18463,9 @@ export class OrchestratorService extends EventEmitter {
         contextSummary: preparedTransfers?.replaceHistory ? undefined : getCompactionSummary(this.nativeContext),
         images,
         appletInstructions: this.appletStore ? this.appletCatalogue() : undefined,
-        nativeHistory: preparedTransfers?.replaceHistory ? '' : nativeAgentHistory(this.nativeContext, turnNativeStartIndex),
+        headEntryId: turnStartHeadEntryId,
+        priorHistory,
+        ...(priorCheckpoint ? { priorCheckpoint } : {}),
         ...(preparedTransfers?.historyHandedOver ? { historyHandedOver: true } : {}),
         // A branch forked for this very turn holds the parent's history: it stays trusted even when
         // planning failed after it was made.
@@ -18941,11 +18994,23 @@ export class OrchestratorService extends EventEmitter {
         },
         // The runtime asks these from inside its turn and needs their answers: never dropped.
         context: this.inTurn<AdapterHost['context']>(session, turn, turnId, 'context', {
-          nativeHistoryAfterTurn: (text) => {
+          headEntryIdAfterTurn: (text, options) => {
             commitPromptTurn(text)
-            return nativeAgentHistory(this.nativeContext)
+            if (options?.noReply && !text.trim()) return latestModelHeadEntryId(session.messages)
+            if (this.activeAssistantMessageId) return this.activeAssistantMessageId
+            const replyOnly = stripActionBlocks(text)
+            if (this.lastCompletedAssistantMessageId && stripActionBlocks(this.lastCompletedAssistantContent) === replyOnly) {
+              return this.lastCompletedAssistantMessageId
+            }
+            reservedAssistantMessageId ??= uuidv4()
+            return reservedAssistantMessageId
           },
-          nativeHistoryNow: () => nativeAgentHistory(this.nativeContext)
+          headEntryIdNow: () => {
+            if (this.activeAssistantMessageId && this.transcript.openAssistantContent()?.trim()) {
+              return this.activeAssistantMessageId
+            }
+            return latestModelHeadEntryId(session.messages)
+          }
         }, { dropLate: false })
       }
       const previous = this.runEngine.previousBinding(session.threadId, engineRunId, binding.instanceId)
@@ -19014,12 +19079,16 @@ export class OrchestratorService extends EventEmitter {
             // The session holds the turn and its history as it is now: the continuation carries that history, a note in
             // place of the request, and nothing it handed over or attached the first time.
             const { images: _images, historyHandedOver: _handedOver, handoffUnplanned: _unplanned, ...base } = turnInput
+            const continueHead = this.activeAssistantMessageId && this.transcript.openAssistantContent()?.trim()
+              ? this.activeAssistantMessageId
+              : latestModelHeadEntryId(session.messages)
             attemptInput = {
               ...base,
               prompt: continuationPrompt(cause),
               messages: getActiveMessages(this.nativeContext),
               contextSummary: getCompactionSummary(this.nativeContext),
-              nativeHistory: nativeAgentHistory(this.nativeContext),
+              headEntryId: continueHead,
+              priorHistory: '',
               continuesFailedRequest: true
             }
           }
@@ -19051,7 +19120,7 @@ export class OrchestratorService extends EventEmitter {
         tokensUsed: result.totalTokensUsed,
         tokensPerSecond: result.tokensPerSecond
       }
-      // No-op when the adapter already committed through `nativeHistoryAfterTurn`.
+      // No-op when the adapter already committed through `headEntryIdAfterTurn`.
       commitPromptTurn(result.text)
     } catch (err) {
       const normalized = normalizeAppError(err, 'orchestrator_turn_failed')
@@ -19267,6 +19336,7 @@ export class OrchestratorService extends EventEmitter {
       const outOfRoom = wall && isBotRoomAbort(turn.abort.signal.reason)
       const response: OrchestratorResponse = { message: stoppedReplyText(opts?.bot ? unshown : partial, replies.map((reply) => stripActionBlocks(reply.content)), outOfRoom), actions: [] }
       this.setTurnPhase(session.threadId, 'stopped')
+      this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       const stoppedResult = partial && redactAppletTail(turnRows, partial)
       markRunTerminal('interrupted', { interruptedBy: restart ? 'daemon_restart' : wall ? 'bot_wall' : 'user' }, stoppedResult)
       try {
@@ -19345,7 +19415,7 @@ export class OrchestratorService extends EventEmitter {
         responseMetadata
       )
     } else {
-      finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata).id
+      finalMessageId = this.addMessage('assistant', finalText || 'Done.', undefined, responseMetadata, undefined, undefined, undefined, undefined, undefined, undefined, reservedAssistantMessageId).id
     }
 
     // No reply row (a Send now cut): an earlier turn's "Done." is not this turn's.
@@ -19467,6 +19537,7 @@ export class OrchestratorService extends EventEmitter {
       // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
       // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next
       // turn waits for it (its end snapshot is this turn's alone), and a parent's delegation publishes only with it.
+      this.publishAttemptCheckpoint(engineRunId, activeAttemptId, session.messages)
       this.setTurnPhase(session.threadId, 'completed')
       this.markRun(engineRunId, (engine, id) => engine.markFinalizing(id))
     }
@@ -21158,15 +21229,66 @@ export class OrchestratorService extends EventEmitter {
         // known, and the runtime keeps caching (a warm history read uncached costs ten times its cached read).
         const cache = promptCacheOf(session.nativeContext)
         const cacheCold = cache?.instanceId === instanceId && promptCacheGoneCold(cache, Date.now()) === true
-        try {
-          native = await this.harness.compactConversation({
-            threadId, instanceId, focus,
-            history: nativeAgentHistory(session.nativeContext),
-            ...(cacheCold ? { cacheCold: true } : {}),
-            signal: stop.signal
-          })
-        } catch (error) {
-          if (!stop.signal.aborted) throw error
+        const headEntryId = latestModelHeadEntryId(session.messages)
+        const activeCompactRun = this.runEngine.getActiveRun(threadId)
+        const runNativeCompact = async (signal: AbortSignal) => {
+          try {
+            return await this.harness.compactConversation({
+              threadId, instanceId: instanceId!, focus,
+              headEntryId,
+              ...(cacheCold ? { cacheCold: true } : {}),
+              signal
+            })
+          } catch (error) {
+            if (!signal.aborted) throw error
+            return null
+          }
+        }
+        if (activeCompactRun?.source === 'compact' && activeCompactRun.activeAttemptId) {
+          const checkpoint = await runNativeCompact(stop.signal)
+          if (checkpoint && !stop.signal.aborted) {
+            if (!this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
+              this.forgetNativeCompaction(threadId, instanceId)
+              finish(COMPACTION_STOPPED_TEXT, 'stopped')
+              return 'stopped'
+            }
+            taken = true
+            try {
+              this.runEngine.publishCheckpoint({
+                runId: activeCompactRun.runId,
+                attemptId: activeCompactRun.activeAttemptId,
+                expectedEpoch: activeCompactRun.epoch,
+                checkpoint
+              })
+              native = true
+            } catch {
+              this.forgetNativeCompaction(threadId, instanceId)
+              finish(COMPACTION_STOPPED_TEXT, 'stopped')
+              return 'stopped'
+            }
+          }
+        } else {
+          const ran = await this.runEngine.runCompaction(
+            { threadId, instanceId },
+            async ({ signal }) => {
+              const checkpoint = await runNativeCompact(signal)
+              if (!checkpoint || signal.aborted) return null
+              if (!this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
+                this.forgetNativeCompaction(threadId, instanceId!)
+                stop.abort()
+                return null
+              }
+              taken = true
+              return checkpoint
+            },
+            { signal: stop.signal }
+          )
+          if (ran.status === 'stopped') {
+            if (taken) this.forgetNativeCompaction(threadId, instanceId)
+            finish(COMPACTION_STOPPED_TEXT, 'stopped')
+            return 'stopped'
+          }
+          native = ran.status === 'compacted'
         }
       }
       // Stopped or out of time before the runtime finished: nothing is cut.
@@ -21174,11 +21296,7 @@ export class OrchestratorService extends EventEmitter {
         finish(COMPACTION_STOPPED_TEXT, 'stopped')
         return 'stopped'
       }
-      // The result stands only while this compaction still owns its hold and nobody asked it to stop (a Stop here,
-      // Send now in another process), checked under the queue lock just before it is taken. A runtime session it
-      // compacted is then dropped: the next turn starts a new one with the full history.
-      if (!this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
-        if (native && instanceId) this.forgetNativeCompaction(threadId, instanceId)
+      if (!taken && !this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
         finish(COMPACTION_STOPPED_TEXT, 'stopped')
         return 'stopped'
       }

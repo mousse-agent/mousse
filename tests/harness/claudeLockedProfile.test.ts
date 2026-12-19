@@ -1055,7 +1055,7 @@ function host(extra: Record<string, unknown>) {
   return {
     tools: {},
     bridge: { mcp: null, turnToken: 't', sessionInstructions: 'Mousse instructions', turnPreamble: '', userMcp: 'native' },
-    context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, nativeHistoryAfterTurn: () => '' },
+    context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, headEntryIdAfterTurn: () => '' },
     ...extra
   } as never
 }

@@ -292,7 +292,7 @@ export interface PiRpcEngineOptions {
 
 interface SavedThread {
   sessionId: string
-  historyFingerprint?: string
+  headEntryId?: string | null
   instructionsHash?: string
   /** The session's leaf entry after the last completed turn (the cursor of `get_entries since`). */
   leafId?: string
@@ -1796,7 +1796,8 @@ export class PiRpcEngine implements ProviderAdapter {
     try {
       const cwd = input.cwd ?? this.standaloneWorkspace(input.threadId)
       mkdirSync(cwd, { recursive: true })
-      const history = input.nativeHistory ?? ''
+      const headNow = input.headEntryId ?? null
+      const history = input.priorHistory ?? ''
       let saved: SavedThread | undefined = this.saved()[input.threadId]
       // History the orchestrator handed over in the prompt (a provider switch, or a fork that could
       // not branch natively) stands in for any native session of the thread.
@@ -1817,7 +1818,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // A pending fork resumes its branch whatever the thread's history holds: every turn of the fork
       // thread since the branch was made ran here and failed or stopped (one that completed replaced
       // the mapping; one elsewhere comes back with the history handed over), and its message is resent.
-      const matches = !handedOver && saved?.historyFingerprint === fingerprint(history)
+      const matches = !handedOver && headNow !== null && saved?.headEntryId === headNow
       let resume = saved && (saved.pendingFork || matches) ? saved.sessionId : undefined
       // A cold resume needs the session's file, in this workspace (a fork's first turn runs in its own).
       const warm = this.threads.get(input.threadId)
@@ -1888,7 +1889,7 @@ export class PiRpcEngine implements ProviderAdapter {
       throw error
     }
     try {
-      return await this.runTurn(started.thread, false, key, starting, ref, input, sink, ctl, host, input.nativeHistory ?? '')
+      return await this.runTurn(started.thread, false, key, starting, ref, input, sink, ctl, host, input.priorHistory ?? '')
     } finally {
       await within(this.kill(started.thread), CLEANUP_DEADLINE_MS)
     }
@@ -2023,13 +2024,13 @@ export class PiRpcEngine implements ProviderAdapter {
     if (thread.ephemeral) {
       // Nothing to save.
     } else if (!stopped) {
-      const committed = host.context.nativeHistoryAfterTurn(text)
+      const headEntryId = host.context.headEntryIdAfterTurn(text)
       if (thread.sessionId) {
         const leaves = await this.turnLeaf(thread, input.threadId, key)
-        this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(committed), instructionsHash: fingerprint(bridgeTexts(turn).sessionInstructions), ...leaves })
+        this.save(input.threadId, { sessionId: thread.sessionId, headEntryId, instructionsHash: fingerprint(bridgeTexts(turn).sessionInstructions), ...leaves })
       }
-    } else if (thread.sessionId && thread.alive && host.context.nativeHistoryNow) {
-      this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(host.context.nativeHistoryNow()), ...this.leavesOf(input.threadId, thread.sessionId) })
+    } else if (thread.sessionId && thread.alive && host.context.headEntryIdNow) {
+      this.save(input.threadId, { sessionId: thread.sessionId, headEntryId: host.context.headEntryIdNow(), ...this.leavesOf(input.threadId, thread.sessionId) })
     }
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -2221,7 +2222,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // Pi writes a branch once it holds a reply; one it did not write cannot be resumed.
       if (!sessionId || sessionId === ref.sessionId || !sessionFileOf(this.sessionsDir, sessionId)) return null
       // The fork's thread has no history of its own before its first turn, which resumes the branch.
-      this.save(target.threadId, { sessionId, historyFingerprint: fingerprint(''), pendingFork: true })
+      this.save(target.threadId, { sessionId, headEntryId: null, pendingFork: true })
       return { provider: ref.provider, ...(ref.instanceId ? { instanceId: ref.instanceId } : {}), model: ref.model, sessionId }
     } finally {
       await within(this.kill(thread), CLEANUP_DEADLINE_MS)

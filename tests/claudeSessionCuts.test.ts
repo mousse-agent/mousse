@@ -75,7 +75,11 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
     ...extra
   })
   const chat = (extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
-    service.chat({ threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(), ...extra })
+    service.chat({
+      threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(),
+      ...(extra.headEntryId === undefined ? { headEntryId: extra.history ? extra.history : null } : {}),
+      ...extra
+    })
   /** Every prompt Mousse pushed, across processes, in order. */
   const prompts = () => cli.processes.flatMap((process) => process.inputs.map((message) => String(message.uuid)))
   /** A finished turn that starts from `before` and leaves `after`, committed as the adapter commits it. */
@@ -85,7 +89,7 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
     return text
   }
   const saved = (threadId = 'thread') =>
-    (JSON.parse(readFileSync(settingsPath, 'utf8')) as { sessions: Record<string, { sessionId: string; turns?: Array<{ prompt?: string; key?: string }>; fork?: { from: string; at: string } }> }).sessions[threadId]
+    (JSON.parse(readFileSync(settingsPath, 'utf8')) as { sessions: Record<string, { sessionId: string; turns?: Array<{ prompt?: string; headEntryId?: string | null }>; fork?: { from: string; at: string } }> }).sessions[threadId]
   return { home, cli, service, chat, turn, prompts, saved }
 }
 
@@ -132,9 +136,9 @@ describe('an undo or an edit on a Claude thread', () => {
     const f = fixture()
     const turns = await threeTurns(f)
     expect(f.saved().turns).toEqual([
-      { prompt: turns.p1, key: expect.any(String) },
-      { prompt: turns.p2, key: expect.any(String) },
-      { prompt: turns.p3, key: expect.any(String) }
+      { prompt: turns.p1, headEntryId: 'h1' },
+      { prompt: turns.p2, headEntryId: 'h2' },
+      { prompt: turns.p3, headEntryId: 'h3' }
     ])
     await f.turn(history, 'after')
     expect(f.cli.processes).toHaveLength(2)

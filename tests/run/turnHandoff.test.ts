@@ -67,7 +67,7 @@ class WritingAdapter implements ProviderAdapter {
     }
     if (operation?.[1] === 'fail') throw new Error('scripted failure')
     sink.text({ phase: 'complete', content: 'Done', contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn('Done')
+    host.context.headEntryIdAfterTurn('Done')
     return { text: 'Done', modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
   async interrupt(): Promise<'interrupted' | 'not_active'> { return 'not_active' }

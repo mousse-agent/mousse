@@ -26,8 +26,7 @@ import { TaskQueue } from '../src/mms/tasks/TaskQueue'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
 import { getDefaultSettings } from '../src/shared/settings'
-import { createNativeContext, userMessage } from '../src/mms/orchestrator/nativeContext'
-import { nativeAgentAssistantMessage } from '../src/mms/providers/nativeAgentHistory'
+import { createNativeContext, nativeAgentAssistantMessage, userMessage } from '../src/mms/orchestrator/nativeContext'
 import type { ChatMessage } from '../src/shared/types'
 import { mutateDurableQueue } from '../src/mms/queue/durableQueue'
 import { enqueueMessage } from '../src/mms/queue/ThreadMessageQueue'
@@ -134,9 +133,9 @@ function longThread(orch: OrchestratorService, threadId: string) {
   return orch.getNativeContext(threadId)
 }
 /** The runtime's compaction never finishes on its own; it rejects once stopped. */
-const hangs = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+const hangs = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<unknown> }) => {
   harness.canCompactConversation = () => true
-  harness.compactConversation = (request) => new Promise<boolean>((_resolve, reject) => {
+  harness.compactConversation = (request) => new Promise((_resolve, reject) => {
     request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
   })
 }
@@ -156,7 +155,7 @@ describe('/compact beside work in progress', () => {
     dispatchMethod({ mms: { threads: store, orchestrator: orch, runEngine: engine }, globalSequence: () => 0 } as never, 'threads.compact', { threadId })
   /** The runtime's compaction, recorded. */
   const recordRuntime = ({ harness }: Setup) => {
-    const runtime = vi.fn(async () => true)
+    const runtime = vi.fn(async () => ({ provider: 'acp', instanceId: 'acp:echo', sessionId: 's-compacted', headEntryId: null }))
     ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
     ;(harness as unknown as { compactConversation: typeof runtime }).compactConversation = runtime
     return runtime
@@ -271,11 +270,13 @@ describe('a compaction row a restart cut short', () => {
 
 describe('a message sent while the context compacts', () => {
   /** The runtime's compaction, finished by the test: `true` (the runtime compacted), `false` (no active session), or an error. */
-  const controlled = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<boolean> }) => {
+  const controlled = (harness: { canCompactConversation: () => boolean; compactConversation: (request: { signal: AbortSignal }) => Promise<unknown> }) => {
     let finish!: (result: boolean | Error) => void
     harness.canCompactConversation = () => true
-    harness.compactConversation = (request) => new Promise<boolean>((resolve, reject) => {
-      finish = (result) => (result instanceof Error ? reject(result) : resolve(result))
+    harness.compactConversation = (request) => new Promise((resolve, reject) => {
+      finish = (result) => (result instanceof Error
+        ? reject(result)
+        : resolve(result ? { provider: 'acp', instanceId: 'acp:echo', sessionId: 's-compacted', headEntryId: null } : null))
       request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
     })
     return (result: boolean | Error) => finish(result)
@@ -331,15 +332,15 @@ describe('a message sent while the context compacts', () => {
     expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(false)
     await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('Compaction is not supported for this provider.')
 
-    // Native provider returns false (nothing to compact yet): unchanged, no synthetic compaction.
+    // Native provider returns null (nothing to compact yet): unchanged, no synthetic compaction.
     ;(harness as unknown as { canCompactConversation: () => boolean }).canCompactConversation = () => true
-    ;(harness as unknown as { compactConversation: () => Promise<boolean> }).compactConversation = async () => false
+    ;(harness as unknown as { compactConversation: () => Promise<null> }).compactConversation = async () => null
     expect((await orch.getContextUsage('', thread.id)).canCompact).toBe(true)
     expect(await orch.compactConversationContext(thread.id)).toBe('unchanged')
     expect(fullHistory(orch, thread.id, before)).toBe(true)
 
     // Native provider throws: fails visibly, no synthetic compaction fallback.
-    ;(harness as unknown as { compactConversation: () => Promise<boolean> }).compactConversation = async () => { throw new Error('provider compact failed') }
+    ;(harness as unknown as { compactConversation: () => Promise<null> }).compactConversation = async () => { throw new Error('provider compact failed') }
     await expect(orch.compactConversationContext(thread.id)).rejects.toThrow('provider compact failed')
     expect(fullHistory(orch, thread.id, before)).toBe(true)
   }, 30_000)
