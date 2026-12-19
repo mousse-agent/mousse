@@ -32,7 +32,7 @@ export function botJobThreadGuard(botId: string): string {
   return `bot-schedule:${botId}`
 }
 
-export function jobScheduleOf(when: BotSchedule['when']): JobSchedule {
+function jobScheduleOf(when: BotSchedule['when']): JobSchedule {
   return when.kind === 'interval' ? { kind: 'interval', minutes: when.minutes } : { kind: 'cron', expr: when.expr }
 }
 
@@ -239,7 +239,7 @@ export class BotScheduleBook {
     return this.labelOf(when)
   }
 
-  labelOf(when: BotSchedule['when']): string {
+  private labelOf(when: BotSchedule['when']): string {
     try {
       const label = this.options.label(when)
       if (label) return label

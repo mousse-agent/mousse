@@ -81,6 +81,7 @@ export interface SubagentCardModel {
   state: SubagentState
   provider: string | null
   model: string | null
+  effort?: string
   /** The computer a remote subagent runs on, by name. */
   computer?: string
   /** The subagent has newer work than this task. */
@@ -225,6 +226,7 @@ function modelOf(call: SubagentCall, entry: TaskEntry, exact: boolean): Subagent
     state: taskState(subagent, task, latest),
     provider: subagent.provider,
     model: subagent.model,
+    ...(subagent.effort ? { effort: subagent.effort } : {}),
     ...(subagent.computer ? { computer: subagent.computer.name } : {}),
     continued: task.continued,
     latest,

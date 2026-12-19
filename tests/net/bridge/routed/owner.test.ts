@@ -13,7 +13,7 @@ import { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection } from '../../../../src/mms/run/db/RunStoreError'
-import { ROUTED_AGENT_KEY, ROUTED_DROPPABLE_KEYS, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeCapability } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { cleanup, fixture, resources } from '../hub/fixture'
@@ -101,14 +101,13 @@ describe('the routed methods the owner registers', () => {
       .toThrow(expect.objectContaining({ code: 'bad_request' }))
   })
 
-  it("takes a voice chat's steer from version 4, droppable for an older owner, never with an agent's mark", () => {
+  it("takes a voice chat's steer from version 4, never with an agent's mark", () => {
     const row = ROUTED_METHODS['orchestrator.steer']!
     const steer = { threadId: 'thread-1', text: 'Shorter, please' }
     const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
     expect(row.version).toBe(4)
     expect(routedKeysAt(row, 4)).toContain('spoken')
     expect(routedKeysAt(row, 3)).not.toContain('spoken')
-    expect(ROUTED_DROPPABLE_KEYS['orchestrator.steer']).toContain('spoken')
     expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true })).not.toThrow()
     expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true, [ROUTED_AGENT_KEY]: agent }))
       .toThrow(expect.objectContaining({ code: 'bad_request' }))

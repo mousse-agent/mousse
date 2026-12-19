@@ -56,12 +56,12 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { parsePullRequestReference, relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
 import { lifecycleForReply } from '../../shared/resourceLifecycle'
-import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NativeLlmContext, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
+import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
 import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
 import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
 import { isBotId } from '../bots/definitions/BotDefinitionStore'
@@ -347,21 +347,14 @@ function usableProjectModel(ctx: HandlerContext, model: ModelOverride, projectId
 
 /**
  * A model a caller names (`threads.setModel`, `threads.create`), as it is stored. Unknown or disabled instances are
- * rejected before anything is stored, and so are hidden models and instances the project turned off. A level packed
- * into the model (an older client) is moved into its own field.
+ * rejected before anything is stored, and so are hidden models and instances the project turned off.
  */
 function namedModel(ctx: HandlerContext, model: unknown, projectId: string | undefined): ModelOverride {
   if (!isObject(model)) throw new DomainRpcError('invalid_params', 'model must be an object')
-  // `instanceId` is the selection (SPEC §13.8); the current GUI still sends `llmProvider`.
-  const instanceId = asOptionalString(model.instanceId, 256)
-  // A supplied provider name is validated even when the instance decides the stored value.
-  const llmProvider = instanceId
-    ? (model.llmProvider === undefined ? undefined : asString(model.llmProvider, 'model.llmProvider', 256))
-    : asString(model.llmProvider, 'model.llmProvider', 256)
+  const instanceId = asInstanceId(model.instanceId, 'model.instanceId')
   const modelId = asString(model.model, 'model.model', 512)
   const effort = asOptionalString(model.effort, 64)
-  if ((!instanceId && !llmProvider) || !modelId) throw new DomainRpcError('invalid_params', 'Model provider and id are required')
-  const override = ctx.mms.providerInstances.overrideFor({ instanceId, llmProvider, model: modelId, ...(effort ? { effort } : {}) })
+  const override = ctx.mms.providerInstances.overrideFor({ instanceId, model: modelId, ...(effort ? { effort } : {}) })
   ctx.mms.harness?.resolveStored(override, { purpose: 'composer', scope: projectId ? { kind: 'project', projectId } : { kind: 'device' } })
   return override
 }
@@ -431,11 +424,10 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, 
   let expectedModel: ModelOverride | undefined
   if (raw.model !== undefined && raw.model !== null) {
     if (!isObject(raw.model)) throw new DomainRpcError('invalid_params', 'expect.model must be an object')
-    const instanceId = asOptionalString(raw.model.instanceId, 256)
-    const llmProvider = asOptionalString(raw.model.llmProvider, 256) ?? ''
+    const instanceId = asInstanceId(raw.model.instanceId, 'expect.model.instanceId')
     const model = asString(raw.model.model, 'expect.model.model', 512)
     const effort = asOptionalString(raw.model.effort, 64)
-    expectedModel = storedSelection(ctx, { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}) })
+    expectedModel = storedSelection(ctx, { instanceId, llmProvider: '', model, ...(effort ? { effort } : {}) })
   }
   // Read from disk each time, the admission's check included: another process may have changed the thread since this
   // daemon cached it.
@@ -478,7 +470,7 @@ function storedSelection(ctx: HandlerContext, model: ModelOverride): ModelOverri
   try {
     return ctx.mms.providerInstances.overrideFor(model)
   } catch {
-    return ctx.mms.providerInstances.migrate(model)
+    return ctx.mms.providerInstances.normalize(model)
   }
 }
 
@@ -824,9 +816,8 @@ function threadOperationContext(ctx: HandlerContext, params: Record<string, unkn
 }
 
 interface ConversationStateSnapshot {
-  schemaVersion: 1
+  schemaVersion: 2
   messages: ChatMessage[]
-  nativeContext: NativeLlmContext
 }
 
 function conversationStatePath(threadDirectory: string, branchId: string): string {
@@ -847,7 +838,7 @@ export function promptVersionsOf(
 ): Array<{ turnId: string; versions: string[]; current: number }> {
   const edits = branches.filter((branch) => branch.at === 'start' && branch.parentTurnId && branch.lifecycle !== 'tombstoned')
   // Turns a prompt started: not the records of the person's own changes made between turns (`actor: user`).
-  const prompts = actions.filter((action) => action.actor?.kind !== 'user' && action.nativeContextStartBoundary)
+  const prompts = actions.filter((action) => action.actor?.kind !== 'user' && action.conversationStartBoundary)
   const firstTurnOf = (branchId: string) => prompts.find((action) => action.conversationBranchId === branchId)?.turnId
   const branchOfTurn = (turnId: string) => prompts.find((action) => action.turnId === turnId)?.conversationBranchId
   // The first version's turn of the prompt `turnId` is a version of: up through the edits whose first turn it is.
@@ -883,7 +874,7 @@ export function promptVersionsOf(
 async function recoverBranchSwitch(ctx: HandlerContext, threadId: string, threadDirectory: string, workspacePath: string): Promise<void> {
   await new ConversationBranchService(threadDirectory).recoverPending(workspacePath, (branch) => {
     const state = loadConversationState(threadDirectory, branch.id)
-    ctx.mms.orchestrator.replaceConversationState(threadId, state.messages, state.nativeContext)
+    ctx.mms.orchestrator.replaceConversationState(threadId, state.messages)
   })
 }
 
@@ -897,33 +888,13 @@ function saveConversationState(
   threadId: string,
   threadDirectory: string,
   branchId: string,
-  options: { presentationEnd?: number; nativeEnd?: number; boundary?: import('../../shared/threadActions').NativeContextBoundary } = {}
+  options: { presentationEnd?: number; boundary?: import('../../shared/threadActions').ConversationBoundary } = {}
 ): void {
   const messages = ctx.mms.orchestrator.getMessagesForPersistence(threadId)
-  const nativeContext = ctx.mms.orchestrator.getNativeContext(threadId)
-  const nativeEnd = Math.max(0, Math.min(options.nativeEnd ?? nativeContext.messages.length, nativeContext.messages.length))
-  const boundary = options.boundary
+  const sliced = structuredClone(messages.slice(0, options.presentationEnd ?? messages.length))
   const snapshot: ConversationStateSnapshot = {
-    schemaVersion: 1,
-    messages: structuredClone(messages.slice(0, options.presentationEnd ?? messages.length)),
-    nativeContext: {
-      ...nativeContext,
-      messages: structuredClone(nativeContext.messages.slice(0, nativeEnd)),
-      activeStartIndex: Math.max(0, Math.min(boundary?.activeStartIndex ?? nativeContext.activeStartIndex, nativeEnd)),
-      // A boundary owns its compaction: one from before the first compaction has none, and the summary made later
-      // (of the turns cut off) must not come along. Without a boundary the conversation is saved as it is.
-      compaction: boundary ? (boundary.compaction ? structuredClone(boundary.compaction) : undefined) : nativeContext.compaction,
-      acceptedQueueItemIds: boundary?.acceptedQueueItemIds
-        ? structuredClone(boundary.acceptedQueueItemIds)
-        : nativeContext.acceptedQueueItemIds,
-      acceptedSteerItemIds: boundary?.acceptedSteerItemIds
-        ? structuredClone(boundary.acceptedSteerItemIds)
-        : nativeContext.acceptedSteerItemIds,
-      lastTurnUsage: undefined,
-      // The provider's cache held the history as it was when saved, by then possibly cut here; a runtime resumes a
-      // branch with a fresh session anyway, so nothing of it is cached when the branch is active again.
-      promptCache: undefined
-    }
+    schemaVersion: 2,
+    messages: sliced
   }
   const directory = join(threadDirectory, 'conversation-contexts')
   mkdirSync(directory, { recursive: true })
@@ -934,10 +905,10 @@ function loadConversationState(threadDirectory: string, branchId: string): Conve
   const path = conversationStatePath(threadDirectory, branchId)
   if (!existsSync(path)) throw new Error(`Conversation context snapshot is unavailable: ${branchId}`)
   const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<ConversationStateSnapshot>
-  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.messages) || !parsed.nativeContext) {
+  if ((parsed.schemaVersion !== 2 && parsed.schemaVersion !== 1) || !Array.isArray(parsed.messages)) {
     throw new Error(`Conversation context snapshot is corrupt: ${branchId}`)
   }
-  return parsed as ConversationStateSnapshot
+  return { schemaVersion: 2, messages: parsed.messages }
 }
 
 /** Resolve only daemon-known project or ready thread-worktree roots; never accept a caller cwd. */
@@ -1053,7 +1024,7 @@ async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, ide
  */
 async function replyOf(ctx: HandlerContext, threadId: string, messageId: string): Promise<ChatMessage | undefined> {
   if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-  const message = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+  const message = !ctx.mms.orchestrator.hasSession(threadId)
     ? await ctx.mms.threads.readMessage(threadId, messageId)
     : ctx.mms.orchestrator.getMessages(threadId).find((item) => item.id === messageId)
   return message?.role === 'assistant' ? message : undefined
@@ -1263,11 +1234,10 @@ async function readPullRequestDetailByIdentity(
  * Writes a thread's link. The same pull request keeps its watch; a different one ends the old watch (with its line), since
  * a watch belongs to the pull request it began on and must not resume later with an old cutoff and a backlog.
  */
-function writeThreadLink(ctx: HandlerContext, threadId: string, next: ThreadPullRequestLink, keepWatch: boolean, info: Pick<GitPullRequestInfo, 'title' | 'state' | 'isDraft'>): Thread {
+function writeThreadLink(ctx: HandlerContext, threadId: string, next: ThreadPullRequestLink, info: Pick<GitPullRequestInfo, 'title' | 'state' | 'isDraft'>): Thread {
   const previous = ctx.mms.threads.getThread(threadId)?.pullRequest
-  const thread = ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: keepWatch ? relinked(previous, next) : next }, { pullRequestInfo: info })
-  if (previous && !sameLinkedPullRequest(previous, next)) ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
-  return thread
+  if (!sameLinkedPullRequest(previous, next)) ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
+  return ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: next }, { pullRequestInfo: info })
 }
 
 /**
@@ -1279,7 +1249,7 @@ async function linkOriginThread(ctx: HandlerContext, threadId: string | null, ro
   if (!threadId) return
   try {
     const identity = await ctx.mms.gitService.codeHost.repositoryIdentity(root)
-    writeThreadLink(ctx, threadId, threadPullRequestLink(identity, pullRequest), true, pullRequest)
+    writeThreadLink(ctx, threadId, threadPullRequestLink(identity, pullRequest), pullRequest)
     ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
   } catch {
     // Left unlinked; see above.
@@ -1438,7 +1408,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
     prepareThread: (thread) => {
-      const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+      const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
       let prepared = lastUsed ? ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: lastUsed }) : thread
       // A thread another computer starts says so, as one made with `threads.create` does.
       const sentFrom = sentFromOf(ctx)
@@ -1663,7 +1633,7 @@ async function runUserThreadGitAction<T>(
     const { result, action } = await new ThreadActionService(directory).runCheckpointedAction({
       threadId: workspace.threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
       workspacePath: root, actor: { kind: 'user' }, allowDirtyInput: true, presentationMessageStart: 0, presentationMessageEnd: 0,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }, ...extra
+      conversationBoundary: { headEntryId: null }, ...extra
     }, mutate)
     announce(action)
     return result
@@ -2275,7 +2245,7 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
-  'thread.fork', 'thread.mergeBack', 'threads.delete', 'agents.spawn', 'tasks.create',
+  'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
 ])
@@ -2460,7 +2430,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
   // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
   // either: then the thread has no model of its own, and the composer offers the first ready one.
-  const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
   const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
   if (model && !botAnswer?.model) {
     thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
@@ -2974,7 +2944,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         let actionChange: ProjectQuickActionChange | undefined
         if (isObject(raw)) {
           if (raw.op === 'remove' && isQuickActionId(raw.id)) actionChange = { op: raw.op, id: raw.id }
-          if (raw.op === 'save' || raw.op === 'edit' || raw.op === 'import') {
+          if (raw.op === 'save' || raw.op === 'edit') {
             const action = readProjectQuickAction(raw.action)
             if (action) actionChange = { op: raw.op, action }
           }
@@ -3143,7 +3113,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { ok: true }
     }
     case 'threads.compact': {
-      // `/compact`: its own run, so a message sent meanwhile waits in the queue instead of racing the compaction.
+      // `/compact`: serialized as a durable `'compact'` run via `RunEngine.runCompaction`, so messages sent meanwhile wait in the queue.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'focus'])
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3152,16 +3122,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Never beside work in progress: a running turn, or subagents whose results come back to this conversation.
       const refusal = ctx.mms.orchestrator.compactionRefusal(threadId)
       if (refusal) throw new DomainRpcError('thread_busy', refusal, { threadId })
-      let started = false
+      if (ctx.mms.runEngine.getActiveRun(threadId)) {
+        throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.', { threadId })
+      }
       try {
-        const ran = await localActionRun(ctx, threadId, 'compact', () => {
-          started = true
-          return ctx.mms.orchestrator.compactConversationContext(threadId, focus)
-        })
-        return { outcome: 'result' in ran ? ran.result : 'unchanged' }
-      } finally {
-        // The run has ended: what waited in the queue goes now, however the compaction ended.
-        if (started) ctx.mms.orchestrator.drainQueueAfterCompaction(threadId)
+        const outcome = await ctx.mms.orchestrator.compactConversationContext(threadId, focus)
+        return { outcome }
+      } catch (error) {
+        if (error instanceof CommandRejection && error.reason === 'thread_busy') {
+          throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.', { threadId })
+        }
+        throw error
       }
     }
     case 'threads.stopCompaction': {
@@ -3207,20 +3178,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.mms.orchestrator.dismissArchiveKept(threadId)
       return { thread: ctx.mms.threads.getThread(threadId) }
     }
-    // `threads.settle` is the legacy name, still called by a phone or a computer that runs an older Mousse.
-    case 'threads.archive':
-    case 'threads.settle': {
+    case 'threads.archive': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      const archived = method === 'threads.archive'
-        ? asOptionalBoolean(p.archived, 'archived') === true
-        : asOptionalBoolean(p.settled, 'settled') === true
-      const force = method === 'threads.archive' && asOptionalBoolean(p.force, 'force') === true
+      rejectUnknownKeys(p, ['threadId', 'archived', 'force'])
+      const archived = asOptionalBoolean(p.archived, 'archived') === true
+      const force = asOptionalBoolean(p.force, 'force') === true
       // Archiving a thread (the sidebar's Archive) is a Stop: what it still runs ends with it (`archiveThread`, which a
       // bot's `thread_archive` uses too). So the person's Archive is refused, naming what it would stop
-      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The legacy name, from a caller
-      // that could not offer that, archives as it always did. The check and the archive have no wait between them.
-      if (archived && !force && method === 'threads.archive' && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
+      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The check and the archive have
+      // no wait between them.
+      if (archived && !force && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
         const blockers = ctx.mms.orchestrator.archiveBlockers(threadId)
         // A refusal's details keep only the fields a window shows (`safeErrorDetails`).
         if (blockers.length)
@@ -3327,14 +3295,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           revision: ctx.globalSequence()
         }
       }
-      const rt = ctx.mms.threadRuntimes.getOrHydrate(threadId)
+      // Opening a thread that is not loaded reads its page and (when unhydrated) its agent/task registries in the read
+      // worker, so a cold open never blocks the service main thread behind other threads' synchronous saves.
+      const needsHydrate = !ctx.mms.threadRuntimes.get(threadId)?.isHydrated
+      const pagePromise = !ctx.mms.orchestrator.hasSession(threadId) && withTranscript
+        ? ctx.mms.threads.readMessagePage(threadId, {
+          limit: newest ?? Number.MAX_SAFE_INTEGER,
+          maxBytes: newest ? ROUTED_SNAPSHOT_MESSAGE_BYTES : Number.MAX_SAFE_INTEGER,
+          images: true
+        })
+        : undefined
+      const registriesPromise = needsHydrate ? ctx.mms.threads.readThreadRegistriesAsync(threadId) : undefined
+      const [page, asyncRegistries] = await Promise.all([pagePromise, registriesPromise])
+      const currentThread = ctx.mms.threads.getThread(threadId)
+      if (!currentThread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // Use the off-loop registries only when they match the page's exact database snapshot (or no page was read);
+      // otherwise fall back to synchronous hydration so stale registries are never installed.
+      const savedRegistries = asyncRegistries && (!page || (asyncRegistries.seq === page.seq && asyncRegistries.epoch === page.epoch))
+        ? { agents: asyncRegistries.agents, tasks: asyncRegistries.tasks }
+        : undefined
+      const rt = ctx.mms.threadRuntimes.getOrHydrate(threadId, savedRegistries)
       const turnActive = ctx.mms.orchestrator.isTurnActive(threadId)
       const turnRunning = ctx.mms.orchestrator.isActiveTurnRunning(threadId)
       // A person on another computer is offered "Always" only for what that computer's permission limit allows.
       const limit = deviceLimit(ctx)
       const pendingQuestions = limit ? ctx.mms.questions.listPendingForDevice(threadId, limit) : ctx.mms.questions.listShownForThread(threadId)
       const common = {
-        thread,
+        thread: currentThread,
         agents: rt.agents.list(),
         tasks: rt.tasks.list(),
         ptys: ctx.mms.ptyManager.list(threadId),
@@ -3346,17 +3333,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         turnSnapshot: withoutLocalOnlyKeys(ctx, ctx.mms.orchestrator.getTurnSnapshot()),
         revision: ctx.globalSequence()
       }
-      // Opening a thread that is not loaded reads one page from its database in the read worker; the whole thread
-      // is loaded only when something needs it (a turn, a queue drain). A page showing work still running loads the
-      // session after all: loading it settles work a previous daemon left running.
-      const page = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) && withTranscript
-        ? await ctx.mms.threads.readMessagePage(threadId, {
-          limit: newest ?? Number.MAX_SAFE_INTEGER,
-          maxBytes: newest ? ROUTED_SNAPSHOT_MESSAGE_BYTES : Number.MAX_SAFE_INTEGER,
-          images: true
-        })
-        : undefined
-      const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) &&
+      const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) &&
         (!withTranscript || (page !== undefined && !page.messages.some(isOpenActivityRow)))
       if (pageOnly) {
         // Masked as a loaded thread's messages are: a value registered as a secret after a message was saved too.
@@ -3405,7 +3382,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const cursor = before ?? after
       let page: { messages: ChatMessage[]; earlier?: unknown; later?: unknown } | undefined
-      const fromDatabase = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const fromDatabase = !ctx.mms.orchestrator.hasSession(threadId)
       if (fromDatabase) {
         // An index range in the read worker; the thread is not loaded.
         page = await ctx.mms.threads.readMessagePage(threadId, { before, after, limit, maxBytes: ROUTED_MESSAGES_PAGE_BYTES })
@@ -3435,7 +3412,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const seq = asBoundedInt(p.seq, 'seq', { min: 0, max: Number.MAX_SAFE_INTEGER })
       const epoch = asOptionalBoundedInt(p.epoch, 'epoch', { min: 0, max: Number.MAX_SAFE_INTEGER })
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      if (!ctx.mms.threads.usesThreadDb(threadId)) return { reset: true, messages: [], removed: [] }
       const changes = await ctx.mms.threads.readMessageChanges(threadId, seq, epoch)
       ctx.mms.orchestrator.maskThreadMessages(threadId, changes.messages)
       return { ...changes, messages: changes.messages.map(withoutImageBytes) }
@@ -3449,7 +3425,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const queueItemId = asOptionalString(p.queueItemId, 256)
       if ((messageId === undefined) === (queueItemId === undefined)) throw new DomainRpcError('invalid_params', 'Name a messageId or a queueItemId.')
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const owner = messageId !== undefined
         ? unloaded
           ? await ctx.mms.threads.readMessage(threadId, messageId)
@@ -3490,7 +3466,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // thread deleted or cleared meanwhile hands nothing over.
       if (webImageAddress(src)) {
         const shown = async () => {
-          const now = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+          const now = !ctx.mms.orchestrator.hasSession(threadId)
             ? await ctx.mms.threads.readMessage(threadId, messageId)
             : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
           const address = now?.role === 'assistant' && ctx.mms.threads.getThread(threadId)
@@ -3512,7 +3488,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         await shown()
         return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
       }
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const reply = unloaded
         ? await ctx.mms.threads.readMessage(threadId, messageId)
         : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
@@ -3985,13 +3961,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       return { transfers: ctx.mms.runEngine.transfers.listForThread(threadId) }
     }
-    case 'runs.handoffs': {
-      // Context handoffs the thread's turns received (SPEC §16.1).
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      return { handoffs: ctx.mms.runEngine.handoffs.listForThread(threadId) }
-    }
     case 'runs.resumeNow': {
       // Continue a run a usage limit paused, now instead of at the reset time. A run that is not paused (the
       // banner has not caught up with a hand-over or a Cancel) is refused `conflict`.
@@ -4326,13 +4295,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       return { agents: ctx.mms.threadRuntimes.listAgents(threadId), threadId }
     }
-    case 'agents.spawn': {
-      const p = isObject(params) ? params : {}
-      const threadId = asString(p.threadId, 'threadId', 256)
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      // SPEC §14.5: one delegation path. Children are started by a turn's `delegate_task`.
-      throw new DomainRpcError('deprecated', 'agents.spawn is retired; delegate from a turn with thread_create and kind "subagent".', { threadId })
-    }
     case 'agents.stop': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -4474,7 +4436,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           const actions = new ThreadActionService(directory)
           const actionOptions = { threadId, turnId: `terminal:${randomUUID()}`, conversationBranchId: metadata.conversationBranchId, workspacePath: metadata.worktreePath,
             actor: { kind: 'user' as const }, heldThreadLease: lease, presentationMessageStart: 0, presentationMessageEnd: 0,
-            nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const },
+            conversationBoundary: { headEntryId: null },
             externalEffects: [{ kind: 'unknown' as const, reversible: false as const, description: 'Interactive terminal commands may affect external services or ignored files.' }] }
           // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
           const startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
@@ -5064,8 +5026,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('meeting_recording', STOP_MEETING_RECORDING_MESSAGE)
       // A default model chosen here carries its name, for the CLI and devices that have no listing of it.
       const chosen = partial.provider
-      if (chosen?.model && !chosen.name && ctx.mms.harness)
-        partial.provider = { ...chosen, name: ctx.mms.harness.modelName(chosen.instanceId || (chosen.llmProvider ?? ''), chosen.model) }
+      if (chosen?.model && !chosen.name && ctx.mms.harness) {
+        const instanceId = chosen.instanceId ?? ctx.mms.settings.get().provider.instanceId
+        if (instanceId) partial.provider = { ...chosen, name: ctx.mms.harness.modelName(instanceId, chosen.model) }
+      }
       const settings = ctx.mms.settings.set(partial)
       // Computer use's switch or chosen driver changed: a Not now on a setup card no longer stands, and open cards update.
       const access = partial.agentAccess as Record<string, unknown> | undefined
@@ -5603,8 +5567,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         () => ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId),
         (action, kind) => {
           ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, action, kind)
-          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.nativeContextBoundary)
-          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, action.presentationMessageStart, action.nativeContextStartBoundary!)
+          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.conversationBoundary)
+          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, action.presentationMessageStart, action.conversationStartBoundary!)
         }
       )
       operation.currentGeneration = new ThreadActionService(operation.threadDirectory).currentRevision()
@@ -5621,7 +5585,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         try { ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, latest, latest.state === 'undone' ? 'redo' : 'undo') } catch { contextMatches = false }
       }
       const workspaceReady = latest?.scope === 'conversation' || (await new ThreadWorkspaceManager(operation.threadDirectory).loadOrSnapshotAsync())?.lifecycle === 'ready'
-      const eligible = !busy && contextMatches && workspaceReady && latest?.nativeContextStartBoundary && latest?.reversible && retained
+      const eligible = !busy && contextMatches && workspaceReady && latest?.conversationStartBoundary !== undefined && latest?.reversible && retained
       const matches = latest && prompt && messages.indexOf(prompt) >= latest.presentationMessageStart && messages.indexOf(prompt) < latest.presentationMessageEnd && prompt.turnId === latest.turnId
       const undoTarget = eligible && matches && latest.state === 'completed'
         ? { actionId: latest.id, turnId: latest.turnId, messageId: prompt.id, journalGeneration: operation.currentGeneration } : undefined
@@ -5632,7 +5596,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         && action.compensationActionId === latest.id && action.state === 'undone')
       const workspaceRedo = latest?.scope !== 'conversation' && latest?.state === 'completed'
         && receipts.some(receipt => receipt.id === latest.receiptId && receipt.kind === 'undo')
-        && undoneOriginal?.reversible && undoneOriginal.nativeContextStartBoundary
+        && undoneOriginal?.reversible && undoneOriginal.conversationStartBoundary !== undefined
         && (undoneOriginal.retention?.state === 'available' || undoneOriginal.retention?.state === 'pinned')
       const redoTarget = eligible && ((latest.scope === 'conversation' && latest.state === 'undone') || workspaceRedo)
         ? { actionId: latest.id, turnId: latest.turnId, journalGeneration: operation.currentGeneration } : undefined
@@ -5751,7 +5715,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // Generic workspace Undo also serves editor and workflow receipts with no prompt.
         // Prompt-targeted requests and conversation-only receipts require exact provenance.
         if (target.scope !== 'conversation' && expectedTurnId === undefined) return
-        if (!target.nativeContextStartBoundary || target.nativeContextStartBoundary.fidelity === 'legacy') throw new DomainRpcError('undo_boundary_unavailable', 'This turn has no exact recorded conversation Undo boundary.')
+        if (!target.conversationStartBoundary) throw new DomainRpcError('undo_boundary_unavailable', 'This turn has no exact recorded conversation Undo boundary.')
         if (target.scope === 'conversation') ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, target, 'undo')
         const messages = ctx.mms.orchestrator.getMessagesForPersistence(operation.threadId)
         const prompt = messages.filter(isTurnPrompt).at(-1)
@@ -5759,9 +5723,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const restore = (target: import('../../shared/threadActions').ThreadAction, kind: 'undo' | 'redo'): void => {
         if (target.scope === 'conversation') ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, target, kind)
-        if (!target.nativeContextStartBoundary) return
-        if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.nativeContextBoundary)
-        else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.nativeContextStartBoundary!)
+        if (!target.conversationStartBoundary) return
+        if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.conversationBoundary)
+        else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.conversationStartBoundary)
       }
       const latest = new ThreadActionService(operation.threadDirectory).latest(branchId)
       const reviewedDiffSha = asReviewedDiffSha(p)
@@ -5812,8 +5776,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
         }, (target, kind) => {
           ctx.mms.orchestrator.validateConversationActionRestore(operation.threadId, target, kind)
-          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.nativeContextBoundary)
-          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.nativeContextStartBoundary!)
+          if (kind === 'redo') ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.conversationBoundary)
+          else ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.conversationStartBoundary!)
         })
         ctx.emitEvent?.('actions.updated', { threadId: operation.threadId, action }, operation.threadId)
         return { action }
@@ -5821,7 +5785,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath ?? undefined)
       if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
       const action = await new RedoService(operation.threadDirectory).redoLatest(branchId, workspace.worktreePath, operation.currentGeneration, (original) => {
-        if (original.nativeContextStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, original.presentationMessageStart, original.presentationMessageEnd, original.nativeContextBoundary)
+        if (original.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, original.presentationMessageStart, original.presentationMessageEnd, original.conversationBoundary)
       })
       return { action }
     }
@@ -5847,8 +5811,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Refused at once while a turn runs (the locks would wait for it), and again under the locks.
       assertIdle()
       const savedFor = (branch: import('../../shared/threadActions').ConversationBranch) => saveConversationState(ctx, operation.threadId, operation.threadDirectory, branch.id, at === 'start'
-        ? { presentationEnd: action.presentationMessageStart, nativeEnd: branch.contextBoundary.messageIndex, boundary: branch.contextBoundary }
-        : { presentationEnd: action.presentationMessageEnd, nativeEnd: action.nativeContextBoundary.messageIndex, boundary: action.nativeContextBoundary })
+        ? { presentationEnd: action.presentationMessageStart, boundary: branch.contextBoundary }
+        : { presentationEnd: action.presentationMessageEnd, boundary: action.conversationBoundary })
       if (activate) {
         await recoverBranchSwitch(ctx, operation.threadId, operation.threadDirectory, workspace.worktreePath)
         operation.currentGeneration = new ThreadActionService(operation.threadDirectory).currentRevision()
@@ -5860,7 +5824,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           created: savedFor,
           restoreContext: (selected) => {
             const state = loadConversationState(operation.threadDirectory, selected.id)
-            ctx.mms.orchestrator.replaceConversationState(operation.threadId, state.messages, state.nativeContext)
+            ctx.mms.orchestrator.replaceConversationState(operation.threadId, state.messages)
           }
         })
         return { branch, activated: true, ...(notice ? { notice } : {}) }
@@ -5898,7 +5862,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // The conversation being left is saved under its own branch once the switch is known to go ahead, then the selected one's is put in place.
       const { branch, notice } = await branches.activate(workspace.worktreePath, branchId, operation.currentGeneration, () => {
         const state = target ?? loadConversationState(operation.threadDirectory, branchId)
-        ctx.mms.orchestrator.replaceConversationState(operation.threadId, state.messages, state.nativeContext)
+        ctx.mms.orchestrator.replaceConversationState(operation.threadId, state.messages)
       }, (left) => saveConversationState(ctx, operation.threadId, operation.threadDirectory, left),
       // Checked under the thread's locks: a turn that started first holds them, and none can start after the check
       // until the switch is done. Before them, a switch could land after a turn, or switch files under it.
@@ -5934,12 +5898,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         await new ThreadActionService(operation.threadDirectory).recoverPending(workspace.worktreePath)
         await new CodeRevertService(operation.threadDirectory).recoverPending(workspace.worktreePath)
         await new UndoService(operation.threadDirectory).recoverPending(workspace.worktreePath, (target, kind) => {
-          if (kind === 'redo' && target.nativeContextStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.nativeContextBoundary)
-          else if (target.nativeContextStartBoundary) ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.nativeContextStartBoundary)
+          if (kind === 'redo' && target.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, target.presentationMessageStart, target.presentationMessageEnd, target.conversationBoundary)
+          else if (target.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationBoundary(operation.threadId, target.presentationMessageStart, target.conversationStartBoundary)
         })
         await new ConversationBranchService(operation.threadDirectory).recoverPending(workspace.worktreePath, (branch) => {
           const target = loadConversationState(operation.threadDirectory, branch.id)
-          ctx.mms.orchestrator.replaceConversationState(operation.threadId, target.messages, target.nativeContext)
+          ctx.mms.orchestrator.replaceConversationState(operation.threadId, target.messages)
         })
         // Last, since it waits for every other operation: a release of old Undo history that stopped halfway is finished
         // by the release itself, limited to the ones that stopped.
@@ -6139,7 +6103,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
               threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
               workspacePath: root, heldThreadLease: lease, actor: { kind: 'user' }, expectedJournalRevision: operation.currentGeneration,
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              nativeContextBoundary: latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
             }, () => ctx.mms.fileService.writeFile(root, path, content, guard, guarded)).catch(refusalOfAction)
             // Covers daemon-side writers only: desktop saves and agent edits never reach this method
             // (the search index refreshes on its own 15 s stale rule).
@@ -6776,7 +6740,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('pull_request_link_changed', "The thread's pull request link changed while it was being read; try again", { threadId, number })
       }
       // The same pull request keeps its watch; another one starts unwatched (a watch belongs to the pull request it began on).
-      const thread = writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), true, detail)
+      const thread = writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), detail)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -6844,9 +6808,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const thread = ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: undefined })
       // A watch cannot outlive the link it watches through; it ends with its line.
       ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
+      const thread = ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: undefined })
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -6865,11 +6829,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // No link to this pull request yet: link it first, from the host's full read, as `pullRequests.link` does.
         await ensureWorkspaceMaterialized(ctx, threadId)
         const detail = await readPullRequestDetail(ctx, pullRequestFolder(ctx, { threadId }), number, true)
-        writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), false, detail)
+        writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), detail)
       }
       let status
       try {
-        status = ctx.mms.pullRequestWatch.setMode(threadId, mode as PullRequestWatchMode)
+        status = ctx.mms.pullRequestWatch.setMode(threadId, mode)
       } catch (error) {
         if (error instanceof PullRequestWatchError) throw new DomainRpcError(error.code, error.message, { threadId })
         throw error
@@ -6894,9 +6858,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const local = connectionIsLocal(ctx.connection)
       const see = otherComputersSee(ctx.mms.threads)
-      // Another device hears of a blocked legacy trash entry only for a thread it may see; one that names no thread is
-      // about the trash itself.
-      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash().filter((entry) => local || !entry.threadId || see(entry.threadId))
       const store = ctx.mms.threads.lifecycleStore
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
@@ -6915,7 +6876,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return {
           lifecycles: lifecycles.map(lifecycleForReply),
           taskNames,
-          migrationDiagnostics,
           trashPolicy: ctx.mms.lifecycle.cleanup.policy(),
           trashSweepStatus: ctx.mms.lifecycle.cleanup.sweepStatus()
         }
@@ -6924,14 +6884,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A thread another device may not see answers as one that isn't here.
       const hidden = !local && !see(threadId)
       if (hidden || !store.get(threadId)) {
-        if (migrationDiagnostics.some((entry) => !entry.threadId || entry.threadId === threadId)) {
-          return { lifecycle: null, inventory: null, migrationDiagnostics }
-        }
         if (hidden) throw new Error(`Thread not found: ${threadId}`)
         ctx.mms.threads.getThreadDir(threadId)
       }
       const lifecycle = store.require(threadId)
-      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle), migrationDiagnostics }
+      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle) }
     }
     case 'storage.policy': {
       const cleanup = ctx.mms.lifecycle.cleanup
@@ -6944,19 +6901,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'storage.configure': {
       const p = isObject(params) ? params : {}
-      const raw = isObject(p.policy) ? p.policy : {}
-      const worktrees = isObject(raw.worktrees) ? raw.worktrees : {}
-      const browser = isObject(raw.browser) ? raw.browser : {}
-      const days = (value: unknown, name: string): number | null => value === null ? null : asBoundedInt(value, name, { min: 1, max: 3650 })
-      const policy = ctx.mms.storagePolicy.configure({
-        schemaVersion: 1,
-        worktrees: {
-          removeWithDeletedThreads: asBoolean(worktrees.removeWithDeletedThreads, 'removeWithDeletedThreads'),
-          inactiveDays: days(worktrees.inactiveDays, 'inactiveDays'),
-          removeMerged: asBoolean(worktrees.removeMerged, 'removeMerged')
-        },
-        browser: { captureDays: days(browser.captureDays, 'captureDays') }
-      }, ctx.connection?.clientType === 'gui')
+      const policy = ctx.mms.storagePolicy.configure(p.policy, ctx.connection?.clientType === 'gui')
       return { policy }
     }
     // Settings → Storage → Worktree folder: where new worktrees go. Existing worktrees stay where they are.
@@ -6992,24 +6937,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { report: ctx.mms.storageCleanup.lastReport() }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
-    case 'storage.exportThreadJson': {
-      // Before going back to a build without thread.db: each thread's data is written back as its JSON files.
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Exporting threads is only available on this computer.')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId'])
-      const threadId = asOptionalString(p.threadId, 256)
-      const ids = threadId ? [threadId] : ctx.mms.threads.listAllThreads().map((thread) => thread.id)
-      if (threadId && !ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const results: Array<{ threadId: string; exported: boolean; error?: string }> = []
-      for (const id of ids) {
-        try {
-          results.push({ threadId: id, exported: ctx.mms.threads.exportThreadToJson(id).exported })
-        } catch (error) {
-          results.push({ threadId: id, exported: false, error: error instanceof Error ? error.message : String(error) })
-        }
-      }
-      return { results }
-    }
     case 'storage.usage': {
       const p = isObject(params) ? params : {}
       const usage = await ctx.mms.storageUsage.measure({ refresh: asOptionalBoolean(p.refresh, 'refresh') === true })

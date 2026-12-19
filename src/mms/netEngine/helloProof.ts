@@ -6,7 +6,7 @@ import type { NodeId } from '../../shared/net'
 
 /**
  * The hello proof's port over this profile's computer key, its pairing rows and `computers.ts`. A pairing's first proof
- * pins its computer and records the aliases; a refusal marks the row with its reason, and a proof clears it.
+ * pins its computer. A refusal marks the row with its reason, and a proof clears it.
  */
 export function helloProofPort(options: {
   identity: ComputerIdentity
@@ -34,13 +34,13 @@ export function helloProofPort(options: {
       const row = options.peers.serving(pairing)
       if (!row) return undefined
       const pinned = computers.computerOf(pairing)
-      return { ownEnrollment: row.ownEnrollment, ...(pinned ? { pinned } : {}) }
+      return { ownEnrollment: row.ownEnrollment, ...(row.computerBinding ? { required: true } : {}), ...(pinned ? { pinned } : {}) }
     },
     proven: (pairing, computer, name) => {
       const seen = { name: name ?? '', at: options.now?.() ?? Date.now() }
       // That computer paired again from a new endpoint (its network key was lost): the new pairing retires the old
       // row, which is not connected now, and takes the computer, in one write.
-      const holder = options.holder
+      const holder = options.peers.serving(pairing)?.computerBinding ? undefined : options.holder
       const outcome = computers.pin(
         pairing,
         computer,

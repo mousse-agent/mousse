@@ -73,7 +73,7 @@ function setup(options: {
   providers?: Providers
   scope?: ProviderScope
   mode?: 'off'
-  /** The thread runs on a local server's `phi3:medium` (stored split, as the picker stores it), in memory or not. */
+  /** The thread runs on a local server's `phi3:medium`, in memory or not. */
   local?: { resident: boolean | undefined; via?: 'override' | 'default' | 'send'; images?: boolean }
   linkSubjects?: Record<string, LinkSubject | null>
   /** Whether a model accepts images in `oneShot` (`HarnessGateway.supportsOneShotImages`). */
@@ -87,7 +87,7 @@ function setup(options: {
     updatedAt: '',
     ...(options.localOnly ? { localOnly: true as const } : {}),
     ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}),
-    ...(options.local && (options.local.via ?? 'override') === 'override' ? { modelOverride: { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama', model: 'phi3', effort: 'medium' } } : {})
+    ...(options.local && (options.local.via ?? 'override') === 'override' ? { modelOverride: { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama', model: 'phi3:medium' } } : {})
   }
   const answers = [...(options.answers ?? [])]
   const oneShot = vi.fn(async (request: OneShotRequest) => {
@@ -144,7 +144,7 @@ function setup(options: {
     settingsStore: { get: () => settings },
     ...(options.projectName ? { projectManager: { getProject: (id: string) => (id === 'p1' ? { id: 'p1', name: options.projectName!, path: 'C:/repo' } : null) } } : {}),
     ...(readLinkSubject ? { gitService: { codeHost: { readLinkSubject } } } : {}),
-    harness: local ? { ...harness, instanceMap: { migrate: (selection: unknown) => selection } } : harness,
+    harness: local ? { ...harness, instanceMap: { normalize: (selection: unknown) => selection } } : harness,
     ...(local
       ? {
           providerAuth: {
@@ -299,7 +299,7 @@ describe('Automatic naming', () => {
   })
 
   it("a send whose turn runs on a local model (a per-send choice or a skill's) is named by that model only, whatever the thread's saved override or the default says", async () => {
-    const binding = { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama', model: 'phi3', effort: 'medium' }
+    const binding = { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama', model: 'phi3:medium' }
     // The thread itself names no model and the default is a cloud model: only the send's binding is local.
     const cold = setup({ providers: connected(), local: { resident: false, via: 'send' }, answers: ['Cloud title'] })
     cold.orch.nameThreadOnFirstSend('t1', 'Please fix the OAuth loop', 0, undefined, undefined, binding)

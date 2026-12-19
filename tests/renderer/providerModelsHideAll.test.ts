@@ -52,7 +52,7 @@ const claude: ProviderAdapter = { driver: 'claude', capabilities: pi.capabilitie
 
 /** The daemon of one profile, as it starts: its mousse.conf read from `home`, prefs stored there as the profile stores them. */
 function daemon(home: string, listed: readonly LlmModelOption[]): { harness: Harness; ctx: HandlerContext } {
-  const config = MousseConfigStore.load(home)
+  const config = MousseConfigStore.loadProfile(home)
   const harness = testHarness({
     drivers: [adapterDriver(claude, { runtime: { models: () => [...listed] } })],
     instances: new ProviderInstanceService(),
@@ -135,7 +135,7 @@ describe('Models: Hide all and Show all', () => {
     const home = profileHome()
     const gone = Array.from({ length: MODEL_PREFS_MAX_IDS }, (_, index) => `retired/model-${index}`)
     const listed = listing(553)
-    MousseConfigStore.load(home).updateProvidersSection({ modelPrefs: { claude: { hidden: gone } } })
+    MousseConfigStore.loadProfile(home).updateProvidersSection({ modelPrefs: { claude: { hidden: gone } } })
 
     let container = await mountModels(daemon(home, listed))
     await click(bulkButton(container))

@@ -62,19 +62,19 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
       expect(tool.inputSchema.type).toBe('object')
       expect(Object.getOwnPropertySymbols(tool.inputSchema)).toEqual([])
     }
-    expect((registry.get('delegate_task')!.inputSchema.properties as Record<string, unknown>).modeCeiling).toBeUndefined()
-    // The older names stay callable (the delegation ones in process, or as a variant of a thread tool) but are never listed.
-    for (const hidden of ['create_subagent', 'create_subagents', 'recall_subagent', 'integrate_delegation', 'integrate_subagent', 'list_delegations', 'queue_enqueue'])
+    expect((registry.get('thread_create')!.inputSchema.properties as Record<string, unknown>).modeCeiling).toBeUndefined()
+    // Only public tool names appear in the list.
+    for (const hidden of ['list_delegations', 'queue_enqueue'])
       expect(listed.some((tool) => tool.name === hidden), hidden).toBe(false)
   })
 
   it('refuses a queue tool on a thread the host does not know with mousse_scope_denied, and queues on its own', async () => {
     const { registry, ctx, enqueued } = await setup()
-    const denied = await refusalIn(registry.call('queue_enqueue', { content: 'hi', threadId: 'other', expectedRevision: 'rev-0' }, ctx()))
+    const denied = await refusalIn(registry.call('thread_send', { content: 'hi', threadId: 'other', expectedRevision: 'rev-0' }, ctx()))
     expect(denied?.refused.code).toBe('scope_denied')
     expect(denied?.code).toBe('mousse_scope_denied')
     expect(enqueued).toEqual([])
-    const ok = await registry.call('queue_enqueue', { content: 'hi' }, ctx())
+    const ok = await registry.call('thread_send', { content: 'hi' }, ctx())
     expect(ok.isError).toBeUndefined()
     expect(enqueued).toEqual([{ threadId: 'parent', input: { content: 'hi' } }])
   })
@@ -128,11 +128,11 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
     it('a credential acts only for its own run: never re-pointed to another one, and closed once its run ends', async () => {
       const { fx, registry, run, ctx, host, delegation } = await setup()
       // The credential names an older run: refused, the handler is never reached.
-      const stale = await registry.call('list_subagents', {}, ctx({ runId: 'run:stale' })).catch((error) => error)
+      const stale = await registry.call('thread_list', { scope: 'family' }, ctx({ runId: 'run:stale' })).catch((error) => error)
       expect(stale).toBeInstanceOf(McpToolError)
       expect(stale.code).toBe('mousse_caller_not_live')
       expect(host.delegation).not.toHaveBeenCalled()
-      await registry.call('list_subagents', {}, ctx())
+      await registry.call('thread_list', { scope: 'family' }, ctx())
       expect(host.delegation).toHaveBeenLastCalledWith(expect.objectContaining({ runId: run.runId }))
       expect(delegation.listSubagents).toHaveBeenCalledTimes(1)
       fx.engine.markTerminal(run.runId, 'completed')
@@ -142,10 +142,10 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
 
     it('a credential of an older epoch, or of a run with no registered turn, reaches no handler', async () => {
       const { registry, ctx, registered, enqueued } = await setup()
-      const old = await registry.call('queue_enqueue', { content: 'x' }, ctx({ current: () => false })).catch((error) => error)
+      const old = await registry.call('thread_send', { content: 'x' }, ctx({ current: () => false })).catch((error) => error)
       expect(old.code).toBe('mousse_caller_not_live')
       registered.drop()
-      const dropped = await registry.call('queue_enqueue', { content: 'x' }, ctx()).catch((error) => error)
+      const dropped = await registry.call('thread_send', { content: 'x' }, ctx()).catch((error) => error)
       expect(dropped.code).toBe('mousse_caller_not_live')
       expect(enqueued).toEqual([])
     })
@@ -246,7 +246,7 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
 
   it('a read-only child calls only reads and readOnlySafe tools', async () => {
     const { registry, ctx, enqueued } = await setup({ readOnlyThread: () => true })
-    const refused = await refusalIn(registry.call('queue_enqueue', { content: 'x' }, ctx()))
+    const refused = await refusalIn(registry.call('thread_send', { content: 'x' }, ctx()))
     expect(refused?.code).toBe('mousse_read_only')
     expect(enqueued).toEqual([])
     expect(await refusalIn(registry.call('create_quick_action', { label: 'x', kind: 'bash', payload: 'ls' }, ctx()))).toMatchObject({ code: 'mousse_read_only' })
@@ -254,7 +254,6 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
     const listed = registry.listForThread('parent').map((tool) => tool.name)
     expect(listed).toContain('question_ask')
     expect(listed).not.toContain('queue_enqueue')
-    expect(listed).not.toContain('integrate_delegation')
   })
 
   it('a tool Settings turned off is refused at call time with the reason, and writes no ledger row', async () => {
@@ -304,14 +303,14 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
       // Accept edits, so the call reaches the tool without asking (the asking is covered below).
       const { fx, registry, ctx, run } = await setup({ permissionModeFor: () => 'accept_edits' })
       const mergeBack = vi.spyOn(fx.engine, 'mergeBack')
-      expect(await refusalIn(registry.call('thread_merge_back', { forkThreadId: 'someone-else' }, ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
-      expect(await refusalIn(registry.call('thread_merge_back', { threadId: 'someone-else' }, ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
+      expect(await refusalIn(registry.call('thread_return', { forkThreadId: 'someone-else' }, ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
+      expect(await refusalIn(registry.call('thread_return', { threadId: 'someone-else' }, ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
       expect(mergeBack).not.toHaveBeenCalled()
       // `parent` is not a fork, so the engine refuses; the request id shows what the tool sent.
-      const derived = await registry.call('thread_merge_back', {}, ctx({ toolCallId: 'mcp:merge' }))
+      const derived = await registry.call('thread_return', { }, ctx({ toolCallId: 'mcp:merge' }))
       expect(derived.isError).toBe(true)
       expect(mergeBack).toHaveBeenLastCalledWith({ forkThreadId: 'parent', clientRequestId: `thread_merge_back:${run.runId}:mcp:merge` })
-      await registry.call('thread_merge_back', { forkThreadId: 'parent', clientRequestId: 'retry-1' }, ctx({ toolCallId: 'mcp:other' }))
+      await registry.call('thread_return', { forkThreadId: 'parent', clientRequestId: 'retry-1' }, ctx({ toolCallId: 'mcp:other' }))
       expect(mergeBack).toHaveBeenLastCalledWith({ forkThreadId: 'parent', clientRequestId: `thread_merge_back:${run.runId}:retry-1` })
     })
   })
@@ -546,7 +545,7 @@ describe('workspace-changing tools and the permission mode', () => {
     })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
     turns.register(appTurn({ threadId: 'parent', runId: run.runId }))
-    const call = (name = 'thread_merge_back', args: Record<string, unknown> = {}) =>
+    const call = (name = 'thread_return', args: Record<string, unknown> = {}) =>
       registry.call(name, args, request({ threadId: 'parent', runId: run.runId }))
     return { call, asked, registry, run, turns, ...fake }
   }
@@ -565,18 +564,9 @@ describe('workspace-changing tools and the permission mode', () => {
     expect(asked).toEqual([])
   })
 
-  it('the retired integrate_delegation is not offered over MCP and asks nothing', async () => {
-    const { call, asked, delegation, registry } = await setup('ask', 'reject')
-    await expect(call('integrate_delegation', { delegationId: 'd1' })).rejects.toMatchObject({ code: 'mousse_unknown_tool' })
-    expect(delegation.reportResult).not.toHaveBeenCalled()
-    expect(asked).toEqual([])
-    // In process it stays dispatchable for replayed transcripts, and changes no workspace.
-    expect(registry.get('integrate_delegation')).toMatchObject({ callable: 'in_process', access: 'actsAsCaller', readOnlySafe: true })
-  })
-
   it('refuses a call that names another thread before it asks the user anything', async () => {
     const { call, asked } = await setup('ask')
-    expect(await refusalIn(call('thread_merge_back', { threadId: 'someone-else' }))).toMatchObject({ code: 'mousse_scope_denied' })
+    expect(await refusalIn(call('thread_return', { threadId: 'someone-else' }))).toMatchObject({ code: 'mousse_scope_denied' })
     expect(asked).toEqual([])
   })
 })

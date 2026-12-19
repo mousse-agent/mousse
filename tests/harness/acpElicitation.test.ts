@@ -449,7 +449,7 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, steerAccepted: () => {} } as unknown as TurnSink)
     const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
     const input = { threadId: 't', instanceId: 'antigravity', llmProvider: '', model: 'fast', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
-    const result = adapter.startTurn(input, sink, hold.ctl, { context: { nativeHistoryAfterTurn: (v: string) => v } } as unknown as AdapterHost)
+    const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (v: string) => v } } as unknown as AdapterHost)
 
     await vi.waitFor(() => expect(questions.listPendingForThread('t')).toHaveLength(1))
     hold.steer(STEER)

@@ -34,6 +34,24 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('declines a hosted preview without interrupting private joins on the same pipe', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const preview = (locator: string) => groups.call('groups.join.preview', { locator })
+    const hosted = preview('L')
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.connect', 'groups.pass.supply'] } })
+    await tick()
+    child.receive({ re: 2, result: { kind: 'managed', expires: 42 } })
+    await expect(hosted).rejects.toMatchObject({ code: 'unsupported' })
+    const next = preview('P')
+    await tick()
+    const result = { kind: 'standalone', host: 'spaces.example', fingerprint: 'ab', expires: 42 }
+    child.receive({ re: 3, result })
+    await expect(next).resolves.toEqual(result)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
   it('a newer client may list operations MMS does not know, and a hosted-only profile may leave joins out', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
@@ -84,32 +102,23 @@ describe('Groups hello negotiation', () => {
     await groups.close()
   })
 
-  it('falls back to version 1 on a new client when an older one refuses version 2', async () => {
-    const children = [new Child(), new Child()]
-    const start = vi.fn(() => children[start.mock.calls.length - 1])
+  it('rejects a version refusal without starting another client', async () => {
+    const child = new Child()
+    const start = vi.fn(() => child)
     const groups = new GroupService('p', 'home', vi.fn(), start)
     const list = groups.call('groups.list', {})
-    // The pinned version 1 client's real refusal.
-    children[0].receive({ re: 1, error: 'unsupported' })
-    await tick()
-    expect(start).toHaveBeenCalledTimes(2)
-    expect(children[1].requests).toEqual([{ id: 1, op: 'hello', input: { version: 1 } }])
-    children[1].receive({ re: 1, result: { version: 1, capabilities: GROUP_CHAT_METHODS } })
-    await tick()
-    children[1].receive({ re: 2, result: { groups: [] } })
-    await expect(list).resolves.toEqual({ groups: [] })
-    await expect(groups.capabilities()).resolves.toEqual([...GROUP_CHAT_METHODS])
-    // Edits stay unsupported and are never sent to a version 1 client.
-    await expect(groups.call('groups.join.status', { operationId: 'j1' })).rejects.toMatchObject({ code: 'unsupported' })
-    expect(children[1].requests).toHaveLength(2)
+    child.receive({ re: 1, error: 'unsupported' })
+    await expect(list).rejects.toMatchObject({ code: 'unsupported' })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(child.requests).toEqual([{ id: 1, op: 'hello', input: { version: 2 } }])
     await groups.close()
   })
 
-  it('refuses a version 1 hello that lists an edit, and an edit the client did not advertise', async () => {
+  it('refuses a version 1 hello and an edit the client did not advertise', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
     const call = groups.call('groups.list', {})
-    child.receive({ re: 1, result: { version: 1, capabilities: [...GROUP_CHAT_METHODS, 'groups.invite'] } })
+    child.receive({ re: 1, result: { version: 1, capabilities: GROUP_CHAT_METHODS } })
     await expect(call).rejects.toMatchObject({ code: 'unavailable' })
 
     const next = new Child()

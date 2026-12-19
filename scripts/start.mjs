@@ -6,20 +6,27 @@
  */
 
 import { spawn } from 'node:child_process'
-import { linuxGuiLaunchArgs, linuxGuiLaunchEnv } from './linux-gui-launch.mjs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildCli } from './build-cli.mjs'
-import { ensureElectron } from './ensure-electron.mjs'
-import { ensureNodePtyHelperExecutable } from './ensure-native-executables.mjs'
+import { ensureDeps } from './ensure-deps.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+try {
+  ensureDeps(root)
+} catch (err) {
+  console.error(`[start] ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+}
+
+const [{ linuxGuiLaunchArgs, linuxGuiLaunchEnv }, { buildCli }] = await Promise.all([
+  import('./linux-gui-launch.mjs'),
+  import('./build-cli.mjs')
+])
+
 const electronViteEntry = resolve(root, 'node_modules/electron-vite/bin/electron-vite.js')
 const homeDir = join(homedir(), '.mousse')
 
-ensureElectron()
-ensureNodePtyHelperExecutable()
 const buildStartedAt = performance.now()
 const builds = await buildCli({ watch: false, log: false, reuse: true })
 console.log(`[start] CLI ${builds.cliReused ? 'reused' : 'built'}; browser worker ${builds.workerReused ? 'reused' : 'built'} (${Math.round(performance.now() - buildStartedAt)}ms)`)

@@ -283,7 +283,7 @@ describe('watching a thread\'s browser at a size', () => {
   })
 
   it('never lays a pilot host\'s page out at this view\'s size', async () => {
-    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
+    await act(async () => { await useThreadBrowserStore.getState().load('thread_a') })
     act(() => root.render(createElement(Watcher, { size: true })))
     await vi.waitFor(() => expect(watchParams()).toHaveLength(1))
     expect(watchParams()[0]).not.toHaveProperty('page')
@@ -350,7 +350,7 @@ describe('a close that does not finish', () => {
     await vi.waitFor(() => expect(answerCalls()).toEqual([{ op: 'close', tabId: 'tab_2', answer: { promptId: 'prompt_1', leave: false } }]))
     expect(tabButtons()).toHaveLength(2)
     view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'beforeunload', promptId: 'prompt_1' } }
-    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
+    await act(async () => { await useThreadBrowserStore.getState().load('thread_a') })
     act(() => button('Leave')!.click())
     await vi.waitFor(() => expect(answerCalls()).toHaveLength(2))
     expect(answerCalls()[1]).toEqual({ op: 'close', tabId: 'tab_2', answer: { promptId: 'prompt_1', leave: true } })
@@ -538,14 +538,14 @@ describe('a read answered after a newer state', () => {
     await openView()
     if (kind === 'new') {
       view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
-      await act(async () => { await state().load('thread_a', false) })
+      await act(async () => { await state().load('thread_a') })
     }
     let finish!: () => void
     blockNextRead = new Promise<void>((resolve) => { finish = resolve })
-    const stale = state().load('thread_a', false)
+    const stale = state().load('thread_a')
     if (kind === 'refresh') {
       view = { ...view, tabId: 'tab_2' }
-      await act(async () => { await state().load('thread_a', false) })
+      await act(async () => { await state().load('thread_a') })
     } else await act(async () => { await state().tab('thread_a', kind === 'show' ? { op: 'show', tabId: 'tab_2' } : kind === 'new' ? { op: 'new' } : { op: 'close', tabId: 'tab_1' }) })
     const next = kind === 'new' ? 'tab_new' : 'tab_2'
     expect(state().views.thread_a?.tabId).toBe(next)
@@ -565,7 +565,7 @@ describe('a read answered after a newer state', () => {
   it.each(['answered before New', 'answered after New', 'answered after a disconnect'] as const)('a watch %s never undoes New nor makes a lost connection live', async (kind) => {
     let release!: () => void
     blockNextWatch = new Promise<void>((resolve) => { release = resolve })
-    await act(async () => { await state().load('thread_a', false) })
+    await act(async () => { await state().load('thread_a') })
     await act(async () => { root.render(createElement(Watch)) })
     expect(calls.filter((call) => call.method === 'browser.view.watch')).toHaveLength(1)
     if (kind === 'answered before New') await act(async () => { release() })
@@ -692,7 +692,7 @@ describe('an answer that arrives after the stream already showed the new page', 
     view = { ...view, tabId: B, tab: placeholder }
     let finish!: () => void
     blockNextRead = new Promise<void>((resolve) => { finish = resolve })
-    const stale = state().load('thread_a', false)
+    const stale = state().load('thread_a')
     streamB()
     await act(async () => { finish(); await stale })
     expect(state().views.thread_a).toMatchObject({ tabId: B, tab: loaded, dialog: { message: 'B only' } })
@@ -822,11 +822,11 @@ describe('lists numbered by the pilot (tabRevision)', () => {
     expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
     // An answer with an older list keeps the newer one; its other news (the shown tab) is taken.
     view = { ...view, tabs: [tab('tab_1'), tab('tab_2')], tabRevision: 3, tabId: 'tab_2' }
-    await act(async () => { await state().load('thread_a', false) })
+    await act(async () => { await state().load('thread_a') })
     expect(state().views.thread_a).toMatchObject({ tabId: 'tab_2', tabRevision: 4 })
     expect(state().views.thread_a?.tabs).toHaveLength(3)
     view = { ...view, tabs: [tab('tab_2')], tabRevision: 6 }
-    await act(async () => { await state().load('thread_a', false) })
+    await act(async () => { await state().load('thread_a') })
     expect(state().views.thread_a).toMatchObject({ tabRevision: 6, tabs: [{ id: 'tab_2' }] })
   })
 

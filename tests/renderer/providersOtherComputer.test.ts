@@ -103,7 +103,7 @@ describe('Settings → Providers of another computer', () => {
       dialog: { pickExecutable: async () => null },
       platformRequest: {
         request: async (method: string) => {
-          if (method === 'net.status') return { enabled: true, self: { node: 'nod_self00000000000000000000000' }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+          if (method === 'net.status') return { enabled: true, self: { node: 'nod_self00000000000000000000000' }, keystore: 'unlocked' }
           if (method === 'bridge.nodes') return { nodes }
           throw new Error('not here')
         }

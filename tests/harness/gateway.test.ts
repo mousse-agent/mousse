@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
+import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -16,7 +16,6 @@ import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '..
 import { instanceStateDir } from '../../src/mms/harness/instances'
 import { LatestVersionCache } from '../../src/mms/harness/latest'
 import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
-import { asInstanceConfigPatch } from '../../src/mms/protocol/validators'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 
 const pi = (): PiStubAdapter => new PiStubAdapter()
@@ -132,10 +131,9 @@ it.each(['active', 'retired'])('reports a failing %s provider runtime stop durin
 })
 
 describe('harness gateway: resolution (absorbs AdapterRegistry)', () => {
-  it('routes older llmProvider selections through the legacy mapping', () => {
+  it('requires an instance and ignores the provider name for routing', () => {
     const { harness } = full()
-    expect(harness.resolveStored({ llmProvider: 'claude-subscription', model: 'm' }, { purpose: 'turn' }).instanceId).toBe('claude')
-    expect(harness.resolveStored({ llmProvider: 'openai', model: 'm' }, { purpose: 'turn' }).instanceId).toBe('pi:openai')
+    expect(codeOf(() => harness.resolveStored({ llmProvider: 'claude-subscription', model: 'm' } as never, { purpose: 'turn' }))).toBe('no_model_selected')
     expect(harness.resolveStored({ instanceId: 'claude', llmProvider: 'openai', model: 'm' }, { purpose: 'turn' }).driver).toBe('claude')
   })
 
@@ -288,7 +286,7 @@ describe('harness gateway: instances', () => {
       input: { runId: 'r', attemptId: 'a', threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
       control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
     })
     await vi.waitFor(() => expect(entered).toBe(true))
     const stateDir = instanceStateDir(profileHome, instanceId)
@@ -369,6 +367,7 @@ describe('harness gateway: instances', () => {
                     })
                     return {}
                   }
+                  if (method === methods.agent.session.new && !signedIn) throw RequestError.authRequired()
                   if (method === methods.agent.session.new) return { sessionId: 's', configOptions: [{ id: 'model', type: 'select', options: [{ value: 'm', name: 'M' }] }] }
                   return {}
                 },
@@ -379,8 +378,7 @@ describe('harness gateway: instances', () => {
         }
       })
       services.push(service)
-      // The 1.1.1 server from a manual path: it always signs in through Google.
-      vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ kind: 'legacy', binary: join(dir, 'agy_acp_server'), source: 'manual' })
+      vi.spyOn(service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ binary: join(dir, 'agy'), source: 'manual' })
       const driver = adapterDriver(fake('antigravity'), { runtime: { signIn: (session, cwd) => service.login(session, cwd) } })
       const harness = testHarness({ drivers: [adapterDriver(pi()), driver], instances: instances(), profileHome: home() })
       const events: HarnessGatewayEvent[] = []
@@ -400,10 +398,8 @@ describe('harness gateway: instances', () => {
       const flow = await lateLink()
       try {
         const started = await flow.harness.instances.signIn('antigravity')
-        await waitFor(() => flow.operation().some((data) => data.phase === 'progress'))
+        await waitFor(() => flow.operation().some((data) => data.phase === 'progress' && data.message === 'Starting Google sign-in…'))
         // Waiting on Google: starting, with no field to paste into yet.
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(flow.operation().find((data) => data.phase === 'progress')).toMatchObject({ message: 'Starting Google sign-in…' })
         expect(flow.prompts()).toEqual([])
         expect(await flow.harness.instances.respondSignIn(started.operationId, { kind: 'redirect_url', value: `http://127.0.0.1:${flow.port}/?state=owned-state&code=early` })).toBe(false)
 
@@ -706,12 +702,5 @@ describe('harness gateway: a driver whose home depends on its setup (managed Cod
     await harness.instances.remove(instanceId)
     expect(order).toEqual(['delete:true', 'delete:true', 'deleted'])
     await waitFor(() => !existsSync(instanceStateDir(profileHome, instanceId)))
-  })
-})
-
-describe('harness gateway: the removed Pi engine setting', () => {
-  it('takes an engine key from an older client over the protocol, and drops it', () => {
-    expect(asInstanceConfigPatch({ engine: 'legacy' })).toEqual({})
-    expect(asInstanceConfigPatch({ engine: 'fast', displayName: 'Router' })).toEqual({ displayName: 'Router' })
   })
 })

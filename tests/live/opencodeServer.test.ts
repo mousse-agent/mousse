@@ -153,7 +153,7 @@ async function turn(runtime: DriverRuntime, project: string, mode: PermissionMod
     {
       tools: {},
       ...(permission ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission } } : {}),
-      context: { nativeHistoryAfterTurn: (text: string) => text }
+      context: { headEntryIdAfterTurn: (text: string) => text }
     } as never
   )
 }
@@ -182,7 +182,7 @@ async function botTurn(runtime: DriverRuntime, project: string, prompt: string, 
       tools: {},
       bot,
       bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are a bot.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-      context: { nativeHistoryAfterTurn: (text: string) => `${history}|${text}` }
+      context: { headEntryIdAfterTurn: (text: string) => `${history}|${text}` }
     } as never
   )
 }

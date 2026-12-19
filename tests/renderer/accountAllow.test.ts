@@ -186,3 +186,12 @@ describe('Accept phone approvals from your other computers (account trust §16)'
     expect(toggle()).toBeNull()
   })
 })
+
+it('turns off automatic computer links independently of phone approvals', async () => {
+  current = { ...status({}, { state: 'active', phones: [], acceptShared: true }), automaticComputers: true }
+  await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
+  const toggle = document.querySelector<HTMLElement>('[role="switch"][aria-label="Connect automatically to my other computers"]')
+  expect(toggle?.getAttribute('aria-checked')).toBe('true')
+  await click(toggle)
+  expect(calls).toEqual([['netEngine.account.automaticComputers', { on: false }]])
+})

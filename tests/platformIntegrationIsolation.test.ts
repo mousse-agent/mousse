@@ -9,7 +9,7 @@ import { SkillLifecycleService } from '../src/mms/integrations/skills/SkillLifec
 import { McpRegistry } from '../src/mms/integrations/mcp/McpRegistry'
 import { McpLifecycleService } from '../src/mms/integrations/mcp/McpLifecycleService'
 import { McpManager } from '../src/mms/integrations/mcp/McpManager'
-import { createLegacySingleProfileContext } from '../src/mms/integrations/profileContext'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { getManagedProjectMcpConfigPath, getManagedProjectSkillRoot, getProjectIdentity } from '../src/mms/integrations/nativePaths'
 import { buildConnectionKey } from '../src/mms/integrations/mcp/connectionKey'
 import { resolveEffectiveMcpServers, resolveEffectiveSkills } from '../src/mms/integrations/catalog/EffectiveIntegrationResolver'
@@ -17,7 +17,7 @@ import type { McpServerConfig } from '../src/shared/integrations'
 import { getDefaultSettings } from '../src/shared/settings'
 
 function context(profileId: string, profileRoot: string, projectPath: string) {
-  return createLegacySingleProfileContext({ profileId, profileRoot, projectPath, secrets: { resolveEnv: (value) => value } })
+  return testProfileContext({ profileId, profileRoot, projectPath, secrets: { resolveEnv: (value) => value } })
 }
 
 describe('I04 integration ownership and project identity', () => {
@@ -28,8 +28,8 @@ describe('I04 integration ownership and project identity', () => {
     try {
       const contextA = context('profile-a', profileA, project), contextB = context('profile-b', profileB, project)
       const skillsA = new SkillsRegistry(contextA), skillsB = new SkillsRegistry(contextB)
-      const skillA = await new SkillLifecycleService(skillsA, contextA).create({ name: 'same-name', description: 'A', scope: 'project', projectPath: project, instructions: 'A only' })
-      const skillB = await new SkillLifecycleService(skillsB, contextB).create({ name: 'same-name', description: 'B', scope: 'project', projectPath: project, instructions: 'B only' })
+      const skillA = await new SkillLifecycleService(skillsA).create({ name: 'same-name', description: 'A', scope: 'project', projectPath: project, instructions: 'A only' })
+      const skillB = await new SkillLifecycleService(skillsB).create({ name: 'same-name', description: 'B', scope: 'project', projectPath: project, instructions: 'B only' })
       expect(skillA.installationId).toBe(skillB.installationId)
       expect(skillA.skill.rootPath).not.toBe(skillB.skill.rootPath)
       expect(readFileSync(skillA.skill.skillPath, 'utf8')).toContain('A only')
@@ -37,8 +37,8 @@ describe('I04 integration ownership and project identity', () => {
       expect(existsSync(join(project, '.mousse', 'skills', 'same-name'))).toBe(false)
       expect(getProjectIdentity(project)).toContain('project-')
 
-      const settingsA = new SettingsStore(MousseConfigStore.load(profileA))
-      const settingsB = new SettingsStore(MousseConfigStore.load(profileB))
+      const settingsA = new SettingsStore(MousseConfigStore.loadProfile(profileA))
+      const settingsB = new SettingsStore(MousseConfigStore.loadProfile(profileB))
       settingsA.set({ integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: [skillA.installationId] } } })
       settingsB.set({ integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: [skillB.installationId] } } })
       const snapA = await skillsA.discover({ projectPath: project, refresh: true })
@@ -70,10 +70,10 @@ describe('I04 integration ownership and project identity', () => {
       }).map((entry) => entry.installationId)).toEqual([legacyEntry!.installationId])
 
       const mcpA = new McpRegistry(contextA), mcpB = new McpRegistry(contextB)
-      const managerA = new McpManager(mcpA, settingsA, async () => {}, { context: contextA })
-      const managerB = new McpManager(mcpB, settingsB, async () => {}, { context: contextB })
-      const mcpRecordA = await new McpLifecycleService(mcpA, managerA, contextA).create({ name: 'same-name', scope: 'project', projectPath: project, transport: 'stdio', command: 'node', enable: false })
-      const mcpRecordB = await new McpLifecycleService(mcpB, managerB, contextB).create({ name: 'same-name', scope: 'project', projectPath: project, transport: 'stdio', command: 'node', enable: false })
+      const managerA = new McpManager(mcpA, settingsA, async () => {})
+      const managerB = new McpManager(mcpB, settingsB, async () => {})
+      const mcpRecordA = await new McpLifecycleService(mcpA, managerA).create({ name: 'same-name', scope: 'project', projectPath: project, transport: 'stdio', command: 'node', enable: false })
+      const mcpRecordB = await new McpLifecycleService(mcpB, managerB).create({ name: 'same-name', scope: 'project', projectPath: project, transport: 'stdio', command: 'node', enable: false })
       expect(mcpRecordA.installationId).not.toBe(mcpRecordB.installationId)
       expect(existsSync(getManagedProjectMcpConfigPath(profileA, project))).toBe(true)
       expect(existsSync(getManagedProjectMcpConfigPath(profileB, project))).toBe(true)
@@ -113,7 +113,7 @@ describe('I04 integration ownership and project identity', () => {
     mkdirSync(profile, { recursive: true }); mkdirSync(first, { recursive: true }); mkdirSync(second, { recursive: true })
     try {
       const ctx = context('profile', profile, first)
-      const lifecycle = new SkillLifecycleService(new SkillsRegistry(ctx), ctx)
+      const lifecycle = new SkillLifecycleService(new SkillsRegistry(ctx))
       const a = await lifecycle.create({ name: 'shared', description: 'first', scope: 'project', projectPath: first })
       const b = await lifecycle.create({ name: 'shared', description: 'second', scope: 'project', projectPath: second })
       expect(a.installationId).not.toBe(b.installationId)

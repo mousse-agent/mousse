@@ -23,12 +23,12 @@ describe('agent access settings (SPEC §15.1)', () => {
   it('persists the switches through a configuration reload', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-agent-access-settings-'))
     try {
-      const settings = new SettingsStore(MousseConfigStore.load(home))
+      const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
       settings.set({ agentAccess: { computerUse: false } })
-      const reloaded = new SettingsStore(MousseConfigStore.load(home))
+      const reloaded = new SettingsStore(MousseConfigStore.loadProfile(home))
       expect(reloaded.get().agentAccess).toEqual({ computerUse: false })
       reloaded.set({ agentAccess: { computerUse: true } })
-      expect(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess).toEqual({ computerUse: true })
+      expect(new SettingsStore(MousseConfigStore.loadProfile(home)).get().agentAccess).toEqual({ computerUse: true })
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

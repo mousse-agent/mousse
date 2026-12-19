@@ -10,7 +10,6 @@ import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP, isSpeechSpeed } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
@@ -609,12 +608,7 @@ function asNullableTrimmed(v: unknown, name: string, maxLen: number): string | n
 export function asInstanceConfigPatch(v: unknown, name = 'patch'): InstanceConfigPatch {
   if (v === undefined || v === null) return {}
   const o = asPlainObject(v, name)
-  // `engine` (the removed Pi engine setting) is still accepted from an older client, and ignored.
-  assertKnownKeys(o, name, ['displayName', 'home', 'binaryPath', 'args', 'env', 'loginMethod', 'source', 'setup', 'engine', 'useOlderSettings', 'provider', 'telemetry', 'promptCacheHour'])
-  if (o.useOlderSettings !== undefined) {
-    if (o.useOlderSettings !== true) throw invalidParams(`${name}.useOlderSettings must be true`)
-    return { useOlderSettings: true }
-  }
+  assertKnownKeys(o, name, ['displayName', 'home', 'binaryPath', 'args', 'env', 'loginMethod', 'source', 'setup', 'provider', 'telemetry', 'promptCacheHour'])
   // binaryPath, args and env share the CLI launch-settings limits.
   const patch: InstanceConfigPatch = { ...parseCliConfigPatch({ binaryPath: o.binaryPath, args: o.args, env: o.env }) }
   if (o.displayName !== undefined) patch.displayName = asNullableTrimmed(o.displayName, `${name}.displayName`, 80)
@@ -885,14 +879,12 @@ export function asThreadEventInput(v: unknown): { threadId: string; events: Thre
 /** The provider instance and model a job runs on. The instance and model are checked against the profile later. */
 export function asJobSelection(v: unknown, name = 'selection'): ModelOverride {
   const o = asPlainObject(v, name)
-  const instanceId = asOptionalString(o.instanceId, 256)
+  const instanceId = asInstanceId(o.instanceId, `${name}.instanceId`)
   // An empty provider is the stored shape of a selection that names only its instance.
   const llmProvider = o.llmProvider === undefined || o.llmProvider === '' ? undefined : asString(o.llmProvider, `${name}.llmProvider`, 256)
   const model = asString(o.model, `${name}.model`, 512)
   const effort = asOptionalString(o.effort, 64)
-  if (!instanceId && !llmProvider) throw new Error(`${name}.instanceId or ${name}.llmProvider is required`)
-  // A level packed into the model (an older client) is moved into its own field.
-  return upgradeSelection({ ...(instanceId ? { instanceId } : {}), llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) })
+  return { instanceId, llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) }
 }
 
 /**
@@ -1172,7 +1164,7 @@ function assertGuardrailsPatch(value: unknown): void {
 function assertRunsPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.runs')
   for (const key of Object.keys(patch)) {
-    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake' && key !== 'steerRelease' && key !== 'newThreadPicker') throw new Error(`partial.runs.${key} is not allowed`)
+    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake' && key !== 'steerRelease') throw new Error(`partial.runs.${key} is not allowed`)
   }
   // How a held steer is released, per provider instance (docs/design/steer-and-interruptions.md §2.3.2).
   if (patch.steerRelease !== undefined) {
@@ -1186,8 +1178,6 @@ function assertRunsPatch(value: unknown): void {
     throw new Error('partial.runs.privateThreadExpiry must be never, 1h, 24h, 7d or 30d')
   if (patch.keepAwake !== undefined && typeof patch.keepAwake !== 'boolean')
     throw new Error('partial.runs.keepAwake must be a boolean')
-  if (patch.newThreadPicker !== undefined && typeof patch.newThreadPicker !== 'boolean')
-    throw new Error('partial.runs.newThreadPicker must be a boolean')
   if (patch.resumeAfterUsageLimit !== undefined && typeof patch.resumeAfterUsageLimit !== 'boolean')
     throw new Error('partial.runs.resumeAfterUsageLimit must be a boolean')
   if (patch.usageLimitPauseCap !== undefined && (!Number.isInteger(patch.usageLimitPauseCap) || (patch.usageLimitPauseCap as number) < 1 || (patch.usageLimitPauseCap as number) > MAX_USAGE_LIMIT_PAUSE_CAP))

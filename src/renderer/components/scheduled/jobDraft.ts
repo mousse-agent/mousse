@@ -8,7 +8,6 @@ import {
 import { isExecutableJobEdit } from '../../../shared/jobPermissionEdit'
 import type { ModelOverride } from '../../../shared/providerInstances'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { upgradeSelection } from '../../../shared/modelSelection'
 import type {
   JobSchedule,
   Project,
@@ -106,8 +105,7 @@ export function draftFromJob(job: ScheduledJob): JobDraft {
     runAt: job.schedule.kind === 'once' ? toLocalInput(job.schedule.runAt) : base.runAt,
     minutes: job.schedule.kind === 'interval' ? String(job.schedule.minutes ?? 30) : base.minutes,
     expr: job.schedule.kind === 'cron' ? job.schedule.expr ?? base.expr : base.expr,
-    // A level packed into the model (written before #490) is read as its own field.
-    selection: job.selection ? upgradeSelection(job.selection) : null,
+    selection: job.selection ?? null,
     agentId: job.agent?.definitionId ?? '',
     permissionMode: job.permissionMode ? normalizePermissionMode(job.permissionMode) : '',
     projectId: job.projectId ?? '',

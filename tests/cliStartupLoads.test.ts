@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { productBuild } from './support/build'
@@ -49,14 +49,11 @@ function loadsOf(args: string[]): { files: string[]; status: number | null; stdo
 const bundleBytes = () => readdirSync(cliFolder).filter((name) => name.endsWith('.js')).reduce((sum, name) => sum + statSync(join(cliFolder, name)).size, 0)
 
 describe('mousse-cli startup', () => {
-  // `login` is a retired command: it runs its module and fails before any daemon connection.
-  it.each([['--version'], ['--help'], ['agents', '--help'], ['login']])('%s loads no package and a small part of the bundle', (...args) => {
+  it.each([['--version'], ['--help'], ['agents', '--help'], ['--json', '--version']])('%s loads no package and a small part of the bundle', (...args) => {
     const { files, status, stdout } = loadsOf(args)
-    if (args[0] !== 'login') {
-      expect(status).toBe(0)
-      expect(stdout.length).toBeGreaterThan(0)
-    } else expect(status).toBe(1)
-    expect(files.filter((file) => file.includes('node_modules'))).toEqual([])
+    expect(status).toBe(0)
+    expect(stdout.length).toBeGreaterThan(0)
+    expect(files.filter((file) => !file.startsWith(cliFolder + sep) && file.includes('node_modules'))).toEqual([])
     const loadedBytes = files.filter((file) => file.startsWith(cliFolder)).reduce((sum, file) => sum + statSync(file).size, 0)
     expect(loadedBytes).toBeLessThan(bundleBytes() / 20)
   })

@@ -169,7 +169,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     (fields.choice !== 'allow' || !hexList(fields.computers))
   )
     throw new DomainRpcError('bad_request', `${method} takes computers, a list of memberships, with allow`)
-  if (method === 'netEngine.account.acceptShared' && typeof fields.on !== 'boolean')
+  if ((method === 'netEngine.account.acceptShared' || method === 'netEngine.account.automaticComputers') && typeof fields.on !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
@@ -256,7 +256,6 @@ export function registerNetEngineMethods(
               // An invitation stays open after the window that made it closes, until it is used, expires or is
               // revoked: Active invites lists it (without its link or code) and offers Copy and Revoke.
               if (p.kind === 'direct') return await engine.pairing().inviteDirect(p.way)
-              await engine.leakBeforeInvite()
               return await engine
                 .pairing()
                 .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.access)
@@ -452,6 +451,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)
+              return engine.status()
+            case 'netEngine.account.automaticComputers':
+              await engine.setAutomaticComputers(p.on)
               return engine.status()
             case 'netEngine.account.acceptShared':
               await engine.plus.account.setAcceptShared(p.on)

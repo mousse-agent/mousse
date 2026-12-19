@@ -1,13 +1,6 @@
-import { piInstanceId } from '../../shared/providerInstances'
 import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { modelChoiceOf, modelLabel } from '../../shared/modelChoice'
 import type { ModelPick } from '../../shared/modelSelection'
-
-/** A selection names `instanceId`: by its instance, else (older records) by its pi provider name. */
-function names(selection: { llmProvider?: string; instanceId?: string } | undefined, instanceId: string): boolean {
-  if (!selection) return false
-  return selection.instanceId?.trim() ? selection.instanceId === instanceId : Boolean(selection.llmProvider) && piInstanceId(selection.llmProvider!) === instanceId
-}
 
 /**
  * The device defaults a move rewrites (`instances.move`), with a line for each:
@@ -25,14 +18,14 @@ export function rewriteMovedDefaults(
   const patch: MousseSettingsUpdate = {}
   const rewritten: string[] = []
   const provider = settings.provider
-  if (names(provider, from)) {
+  if (provider.instanceId === from) {
     const { model, effort } = to.model(provider)
     // The name was the old model's; the new one is named again when it is chosen or resolved.
     const { name: _name, effort: _effort, ...rest } = provider
     patch.provider = { ...rest, instanceId: to.instanceId, llmProvider: to.llmProvider, model, ...(effort ? { effort } : {}) }
     rewritten.push(model === provider.model ? 'Default model' : `Default model: ${named(model)} instead of ${named(provider.model)}`)
   }
-  if (names(settings.title, from)) {
+  if (settings.title.instanceId === from) {
     patch.title = { llmProvider: '', model: '', instanceId: '' }
     rewritten.push('Thread titles: Automatic')
   }

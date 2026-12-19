@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { createOrchestrator } from './run/phase6Fixture'
-import { userQuestionService } from '../src/mms/orchestrator/UserQuestionService'
+import { createOrchestrator } from './run/testOrchestrator'
+import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
 const QUICK_ACTION_APPROVAL = {
   id: 'approval',
@@ -29,16 +29,18 @@ describe('a message never answers a question or approval the turn waits on', () 
   let home: string
   let store: ThreadDataStore
   let orch: OrchestratorService
+  let questions: UserQuestionService
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-preempt-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
-    orch = createOrchestrator(home, store)
+    questions = new UserQuestionService()
+    orch = createOrchestrator(home, store, [], undefined, questions)
   })
 
   afterEach(() => {
-    userQuestionService.markInterruptedByDaemonRestart()
+    questions.shutdown()
     vi.restoreAllMocks()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
@@ -55,7 +57,7 @@ describe('a message never answers a question or approval the turn waits on', () 
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
     let settled = false
-    const waiter = userQuestionService.requestAnswers([question], thread.id).finally(() => { settled = true })
+    const waiter = questions.requestAnswers([question], thread.id).finally(() => { settled = true })
     waiter.catch(() => undefined)
     const abort = vi.spyOn(orch, 'abortActiveTurn')
 
@@ -64,7 +66,7 @@ describe('a message never answers a question or approval the turn waits on', () 
     expect(result.queued).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(settled).toBe(false)
-    expect(userQuestionService.listPendingForThread(thread.id)).toHaveLength(1)
+    expect(questions.listPendingForThread(thread.id)).toHaveLength(1)
     expect(abort).not.toHaveBeenCalled()
     expect(session.activeTurn?.abort.signal.aborted).toBe(false)
   })
@@ -82,23 +84,21 @@ describe('a message never answers a question or approval the turn waits on', () 
 })
 
 describe('a Stop of an ACP agent\'s turn rejects what it asks (autoRejectPendingForThread)', () => {
-  afterEach(() => {
-    userQuestionService.markInterruptedByDaemonRestart()
-  })
-
   it('answers a quick action\'s approval with its reject option', async () => {
-    const waiter = userQuestionService.requestAnswers([QUICK_ACTION_APPROVAL], 'thread-qa')
-    expect(userQuestionService.autoRejectPendingForThread('thread-qa')).toEqual({ answered: 1, dismissed: 0, refused: 0 })
+    const questions = new UserQuestionService()
+    const waiter = questions.requestAnswers([QUICK_ACTION_APPROVAL], 'thread-qa')
+    expect(questions.autoRejectPendingForThread('thread-qa')).toEqual({ answered: 1, dismissed: 0, refused: 0 })
     await expect(waiter).resolves.toEqual({ approval: 'reject' })
-    expect(userQuestionService.listPendingForThread('thread-qa')).toHaveLength(0)
+    expect(questions.listPendingForThread('thread-qa')).toHaveLength(0)
   })
 
   it('dismisses a question with no reject-like option', async () => {
-    const waiter = userQuestionService.requestAnswers([SCOPE_QUESTION], 'thread-ask')
+    const questions = new UserQuestionService()
+    const waiter = questions.requestAnswers([SCOPE_QUESTION], 'thread-ask')
     const failed = expect(waiter).rejects.toThrow(/dismiss/i)
-    expect(userQuestionService.autoRejectPendingForThread('thread-ask')).toEqual({ answered: 0, dismissed: 1, refused: 0 })
+    expect(questions.autoRejectPendingForThread('thread-ask')).toEqual({ answered: 0, dismissed: 1, refused: 0 })
     await failed
-    expect(userQuestionService.listPendingForThread('thread-ask')).toHaveLength(0)
+    expect(questions.listPendingForThread('thread-ask')).toHaveLength(0)
   })
 })
 
@@ -125,9 +125,9 @@ describe('question answers as visible user messages', () => {
       expect(visible.map((m) => m.content)).toEqual(['Q: Which scope?\nA: Backend only'])
       // ...broadcast to subscribers...
       expect(seen.map((s) => s.threadId)).toEqual([thread.id])
-      // ...but never injected into the model's native context mid-turn.
+      // ...and kept in the session transcript without triggering a model turn.
       const session = localOrch.getOrCreateSession(thread.id)
-      expect(session.nativeContext.messages).toHaveLength(0)
+      expect(session.messages).toHaveLength(1)
     } finally {
       rmSync(home, { recursive: true, force: true })
       delete process.env.MOUSSE_HOME

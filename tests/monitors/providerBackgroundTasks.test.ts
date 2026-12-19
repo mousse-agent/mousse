@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { providerTaskStopId } from '../../src/shared/backgroundWork'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { TaskQueue } from '../../src/mms/tasks/TaskQueue'
-import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from '../run/testOrchestrator'
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
 import type { LiveProcessHost } from '../../src/mms/harness/driver'
@@ -15,7 +15,7 @@ import { getDefaultSettings } from '../../src/shared/settings'
 import { tmpdir } from 'node:os'
 
 function orchestrator() {
-  const orch = new OrchestratorService(
+  const { orchestrator: orch } = testOrchestrator(
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(tmpdir()), new PtyManager(),
     { get: () => getDefaultSettings() } as never, {} as never
   )

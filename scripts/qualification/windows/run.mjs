@@ -9,11 +9,7 @@
  * Does not rebuild the package, install OS startup, download Chrome,
  * or use ~/.mousse / default AppData.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import {
-  DEFAULT_WINDOWS_PACKAGE,
   parseRunnerArgs,
   runWindowsPackageQualification
 } from './windowsPackageQualification.mjs'
@@ -28,38 +24,26 @@ and Electron userData. Writes evidence/report.json under --work-root.
 const argv = process.argv.slice(2)
 let args
 try {
-  args = parseRunnerArgs(argv)
+  args = parseRunnerArgs(argv.length ? argv : ['--help'])
 } catch (err) {
   process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
   process.exitCode = 2
   process.exit()
 }
 
-if (args.help || argv.length === 0) {
+if (args.help) {
   process.stdout.write(HELP)
   if (argv.length === 0) process.exitCode = 2
   process.exit()
 }
 
-const packageDir = resolve(args.packageDir || DEFAULT_WINDOWS_PACKAGE)
-const workRoot = resolve(
-  args.workRoot ||
-    join(
-      dirname(fileURLToPath(import.meta.url)),
-      '../../../../runtime/windows-lifecycle-qualification'
-    )
-)
-mkdirSync(workRoot, { recursive: true })
-
-const report = await runWindowsPackageQualification({ packageDir, workRoot })
-writeFileSync(join(workRoot, 'evidence', 'report.json'), JSON.stringify(report, null, 2))
+const report = await runWindowsPackageQualification(args)
 process.stdout.write(
   JSON.stringify(
     {
       ok: report.ok,
       worktreeSha: report.worktreeSha,
       evidenceDir: report.evidenceDir,
-      clientKind: report.clientKind,
       resultCounts: report.resultCounts,
       cases: report.cases.map((item) => ({ id: item.id, status: item.status }))
     },

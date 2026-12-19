@@ -42,7 +42,7 @@ const rect = (element: Element | null) => { const r = element!.getBoundingClient
   },
   measure: () => ({
     window: { width: window.innerWidth, height: window.innerHeight },
-    dialog: rect(document.querySelector('[role="dialog"]')),
+    dialog: rect(document.querySelector('[role="dialog"] > .ui-modal-surface')),
     name: rect(document.querySelector('#bot-new-name')),
     text: rect(document.querySelector('#bot-new-text')),
   }),

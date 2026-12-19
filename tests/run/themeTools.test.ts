@@ -32,7 +32,7 @@ describe('theme_read and theme_set', () => {
 
   const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; readOnlyTurn?: boolean; readOnlyChild?: boolean; subagent?: boolean; unattended?: boolean; projectInHome?: boolean; importWallpaper?: AppearanceToolHost['importWallpaper'] } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-theme-tools-'))
-    const settings = new SettingsStore(MousseConfigStore.load(home))
+    const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     const saves: unknown[] = []
     // The profile's real wallpaper store, wired as the daemon wires it: an agent's path is never a network share.
     const wallpapers = new WallpaperStore(join(home, 'profile'))

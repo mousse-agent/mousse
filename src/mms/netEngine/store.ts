@@ -8,6 +8,9 @@ import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
 
+/** Account reservations survive startup until the helper verifies the same membership again. */
+export const computerReservation = (binding: string): string => `account:computer:${binding}`
+
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
  * states belong to rows with `source: "ssh"` (Phase 1b §3.6), which 1a's ceremony never touches.
@@ -96,6 +99,8 @@ export interface EnginePeerRow {
   addresses?: string[]
   /** `ssh`: added over SSH (§3.4); 1a's pairback and recovery skip the row (§3.6). */
   source?: 'ssh' | 'account'
+  /** Account and both endpoint keys for an automatic computer link. */
+  computerBinding?: string
   /** Joiner: the ticket's non-automatic hints the owner approved at Connect, reused by a repeated join (§1.3). */
   approved?: string[]
   /** Joiner: this computer's routes ticked under "Also share", sent in pairback beside its LAN ones (§1.3). */
@@ -240,6 +245,7 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
   'phone_bots',
+  'computer_binding',
   'device_key',
   'invitation',
   'ticket',
@@ -370,9 +376,6 @@ export class DeviceRegistry {
       db.database.exec(
         `CREATE UNIQUE INDEX IF NOT EXISTS net_engine_peers_computer ON net_engine_peers(computer) WHERE computer IS NOT NULL AND state NOT IN (${NOT_SERVING})`
       )
-      db.database.exec(
-        'CREATE TABLE IF NOT EXISTS legacy_alias(legacy_id TEXT PRIMARY KEY,computer TEXT NOT NULL,source TEXT NOT NULL) STRICT'
-      )
       // A join from a device this computer is already paired with, sent and not answered yet: what resumes it at a start.
       db.database.exec(
         'CREATE TABLE IF NOT EXISTS net_engine_pending_joins(invitation TEXT PRIMARY KEY,endpoint TEXT NOT NULL,older TEXT NOT NULL,journal TEXT NOT NULL) STRICT'
@@ -408,7 +411,7 @@ export class DeviceRegistry {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment,device_key,computer_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -435,7 +438,8 @@ export class DeviceRegistry {
           saved.revoking ?? null,
           columnValue('stoppedUsing', saved.stoppedUsing || null),
           saved.ownEnrollment,
-          DeviceRegistry.deviceKey(saved)
+          DeviceRegistry.deviceKey(saved),
+          saved.computerBinding ?? null
         )
     })
     return saved
@@ -667,8 +671,8 @@ export class DeviceRegistry {
   }
 
   /**
-   * Drops expired invitation reservations after startup recovery. Account Allows survive startup until the helper
-   * verifies its account list and restores the persisted grant.
+   * Drops expired invitation reservations after startup recovery. Account Allows and computer blocks survive
+   * until the helper verifies its account list.
    */
   clearPendingAccess(): void {
     if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
@@ -851,6 +855,14 @@ export class DeviceRegistry {
   prune(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(16)
+      // Opt-out and loss of a grant retire the link, not the owner's Block. Move only a blocked policy to
+      // a fresh id in this transaction. The next grant resets all access fields but leaves the denial in place.
+      const binding = this.get(localId)?.computerBinding
+      if (binding && this.db.database.prepare('SELECT 1 FROM net_node_policy WHERE node=? AND blocked=1').get(localId)) {
+        const pending = this.pendingAccess(computerReservation(binding))
+        this.db.charge(1)
+        this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
+      }
       this.dropRows(localId)
       this.db.database
         .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
@@ -875,7 +887,7 @@ export class DeviceRegistry {
   }
 
   /**
-   * The computer a row was proven by. Only `computers.ts` reads and writes the `computer` column and `legacy_alias`, so
+   * The computer a row was proven by. Only `computers.ts` reads and writes the `computer` column, so
    * pairing ids and computer ids are joined in one place.
    */
   computerColumn(localId: NodeId): ComputerId | undefined {
@@ -920,12 +932,6 @@ export class DeviceRegistry {
     })
   }
 
-  /** The computer `legacy_alias` names for an old id (`computers.ts` only). */
-  legacyAlias(legacyId: string): ComputerId | undefined {
-    const row = this.db.database.prepare('SELECT computer FROM legacy_alias WHERE legacy_id=?').get(legacyId)
-    return row ? (row.computer as ComputerId) : undefined
-  }
-
   /** The serving row proven by `computer` (`computers.ts` only). */
   servingByComputer(computer: ComputerId): NodeId | undefined {
     const row = this.db.database
@@ -935,34 +941,25 @@ export class DeviceRegistry {
   }
 
   /**
-   * Runs `work` in one transaction with the `computer` column and `legacy_alias` (`computers.ts` only): `set` pins a
-   * row's computer, `alias` reads and inserts an alias.
+   * Pins a row's computer and fences any pairing it replaces in the same transaction.
    */
   computerTransaction<T>(
     work: (tx: {
       set(localId: NodeId, computer: ComputerId): void
       /** Fences a serving row (`replaced`) in the same write; false when it no longer serves. */
       fence(localId: NodeId): boolean
-      alias(legacyId: string): { computer: ComputerId; source: string } | undefined
-      addAlias(legacyId: string, computer: ComputerId, source: string): void
     }) => T
   ): T {
     const database = this.db.database
     return this.db.transaction(() => {
-      this.db.charge(3)
+      this.db.charge(2)
       return work({
         set: (localId, computer) =>
           void database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(computer, localId),
         fence: (localId) =>
           database
             .prepare(`UPDATE net_engine_peers SET state='replaced' WHERE local_id=? AND state NOT IN (${NOT_SERVING})`)
-            .run(localId).changes === 1,
-        alias: (legacyId) => {
-          const row = database.prepare('SELECT computer,source FROM legacy_alias WHERE legacy_id=?').get(legacyId)
-          return row ? { computer: row.computer as ComputerId, source: String(row.source) } : undefined
-        },
-        addAlias: (legacyId, computer, source) =>
-          void database.prepare('INSERT INTO legacy_alias VALUES(?,?,?)').run(legacyId, computer, source)
+            .run(localId).changes === 1
       })
     })
   }
@@ -1077,6 +1074,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.arrival === 'scan' || row.arrival === 'link' ? { arrival: row.arrival } : {}),
     ...(typeof row.confirmed === 'string' ? { confirmed: row.confirmed } : {}),
     ...(addresses.length ? { addresses } : {}),
+    ...(typeof row.computer_binding === 'string' ? { computerBinding: row.computer_binding } : {}),
     ...(row.source === 'ssh' || row.source === 'account' ? { source: row.source } : {}),
     ...(approved.length ? { approved } : {}),
     ...(share.length ? { share } : {}),

@@ -1572,8 +1572,15 @@ export class LiveSession<Turn = unknown> {
     this.shutdown(error ?? new Error('Claude Code session closed'), reason)
   }
 
-  setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
-    return this.query ? this.query.setPermissionMode(mode) : Promise.resolve()
+  /**
+   * Switches the running process's permission mode. Claude Code names the mode now in effect, which can differ from
+   * the one asked for: then this rejects, so the owner never believes the process runs in the mode it asked for. A
+   * Claude Code that names no mode is taken at its word.
+   */
+  async setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
+    if (!this.query) return
+    const applied = (await this.query.setPermissionMode(mode))?.mode
+    if (applied !== undefined && applied !== mode) throw new Error(`Claude Code switched to the ${applied} permission mode, not ${mode}`)
   }
   /**
    * Switches the running process's model and effort (issue #359). Rejects when there is no process to switch, so the

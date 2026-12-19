@@ -41,6 +41,7 @@ export interface RemoteSubagentRecord {
   projectId: string | null
   instanceId: string | null
   model: string | null
+  effort?: string
   /** The far thread's id there (unqualified); null until that computer created it. */
   remoteThreadId: string | null
   /** The far run's id; null until that computer accepted the send. */
@@ -112,6 +113,7 @@ function fromRow(row: Row): RemoteSubagentRecord {
     projectId: str(row.project_id),
     instanceId: str(row.instance_id),
     model: str(row.model),
+    ...(typeof row.effort === 'string' ? { effort: row.effort } : {}),
     remoteThreadId: str(row.remote_thread_id),
     remoteRunId: str(row.remote_run_id),
     deadlineAt: str(row.deadline_at),
@@ -161,8 +163,8 @@ export class RemoteSubagentRecords {
     this.store.db
       .statement(
         `INSERT INTO remote_subagents(delegation_id, child_thread_id, child_run_id, node, prompt, permission_mode,
-           chat_mode, worktree, project_id, instance_id, model, remote_thread_id, deadline_at, limit_minutes, hidden, subagent, read_only, state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'starting', ?, ?)`
+           chat_mode, worktree, project_id, instance_id, model, effort, remote_thread_id, deadline_at, limit_minutes, hidden, subagent, read_only, state, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'starting', ?, ?)`
       )
       .run(
         input.delegationId,
@@ -177,6 +179,7 @@ export class RemoteSubagentRecords {
         input.projectId,
         input.instanceId,
         input.model,
+        input.effort ?? null,
         input.remoteThreadId ?? null,
         input.deadlineAt,
         input.limitMinutes ?? null,

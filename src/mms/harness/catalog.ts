@@ -1,7 +1,6 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { MODEL_PREFS_MAX_IDS, type CustomModel, type InstanceModel, type ModelCapabilities, type ModelPrefs, type ModelPrefsPatch } from '../../shared/harness/types'
 import { canonicalModelName } from '../../shared/modelNames'
-import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 
 /**
@@ -161,14 +160,9 @@ export class ModelNamesService {
   }
 }
 
-/**
- * Whether prefs hide the model a selection names. A selection carries its effort in the id
- * (`opus:high` is `opus` at high effort), so the canonical model behind it counts, not the string.
- */
+/** Whether the model ID is hidden on this instance. */
 export function hidesModel(prefs: ModelPrefs, model: string): boolean {
-  if (prefs.hidden.includes(model)) return true
-  const { baseId } = parseThinkingSuffixFromModelId(model)
-  return baseId !== model && prefs.hidden.includes(baseId)
+  return prefs.hidden.includes(model)
 }
 
 /**

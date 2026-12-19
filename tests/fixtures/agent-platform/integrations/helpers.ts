@@ -3,10 +3,21 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { getDefaultSettings } from '../../../../src/shared/settings'
 import type { MousseSettings } from '../../../../src/shared/settings'
-import { createLegacySingleProfileContext } from '../../../../src/mms/integrations/profileContext'
+import { randomUUID } from 'node:crypto'
+import { createProfileSecretAdapter } from '../../../../src/mms/profiles/secrets'
 import type { IntegrationRuntimeContext } from '../../../../src/mms/integrations/profileContext'
 import type { McpServerConfig } from '../../../../src/shared/integrations'
 import type { InjectedMcpClient, McpClientFactory } from '../../../../src/mms/integrations/mcp/McpManager'
+
+export function testProfileContext(overrides: Partial<IntegrationRuntimeContext> = {}): IntegrationRuntimeContext {
+  const profileRoot = overrides.profileRoot ?? join(tmpdir(), `mousse-integration-${randomUUID()}`)
+  return {
+    ...overrides,
+    profileId: overrides.profileId ?? 'test-profile',
+    profileRoot,
+    secrets: overrides.secrets ?? createProfileSecretAdapter({ profileRoot, inheritProcessEnv: true })
+  }
+}
 
 export async function makeTempProfile(): Promise<{
   root: string
@@ -19,7 +30,7 @@ export async function makeTempProfile(): Promise<{
   return {
     root,
     project,
-    context: createLegacySingleProfileContext({
+    context: testProfileContext({
       profileId: 'test-profile',
       profileRoot: root,
       projectPath: project

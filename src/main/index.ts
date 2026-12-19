@@ -206,7 +206,6 @@ function startGuiApp(): void {
   let shutdownPromise: Promise<void> | null = null
   let shutdownComplete = false
   let ipcRegistered = false
-  let windowListenersAttached = false
   let resumeRecoveryAttached = false
   let devGuiPollerStop: (() => void) | null = null
   let desktopUpdater: DesktopUpdater | null = null
@@ -485,6 +484,7 @@ function startGuiApp(): void {
 
     windows.register(mainWindow, 'main')
     const browserOwner = mainWindow
+    attachWindowListeners(() => browserOwner, settings)
     // Bots use this window's tabs for as long as it is alive, shown or not (`browser.windowPresence`).
     startBrowserWindowPresence(browserOwner, () => guiMms)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
@@ -634,7 +634,7 @@ function startGuiApp(): void {
       // A retry after a failed first window reuses these: IPC is registered once
       // with them, so new ones would leave IPC on a controller nothing starts.
       if (!settings) {
-        const config = MousseConfigStore.load(homeDir, { persist: false })
+        const config = MousseConfigStore.windowSettings(homeDir)
         settings = new SettingsStore(config)
         settings.set({ appearance: readStartupAppearance(homeDir, settings.get().appearance) })
       }
@@ -737,10 +737,6 @@ function startGuiApp(): void {
         ipcRegistered = true
       }
 
-      if (!windowListenersAttached && settings) {
-        attachWindowListeners(() => mainWindow, settings)
-        windowListenersAttached = true
-      }
       if (!resumeRecoveryAttached && settings) {
         attachWindowResumeRecovery(settings)
         resumeRecoveryAttached = true

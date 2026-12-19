@@ -6,7 +6,6 @@ import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { LifecyclePurgeItem, LifecyclePurgePreview, TaskLifecycleRecord, TrashRetentionPolicy } from '../../shared/resourceLifecycle'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { LEGACY_DATA_FILES } from '../data/legacyThreadData'
 import { THREAD_DB_FILE } from '../data/threadDb/threadDbEngine'
 import { pathsEqual } from '../profiles/pathSafety'
 import { acquireRepositoryLease } from '../git/RepositoryLease'
@@ -45,8 +44,7 @@ const active = new Set<string>()
 
 // These names belong to the message and attachment stores within one thread's managed directory.
 const CHAT_STORE_ENTRIES = new Set<string>([
-  ...LEGACY_DATA_FILES, THREAD_DB_FILE, THREAD_DB_FILE + '-wal', THREAD_DB_FILE + '-shm', THREAD_DB_FILE + '-journal',
-  'thread-db-exported.json', 'thread-db-import-error.json', 'generations', 'legacy-json', 'blobs',
+  THREAD_DB_FILE, THREAD_DB_FILE + '-wal', THREAD_DB_FILE + '-shm', THREAD_DB_FILE + '-journal', 'blobs',
   'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, 'queue.json', QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
 ])
 // The DB publisher can leave two names for the same inode after an interrupted import.
@@ -769,7 +767,7 @@ export class ResourcePurgeService {
     const parts = relative(join(this.store.profileHome, 'thread-data'), record.originalLocation).split(/[\\/]/)
     const matchesLayout = (parts[0] === 'standalone' && parts.length === 2 || parts[0] === 'repositories' && parts.length === 3)
       && parts.at(-1) === record.taskId
-    // Both lifecycle moves and adopted legacy trash are registered under this owned container.
+    // Lifecycle moves are registered under this owned container.
     const ownedLocation = pathsEqual(record.location, record.originalLocation)
       || pathsEqual(dirname(record.location), join(this.store.profileHome, 'trash', 'threads'))
     if (!matchesLayout || !ownedLocation || this.store.findByLocation(record.location)?.taskId !== record.taskId)

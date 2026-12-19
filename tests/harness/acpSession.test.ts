@@ -96,7 +96,7 @@ function scriptedAgent(script: AgentScript) {
   return { ...agentApp, calls, cancels }
 }
 
-function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
+function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; commandSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
   const saved = new Map<string, SavedAcpSession>()
   let models: LlmModelOption[] = []
   const questions = new UserQuestionService()
@@ -110,6 +110,7 @@ function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { c
     ...(options.closeSessions ? { closeSessions: true } : {}),
     ...(options.cancelDeadlineMs !== undefined ? { cancelDeadlineMs: options.cancelDeadlineMs } : {}),
     ...(options.promptSilenceMs !== undefined ? { promptSilenceMs: options.promptSilenceMs } : {}),
+    ...(options.commandSilenceMs !== undefined ? { commandSilenceMs: options.commandSilenceMs } : {}),
     ...(options.continuationSettleMs !== undefined ? { continuationSettleMs: options.continuationSettleMs } : {}),
     ...(options.continuationQuietMs !== undefined ? { continuationQuietMs: options.continuationQuietMs } : {}),
     ...(options.wakeGraceMs !== undefined ? { wakeGraceMs: options.wakeGraceMs } : {}),
@@ -199,7 +200,7 @@ describe('ACP sessions', () => {
     expect(agent.calls.find((call) => call.method === 'initialize')?.params).toMatchObject({ clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
     agent.calls.length = 0
     sessions.commitConversation('t', 'h')
-    await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'again', history: 'h', onText: vi.fn() })
+    await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'again', headEntryId: 'h', history: 'h', onText: vi.fn() })
     expect(agent.calls.map((call) => call.method)).toEqual(['session/prompt'])
   })
 
@@ -300,7 +301,7 @@ describe('ACP sessions', () => {
       await expect(chat(sessions, onText)).rejects.toMatchObject({ code, message })
       expect(onText).toHaveBeenLastCalledWith('part')
       // A turn that did not finish is never resumable.
-      expect(saved.get('t')?.historyKey).toBeUndefined()
+      expect(saved.get('t')?.headEntryId).toBeUndefined()
     })
 
     it('a provider refusal the agent answers the prompt with shows its status and message, credentials removed', async () => {
@@ -351,6 +352,53 @@ describe('ACP sessions', () => {
       stop.abort()
       await failed
       expect(agent.connections[0].killed).toBe(true)
+    })
+
+    // agy holds the prompt open, with no update, until a non-daemon command it sent to the background ends.
+    const runCommand = (rawInput: Record<string, unknown>) => ({ sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Run command', rawInput, status: 'in_progress' })
+    it.each([
+      ['waits the longer window on a running command, then names only its program', {}, 'was still waiting on a command it ran (`node`) after'],
+      ['keeps the short window when the open command is a daemon', { IsDaemon: true }, 'did not answer: it sent no reply and no update']
+    ])('%s', async (_name, extra, message) => {
+      const rawInput = { CommandLine: 'API_KEY=s3cret node scratch/verify_render.mjs --token s3cret', WaitMsBeforeAsync: 10000, ...extra }
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update(runCommand(rawInput))
+          await ctx.notify('Waiting for the last screenshot.')
+          return new Promise<string>(() => {})
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, promptSilenceMs: 300, commandSilenceMs: 900 })
+      const started = performance.now()
+      const error = await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn() }).catch((caught: unknown) => caught)
+      const elapsed = performance.now() - started
+      expect(error).toMatchObject({ code: 'timeout', message: expect.stringContaining(message) })
+      expect((error as Error).message).not.toContain('s3cret')
+      // The longer window runs from the last sign of life once, not afresh when the short one ends (300 + 900).
+      if ('IsDaemon' in extra) {
+        expect(elapsed).toBeLessThan(850)
+      } else {
+        expect(elapsed).toBeGreaterThanOrEqual(850)
+        expect(elapsed).toBeLessThan(1150)
+      }
+      expect(agent.connections[0].killed).toBe(true)
+    })
+
+    it('a command of a prompt cut for a steer does not hold the prompt sent after it', async () => {
+      const agent = scriptedAgent({
+        prompt: async (text, ctx) => {
+          if (text !== 'capture') return new Promise<string>(() => {})
+          await ctx.update(runCommand({ CommandLine: 'node scratch/verify_render.mjs' }))
+          await ctx.cancelled
+          return 'cancelled'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, promptSilenceMs: 300, commandSilenceMs: 5_000 })
+      let steer: string | undefined
+      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn(), drainSteer: () => { const value = steer; steer = undefined; return value } })
+      await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
+      steer = 'skip the screenshots'
+      await expect(turn).rejects.toMatchObject({ code: 'timeout', message: expect.stringContaining('did not answer: it sent no reply and no update') })
     })
   })
 
@@ -492,7 +540,7 @@ describe('ACP sessions', () => {
       } as unknown as TurnSink)
       const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: caps })
       const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: options.signal ?? new AbortController().signal } as unknown as TurnInput
-      const result = adapter.startTurn(input, sink, hold.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+      const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
       const events = () => hold.log.map(([event, detail]) => `${event}:${detail}`)
       return { hold, sink, result, prompts, promptsWhenAccepted, events, questions }
     }
@@ -856,7 +904,7 @@ describe('ACP sessions', () => {
       await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
 
       // The next turn opens a clean process with Full access and auto-allows without prompting.
-      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', history: 'history-1', prompt: 'continue', onText: vi.fn() })
+      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', headEntryId: 'history-1', history: 'history-1', prompt: 'continue', onText: vi.fn() })
       expect(agent.connections).toHaveLength(2)
       expect(inTurnAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
       expect(pending).not.toHaveBeenCalled()
@@ -906,7 +954,7 @@ describe('ACP sessions', () => {
 
       await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'first', onText: vi.fn() })
       sessions.commitConversation('t', 'h')
-      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', history: 'h', prompt: 'second', onText: vi.fn() })
+      await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', headEntryId: 'h', history: 'h', prompt: 'second', onText: vi.fn() })
 
       expect(agent.connections).toHaveLength(1)
       expect(agent.connections[0].killed).toBe(false)
@@ -1333,7 +1381,7 @@ describe('ACP sessions', () => {
       const host: AdapterHost = {
         context: {
           prepareNativeContext: () => undefined,
-          nativeHistoryAfterTurn: (t) => t
+          headEntryIdAfterTurn: (t) => t
         }
       } as unknown as AdapterHost
       const result = await adapter.startTurn(
@@ -1389,7 +1437,7 @@ describe('ACP rows keep the agent\'s words', () => {
     const transcript = transcriptSink()
     const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
     const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
-    const result = adapter.startTurn(input, hold.wrap(transcript.sink), hold.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+    const result = adapter.startTurn(input, hold.wrap(transcript.sink), hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
     return { hold, result, rows: transcript.rows }
   }
 
@@ -1575,7 +1623,7 @@ describe('ACP thought_level reasoning options', () => {
     })
   })
 
-  it('sends model and thought_level config options on turns, resets stale levels on reused sessions, and handles legacy and no-thinking models', async () => {
+  it('sets the reasoning level for each turn, resets stale levels, and supports models with no reasoning options', async () => {
     const calls: Array<{ configId: string; value: string }> = []
     let activeModel = 'gemini-4-neon'
     let activeThought: string | undefined = 'high'
@@ -1650,7 +1698,7 @@ describe('ACP thought_level reasoning options', () => {
     sessions.commitConversation('t', 'h1')
 
     // 2. Reused session switching to a bare model (defaultEffort: high): resets thought_level instead of leaking low.
-    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'claude-opus-5-5', prompt: '2', history: 'h1', onText: vi.fn() })).toBe('claude-opus-5-5@high')
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'claude-opus-5-5', prompt: '2', headEntryId: 'h1', history: 'h1', onText: vi.fn() })).toBe('claude-opus-5-5@high')
     expect(calls.splice(0)).toEqual([
       { configId: 'model', value: 'claude-opus-5-5' },
       { configId: 'thought_level', value: 'high' }
@@ -1658,23 +1706,16 @@ describe('ACP thought_level reasoning options', () => {
     sessions.commitConversation('t', 'h2')
 
     // 3. Unsupported level (xhigh on 3-level Claude Opus 5.5): sets model only, never sends an invalid thought_level.
-    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'claude-opus-5-5:xhigh', prompt: '3', history: 'h2', onText: vi.fn() })).toBe('claude-opus-5-5@high')
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'claude-opus-5-5:xhigh', prompt: '3', headEntryId: 'h2', history: 'h2', onText: vi.fn() })).toBe('claude-opus-5-5@high')
     expect(calls.splice(0)).toEqual([{ configId: 'model', value: 'claude-opus-5-5' }])
     sessions.commitConversation('t', 'h3')
 
     // 4. Model without thought_level: sets model only, never sends thought_level.
-    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gpt-oss-120b-medium', prompt: '4', history: 'h3', onText: vi.fn() })).toBe('gpt-oss-120b-medium@none')
+    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gpt-oss-120b-medium', prompt: '4', headEntryId: 'h3', history: 'h3', onText: vi.fn() })).toBe('gpt-oss-120b-medium@none')
     expect(calls.splice(0)).toEqual([{ configId: 'model', value: 'gpt-oss-120b-medium' }])
     sessions.commitConversation('t', 'h4')
 
-    // 5. Legacy saved model id (`gemini-4-neon-xhigh`) maps onto base model + thought_level on native agy.
-    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gemini-4-neon-xhigh', prompt: '5', history: 'h4', onText: vi.fn() })).toBe('gemini-4-neon@xhigh')
-    expect(calls.splice(0)).toEqual([
-      { configId: 'model', value: 'gemini-4-neon' },
-      { configId: 'thought_level', value: 'xhigh' }
-    ])
-
-    // 6. One-shot requests also apply the chosen reasoning level.
+    // 5. One-shot requests also apply the chosen reasoning level.
     expect(await sessions.oneShot({ cwd: process.cwd(), model: 'gemini-4-neon:low', system: 'Title', prompt: 'hi', signal: new AbortController().signal, onActivity: vi.fn() })).toBe('gemini-4-neon@low')
     expect(calls.splice(0)).toEqual([
       { configId: 'model', value: 'gemini-4-neon' },
@@ -1708,7 +1749,7 @@ describe('an idle thread’s agent process', () => {
   }
 
   const turn = (sessions: AcpSessions, prompt: string, history?: string) =>
-    sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt, onText: vi.fn(), ...(history !== undefined ? { history } : {}) })
+    sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt, onText: vi.fn(), ...(history !== undefined ? { headEntryId: history || null, history } : {}) })
 
   it('closes once it has been idle, and the next turn reopens the same session on a new process', async () => {
     const agent = loadingAgent()
@@ -1745,7 +1786,7 @@ describe('an idle thread’s agent process', () => {
     })
     const { sessions, saved } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 60_000, maxIdleSessions: 2 })
     const run = (threadId: string, opts: { delegated?: true; history?: string } = {}) =>
-      sessions.chat({ threadId, cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), ...opts })
+      sessions.chat({ threadId, cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), ...(opts.history !== undefined ? { headEntryId: opts.history || null } : {}), ...opts })
 
     // Two interactive threads fill the cap of 2.
     await run('i1')
@@ -1761,7 +1802,7 @@ describe('an idle thread’s agent process', () => {
     expect(agent.connections[0].killed).toBe(false)
     expect(agent.connections[1].killed).toBe(false)
     expect(agent.connections[2].killed).toBe(true)
-    expect(saved.get('child')?.historyKey).toBeTruthy()
+    expect(saved.get('child')?.headEntryId).toBeTruthy()
 
     // A third interactive thread evicts the oldest interactive one (i1).
     await run('i3')

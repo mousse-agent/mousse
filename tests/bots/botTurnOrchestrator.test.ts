@@ -14,12 +14,14 @@ import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
-import { createOrchestrator, piAdapter } from '../run/phase6Fixture'
+import { piAdapter } from '../run/phase6Fixture'
+import { createOrchestrator } from '../run/testOrchestrator'
 
 describe('a bot turn through the orchestrator', () => {
   let home: string
   let previousHome: string | undefined
   let db: ProfileDatabase
+  let engine: RunEngine
   let threads: ThreadDataStore
   let orch: ReturnType<typeof createOrchestrator>
 
@@ -29,12 +31,13 @@ describe('a bot turn through the orchestrator', () => {
     process.env.MOUSSE_HOME = home
     db = new ProfileDatabase({ profileHome: home })
     threads = new ThreadDataStore(new ProjectManager())
-    orch = createOrchestrator(home, threads)
+    engine = new RunEngine({ store: new RunStore(db) })
+    orch = createOrchestrator(home, threads, [], engine)
   })
   afterEach(async () => {
     vi.restoreAllMocks()
     await new Promise(resolve => setImmediate(resolve))
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     db.close()
     if (previousHome === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previousHome
@@ -51,8 +54,6 @@ describe('a bot turn through the orchestrator', () => {
     const startTurn = vi.fn((input: Parameters<typeof original>[0], sink: Parameters<typeof original>[1], ctl: Parameters<typeof original>[2], host: Parameters<typeof original>[3]) => run(sink, () => original(input, sink, ctl, host)))
     adapter.startTurn = startTurn as unknown as typeof adapter.startTurn
     orch.setHarness(testHarness({ drivers: [{ ...adapterDriver(adapter), botAuthority: () => true }], profileHome: home }))
-    const engine = new RunEngine({ store: new RunStore(db) })
-    orch.setRunEngine(engine)
     const steer = { attached: vi.fn(), peek: () => undefined, take: () => undefined, accepted: vi.fn(), handedBack: vi.fn(), compacted: vi.fn() }
     const prepared = {
       activationId: 'work', dispatchN: 1, prompt: 'Hi', steer,

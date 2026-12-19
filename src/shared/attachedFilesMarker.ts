@@ -1,11 +1,10 @@
 /**
- * The `[Attached files: …]` marker a sent message carries for its non-image files. The model reads each file's
- * path from it: `[Attached files: a.mp4 (C:\clips\a.mp4), b.pdf (/tmp/b.pdf)]`. Messages from before paths were
- * added name the files only: `[Attached files: a.mp4, b.pdf]`.
+ * The `[Attached files: …]` marker for non-image files. Sent messages name each file and its path. Drafts and
+ * optimistic routed messages can name the files alone.
  */
 export interface AttachedFileEntry {
   name: string
-  /** Absolute path on the computer the thread's agent runs on; absent in a name-only (older) marker. */
+  /** Absolute path on the computer the thread's agent runs on, when known. */
   path?: string
 }
 
@@ -20,11 +19,8 @@ export function stagedFileTooLargeText(name: string): string {
 const ABSOLUTE = String.raw`(?:[A-Za-z]:[\\/]|\\\\|/)`
 /** One `name (path)` entry: the path runs to the `)` that ends the list or comes before the next entry. */
 const ENTRY = new RegExp(String.raw`(.+?) \((${ABSOLUTE}.*?)\)(?=, .+? \(${ABSOLUTE}|$)`, 'y')
-/**
- * A marker. The composer writes it as its own paragraph, so it ends at a `]` that ends the line, which lets a path
- * hold `]` (a second marker on the line is not swallowed). An older marker written inside a line ends at its first `]`.
- */
-const MARKER = /\[Attached files: ((?:(?!\[Attached files: ).)*?)\](?=[ \t]*(?:\r?\n|$))|\[Attached files: ([^\]\n]+)\]/g
+/** Writers give the marker its own line. The final bracket can follow brackets in a name or path. */
+const MARKER = /^\[Attached files: ((?:(?!\[Attached files: )[^\r\n])+?)\](?=[ \t]*(?:\r?\n|$))/gm
 
 /** Text in a marker stays on one line, so a name can never end the marker early. */
 const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ')
@@ -35,7 +31,7 @@ export function formatAttachedFilesMarker(entries: readonly AttachedFileEntry[])
 }
 
 /** The entries of a marker's list, `name (path)` ones when every entry has a path, else names split at `, `. */
-export function parseAttachedFilesList(list: string): AttachedFileEntry[] {
+function parseAttachedFilesList(list: string): AttachedFileEntry[] {
   const entries: AttachedFileEntry[] = []
   let at = 0
   while (at < list.length) {
@@ -48,6 +44,15 @@ export function parseAttachedFilesList(list: string): AttachedFileEntry[] {
   }
   if (entries.length && at >= list.length) return entries
   return list.split(', ').map((name) => name.trim()).filter(Boolean).map((name) => ({ name }))
+}
+
+/** The exact final paragraph a routed sender or receiver appended, even after an unclosed code fence. */
+export function appendedAttachedFilesMarker(content: string): { text: string; entries: AttachedFileEntry[] } | undefined {
+  const separator = content.lastIndexOf('\n\n')
+  const marker = content.slice(separator < 0 ? 0 : separator + 2)
+  const match = marker.matchAll(MARKER).next().value
+  if (!match || match[0] !== marker) return undefined
+  return { text: separator < 0 ? '' : content.slice(0, separator), entries: parseAttachedFilesList(match[1]!) }
 }
 
 /** A fenced code block's opening line: three or more backticks or tildes. */
@@ -84,7 +89,7 @@ function fencedParts(text: string): Array<{ text: string; fenced: boolean }> {
 export function replaceAttachedFilesMarkers(text: string, replace: (entries: AttachedFileEntry[]) => string): string {
   if (!text.includes('[Attached files: ')) return text
   return fencedParts(text)
-    .map((part) => part.fenced ? part.text : part.text.replace(MARKER, (_match, list?: string, legacy?: string) => replace(parseAttachedFilesList(list ?? legacy ?? ''))))
+    .map((part) => part.fenced ? part.text : part.text.replace(MARKER, (_match, list: string) => replace(parseAttachedFilesList(list))))
     .join('')
 }
 

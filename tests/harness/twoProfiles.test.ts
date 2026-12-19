@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MmsProfileServices } from '../../src/mms/MmsProfileServices'
 import { resolveBoundServices } from '../../src/mms/profiles/admission'
-import { ProfileHost } from '../../src/mms/profiles/ProfileHost'
 import { PROFILES_V1_CAPABILITY } from '../../src/shared/profiles/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { PROTOCOL_METHODS } from '../../src/mms/protocol/types'
@@ -59,8 +58,8 @@ describe('provider methods on two profiles', () => {
     await dispatchMethod(context(work.services), 'providers.instances.setModelPrefs', { instanceId: 'claude', patch: { hidden: ['opus'] } })
 
     expect(work.stored().claude).toMatchObject({ enabled: false })
-    // The other profile only has the built-in entry it was seeded with, still on: nothing leaked into it.
-    expect(personal.stored().claude).toEqual({ driver: 'claude', enabled: true })
+    // Mutating work did not write into the untouched personal profile.
+    expect(personal.stored()).toEqual({})
     const workSnapshots = await dispatchMethod(context(work.services), 'providers.snapshots', { scope: { kind: 'device' } }) as { snapshots: Array<{ instanceId: string; enabled: { device: boolean } }> }
     const personalSnapshots = await dispatchMethod(context(personal.services), 'providers.snapshots', { scope: { kind: 'device' } }) as { snapshots: Array<{ instanceId: string; enabled: { device: boolean } }> }
     expect(workSnapshots.snapshots.find((entry) => entry.instanceId === 'claude')?.enabled.device).toBe(false)
@@ -68,23 +67,6 @@ describe('provider methods on two profiles', () => {
     expect(work.services.harness!.catalog.models('claude', { kind: 'device' })).toEqual([])
     expect(() => work.services.harness!.resolve({ instanceId: 'claude', model: 'opus' }, { kind: 'device' }, 'composer')).toThrow()
     expect(personal.services.harness!.resolve({ instanceId: 'claude', model: 'opus' }, { kind: 'device' }, 'composer').driver).toBe('claude')
-  })
-
-  it('the profile host says whether another profile still uses a provider entry: unmoved counts, moved does not, a profile it cannot read does', () => {
-    const entries = (movedTo?: string) => ({ services: { providerInstances: { list: () => ({ 'pi:openai-codex': { driver: 'pi', enabled: true, ...(movedTo ? { config: { movedTo } } : {}) } }) } } })
-    const host = (live: Record<string, ReturnType<typeof entries> | undefined>) => {
-      const instance = Object.create(ProfileHost.prototype) as ProfileHost & Record<string, unknown>
-      instance.manager = { list: () => Object.keys(live).map((id) => ({ id })) }
-      instance.live = new Map(Object.entries(live).flatMap(([id, value]) => (value ? [[id, value.services]] : [])))
-      return instance
-    }
-    expect(host({ me: entries(), other: entries() }).otherProfilesUse('me', 'pi:openai-codex')).toBe(true)
-    expect(host({ me: entries(), other: entries('codex') }).otherProfilesUse('me', 'pi:openai-codex')).toBe(false)
-    expect(host({ me: entries() }).otherProfilesUse('me', 'pi:openai-codex')).toBe(false)
-    expect(host({ me: entries(), other: undefined }).otherProfilesUse('me', 'pi:openai-codex')).toBe(true)
-    // A profile without the entry at all does not use it.
-    const bare = { services: { providerInstances: { list: () => ({}) } } }
-    expect(host({ me: entries(), other: bare as never }).otherProfilesUse('me', 'pi:openai-codex')).toBe(false)
   })
 
   it('model APIs: add, setSecret, addOptions and remove-stays-removed act on the bound profile only', async () => {

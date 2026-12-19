@@ -5,7 +5,7 @@ import { isThreadStarted } from '../../shared/threadTitle'
 import { isQualifiedId } from '../../shared/threadRef'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
-import { isTurnActivePhase, type NewThreadChoice, type Project, type ThreadLineage, type TurnPhase } from '../../shared/types'
+import { isTurnActivePhase, type NewThreadChoice, type Project, type ThreadActivitySnapshot, type ThreadLineage, type TurnPhase } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 
 /**
@@ -225,19 +225,25 @@ export function isWorkspacePending(state: {
   return Boolean(state.workspacePending[workspacePendingKey(state.profileId, state.activeThreadId)])
 }
 
-/**
- * True while a send is in flight for the selected thread, when the workspace
- * can no longer change. The composer toolbar and the thread side card both
- * lock on this, so a send that is still preparing a new thread (from the composer
- * or a quick action) locks both.
- */
+/** A turn's phase is authoritative once its snapshot arrives. */
+export function isThreadTurnActive(state: {
+  turnStates: Record<string, { phase: TurnPhase } | undefined>
+  threadActivity?: ThreadActivitySnapshot
+}, threadId: string | null): boolean {
+  if (!threadId) return false
+  const phase = state.turnStates[threadId]?.phase
+  return phase ? isTurnActivePhase(phase) : state.threadActivity?.[threadId] === 'processing'
+}
+
+/** Locks the toolbar and side card while a send prepares the workspace, awaits admission, or runs. */
 export function isComposerWorkspaceLocked(state: {
-  loading: boolean
   activeThreadId: string | null
   turnStates: Record<string, { phase: TurnPhase } | undefined>
+  threadActivity?: ThreadActivitySnapshot
   profileId?: string
   workspacePending?: Record<string, true>
+  pendingPromptSends?: Record<string, number>
 }): boolean {
-  const phase = state.activeThreadId ? state.turnStates[state.activeThreadId]?.phase : undefined
-  return state.loading || isTurnActivePhase(phase ?? 'idle') || isWorkspacePending(state)
+  const key = workspacePendingKey(state.profileId ?? '', state.activeThreadId)
+  return Boolean(state.pendingPromptSends?.[key]) || isThreadTurnActive(state, state.activeThreadId) || isWorkspacePending(state)
 }

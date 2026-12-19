@@ -1,3 +1,4 @@
+import { coverMotion } from '../../lib/offscreenMotion'
 import { createContext, useContext, useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
 import { X } from '../../lib/icons'
 
@@ -48,6 +49,7 @@ export function Modal({
   if (!open) return null
   return (
     <div
+      ref={coverMotion}
       className={`modal-overlay ui-modal-overlay${className ? ` ${className}` : ''}`}
       role="dialog"
       aria-modal="true"

@@ -22,7 +22,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   home = mkdtempSync(join(tmpdir(), 'mousse-run-settings-screen-'))
-  store = new SettingsStore(MousseConfigStore.load(home))
+  store = new SettingsStore(MousseConfigStore.loadProfile(home))
 })
 
 afterEach(() => {
@@ -47,7 +47,7 @@ function show(initial?: Partial<MousseSettings['runs']>) {
   return { updates }
 }
 
-const saved = () => new SettingsStore(MousseConfigStore.load(home)).get().runs
+const saved = () => new SettingsStore(MousseConfigStore.loadProfile(home)).get().runs
 const resume = () => host.querySelector<HTMLButtonElement>('[aria-label="Resume after usage limits reset"]')!
 const click = (target: Element) => act(() => { (target as HTMLElement).click() })
 const optionLabels = () => {
@@ -115,18 +115,6 @@ describe('Settings > General > Runs', () => {
     expect(keepAwake().getAttribute('aria-checked')).toBe('false')
     click(keepAwake())
     expect(saved().keepAwake).toBe(true)
-  })
-
-  it('turns the New thread project picker off and on in the saved settings', () => {
-    show()
-    const picker = () => host.querySelector<HTMLElement>('[role="switch"][aria-label="Pick a project for new threads"]')!
-    // Absent counts as on.
-    expect(picker().getAttribute('aria-checked')).toBe('true')
-    click(picker())
-    expect(saved().newThreadPicker).toBe(false)
-    expect(picker().getAttribute('aria-checked')).toBe('false')
-    click(picker())
-    expect(saved().newThreadPicker).toBe(true)
   })
 
   it('choosing another count saves it and the description follows', () => {

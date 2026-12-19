@@ -5,7 +5,7 @@
  * an app a check started (`MOUSSE_CHECK`).
  */
 
-import { engineLimits, readEngineControl } from '../mms/netEngine/limits'
+import { engineLimits } from '../mms/netEngine/limits'
 
 export const MOUSSE_SCHEME = 'mousse'
 
@@ -35,14 +35,12 @@ export function pairLinkFrom(
 }
 
 /**
- * Whether this app registers itself for `mousse://`: packaged builds only, and not when a check started it. The
- * control `link-scheme-registered` (which an installed app ignores) registers anyway, so the check can fail.
+ * Whether this app registers itself for `mousse://`: a packaged build launched outside a check.
  */
 export function shouldRegisterMousseScheme(options: {
   packaged: boolean
   env: NodeJS.ProcessEnv
 }): boolean {
-  if (readEngineControl(options.env).control === 'link-scheme-registered') return true
   return options.packaged && !options.env.MOUSSE_CHECK
 }
 

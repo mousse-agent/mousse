@@ -30,17 +30,15 @@ const STUDIO = 'nod_0123456789abcdefghjkmnpqrs'
 const now = new Date().toISOString()
 const thread = (id: string, node?: string): Thread => ({
   id, name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0,
-  modelOverride: { llmProvider: 'claude-subscription', model: 'opus' }, ...(node ? { node } : {})
+  modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, ...(node ? { node } : {})
 }) as unknown as Thread
 const REMOTE = thread(`${STUDIO}:thread-a`, STUDIO)
 const LOCAL = thread('thread-a')
 
 const catalog = (): LlmProviderOption[] => [{ id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }] }]
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'ask' },
-  // This computer compacts at 128K; the studio at 300K.
-  context: { compactionEnabled: true, compactionTokens: 128_000, idleCompaction: 'suggest' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
 /** A skill of this computer only. */
@@ -62,7 +60,6 @@ function studioOptions(params: { threadId?: string; projectId?: string }) {
     providers: studioProviders,
     defaultModel: null,
     permission: studioPermission,
-    context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' },
     ...(studioSkills === 'unreadable' ? {} : { skills })
   }
 }

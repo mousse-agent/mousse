@@ -90,13 +90,13 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
   harnesses.push(harness)
   const sink = Object.fromEntries(['text', 'thinking', 'tool', 'nativeMessages', 'compaction', 'retry', 'progress', 'usage', 'providerRef', 'steerAccepted', 'providerMetrics', 'lineEdits'].map((name) => [name, vi.fn()])) as unknown as TurnSpec['sink']
   // Each turn hands over the history the previous one committed (`hello` per turn).
-  const spec = (binding: TurnSpec['binding'], previous?: TurnSpec['binding'], nativeHistory = previous ? 'hello' : ''): TurnSpec => ({
+  const spec = (binding: TurnSpec['binding'], previous?: TurnSpec['binding'], priorHistory = previous ? 'hello' : ''): TurnSpec => ({
     binding,
     ...(previous ? { previous } : {}),
-    input: { threadId: 't', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'hi', cwd: home, nativeHistory, signal: new AbortController().signal } as unknown as TurnInput,
+    input: { threadId: 't', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'hi', cwd: home, headEntryId: priorHistory || null, priorHistory, signal: new AbortController().signal } as unknown as TurnInput,
     sink,
     control: { drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    host: { mcp: null, context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
   })
   return { home, harness, calls, sessionCwds, agent, notices, spec, tick: (ms: number) => { clock += ms } }
 }

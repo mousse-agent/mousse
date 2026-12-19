@@ -13,6 +13,7 @@ import {
   type AttentionAnswer
 } from '../../shared/automations'
 import { narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import type { PullRequestWatchStatus } from '../../shared/pullRequests'
 import { isWorkflowPrompt } from '../../shared/jobPermissionEdit'
 import { tellMeOf, type ScheduledJob, type ScheduledJobRunRecord, type ScheduledWebhookDelivery, type Thread } from '../../shared/types'
 import { deliveryStartedRun, takesRequests } from '../../shared/requestTrigger'
@@ -40,7 +41,7 @@ export interface AutomationIndexSources {
   workflowApproval?(runId: string): Extract<AttentionAnswer, { kind: 'workflow_approval' }> | undefined
   /** A saved agent's name, for a job whose Who is one; undefined when it is gone. */
   savedAgentName?(definitionId: string): string | undefined
-  watchStatus?(threadId: string): { state: 'watching' | 'paused' | 'ended' | 'off'; nextCheckAt: string | null }
+  watchStatus?(threadId: string): Pick<PullRequestWatchStatus, 'mode' | 'state' | 'nextCheckAt'>
   /** Where a job's signed requests are posted. */
   requestUrl?(jobId: string): string
   /** A job's delivery log, newest first. */
@@ -307,10 +308,10 @@ function reasonText(reason: string): string {
 }
 
 
-function watchItem(thread: Thread, status: { state: string; nextCheckAt: string | null } | undefined, sources: AutomationIndexSources, computer: AutomationItem['computer']): AutomationItem {
+function watchItem(thread: Thread, status: Pick<PullRequestWatchStatus, 'state' | 'nextCheckAt'>, sources: AutomationIndexSources, computer: AutomationItem['computer']): AutomationItem {
   const pr = thread.pullRequest!
   const projectName = thread.projectId ? sources.projectName(thread.projectId) : undefined
-  const paused = status?.state === 'paused'
+  const paused = status.state === 'paused'
   return {
     key: `watch:${thread.id}`,
     kind: 'watch',
@@ -322,8 +323,8 @@ function watchItem(thread: Thread, status: { state: string; nextCheckAt: string 
     ...(thread.projectId ? { where: { projectId: thread.projectId, name: projectName ?? 'Removed project' } } : {}),
     paused: false,
     // A watch waits out a rate limit or a sign-out on its own; it is never a pause the person made.
-    ...(paused && status?.nextCheckAt ? { active: { at: status.nextCheckAt, state: 'waiting' as const, until: status.nextCheckAt, detail: 'Waiting to read the pull request again' } } : {}),
-    ...(status?.nextCheckAt && !paused ? { next: { at: status.nextCheckAt, timeZone: computer.timeZone } } : {}),
+    ...(paused && status.nextCheckAt ? { active: { at: status.nextCheckAt, state: 'waiting' as const, until: status.nextCheckAt, detail: 'Waiting to read the pull request again' } } : {}),
+    ...(status.nextCheckAt && !paused ? { next: { at: status.nextCheckAt, timeZone: computer.timeZone } } : {}),
     runs: [],
     notifyOnly: true,
     link: { kind: 'thread', threadId: thread.id },
@@ -362,18 +363,18 @@ export function buildAutomationIndex(sources: AutomationIndexSources): Automatio
   if (sources.watchStatus) {
     try {
       for (const thread of sources.threads()) {
-        if (thread.pullRequest?.watch !== 'notify' || thread.archivedAt || thread.botOwned) continue
-        let status: ReturnType<NonNullable<AutomationIndexSources['watchStatus']>> | undefined
+        if (!thread.pullRequest || thread.archivedAt || thread.botOwned) continue
         try {
-          status = sources.watchStatus(thread.id)
+          const status = sources.watchStatus(thread.id)
+          if (status.mode === 'notify' && (status.state === 'watching' || status.state === 'paused')) {
+            items.push(watchItem(thread, status, sources, computer))
+          }
         } catch {
-          status = undefined
+          if (!unavailable.includes('watches')) unavailable.push('watches')
         }
-        if (status && (status.state === 'off' || status.state === 'ended')) continue
-        items.push(watchItem(thread, status, sources, computer))
       }
     } catch {
-      unavailable.push('watches')
+      if (!unavailable.includes('watches')) unavailable.push('watches')
     }
   }
   return { items, computer: { name: computerName, timeZone }, unavailable, generatedAt: now.toISOString() }

@@ -35,16 +35,15 @@ async function fixture() {
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
   const services = await main.getProfileServices(alice.id)
+  await services.start()
   const captured: Context[] = []
   const outputs: AssistantMessage[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
   const model = services.providerAuth.models.getModels(provider.id)[0]
-  const modelRef = { providerId: provider.id, modelId: model.id }
+  const modelRef = { instanceId: `pi:${provider.id}`, providerId: provider.id, modelId: model.id }
   vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
   // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
   vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
-  // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-  services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
   // Definition turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; the
   // model's replies are `outputs` (or `setNext`).
   let custom: ((context: Context, signal: AbortSignal) => Promise<AssistantMessage>) | undefined
@@ -57,7 +56,7 @@ async function fixture() {
     } })
   const integrations = services.settings.get().integrations
   services.settings.set({
-    provider: { llmProvider: modelRef.providerId, model: modelRef.modelId },
+    provider: { instanceId: modelRef.instanceId, llmProvider: modelRef.providerId, model: modelRef.modelId },
     integrations: { ...integrations, tools: { enabled: true, enabledTools: ['read', 'write', 'question_ask', 'task_create'] } }
   })
   const thread = services.threads.createThread('Workflow agent fixture')
@@ -77,7 +76,7 @@ async function fixture() {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
 
-function agentSettings(name: string, modelRef: { providerId: string; modelId: string }, allowlist = ['read', 'write']) {
+function agentSettings(name: string, modelRef: { instanceId: string; providerId: string; modelId: string }, allowlist = ['read', 'write']) {
   const value = defaultAgentSettings({ name, slug: name.toLowerCase().replaceAll(' ', '-') + '-' + randomUUID().slice(0, 8) })
   value.primaryModel.ref = modelRef
   value.context.includeProjectInstructions = false

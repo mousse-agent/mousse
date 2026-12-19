@@ -45,7 +45,7 @@ interface Computer {
 }
 
 /** One computer: its profile, key, store with a connected row for the other computer, and the proof port. */
-function computer(options: { own: string; other: string; upgraded?: boolean; copyOf?: string }): Computer {
+function computer(options: { own: string; other: string; upgraded?: boolean; copyOf?: string; automatic?: boolean }): Computer {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hello-proof-')))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
   // A copied profile is the same computer: its key comes along.
@@ -63,7 +63,7 @@ function computer(options: { own: string; other: string; upgraded?: boolean; cop
   }
   const peers = new EnginePeerStore(db)
   if (!options.upgraded)
-    row = peers.add({ endpoint: options.other, fingerprint: 'f', grant: '1', name: 'other', state: 'connected', pairedAt: 1 }).localId
+    row = peers.add({ ...(options.automatic ? { source: 'account' as const, computerBinding: 'a'.repeat(64) } : {}), endpoint: options.other, fingerprint: 'f', grant: '1', name: 'other', state: 'connected', pairedAt: 1 }).localId
   const identity = new ComputerIdentity({ profileDir: dir })
   return {
     dir,
@@ -124,7 +124,7 @@ function connect(caller: Computer, owner: Computer, options: { ownerEndpoint?: s
   return { link, crossed, ...served }
 }
 
-function pair(options: { upgraded?: boolean } = {}) {
+function pair(options: { upgraded?: boolean; automatic?: boolean } = {}) {
   const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT, ...options })
   const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, ...options })
   return { caller, owner }
@@ -196,8 +196,6 @@ describe('a proven hello', () => {
     await expect(client.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
     expect(caller.computers.computerOf(caller.row)).toBe(owner.identity.id())
     expect(owner.computers.computerOf(owner.row)).toBe(caller.identity.id())
-    expect(owner.computers.aliasOf(owner.row)).toBe(caller.identity.id())
-    expect(owner.computers.aliasOf(CALLER_ENDPOINT)).toBe(caller.identity.id())
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
     expect(dispatched).toEqual(['pullRequests.list'])
   })
@@ -333,11 +331,13 @@ describe('a peer that sends no proof', () => {
     expect(caller.computers.computerOf(caller.row)).toBeUndefined()
   })
 
-  it('is refused on a pairing proven before: never downgraded', async () => {
-    const { caller, owner } = pair()
-    const first = connect(caller, owner)
-    await new EngineClient(first.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof }).hello('Caller')
-    first.link.cut()
+  it.each([true, false])('requires proof on first automatic hello or after a manual pin (automatic %s)', async (automatic) => {
+    const { caller, owner } = pair({ automatic })
+    if (!automatic) {
+      const first = connect(caller, owner)
+      await new EngineClient(first.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof }).hello('Caller')
+      first.link.cut()
+    }
     const second = connect(caller, owner)
     const plain = new EngineClient(second.link.outbound, { store: {} as never, verify: () => undefined })
     await expect(plain.hello('Caller')).rejects.toMatchObject({ code: 'peer_key_mismatch', details: { reason: 'proof_required' } })

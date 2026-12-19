@@ -22,7 +22,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   await main.start()
   try {
-    main.settings.set({ provider: { llmProvider: 'antigravity', model: 'account-model' } })
+    main.settings.set({ provider: { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'account-model' } })
     const inputs: Array<Parameters<AntigravityProviderService['chat']>[0]> = []
     const chat = vi.spyOn(main.antigravity, 'chat').mockImplementation(async (input) => {
       inputs.push(input)
@@ -41,11 +41,13 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
       threadId: thread.id
     })
     expect(chat).toHaveBeenCalledOnce()
-    expect(committed).toHaveBeenCalledWith(thread.id, expect.stringContaining('ACP answer'))
     const persisted = main.threads.loadThreadData(thread.id)
-    expect(persisted.llmContext?.messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'user', content: 'accepted guidance' }),
-      expect.objectContaining({ role: 'assistant', provider: 'antigravity', content: [{ type: 'text', text: 'ACP answer' }] })
+    const reply = persisted.messages.find((message) => message.role === 'assistant' && message.content === 'ACP answer')
+    expect(reply?.id).toBeTruthy()
+    expect(committed).toHaveBeenCalledWith(thread.id, reply!.id)
+    expect(persisted.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'user', content: 'accepted guidance', steered: true }),
+      expect.objectContaining({ role: 'assistant', content: 'ACP answer' })
     ]))
     await main.orchestrator.send({ content: 'second request', mode: 'agent' }, false, { threadId: thread.id })
     expect(inputs[1]?.history).toContain('first request')

@@ -1,7 +1,7 @@
 import { NetError, isId } from '../../../shared/net'
 import type { NodeId } from '../../../shared/net'
 import type { Clock } from '../contracts'
-import { CONNECTIONS_MARKER, type NetDatabase } from './database'
+import type { NetDatabase } from './database'
 
 /**
  * Whether another device of this user's own list is connected here, on this computer alone. `none`: no record, so
@@ -13,10 +13,9 @@ import { CONNECTIONS_MARKER, type NetDatabase } from './database'
  */
 export type ConnectionState = 'none' | 'connected' | 'disconnected' | 'held' | 'other'
 /**
- * What wrote a record: a person here, Allow for a held device, an invitation either side, a connect link either
- * side, or the one-time step for older stores.
+ * What writes a record: a person here, Allow for a held device, an invitation, or a connect link.
  */
-export type ConnectionSource = 'person' | 'allow' | 'invite' | 'join' | 'link' | 'account' | 'migration'
+export type ConnectionSource = 'person' | 'allow' | 'invite' | 'join' | 'link'
 type Written = 'connected' | 'disconnected' | 'held'
 
 export interface ConnectionEvent {
@@ -50,28 +49,14 @@ export class SqliteConnections {
     const row = this.db.database.prepare('SELECT source FROM net_connections WHERE node=?').get(node)
     return row ? String(row.source) : undefined
   }
-  /** The one-time step for a store from before this record: done, or not yet. */
-  migrated(): boolean {
-    return !!this.db.database
-      .prepare('SELECT 1 FROM net_local_markers WHERE name=?')
-      .get(CONNECTIONS_MARKER)
-  }
-  /**
-   * For a store from before this record: every device listed now counts as connected, so nothing that worked stops,
-   * and the marker is written in the same transaction, so this runs once.
-   */
-  migrate(listed: readonly NodeId[]): void {
-    if (this.migrated()) return
-    this.write(listed, 'connected', 'migration', { onlyUnrecorded: true, marker: true })
-  }
   set(node: NodeId, state: Written, source: ConnectionSource): void {
     if (!isId('node', node) || !KNOWN.has(state)) throw new NetError('bad_request')
-    this.write([node], state, source, { onlyUnrecorded: false, marker: false })
+    this.write([node], state, source, false)
   }
   /** Connects the devices that have no record yet; a device that was disconnected stays so. */
   connectUnrecorded(nodes: readonly NodeId[], source: ConnectionSource): void {
     const fresh = nodes.filter((node) => isId('node', node) && !this.states.has(node))
-    if (fresh.length) this.write(fresh, 'connected', source, { onlyUnrecorded: true, marker: false })
+    if (fresh.length) this.write(fresh, 'connected', source, true)
   }
   onChange(listener: (events: readonly ConnectionEvent[]) => void): () => void {
     this.listeners.add(listener)
@@ -82,7 +67,7 @@ export class SqliteConnections {
     nodes: readonly NodeId[],
     state: Written,
     source: ConnectionSource,
-    options: { onlyUnrecorded: boolean; marker: boolean }
+    onlyUnrecorded: boolean
   ): void {
     const now = this.clock.now(),
       written: NodeId[] = []
@@ -91,7 +76,7 @@ export class SqliteConnections {
         const held = this.db.database
           .prepare('SELECT state FROM net_connections WHERE node=?')
           .get(node)
-        if (held && (options.onlyUnrecorded || String(held.state) === state)) continue
+        if (held && (onlyUnrecorded || String(held.state) === state)) continue
         this.db.charge(1)
         this.db.database
           .prepare(
@@ -101,10 +86,6 @@ export class SqliteConnections {
           .run(node, state, source, now)
         written.push(node)
       }
-      if (options.marker)
-        this.db.database
-          .prepare('INSERT OR IGNORE INTO net_local_markers VALUES(?,?)')
-          .run(CONNECTIONS_MARKER, now)
       // Listeners end live work, so they run only once the record is durable.
       this.db.afterCommit(() => {
         const events: ConnectionEvent[] = []

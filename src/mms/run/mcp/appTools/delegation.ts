@@ -1,6 +1,6 @@
-import { Type, type JsonObject, type Tool, type ToolCall, type ToolResultMessage } from '@earendil-works/pi-ai'
+import type { JsonObject, Tool, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { recordSubagentCall } from '../../../../shared/subagentTools'
-import { isRunningVariant } from '../../../../shared/toolAliases'
 import type { LlmToolEvent, StreamingLlmToolEvent } from '../../../harness/turnEvents'
 import { hostingTurn } from '../../nativeHelpers'
 import {
@@ -15,23 +15,11 @@ import {
   type ToolTimeline
 } from './types'
 
-/** Named-agent wrapper input (`create_subagent`); `name` becomes the child thread title. */
-export interface NamedAgentToolRequest {
-  name: string
-  task: string
-  workspace?: 'shared' | 'isolated'
-  access?: 'read-only' | 'write'
-}
-/** Named-agent wrapper input (`recall_subagent`): a follow-up on the named child thread. */
-export interface NamedAgentRecallRequest extends Omit<NamedAgentToolRequest, 'name'> { agent: string; expectedAgentGeneration?: number; contextMode?: 'continue' | 'fresh'; resumeResult?: boolean }
-
 /** `delegate_task` arguments (docs/run-engine/SPEC.md §14.2). */
 export interface DelegateTaskInput {
   prompt: string
   /** Provider instance the child runs on (`claude`, `pi:openai`, ...); defaults to the caller's. */
   instanceId?: string
-  /** @deprecated Older `llmProvider` name; mapped to an instance id. `instanceId` wins when both are set. */
-  provider?: string
   model?: string
   /** The model's reasoning level (one of its `efforts` from `model_list`); needs `model`. Absent: its default. */
   effort?: string
@@ -76,7 +64,7 @@ export interface SubagentRef {
 
 /**
  * Delegation tools (SPEC §14.2, `ToolHost`). Host-minted per turn; never accepted from protocol
- * input. The named-agent tools are thin wrappers the host builds on `delegateTask`.
+ * input.
  */
 export interface DelegationToolHost {
   delegateTask(input: DelegateTaskInput, call: DelegationToolCall): Promise<unknown>
@@ -92,22 +80,12 @@ export interface DelegationToolHost {
   listComputers(): Promise<unknown> | unknown
   /** The agents and models a subagent or thread may run on, here or on `computer` (`model_list`). */
   listModels?(input: { computer?: string }): Promise<unknown> | unknown
-  /**
-   * The retired merge tools (`integrate_delegation`, `integrate_subagent`): a finished task's frozen result, with a
-   * note that Mousse merged nothing. They stay callable for older transcripts and agents.
-   */
-  reportResult(input: SubagentRef): Promise<unknown> | unknown
-  named: {
-    create(input: NamedAgentToolRequest, call: DelegationToolCall): Promise<unknown>
-    createBatch(input: NamedAgentToolRequest[], call: DelegationToolCall): Promise<unknown>
-    recall(input: NamedAgentRecallRequest, call: DelegationToolCall): Promise<unknown>
-  }
 }
 
-/** Delegation tool schemas (SPEC §14.2) plus the named-agent compatibility wrappers. */
+/** Tool schemas for subagent operations. */
 const DELEGATION_TOOLS: Tool[] = [
-  { name: 'delegate_task', description: 'Start a new subagent on its own thread and return at once with its delegationId. Mousse sends you a notice with the result when it finishes. title is a short role-like name ("API reviewer"), unique among your subagents: it is how you address the subagent later (subagent in thread_send, thread_wait and thread_stop); when it is taken the call returns title_taken and starts nothing. A subagent has everything you have: your shell, your tools, your MCP servers, your skills and your permission mode, never more. workspace isolated gives it a worktree of its own; shared runs it in your own folder, where its edits land in your files as it makes them. readOnly true starts the narrow kind instead (an explorer, a read-only reviewer or researcher): it works in your folder and can only read files and the web and use Mousse\'s read-only tools, with no shell, no edits and no other MCP servers. role is a label and changes nothing. Mousse never merges a subagent\'s files into yours: the notice gives the base and result snapshots (pinned under refs/mousse/), where it worked and the Git state it left, and you bring the work in with git. instanceId (the agent to run, such as "claude" or "pi:openai"), model and effort (its reasoning level) default to yours; take them from model_list, and pass effort only with model. A model or agent that is not offered, or is signed out, is refused with the reason and nothing starts: tell the user, never pick another yourself. provider is the older name form of instanceId. computer runs the subagent on another of the user\'s computers (a name from computer_list), in its copy of this repository and under its own agents; there instanceId and model default to that computer\'s. It runs there until it ends or is stopped; maxMinutes, when you give it, stops it after that many minutes of running time (time it waits for a person\'s answer does not count). It expires with your thread. Its result names the branch its work is on there.',
-    parameters: Type.Object({ prompt: Type.String(), title: Type.String(), instanceId: Type.Optional(Type.String()), provider: Type.Optional(Type.String()), model: Type.Optional(Type.String()), effort: Type.Optional(Type.String()), role: Type.Optional(Type.String()),
+  { name: 'delegate_task', description: 'Start a new subagent on its own thread and return at once with its delegationId. Mousse sends you a notice with the result when it finishes. title is a short role-like name ("API reviewer"), unique among your subagents: it is how you address the subagent later (subagent in thread_send, thread_wait and thread_stop); when it is taken the call returns title_taken and starts nothing. A subagent has everything you have: your shell, your tools, your MCP servers, your skills and your permission mode, never more. workspace isolated gives it a worktree of its own; shared runs it in your own folder, where its edits land in your files as it makes them. readOnly true starts the narrow kind instead (an explorer, a read-only reviewer or researcher): it works in your folder and can only read files and the web and use Mousse\'s read-only tools, with no shell, no edits and no other MCP servers. role is a label and changes nothing. Mousse never merges a subagent\'s files into yours: the notice gives the base and result snapshots (pinned under refs/mousse/), where it worked and the Git state it left, and you bring the work in with git. instanceId (the agent to run, such as "claude" or "pi:openai"), model and effort (its reasoning level) default to yours; take them from model_list, and pass effort only with model. A model or agent that is not offered, or is signed out, is refused with the reason and nothing starts: tell the user, never pick another yourself. computer runs the subagent on another of the user\'s computers (a name from computer_list), in its copy of this repository and under its own agents; there instanceId and model default to that computer\'s. It runs there until it ends or is stopped; maxMinutes, when you give it, stops it after that many minutes of running time (time it waits for a person\'s answer does not count). It expires with your thread. Its result names the branch its work is on there.',
+    parameters: Type.Object({ prompt: Type.String(), title: Type.String(), instanceId: Type.Optional(Type.String()), model: Type.Optional(Type.String()), effort: Type.Optional(Type.String()), role: Type.Optional(Type.String()),
       workspace: Type.Union([Type.Literal('isolated'), Type.Literal('shared')]), readOnly: Type.Optional(Type.Boolean()),
       wake: Type.Optional(Type.Union([Type.Literal('always'), Type.Literal('settled_only')])),
       computer: Type.Optional(Type.String()),
@@ -119,41 +97,11 @@ const DELEGATION_TOOLS: Tool[] = [
   { name: 'task_status', description: 'Status of a subagent task, with its result once finished (bounded) and, for a task that changed files, workspaceResult: its base and result snapshots, where it worked and the Git state it left. Pass the delegationId, or the subagent title for its latest task. Reading a result acknowledges it.', parameters: Type.Object({ delegationId: Type.Optional(Type.String()), subagent: Type.Optional(Type.String()) }) },
   { name: 'task_cancel', description: 'Cancel a subagent task and everything that subagent delegated, deepest first. Pass the delegationId, or the subagent title to cancel all of its open tasks.', parameters: Type.Object({ delegationId: Type.Optional(Type.String()), subagent: Type.Optional(Type.String()) }) },
   { name: 'list_delegations', description: 'List the tasks this thread delegated, with their status.', parameters: Type.Object({}) },
-  { name: 'integrate_delegation', description: 'Retired: Mousse no longer merges subagent results. Returns the finished task\'s result (base and result snapshots, where it worked, the Git state it left) so you can bring it in with git. Pass the delegationId, or the subagent title for its latest finished task.', parameters: Type.Object({ delegationId: Type.Optional(Type.String()), subagent: Type.Optional(Type.String()) }) },
-  { name: 'create_subagent', description: 'Named wrapper over delegate_task: starts a child thread titled with the name and returns at once. Defaults to a read-only subagent in your folder; access write gives it everything you have, in a worktree of its own.',
-    parameters: Type.Object({ name: Type.String(), task: Type.String(),
-      workspace: Type.Optional(Type.Union([Type.Literal('shared'), Type.Literal('isolated')])),
-      access: Type.Optional(Type.Union([Type.Literal('read-only'), Type.Literal('write')])) }) },
-  { name: 'create_subagents', description: 'Start several named delegated tasks at once (see create_subagent).', parameters: Type.Object({ agents: Type.Array(Type.Object({ name: Type.String(), task: Type.String(), workspace: Type.Optional(Type.Union([Type.Literal('shared'), Type.Literal('isolated')])), access: Type.Optional(Type.Union([Type.Literal('read-only'), Type.Literal('write')])) }), { minItems: 1 }) }) },
-  { name: 'integrate_subagent', description: 'Retired named wrapper over integrate_delegation: returns the latest finished task\'s result for the named child; merges nothing.', parameters: Type.Object({ agent: Type.String(), episodeId: Type.Optional(Type.String()), expectedResultSha: Type.Optional(Type.String()), expectedDestinationSha: Type.Optional(Type.String()) }) },
-  { name: 'recall_subagent', description: 'Send a follow-up task to an existing named child thread; returns at once and wakes you when it finishes.',
-    parameters: Type.Object({ agent: Type.String(), task: Type.String(), expectedAgentGeneration: Type.Optional(Type.Integer({ minimum: 0 })),
-      workspace: Type.Optional(Type.Union([Type.Literal('shared'), Type.Literal('isolated')])),
-      access: Type.Optional(Type.Union([Type.Literal('read-only'), Type.Literal('write')])),
-      contextMode: Type.Optional(Type.Union([Type.Literal('continue'), Type.Literal('fresh')])), resumeResult: Type.Optional(Type.Boolean()) }) },
   { name: 'list_subagents', description: 'List your subagents, one row per subagent: title, childThreadId, state, latest delegationId, whether a result is unread, workspace, provider and model, and for one on another computer, that computer and remoteThreadId, its thread there (the id thread_read and the other thread tools take).', parameters: Type.Object({}) },
   { name: 'computer_list', description: 'List the user\'s other computers you may start subagents or threads on (thread_create with computer): name, whether it is online, whether it has this repository, and the Mousse version it runs ("unknown" when it does not say). Each of them decides what your agents may do there. Their threads can also be listed and searched (thread_list and thread_search with computer) and read by their ids. A computer paired one way (it uses this one, which never calls it) is not listed; naming one is refused with computer_not_used. Starts nothing.', parameters: Type.Object({}) },
   { name: 'model_list', description: 'List the agents and models you can start a subagent or a thread (thread_create) on, as the model picker offers them: each entry\'s instanceId and name, whether it is ready (else why not), whether it can run subagents, and its models with their reasoning levels (effort). current is what you run on. Match the model the user names to a model id here; never guess ids. computer (a name from computer_list) lists that computer\'s instead, for thread_create computer. Starts nothing.',
     parameters: Type.Object({ computer: Type.Optional(Type.String()) }) }
 ]
-
-/** Every name `dispatchDelegationTool` runs, the hidden compatibility aliases included. */
-export const DELEGATION_TOOL_NAMES: ReadonlySet<string> = new Set(DELEGATION_TOOLS.map((tool) => tool.name))
-
-/**
- * The tools both the pi loop and the Mousse MCP server offer, in one list. The older names
- * (`create_subagent(s)`, `integrate_delegation`, `integrate_subagent`) stay dispatchable for replayed transcripts and
- * older agents but are not listed. `task_status`, `task_cancel`, `list_subagents`, `continue_subagent`,
- * `recall_subagent` and `list_delegations` are variants of the thread tools now (`toolVariant`): `thread_wait`,
- * `thread_stop`, `thread_list` and `thread_send` with `subagent`, `delegationId` or `scope: family`, and
- * `thread_read view: delegations`.
- */
-export const LISTED_DELEGATION_TOOL_NAMES = ['delegate_task', 'answer_subagent', 'computer_list', 'model_list'] as const
-
-/** Definitions shared by the pi loop and the Mousse MCP server, so both offer identical schemas. */
-export function delegationToolDefinitions(names: readonly string[] = LISTED_DELEGATION_TOOL_NAMES): Tool[] {
-  return DELEGATION_TOOLS.filter((tool) => names.includes(tool.name))
-}
 
 function requireString(input: Record<string, unknown>, key: string, message: string): string {
   const value = input[key]
@@ -170,7 +118,7 @@ function subagentRef(args: Record<string, unknown>, tool: string): SubagentRef {
 }
 
 /** Runs one delegation tool call against the turn's host (also used by the pi replay kit). */
-export async function dispatchDelegationTool(host: DelegationToolHost, toolCall: ToolCall): Promise<unknown> {
+async function dispatchDelegationTool(host: DelegationToolHost, toolCall: ToolCall): Promise<unknown> {
   const args = (toolCall.arguments ?? {}) as Record<string, unknown>
   const call: DelegationToolCall = { toolCallId: toolCall.id }
   switch (toolCall.name) {
@@ -183,7 +131,8 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
         throw new Error('workspace of kind "subagent" is "isolated" (the default: a worktree of its own) or "shared" (your own folder).')
       if (args.wake !== undefined && args.wake !== 'always' && args.wake !== 'settled_only') throw new Error('wake must be always or settled_only')
       if (args.readOnly !== undefined && typeof args.readOnly !== 'boolean') throw new Error('readOnly must be true or false')
-      for (const key of ['instanceId', 'provider', 'model', 'effort', 'role'] as const)
+      if (args.provider !== undefined) throw new Error('Use instanceId from model_list to select a provider entry.')
+      for (const key of ['instanceId', 'model', 'effort', 'role'] as const)
         if (args[key] !== undefined && (typeof args[key] !== 'string' || !String(args[key]).trim())) throw new Error(`${key} must be a non-empty string`)
       if (args.computer !== undefined && (typeof args.computer !== 'string' || !args.computer.trim())) throw new Error('computer must be a non-empty string: a name from computer_list')
       if (args.maxMinutes !== undefined && !(Number.isInteger(args.maxMinutes) && (args.maxMinutes as number) >= 1))
@@ -193,7 +142,7 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
       if (args.effort !== undefined && args.model === undefined) throw new Error('effort needs model: name the model (model_list shows yours as current) with its reasoning level')
       const title = requireString(args, 'title', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.').trim()
       return host.delegateTask({ prompt, title, workspace, wake: args.wake as DelegateTaskInput['wake'],
-        instanceId: args.instanceId as string | undefined, provider: args.provider as string | undefined, model: args.model as string | undefined, role: args.role as string | undefined,
+        instanceId: args.instanceId as string | undefined, model: args.model as string | undefined, role: args.role as string | undefined,
         ...(args.effort !== undefined ? { effort: (args.effort as string).trim() } : {}),
         ...(args.readOnly === true ? { readOnly: true } : {}),
         ...(args.computer !== undefined ? { computer: (args.computer as string).trim() } : {}),
@@ -221,23 +170,6 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
       return host.taskCancel(subagentRef(args, 'task_cancel'), call)
     case 'list_delegations':
       return host.listDelegations()
-    case 'integrate_delegation':
-      return host.reportResult(subagentRef(args, 'integrate_delegation'))
-    case 'create_subagent': {
-      if (typeof args.name !== 'string' || typeof args.task !== 'string') throw new Error('Named subagent requires name and task')
-      return host.named.create(args as unknown as NamedAgentToolRequest, call)
-    }
-    case 'create_subagents': {
-      const agents = args.agents as NamedAgentToolRequest[] | undefined
-      if (!Array.isArray(agents) || agents.some((agent) => typeof agent?.name !== 'string' || typeof agent?.task !== 'string')) throw new Error('Parallel named assignments require names and tasks')
-      return host.named.createBatch(agents, call)
-    }
-    case 'integrate_subagent':
-      return host.reportResult({ subagent: requireString(args, 'agent', 'integrate_subagent requires the agent name') })
-    case 'recall_subagent': {
-      if (typeof args.agent !== 'string' || typeof args.task !== 'string' || args.contextMode !== undefined && !['continue', 'fresh'].includes(String(args.contextMode))) throw new Error('Recall requires agent and task')
-      return host.named.recall(args as unknown as NamedAgentRecallRequest, call)
-    }
     case 'list_subagents':
       return host.listSubagents()
     case 'computer_list':
@@ -318,21 +250,16 @@ export interface DelegationToolsHost {
 }
 
 /**
- * The delegation tools of the registry. The listed ones carry the MCP extra `clientRequestId`; the older names are hidden and run in process only, as before.
+ * Subagent operations for the registry, including the handlers behind thread tool variants.
  */
 export function delegationTools(host: DelegationToolsHost): MousseTool[] {
-  const listed = new Set<string>(LISTED_DELEGATION_TOOL_NAMES)
   const tool = (definition: Tool, extra: Record<string, JsonSchema>): MousseTool => ({
     name: definition.name,
     description: definition.description,
     inputSchema: plainSchema(definition, extra),
     definition: () => definition,
-    // No delegation tool writes the caller's workspace: the retired merge tools only report a result.
     access: 'actsAsCaller',
     class: 'delegation',
-    // The older names are neither listed nor callable over MCP; they still run in process. A variant of a thread tool
-    // is registered as that (`ToolRegistry.register`), never listed, and called under either name.
-    ...(listed.has(definition.name) || isRunningVariant(definition.name) ? {} : { listed: () => false, callable: 'in_process' as const }),
     // A read-only subagent may start (read-only) subagents and follow them; `delegateTask` checks the
     // workspace of each one.
     readOnlySafe: true,
@@ -345,19 +272,16 @@ export function delegationTools(host: DelegationToolsHost): MousseTool[] {
       // A native helper's call is not the thread's own turn: what it reads never acknowledges the thread's notices (§2.7).
       const delegation = hostingTurn(ctx.turn) === ctx.turn ? own : Object.assign(Object.create(own) as DelegationToolHost, { taskStatus: (ref: SubagentRef) => own.taskStatus(ref, { acknowledge: false }) })
       // Tool arguments arrive as parsed JSON (MCP or Pi), so they are JSON values. `thread_send` names a follow-up's
-      // subagent and its text content, which `continue_subagent` called prompt and `recall_subagent` agent and task.
-      const named = definition.name === 'continue_subagent' && args.prompt === undefined ? { ...args, prompt: args.content }
-        : definition.name === 'recall_subagent' ? { ...args, agent: args.agent ?? args.subagent, task: args.task ?? args.content } : args
-      const call: ToolCall = { type: 'toolCall', id: ctx.toolCallId, name: definition.name, arguments: named as JsonObject }
+      // subagent and its text content, which the internal handler calls `prompt`.
+      const input = definition.name === 'continue_subagent' && args.prompt === undefined ? { ...args, prompt: args.content } : args
+      const call: ToolCall = { type: 'toolCall', id: ctx.toolCallId, name: definition.name, arguments: input as JsonObject }
       return { text: await dispatchWithTimeline(delegation, call, ctx) }
     }
   })
   return DELEGATION_TOOLS.map((definition) => {
     // All three act on the caller's own thread or subagent, which the host's handler checks; they stay `actsAsCaller`
     // rather than loosening the thread-writing scope check for other tools.
-    // `continue_subagent` and `recall_subagent` are `thread_send`'s variants: the same clientRequestId starts one follow-up
-    // under either name.
-    if (definition.name === 'delegate_task' || definition.name === 'continue_subagent' || definition.name === 'recall_subagent' || definition.name === 'answer_subagent')
+    if (definition.name === 'delegate_task' || definition.name === 'continue_subagent' || definition.name === 'answer_subagent')
       return tool(definition, { clientRequestId: CLIENT_REQUEST_ID_SCHEMA })
     return tool(definition, {})
   })

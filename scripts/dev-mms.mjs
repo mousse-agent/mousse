@@ -1,15 +1,22 @@
 import { spawn } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import electronPath from 'electron'
-import { buildCli } from './build-cli.mjs'
-import { ensureElectron } from './ensure-electron.mjs'
-import { ensureNodePtyHelperExecutable } from './ensure-native-executables.mjs'
-import { developmentDaemonInvocation } from './development-runtime.mjs'
+import { ensureDeps } from './ensure-deps.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-ensureElectron()
-ensureNodePtyHelperExecutable()
+try {
+  ensureDeps(root)
+} catch (err) {
+  console.error(`[dev:mms] ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+}
+
+const [{ default: electronPath }, { buildCli }, { developmentDaemonInvocation }] = await Promise.all([
+  import('electron'),
+  import('./build-cli.mjs'),
+  import('./development-runtime.mjs')
+])
+
 await buildCli({ watch: false })
 const invocation = developmentDaemonInvocation(root)
 if (invocation.runtime.sharedGlobalHome) {

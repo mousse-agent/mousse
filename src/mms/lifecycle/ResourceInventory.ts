@@ -18,7 +18,7 @@ import { canonicalPathAsync, comparablePath, gitCommonDirAsync } from './canonic
 import { checkRepoPrograms } from '../git/repoPrograms'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
 import { findListedWorktreeAsync } from './worktreeRegistry'
-import { readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordFile, threadRecordPath } from '../data/threadRecords'
+import { DURABLE_SESSION_RECORD, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordFile, threadRecordPath } from '../data/threadRecords'
 import { THREAD_DB_FILE } from '../data/threadDb/threadDbEngine'
 import { threadDbWriteCount } from '../data/threadDb/threadDbClient'
 
@@ -674,7 +674,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     noteThreadDatabase(task.location)
     if (existsSync(dbFile)) {
       const agentsPath = `${dbFile}#agents.json`
-      const sessionsPath = `${dbFile}#mousse-agent-sessions.json`
+      const sessionsPath = threadRecordPath(task.location, DURABLE_SESSION_RECORD)
       const messagesPath = `${dbFile}#messages.json`
       try {
         const stat = lstatSync(dbFile)
@@ -690,8 +690,18 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
         preloadedSources.set(sessionsPath, { error: message })
         preloadedSources.set(messagesPath, { error: message })
       }
+    } else {
+      const standaloneSessions = join(task.location, DURABLE_SESSION_RECORD)
+      noteLifecycleRead(standaloneSessions)
+      try {
+        if (lstatSync(standaloneSessions, { throwIfNoEntry: false })) {
+          result.blockers.push(`Unsupported standalone session record: ${standaloneSessions}`)
+        }
+      } catch (error) {
+        result.blockers.push(`Cannot verify session ownership ${standaloneSessions}: ${(error as Error).message}`)
+      }
     }
-    for (const name of ['agents.json', 'mousse-agent-sessions.json']) {
+    for (const name of ['agents.json', DURABLE_SESSION_RECORD]) {
       const found = source(threadRecordPath(task.location, name))
       if (!found) continue
       if (!Array.isArray(found.data)) { result.blockers.push(`Invalid ${name} collection`); continue }

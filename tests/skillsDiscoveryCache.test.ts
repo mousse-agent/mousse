@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { SkillsRegistry } from '../src/mms/integrations/skills/SkillsRegistry'
-import { createLegacySingleProfileContext } from '../src/mms/integrations/profileContext'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { prepareSkills } from '../src/mms/run/mcp/appTools/assemble'
 import { getDefaultSettings } from '../src/shared/settings'
 
@@ -17,7 +17,7 @@ async function writeSkill(dir: string, name: string, body = 'Use it.'): Promise<
 }
 
 function registry(): SkillsRegistry {
-  return new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: join(root, 'profile') }))
+  return new SkillsRegistry(testProfileContext({ profileRoot: join(root, 'profile') }))
 }
 
 beforeAll(async () => {

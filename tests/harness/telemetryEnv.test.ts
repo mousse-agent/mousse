@@ -177,8 +177,8 @@ describe('a warm connection toggled off → own setting → off', () => {
         return { ...base.create(context), stop: () => { runtime.stopped = true } }
       }
     }
-    const noSwitch = adapterDriver({ ...new PiStubAdapter(), driver: 'grok' } as ProviderAdapter)
-    const harness = testHarness({ drivers: [driver, noSwitch], instances: store({ 'pi:openrouter': { driver: 'pi', enabled: true }, grok: { driver: 'grok', enabled: true } }), profileHome: tempDir('mousse-tel-pi-') })
+    const noSwitch = adapterDriver({ ...new PiStubAdapter(), driver: 'opencode' } as ProviderAdapter)
+    const harness = testHarness({ drivers: [driver, noSwitch], instances: store({ 'pi:openrouter': { driver: 'pi', enabled: true }, opencode: { driver: 'opencode', enabled: true } }), profileHome: tempDir('mousse-tel-pi-') })
     const instanceId = 'pi:openrouter'
     const noop = () => {}
     const turn = async () => {
@@ -188,7 +188,7 @@ describe('a warm connection toggled off → own setting → off', () => {
         input: { runId: `r${entered}`, attemptId: `a${entered}`, threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'openrouter', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
         sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
         control: { drainSteer: () => undefined, heartbeat: noop },
-        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
       })
     }
     try {
@@ -217,7 +217,7 @@ describe('a warm connection toggled off → own setting → off', () => {
       await vi.waitFor(() => expect(runtimes[1]!.stopped).toBe(true))
 
       // An agent without a switch refuses the setting.
-      await expect(harness.instances.configure('grok', { telemetry: 'off' })).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(harness.instances.configure('opencode', { telemetry: 'off' })).rejects.toMatchObject({ code: 'unsupported' })
     } finally {
       harness.stop()
     }

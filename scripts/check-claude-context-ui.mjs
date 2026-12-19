@@ -18,14 +18,28 @@ try {
       contents: `
     import React from 'react';import {createRoot} from 'react-dom/client';
     import {ComposerFooter} from './src/renderer/components/ComposerFooter';
+    import {normalizeContextSettings} from './src/shared/settings';
+    import {setContextRingInComposer} from './src/renderer/lib/contextRingSetting';
+    import {takePendingSettingsRequest} from './src/renderer/lib/settingsNavigation';
     import {useAppStore} from './src/renderer/stores/appStore';
     const measured={percent:20,used:20000,limit:100000,modelName:'claude-reported-model',source:'measured',processedTokens:30000,categories:[{label:'Conversation',color:'#aaa',tokens:20000}]};
     const unknown={percent:0,used:80,limit:0,modelName:'opus:low',source:'estimated',categories:[{label:'Conversation',color:'#aaa',tokens:80}]};
     const noop=()=>{};
+    setContextRingInComposer(true);
     function Fixture(){const[provider,setProvider]=React.useState('claude-subscription');const[usage,setUsage]=React.useState(unknown);const[open,setOpen]=React.useState(false);
       return <><button id="known" onClick={()=>{setProvider('claude-subscription');setUsage(measured);setOpen(false)}}>Known</button><button id="api" onClick={()=>{setProvider('anthropic');setUsage(measured);setOpen(false)}}>API</button><button id="native-other" onClick={()=>{setProvider('antigravity');setOpen(false)}}>Other native</button>
-      <ComposerFooter chatMode="agent" onChatModeChange={noop} enabledSkills={[]} providers={[{id:provider,label:provider,models:[{id:'opus:low',label:'Opus'}]}]} selectedProviderId={provider} selectedModelId="opus:low" modelMenuOpen={false} onModelMenuOpenChange={noop} onModelSelect={noop} onOpenSettings={noop} contextUsage={usage} contextOpen={open} onContextOpenChange={setOpen} onAttachClick={noop}/>
-      <button id="settings-state" onClick={()=>document.body.dataset.settingsOpen=String(useAppStore.getState().settingsOpen)}>Read settings</button></>}
+      <ComposerFooter run={{
+        providers: [{ id: provider, llmProvider: provider, label: provider, models: [{ id: 'opus:low', label: 'Opus' }],
+          ...(provider === 'antigravity' ? { caps: { contextUsage: 'none' } } : {}) }],
+        selectedProviderId: provider, selectedModelId: 'opus:low', modelMenuOpen: false,
+        onModelMenuOpenChange: noop, onModelSelect: noop, onOpenSettings: noop,
+        contextUsage: usage, contextCompactionSetting: normalizeContextSettings(),
+        contextOpen: open, onContextOpenChange: setOpen
+      }}/>
+      <button id="settings-state" onClick={()=>{
+        document.body.dataset.settingsOpen=String(useAppStore.getState().settingsOpen);
+        document.body.dataset.settingsRequest=JSON.stringify(takePendingSettingsRequest());
+      }}>Read settings</button></>}
     createRoot(document.getElementById('root')).render(<Fixture/>);
   `
     },
@@ -49,13 +63,15 @@ try {
     app.whenReady().then(async()=>{const win=new BrowserWindow({show:false,webPreferences:{preload:join(process.argv[2],'preload.cjs'),sandbox:true,contextIsolation:true}});
       win.webContents.on('console-message',event=>console.log('renderer',event.message));
       try{await win.loadFile(join(process.argv[2],'fixture.html'));await pause(100);const js=code=>win.webContents.executeJavaScript(code);const click=async selector=>{await js('document.querySelector('+JSON.stringify(selector)+').click()');await pause(30)};
-        assert.equal(await js('document.querySelector(".context-usage-btn").getAttribute("aria-label")'),'Context usage, model capacity not reported yet');
-        await click('.context-usage-btn');let text=await js('document.querySelector(".context-usage-popover").textContent');assert(text.includes('capacity not reported yet'));assert(text.includes('Claude Opus · Low'));assert(!text.includes('0%'));
-        await click('[aria-label="Context compaction settings"]');await click('#settings-state');assert.equal(await js('document.body.dataset.settingsOpen'),'true');assert.equal(await js('location.hash'),'#settings-context-compaction');
-        await click('#known');assert.equal(await js('document.querySelector(".context-usage-btn").getAttribute("aria-label")'),'Context usage 20% full');await click('.context-usage-btn');text=await js('document.querySelector(".context-usage-popover").textContent');assert(text.includes('claude-reported-model'));assert(text.includes('20%'));assert(text.includes('20K of 100K tokens'));assert(text.includes('30K tokens across model calls'));
+        assert.equal(await js('!!document.querySelector(".context-usage-btn")'),false);
+        await click('#known');await click('.context-usage-btn');
+        const text=await js('document.querySelector(".context-usage-popover").textContent');
+        assert(text.includes('20%'));assert(text.includes('20K of 100K'));assert(text.includes('30K tokens across model calls'));
+        await click('[aria-label="Change Compact context"]');await click('#settings-state');assert.equal(await js('document.body.dataset.settingsOpen'),'true');
+        assert.deepEqual(await js('JSON.parse(document.body.dataset.settingsRequest)'), { section: 'agents', anchor: 'agents-context-compaction' });
         await click('#api');assert(await js('!!document.querySelector(".context-usage-btn")'));
         await click('#native-other');assert.equal(await js('!!document.querySelector(".context-usage-btn")'),false);
-        console.log('Claude context UI passed: visible native meter, honest unknown capacity, measured model/tokens, context settings action, API meter retained.');win.destroy();app.quit();
+        console.log('Context UI passed: measured usage, unknown capacity, Compact context settings, and provider capabilities.');win.destroy();app.quit();
       }catch(error){console.error(error);win.destroy();app.exit(1)}
     });
   `

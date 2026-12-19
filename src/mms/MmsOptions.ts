@@ -1,5 +1,4 @@
 import type { OpenExternalFn } from './integrations/mcp/McpOAuthProvider'
-import type { TerminalSendSink } from './terminals/PtyManager'
 import type { MmsOwnerKind } from './ownership/MmsOwnerLease'
 import type { MmsProfileServices } from './MmsProfileServices'
 import type { NetRuntime, NetService } from './net/NetService'
@@ -11,7 +10,6 @@ export interface MmsOptions {
   repoRoot?: string
   headless?: boolean
   openExternal?: OpenExternalFn
-  onTerminalEvent?: TerminalSendSink
   /**
    * Owner surface kind for the exclusive home lease.
    * Production GUI / service / writable CLI must set this (or accept default 'cli').

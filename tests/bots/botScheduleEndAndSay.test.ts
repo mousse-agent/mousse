@@ -15,7 +15,7 @@ it.each([false, true])('an unfinished scheduler claim retried after the stale cu
   const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' }, 'owner')
   await f.bots.reconcileOnStartup()
   recordTickerHeartbeat(false, join(f.base, 'mousse-home'), new Date(T0))
-  const store = new ScheduledJobStore(MousseConfigStore.load(join(f.base, 'mousse-home')))
+  const store = new ScheduledJobStore(MousseConfigStore.loadProfile(join(f.base, 'mousse-home')))
   const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('no run') } }, store)
   scheduler.setClock(() => new Date(f.clock.now))
   scheduler.setBotRunner({ findOccurrence: (input) => f.bots.findScheduledOccurrence(input), runOccurrence: (input) => f.bots.runScheduledOccurrence(input) })
@@ -52,21 +52,11 @@ it('a failed message transaction leaves no occurrence record and can be retried'
   expect(chatOf(f, botId).filter((row) => row.text === 'Take your pills')).toHaveLength(1)
 })
 
-it.each([false, true])('a fixed line missing ownerAsked is repaired and said (restore: %s)', async restore => {
-  const { MousseConfigStore, jobToDefinition } = await import('../../src/mms/config/MousseConfigStore')
-  const { ScheduledJobStore } = await import('../../src/mms/scheduled/ScheduledJobStore')
+it('keeps the owner’s fixed line and provenance in the scheduled job', async () => {
   const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Hello' }, 'owner')
-  const config = (f.scheduler as unknown as { store: { config: InstanceType<typeof MousseConfigStore> } }).store.config
-  config.updateScheduledSection({ jobs: f.scheduler.listJobs().map(row => {
-    const definition = jobToDefinition(row)
-    if (row.id === entry.jobId) delete definition.bot!.ownerAsked
-    return definition
-  }) })
-  if (restore) new ScheduledJobStore(config).restoreDroppedFields()
   expect(f.scheduler.getJob(entry.jobId)!.bot).toMatchObject({ say: 'Hello', ownerAsked: true })
   await f.bots.reconcileOnStartup()
   await f.tickSchedules(new Date(T0 + 5 * MIN))
   expect(chatOf(f, botId).filter(row => row.text === 'Hello')).toHaveLength(1)
-  expect(f.scheduler.getJob(entry.jobId)!.bot?.ownerAsked).toBe(true)
   expect(f.store.listActivations(botId).filter(row => row.lane === 'run')).toEqual([])
 })
