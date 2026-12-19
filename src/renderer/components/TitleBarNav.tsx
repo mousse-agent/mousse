@@ -23,7 +23,7 @@ import { cardTitle } from '../chat/components/agent-elements/tools/subagent-card
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { openingCueOf, useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
-import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
+import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { ThreadOpeningTitle } from './ThreadOpening'
 import './titleBarNav.css'
 
@@ -331,7 +331,7 @@ export function ThreadPath() {
   const chats = useChatsStore((s) => s.snapshot.chats)
   const chatThreadIds = useMemo(() => new Set(chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : []))), [chats])
   // A native subagent open on its own page is one step below its thread.
-  const nativeView = useNativeSubagentViewStore((s) => (s.open && s.open.threadId === activeThreadId ? s.open : null))
+  const nativeView = useNativeSubagentViewStore((s) => nativeSubagentOverChat(s.open, activeThreadId))
   const showNative = useNativeSubagentViewStore((s) => s.show)
   const closeNative = useNativeSubagentViewStore((s) => s.close)
   const nativeCards = useNativeSubagents(nativeView ? activeThreadId : null)
