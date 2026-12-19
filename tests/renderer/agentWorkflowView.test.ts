@@ -12,6 +12,8 @@ import { MessageList } from '../../src/renderer/chat/components/agent-elements/m
 import { BackgroundWorkRow } from '../../src/renderer/components/BackgroundWorkRow'
 import { NativeSubagentPage } from '../../src/renderer/components/NativeSubagentPage'
 import { LineageSection } from '../../src/renderer/components/sideCard/LineageSection'
+import { SubagentSidePanel } from '../../src/renderer/components/sideChats/SubagentSidePanel'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useNativeSubagentViewStore } from '../../src/renderer/stores/nativeSubagentViewStore'
 import { useAgentWorkflowViewStore } from '../../src/renderer/stores/agentWorkflowViewStore'
@@ -23,6 +25,8 @@ import { workflowAgentLog } from '../../src/mms/harness/vendors/claude/workflowA
 import { openThread } from '../../src/renderer/lib/openThread'
 import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
 
+// The side panel's thread column brings the composer, and with it dictation's audio graph, which jsdom lacks.
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/lib/openThread', () => ({ openThread: vi.fn(async () => undefined), isThreadShownOrOpening: () => false }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -112,6 +116,7 @@ describe('a running Claude Code workflow in its thread', () => {
     useAppStore.setState(useAppStore.getInitialState())
     useNativeSubagentViewStore.setState({ open: null })
     useAgentWorkflowViewStore.setState({ reveal: null })
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   })
 
   const render = async (messages: ChatMessage[], background: ThreadBackgroundWork | undefined = work) => {
@@ -123,7 +128,9 @@ describe('a running Claude Code workflow in its thread', () => {
           createElement(MessageList, { messages: ui, status: chatStatusFromTurn({ phase: 'completed', turnId: RUN }) }),
           createElement(NativeSubagentPage, { threadId: 't1' })),
         createElement('footer', null, createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: background, onStopAll: () => undefined })),
-        createElement('aside', null, createElement(LineageSection, { threadId: 't1', projectId: null }))))
+        createElement('aside', null, createElement(LineageSection, { threadId: 't1', projectId: null })),
+        // The side panel beside the chat, where an agent's page opens when there is room for it.
+        createElement('section', { className: 'panel' }, createElement(SubagentSidePanel))))
     })
   }
   const text = (selector: string) => host.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
@@ -251,7 +258,9 @@ describe('a running Claude Code workflow in its thread', () => {
     expect(text('.native-subagent-status')).toBe('Done')
   })
 
-  it('offers the way back to the thread on an agent\'s page when the title bar shows no path', async () => {
+  it('offers the way back to the thread on an agent\'s page over the chat when the title bar shows no path', async () => {
+    // With subagents set to open in the main view, its page covers the chat.
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
     setThreadPathInTitleBar(false)
     useAppStore.setState({ threads: [{ id: 't1', name: 'Purge tests', projectId: 'p1' } as never], projects: [{ id: 'p1', name: 'Mousse', path: '/p' } as never] })
     await render(transcript(running))
