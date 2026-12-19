@@ -3,6 +3,10 @@ import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
 import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
+import { ComposerAskHint, ComposerReviewBar } from './ComposerReviewBar'
+import { ReviewAccountRowContent, ReviewModelRowContent, reviewMenuRows, reviewRowPick, reviewRowPickable, reviewModelDetail, type ReviewMenuRow } from './ReviewModelMenu'
+import { COMPOSER_REVIEW_EVENT, REVIEW_COMPOSER_ATTRIBUTE, findModelMentionAtCaret, parseAskDraft, type ComposerReviewDetail, type ComposerReviewTarget } from '../lib/composerReview'
+import type { ReviewModel, ReviewPick } from '../lib/modelReviewTargets'
 import type {
   BrowserElementAttachment,
   FileSearchResponse,
@@ -368,11 +372,33 @@ export interface ChatComposerProps {
   reply?: ComposerReplyBarProps
   /** Changes each time Reply is pressed on a message: the text box takes focus then. */
   replyFocusKey?: number
+  /**
+   * Direct reviews (issue #3456): the `@` list offers models, a draft opening "ask <model> …" offers Tab to ask it
+   * directly, and with a review target set the next message starts that read-only review instead of a turn of the
+   * thread. Absent where the thread offers none.
+   */
+  review?: ComposerReviewProps
+}
+
+export interface ComposerReviewProps {
+  models: readonly ReviewModel[]
+  target?: ComposerReviewTarget
+  /** A model and account for the next message; `anchor` also sets the reply or text it reviews. */
+  onPick: (pick: ReviewPick, anchor?: Pick<ComposerReviewTarget, 'anchor' | 'excerpt'>) => void
+  onRemove: () => void
+  onRemoveAnchor: () => void
+  onRunWithoutReadOnly: () => void
+  /** Send with a target: starts the review with what the box holds, never a turn of the thread. */
+  onSubmit: () => void
 }
 
 /** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
 /** A row of the `@` list: a file or folder, or a bot to tag. Skills are offered by `/`, not here. */
-type ComposerMention = FileMentionItem | { kind: 'bot'; bot: TaggableBot }
+type ComposerMention = FileMentionItem | { kind: 'bot'; bot: TaggableBot } | { kind: 'model'; row: Exclude<ReviewMenuRow, { kind: 'head' }> }
+
+/** Model rows the `@` list shows: a few while nothing is typed, more once a query narrows them. */
+const MODEL_MENTION_ROWS_IDLE = 5
+const MODEL_MENTION_ROWS = 8
 
 interface ChipHit {
   kind: 'thread' | 'attachment'
@@ -470,7 +496,8 @@ export function ChatComposer({
   voiceSession,
   onVoiceChatStateChange,
   reply,
-  replyFocusKey
+  replyFocusKey,
+  review
 }: ChatComposerProps) {
   countRender('ChatComposer')
   // The draft as typed, held here while `draftKey` is set (`adoptComposerDraft`); the parent hears of it on a flush.
@@ -642,12 +669,15 @@ export function ChatComposer({
   const [caret, setCaretState] = useState(0)
   const threadTagsOnRef = useRef(false)
   threadTagsOnRef.current = threadTagRefusal !== undefined
+  const reviewOnRef = useRef(false)
+  reviewOnRef.current = review !== undefined
   const setCaret = useCallback((next: number, value = inputValueRef.current) => {
     caretRef.current = next
     const inQuery = (at: number) =>
       findMentionQueryAtCaret(value, at) !== null ||
       findSlashQueryAtCaret(value, at) !== null ||
-      (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null)
+      (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
+      (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
     if (next === mentionCaretRef.current) return
     mentionCaretRef.current = next
@@ -805,7 +835,9 @@ export function ChatComposer({
   // `@query` at the caret: files and folders (and bots, where offered). File rows show only while the
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
-  const mentionQuery = !disabled && skillsPickerQuery === null ? findMentionQueryAtCaret(input, caret) : null
+  const mentionQuery = !disabled && skillsPickerQuery === null
+    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null)
+    : null
   const mentionScopeKey = mentionScope?.scopeKey
   currentMentionRef.current = { scopeKey: mentionScopeKey ?? '', query: mentionQuery?.query ?? '' }
   const mentionResult =
@@ -818,9 +850,21 @@ export function ChatComposer({
     : []
   // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
   const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
-  const mentionItems: ComposerMention[] = botMentions.length
-    ? [...botMentions.map((bot) => ({ kind: 'bot' as const, bot })), ...fileMentions]
-    : fileMentions
+  // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
+  // model with several accounts opens to them with Right or its chevron, or when the query names one.
+  const [modelMentionsOpen, setModelMentionsOpen] = useState<ReadonlySet<string>>(() => new Set())
+  const modelMentions: ComposerMention[] = mentionQuery && review?.models.length
+    ? reviewMenuRows(review.models, {
+        query: mentionQuery.query,
+        expanded: modelMentionsOpen,
+        limit: mentionQuery.query ? MODEL_MENTION_ROWS : MODEL_MENTION_ROWS_IDLE
+      }).flatMap((row) => (row.kind === 'head' ? [] : [{ kind: 'model' as const, row }]))
+    : []
+  const mentionItems: ComposerMention[] = [
+    ...modelMentions,
+    ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
+    ...fileMentions
+  ]
   const mentionFooter = mentionResult?.failed
     ? 'File search needs a project'
     : mentionResult?.indexing
@@ -887,8 +931,29 @@ export function ChatComposer({
   // `/skills` is a local UI command — never send it as a chat message.
   // While a turn is active, ordinary sends are still allowed (they stack on the per-thread queue).
   const keyShape = useKeyHint(keyHint, input).shape
+  // "ask <model> …" opening the draft: one quiet line offers Tab to ask that model directly. Escape hides it for this
+  // draft; Enter sends the draft to the thread as written.
+  const reviewTarget = review?.target
+  const askParsed = review && !reviewTarget && !disabled ? parseAskDraft(input, review.models) : null
+  const [askDismissed, setAskDismissed] = useState(false)
+  const [askAccount, setAskAccount] = useState<ReviewPick | null>(null)
+  const askNone = askParsed === null
+  useEffect(() => {
+    if (askNone) setAskDismissed(false)
+  }, [askNone])
+  const askPick = askParsed
+    ? askAccount && askAccount.model === askParsed.pick.model && askAccount.modelLabel === askParsed.pick.modelLabel ? askAccount : askParsed.pick
+    : null
+  const askShown = askParsed !== null && askPick !== null && !askDismissed && !pickerOpen
+  const acceptAsk = () => {
+    if (!askParsed || !askPick || !review) return
+    const rest = askParsed.rest.replace(/^\s+/, '')
+    review.onPick(askPick)
+    setAskAccount(null)
+    commitEdit({ value: rest, caret: rest.length })
+  }
   const canSend =
-    (trimmedInput.length > 0 || hasAttachments) &&
+    (trimmedInput.length > 0 || hasAttachments || Boolean(reviewTarget)) &&
     !isRecording &&
     !recordingPending &&
     !transcribing &&
@@ -1506,6 +1571,19 @@ export function ChatComposer({
   const pickMention = (item: ComposerMention | undefined) => {
     if (!item || !mentionQuery || composingRef.current) return
     const range = { index: mentionQuery.index, end: Math.min(Math.max(caret, 0), input.length) }
+    // A model (or one of its accounts) becomes the review target; its `@query` goes from the text.
+    if (item.kind === 'model') {
+      const pick = reviewRowPickable(item.row) ? reviewRowPick(item.row) : null
+      if (!pick || !review) return
+      const edit = applyMentionPick(input, range, '')
+      const value = edit.caret === 0 ? edit.value.replace(/^\s+/, '') : edit.value
+      commitEdit({ value, caret: edit.caret })
+      review.onPick(pick)
+      setSuggestionsDismissed(true)
+      setSelectedSuggestion(0)
+      setModelMentionsOpen(new Set())
+      return
+    }
     // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
     if (item.kind === 'bot') {
       const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
@@ -1562,6 +1640,13 @@ export function ChatComposer({
 
   const submit = (options?: { steer?: boolean }) => {
     if (!canSend) return
+    // With a review target the message starts that review, never a turn (or a steer) of the thread.
+    if (review?.target) {
+      recalledRef.current = null
+      flushDraft()
+      review.onSubmit()
+      return
+    }
     keyHintSent(keyHint, input)
     const skillMode: SkillChatMode | undefined = skillToken
       ? { type: 'skill', skillId: skillToken.skillId }
@@ -1591,6 +1676,22 @@ export function ChatComposer({
     const current = node.value
     commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text)))
   }
+  // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
+  const reviewRef = useRef(review)
+  reviewRef.current = review
+  useEffect(() => {
+    const onReview = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerReviewDetail>).detail
+      if (!detail || detail.target !== composerInputRef.current || !reviewRef.current) return
+      reviewRef.current.onPick(detail.pick, {
+        excerpt: detail.excerpt,
+        ...(detail.excerpt.messageId ? { anchor: { messageId: detail.excerpt.messageId, text: detail.excerpt.text } } : {})
+      })
+      composerInputRef.current?.focus()
+    }
+    window.addEventListener(COMPOSER_REVIEW_EVENT, onReview)
+    return () => window.removeEventListener(COMPOSER_REVIEW_EVENT, onReview)
+  }, [])
   useEffect(() => {
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail
@@ -1695,6 +1796,26 @@ export function ChatComposer({
     // One keyboard map for all three pickers: arrows, pages and Home/End move, Enter and Tab pick,
     // Escape closes. With no `@` rows Enter falls through and sends the text as typed.
     const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
+    // Right opens a model's accounts in the `@` list, Left closes them again.
+    if (picker === 'mention' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const item = mentionItems[selectedSuggestion]
+      const row = item?.kind === 'model' ? item.row : undefined
+      const model = row ? (row.kind === 'model' ? row.match.model : row.model) : undefined
+      if (row && model && model.accounts.length > 1) {
+        const open = modelMentionsOpen.has(model.key)
+        if (e.key === 'ArrowRight' ? !open && row.kind === 'model' : open) {
+          e.preventDefault()
+          setModelMentionsOpen((current) => {
+            const next = new Set(current)
+            if (e.key === 'ArrowRight') next.add(model.key)
+            else next.delete(model.key)
+            return next
+          })
+          if (e.key === 'ArrowLeft') setSelectedSuggestion(Math.max(0, mentionItems.findIndex((entry) => entry.kind === 'model' && entry.row.kind === 'model' && entry.row.match.model.key === model.key)))
+          return
+        }
+      }
+    }
     if (picker) {
       const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills' })
       if (action) {
@@ -1733,6 +1854,31 @@ export function ChatComposer({
         }
         return
       }
+    }
+    const unmodified = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+    // "ask <model> …": Tab makes it a direct review of that model, Escape hides the offer for this draft.
+    if (askShown && unmodified && e.key === 'Tab') {
+      e.preventDefault()
+      acceptAsk()
+      return
+    }
+    if (askShown && unmodified && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setAskDismissed(true)
+      return
+    }
+    // The review target sits before the text: Backspace at the very start removes it, as it would a chip.
+    if (reviewTarget && review && e.key === 'Backspace' && unmodified && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+      e.preventDefault()
+      review.onRemove()
+      return
+    }
+    // Enter with a review target starts the review whatever the send mode: it never queues or steers a turn.
+    if (reviewTarget && e.key === 'Enter' && unmodified) {
+      e.preventDefault()
+      submit()
+      return
     }
     // A thread or attachment chip goes as one character would: Backspace after it or Delete before it removes all of it
     // (undo brings it back; an attachment stays in the row), the arrows step over it, and typing over a selection that
@@ -1967,6 +2113,35 @@ export function ChatComposer({
         />
       )}
       {reply && <ComposerReplyBar text={reply.text} onCancel={reply.onCancel} onShow={reply.onShow} />}
+      {review && reviewTarget ? (
+        <ComposerReviewBar
+          target={reviewTarget}
+          models={review.models}
+          onPick={(pick) => review.onPick(pick)}
+          onRemove={() => {
+            review.onRemove()
+            composerInputRef.current?.focus()
+          }}
+          onRemoveAnchor={() => {
+            review.onRemoveAnchor()
+            composerInputRef.current?.focus()
+          }}
+          onRunWithoutReadOnly={review.onRunWithoutReadOnly}
+        />
+      ) : review && askShown && askPick ? (
+        <ComposerAskHint
+          pick={askPick}
+          models={review.models}
+          onAccept={() => {
+            acceptAsk()
+            composerInputRef.current?.focus()
+          }}
+          onPickAccount={(pick) => {
+            setAskAccount(pick)
+            composerInputRef.current?.focus()
+          }}
+        />
+      ) : null}
       {hasAttachments && (
         <div className="composer-attachments">
           <div ref={attachmentsRowRef} className="composer-attachments-scroll">
@@ -2107,6 +2282,7 @@ export function ChatComposer({
           }
           rows={3}
           disabled={disabled}
+          {...(review ? { [REVIEW_COMPOSER_ATTRIBUTE]: '' } : {})}
           aria-expanded={pickerOpen}
           aria-controls={pickerOpen ? 'composer-command-suggestions' : undefined}
           aria-activedescendant={
@@ -2119,9 +2295,36 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel={botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
+          ariaLabel={modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
-            (item): SuggestionRow => item.kind === 'bot'
+            (item): SuggestionRow => item.kind === 'model'
+              ? item.row.kind === 'model'
+                ? {
+                    key: item.row.key,
+                    content: (
+                      <ReviewModelRowContent
+                        match={item.row.match}
+                        query={mentionQuery?.query}
+                        expanded={item.row.expanded}
+                        onToggle={() => {
+                          const key = (item.row as Extract<ReviewMenuRow, { kind: 'model' }>).match.model.key
+                          setModelMentionsOpen((current) => {
+                            const next = new Set(current)
+                            if (next.has(key)) next.delete(key)
+                            else next.add(key)
+                            return next
+                          })
+                        }}
+                      />
+                    ),
+                    ...(reviewRowPickable(item.row) ? {} : { disabled: reviewModelDetail(item.row.match) })
+                  }
+                : {
+                    key: item.row.key,
+                    content: <ReviewAccountRowContent account={item.row.account} nested checked={reviewTarget?.instanceId === item.row.account.instanceId && reviewTarget.model === item.row.model.model} />,
+                    ...(reviewRowPickable(item.row) ? {} : { disabled: item.row.account.statusText })
+                  }
+              : item.kind === 'bot'
               ? { key: `bot:${item.bot.id}`, content: <BotMentionRow bot={item.bot} query={mentionQuery?.query} /> }
               : { key: `${item.kind}:${item.path}`, content: <MentionRowContent item={item} /> }
           )}
