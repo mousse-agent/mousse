@@ -26,6 +26,19 @@ export interface LaunchedThreadMeta {
   lineage?: ThreadLineage
   /** `Thread.setupFailure`: why its last message could not start (a job's notice says it). */
   setupFailure?: Thread['setupFailure']
+  /** `Thread.startedByBot`: the bot that started it; `node` set when that bot lives on another computer. */
+  startedByBot?: { botId: string; node?: string }
+}
+
+/**
+ * Whether bot `botId` of this computer started `thread`, as its list and its "See all" count it: not a subagent (nor a
+ * side chat), and started by one of its threads now (`creators`) or naming the bot (`Thread.startedByBot`, without
+ * `node`), so a thread whose launcher is no longer the bot's (its chat was reset) still counts.
+ */
+export function startedByBotHere(thread: Pick<LaunchedThreadMeta, 'createdByThreadId' | 'lineage' | 'startedByBot'>, creators: ReadonlySet<string>, botId: string): boolean {
+  if (thread.lineage) return false
+  if (thread.createdByThreadId !== undefined && creators.has(thread.createdByThreadId)) return true
+  return thread.startedByBot?.botId === botId && thread.startedByBot.node === undefined
 }
 
 /** How a thread's last run ended, when none runs now: finished, failed, stopped (or cut off), or it never ran. */
@@ -83,9 +96,16 @@ export function launchedThreadsOf(input: {
   projectName?(projectId: string): string | undefined
   /** An ISO time: of the threads not going, only those not archived and updated since then are listed. Absent: every one. */
   doneSince?: string
+  /**
+   * The bot whose list this is: its threads are those `startedByBotHere` names (subagents left out, and threads naming
+   * the bot whose launcher left `creators`). Absent (a job's lookup): every thread a creator started.
+   */
+  botId?: string
 }): BotLaunchedThread[] {
-  if (!input.creators.size) return []
-  const mine = input.threads.filter((thread) => thread.createdByThreadId !== undefined && input.creators.has(thread.createdByThreadId))
+  if (!input.creators.size && input.botId === undefined) return []
+  const botId = input.botId
+  const mine = input.threads.filter((thread) => botId !== undefined ? startedByBotHere(thread, input.creators, botId)
+    : thread.createdByThreadId !== undefined && input.creators.has(thread.createdByThreadId))
   const below = subagentDescendantsIn(input.threads)
   // Only runs of these threads and the subagents below them are looked at, never every run of the profile.
   const relevant = new Set(mine.flatMap((thread) => [thread.id, ...below(thread.id)]))
@@ -192,18 +212,18 @@ function pauseEndsByItself(engine: Pick<RunEngine, 'outbox'>, run: RunRecord, qu
  * questions, each queue read at most once and only for a run that may wait on a person (`runStanding`).
  */
 export function launchedThreadsIn(profile: {
-  threads: { listAllThreads(): readonly LaunchedThreadMeta[]; loadMessageQueue(threadId: string): QueuedMessage[] }
-  engine: Pick<RunEngine, 'store' | 'outbox' | 'remoteSubagents'>
+  threads: { listAllThreads(): readonly LaunchedThreadMeta[] }
+  engine: Pick<RunEngine, 'store' | 'outbox' | 'remoteSubagents' | 'queue'>
   asks(threadId: string): boolean
   projectName?(projectId: string): string | undefined
-}, creators: ReadonlySet<string>, options: { doneSince?: string } = {}): BotLaunchedThread[] {
-  if (!creators.size) return []
+}, creators: ReadonlySet<string>, options: { doneSince?: string; botId?: string } = {}): BotLaunchedThread[] {
+  if (!creators.size && options.botId === undefined) return []
   const queues = new Map<string, readonly QueuedMessage[]>()
   const queue = (threadId: string): readonly QueuedMessage[] => {
     let items = queues.get(threadId)
     if (!items) {
       try {
-        items = profile.threads.loadMessageQueue(threadId)
+        items = profile.engine.queue.list(threadId)
       } catch {
         // A queue that cannot be read holds nothing: its runs read as waiting in it, as they did before it was read.
         items = []
@@ -222,7 +242,8 @@ export function launchedThreadsIn(profile: {
     asks: profile.asks,
     standing: (run) => runStanding(profile.engine, run, queue),
     ...(profile.projectName ? { projectName: profile.projectName } : {}),
-    ...(options.doneSince ? { doneSince: options.doneSince } : {})
+    ...(options.doneSince ? { doneSince: options.doneSince } : {}),
+    ...(options.botId !== undefined ? { botId: options.botId } : {})
   })
 }
 
@@ -256,12 +277,18 @@ export function remoteLaunchedThreadsOf(input: {
   computerKey?(node: string): string | undefined
   projectName?(projectId: string): string | undefined
   doneSince?: string
+  /**
+   * The bot whose list this is: a row naming it (`startedByBot` with `node`, which only this computer's lists set, for
+   * this computer's bots) counts even when its launcher is no longer one of `creators`, as its "See all" counts it.
+   */
+  botId?: string
 }): BotLaunchedThread[] {
-  if (!input.creators.size) return []
+  if (!input.creators.size && input.botId === undefined) return []
   const out: BotLaunchedThread[] = []
   for (const row of input.rows) {
     const launcher = row.startedByBot ? row.startedFrom?.agent?.thread : undefined
-    if (!row.node || row.lineage || !launcher || !input.creators.has(launcher)) continue
+    const named = input.botId !== undefined && row.startedByBot?.botId === input.botId && row.startedByBot.node !== undefined
+    if (!row.node || row.lineage || !(named || (launcher && input.creators.has(launcher)))) continue
     const status = row.archivedAt ? remoteStatus(undefined, row) : remoteStatus(input.activity[row.id], row)
     const updatedAt = latest(row.updatedAt, row.createdAt) ?? new Date(0).toISOString()
     const going = launchedGoing({ status })
@@ -308,8 +335,10 @@ export function launchedHereAndThere(local: readonly BotLaunchedThread[], lists:
   projectName?(projectId: string): string | undefined
   /** What every computer knows a computer by (`BotLaunchedThread.computerKey`). */
   computerKey?(node: string): string | undefined
+  /** The bot whose list this is (`remoteLaunchedThreadsOf`). */
+  botId?: string
 } = {}): BotLaunchedThread[] {
-  if (!lists || !creators.size) return [...local]
+  if (!lists || (!creators.size && options.botId === undefined)) return [...local]
   try {
     const projects = new Map(lists.projects().map((project) => [project.id, project.name]))
     return withRemoteLaunched(local, remoteLaunchedThreadsOf({
@@ -319,7 +348,8 @@ export function launchedHereAndThere(local: readonly BotLaunchedThread[], lists:
       computerName: (node) => lists.computerName?.(node),
       projectName: (id) => projects.get(id) ?? options.projectName?.(id),
       ...(options.computerKey ? { computerKey: options.computerKey } : {}),
-      ...(options.doneSince ? { doneSince: options.doneSince } : {})
+      ...(options.doneSince ? { doneSince: options.doneSince } : {}),
+      ...(options.botId !== undefined ? { botId: options.botId } : {})
     }))
   } catch {
     return [...local]
@@ -358,7 +388,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const creator = thread.createdByThreadId ?? `job:${threadId}`
   const own = { ...thread, createdByThreadId: creator }
   const below = all.filter((candidate) => candidate.lineage?.rootThreadId === threadId)
-  const listed = launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below], loadMessageQueue: (id) => profile.threads.loadMessageQueue(id) } }, new Set([creator]))[0]
+  const listed = launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below] } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
   // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
@@ -390,8 +420,11 @@ export function watchLaunchedThreads(input: {
   /** The thread store (`created`, with the thread; `list-changed`, with the thread's id). */
   threads?: Pick<EventEmitter, 'on' | 'off'>
   thread(threadId: string): LaunchedThreadMeta | undefined
-  /** `threadId`: the thread its creator started, at the top of the subagent chain the change came from. */
-  changed(creatorThreadId: string, threadId: string): void
+  /**
+   * `threadId`: the thread its creator started, at the top of the subagent chain the change came from; `botId`: the bot
+   * of this computer it names (`Thread.startedByBot`), which reads its summary again even when the creator is no longer its.
+   */
+  changed(creatorThreadId: string, threadId: string, botId?: string): void
 }): () => void {
   // A subagent's change reaches the thread that started the top of its chain: that thread shows it waits on its subagents.
   const touch = (threadId: unknown) => {
@@ -400,7 +433,10 @@ export function watchLaunchedThreads(input: {
       const seen = new Set<string>()
       for (let thread = input.thread(threadId); thread && !seen.has(thread.id); thread = thread.lineage ? input.thread(thread.lineage.parentThreadId) : undefined) {
         seen.add(thread.id)
-        if (thread.createdByThreadId) input.changed(thread.createdByThreadId, thread.id)
+        const bot = !thread.lineage && thread.startedByBot && thread.startedByBot.node === undefined ? thread.startedByBot.botId : undefined
+        if (!thread.createdByThreadId) continue
+        if (bot) input.changed(thread.createdByThreadId, thread.id, bot)
+        else input.changed(thread.createdByThreadId, thread.id)
       }
     } catch { /* a refresh never fails a run or a question */ }
   }

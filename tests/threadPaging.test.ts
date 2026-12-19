@@ -133,7 +133,7 @@ describe('thread pages from thread.db', () => {
     const path = join(dir, 'thread.db')
     const db = new DatabaseSync(path)
     try {
-      db.exec('PRAGMA journal_mode=DELETE; ALTER TABLE items DROP COLUMN hidden; ALTER TABLE removed DROP COLUMN msg_id; PRAGMA user_version=1;')
+      db.exec('PRAGMA journal_mode=DELETE; DROP INDEX IF EXISTS items_visible_order; ALTER TABLE items DROP COLUMN hidden; ALTER TABLE removed DROP COLUMN msg_id; PRAGMA user_version=1;')
     } finally {
       db.close()
     }

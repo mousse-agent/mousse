@@ -1,10 +1,13 @@
 import { motionOff, scaleMotionMs } from '../../lib/motion'
+import { botTranscriptScroll, type BotTranscriptScrollHandle } from './useBotTranscriptScroll'
 
 /**
  * Taking the reader to a message of a bot chat (a reply's quote, a pinned line): the transcript scrolls so the message
  * sits in the middle, then the message blinks twice, stays lit for about a second and fades while every other row of
  * the chat dims. A message more than two screens away is not scrolled to the whole way: the transcript jumps to a
  * screen short of it and scrolls the rest, so a long chat never races past hundreds of rows. Styles: styles/bots.css.
+ * In a bot chat the scroll goes through its controller (useBotTranscriptScroll.ts) as a landing: nothing follows the
+ * chat's end meanwhile, and the reader's own scroll stops it before the message lights.
  */
 
 /** The class on the message shown. */
@@ -93,39 +96,57 @@ function light(lane: HTMLElement, element: HTMLElement): void {
   lit.set(lane, { element, timer })
 }
 
-/** Takes the reader to `element` of the transcript `lane` and lights it once the scroll has stopped. */
-export async function jumpToMessage(lane: HTMLElement, element: HTMLElement): Promise<void> {
+/** Scrolls `lane` to `top`: through its bot chat's controller when it has one. */
+function scrollLane(lane: HTMLElement, scroll: BotTranscriptScrollHandle | undefined, top: number, behavior: 'instant' | 'smooth'): void {
+  if (scroll) scroll.scrollTo(top, behavior)
+  else if (behavior === 'smooth' || typeof lane.scrollTo === 'function') lane.scrollTo({ top, behavior })
+  else lane.scrollTop = top
+}
+
+/**
+ * Takes the reader to `element` of the transcript `lane` and lights it once the scroll has stopped. A newer jump,
+ * `isCurrent` turning false (a newer landing elsewhere in the chat, or the chat left), or the reader's own scroll stops
+ * it before it lights.
+ */
+export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isCurrent: () => boolean = () => true): Promise<void> {
   const jump = ++jumpCount
   jumps.set(lane, jump)
-  let target = centredTop(lane, element)
-  if (Math.abs(target - lane.scrollTop) >= 1) {
-    if (motionOff() || typeof lane.scrollTo !== 'function') {
-      lane.scrollTop = target
-    } else {
-      const start = hopStart(lane.scrollTop, target, lane.clientHeight)
-      if (start !== null) {
-        lane.scrollTop = start
-        await nextFrame()
-        if (jumps.get(lane) !== jump || !element.isConnected) return
-        // Rows drawn or measured after the hop can move the message.
-        target = centredTop(lane, element)
+  const scroll = botTranscriptScroll(lane)
+  const landing = scroll?.beginLanding()
+  const stale = () => jumps.get(lane) !== jump || !isCurrent() || (landing ? !landing.isCurrent() : false)
+  try {
+    let target = centredTop(lane, element)
+    if (Math.abs(target - lane.scrollTop) >= 1) {
+      if (motionOff() || typeof lane.scrollTo !== 'function') {
+        scrollLane(lane, scroll, target, 'instant')
+      } else {
+        const start = hopStart(lane.scrollTop, target, lane.clientHeight)
+        if (start !== null) {
+          scrollLane(lane, scroll, start, 'instant')
+          await nextFrame()
+          if (stale() || !element.isConnected) return
+          // Rows drawn or measured after the hop can move the message.
+          target = centredTop(lane, element)
+        }
+        const settled = scrollSettled(lane)
+        scrolling.set(lane, jump)
+        scrollLane(lane, scroll, target, 'smooth')
+        await settled
+        if (scrolling.get(lane) === jump) scrolling.delete(lane)
       }
-      const settled = scrollSettled(lane)
-      scrolling.set(lane, jump)
-      lane.scrollTo({ top: target, behavior: 'smooth' })
-      await settled
-      if (scrolling.get(lane) === jump) scrolling.delete(lane)
+    } else if (scrolling.has(lane)) {
+      // Already in place while an older jump still scrolls: stop that scroll, which would carry this message away.
+      // Chromium can still move the transcript a frame after the first stop, so it is held again on the next frame.
+      scrolling.delete(lane)
+      const here = lane.scrollTop
+      scrollLane(lane, scroll, here, 'instant')
+      await nextFrame()
+      if (stale()) return
+      scrollLane(lane, scroll, here, 'instant')
     }
-  } else if (scrolling.has(lane)) {
-    // Already in place while an older jump still scrolls: stop that scroll, which would carry this message away.
-    // Chromium can still move the transcript a frame after the first stop, so it is held again on the next frame.
-    scrolling.delete(lane)
-    const here = lane.scrollTop
-    lane.scrollTo({ top: here, behavior: 'instant' })
-    await nextFrame()
-    if (jumps.get(lane) !== jump) return
-    lane.scrollTo({ top: here, behavior: 'instant' })
+    if (stale() || !element.isConnected) return
+    light(lane, element)
+  } finally {
+    landing?.end()
   }
-  if (jumps.get(lane) !== jump || !element.isConnected) return
-  light(lane, element)
 }

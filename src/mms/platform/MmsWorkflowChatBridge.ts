@@ -26,14 +26,12 @@ interface Receipt {
   params: WorkflowRunStartParams
   /** The mode the run is held to, worked out when the command was sent (#338). */
   permissionMode?: PermissionMode
-  cancelled?: boolean
   integrity: string
 }
 export interface WorkflowChatExecutor {
   prepare(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, permissionMode?: PermissionMode): Promise<OrchestratorSendRequest>
   execute(invocationId: string, threadId: string, original: string, signal: AbortSignal): Promise<WorkflowChatRun>
   observe(run: WorkflowChatRun, signal: AbortSignal, terminalOnly?: boolean): Promise<{ snapshot: WorkflowRunSnapshot; aborted: boolean }>
-  abandon(invocationId: string, threadId: string): void
 }
 interface Options {
   profileId: string
@@ -42,6 +40,11 @@ interface Options {
   resolver: WorkflowInvocationResolver
   runs: MmsWorkflowCoordinator
   skillMode(name: string): Promise<ChatMode | undefined>
+  /**
+   * Whether the queued workflow command was removed from its thread's queue: the run database's record
+   * (`MessageQueue.cancelWorkflow`), written with the removal, is the only word on it.
+   */
+  cancelled(invocationId: string): boolean
 }
 
 /** Prepared receipts have no effects. Only a claimed chat turn admits the graph. */
@@ -77,7 +80,7 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     if (input.requestId && existsSync(this.path(input.requestId))) {
       const receipt = this.read(input.requestId, threadId)
       if (receipt.digest !== digest) throw new DomainRpcError('WORKFLOW_CONCURRENCY_CONFLICT', 'This request identity already belongs to a different invocation')
-      if (receipt.cancelled) throw new DomainRpcError('invocation_cancelled', 'This queued workflow was removed; use a new request identity to run it again')
+      if (this.options.cancelled(input.requestId)) throw new DomainRpcError('invocation_cancelled', 'This queued workflow was removed; use a new request identity to run it again')
       return { ...input, workflowInvocationId: input.requestId }
     }
     const invocation = await this.options.resolver.resolve(input.content, { profileId: this.options.profileId })
@@ -111,7 +114,7 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
   async execute(invocationId: string, threadId: string, original: string, signal: AbortSignal): Promise<WorkflowChatRun> {
     const receipt = this.read(invocationId, threadId)
     if (receipt.original !== original) throw new DomainRpcError('WORKFLOW_CONCURRENCY_CONFLICT', 'Queued workflow content no longer matches its durable receipt')
-    if (receipt.cancelled) throw new DomainRpcError('invocation_cancelled', 'The queued workflow was removed')
+    if (this.options.cancelled(invocationId)) throw new DomainRpcError('invocation_cancelled', 'The queued workflow was removed')
     if (signal.aborted) throw new DomainRpcError('cancelled', 'Workflow start cancelled before admission')
     const snapshot = await this.options.runs.start(receipt.params, {
       connectionId: (receipt.source === 'remote' || receipt.source === 'schedule' ? receipt.source : 'chat') + ':' + invocationId,
@@ -160,12 +163,6 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     })
   }
 
-  abandon(invocationId: string, threadId: string): void {
-    const receipt = this.read(invocationId, threadId)
-    const { integrity: _integrity, ...body } = { ...receipt, cancelled: true }
-    atomicWriteJsonSync(this.path(invocationId), { ...body, integrity: sha256Utf8(stableStringify(body)) })
-  }
-
   private path(id: string): string {
     if (lstatSync(this.root).isSymbolicLink() || realpathSync(this.root) !== this.canonicalRoot) throw new DomainRpcError('invocation_unavailable', 'Workflow receipt directory changed')
     if (!WORKFLOW_UUID_PATTERN.test(id)) throw new DomainRpcError('invalid_params', 'Invalid workflow receipt identity')
@@ -208,7 +205,7 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     if (typeof integrity !== 'string' || !/^[a-f0-9]{64}$/.test(integrity) || sha256Utf8(stableStringify(body)) !== integrity) throw new DomainRpcError('invocation_unavailable', 'Workflow receipt integrity check failed')
     if (receipt.version !== 2 || receipt.profileId !== this.options.profileId || receipt.threadId !== threadId || receipt.params?.profileId !== this.options.profileId || receipt.params.threadId !== threadId || receipt.params.requestId !== id) throw new DomainRpcError('profile_mismatch', 'Workflow receipt does not belong to this thread/profile')
     validateWorkflowRunParams('workflowRuns.start', receipt.params)
-    if (!receipt.params.revisionId || receipt.params.draft || !WORKFLOW_CHAT_SOURCES.includes(receipt.source) || typeof receipt.title !== 'string' || receipt.title.length > 120 || !/^[a-f0-9]{64}$/.test(receipt.digest) || (receipt.cancelled !== undefined && typeof receipt.cancelled !== 'boolean') || (receipt.permissionMode !== undefined && !isPermissionMode(receipt.permissionMode))) throw new DomainRpcError('invocation_unavailable', 'Invalid workflow invocation receipt')
+    if (!receipt.params.revisionId || receipt.params.draft || !WORKFLOW_CHAT_SOURCES.includes(receipt.source) || typeof receipt.title !== 'string' || receipt.title.length > 120 || !/^[a-f0-9]{64}$/.test(receipt.digest) || (receipt.permissionMode !== undefined && !isPermissionMode(receipt.permissionMode))) throw new DomainRpcError('invocation_unavailable', 'Invalid workflow invocation receipt')
     return receipt
   }
 }

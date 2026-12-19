@@ -21,7 +21,8 @@ import { selectOrSettle } from '../lib/threadActions'
 import { registerAutosaveFlush } from '../services/reloadWindow'
 import { registerFileLinkOpener } from '../services/fileLinks'
 import { useMonacoCodeFont } from '../lib/monacoCodeFont'
-import { fileTabTarget, fileWorkspaceScope, useFileWorkspaceStore, type FileTabTarget } from '../stores/filesStore'
+import { fileTabTarget, fileWorkspaceScope, handedFileTabPath, handedFileTarget, isHandedFileTabPath, useFileWorkspaceStore, type FileTabTarget } from '../stores/filesStore'
+import { HandedFileTab } from './handedFiles/HandedFileViewer'
 import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
 import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
 import { DocumentViewer } from './documents/DocumentViewer'
@@ -83,6 +84,8 @@ interface OpenFileDetail {
   column?: number
   threadId?: string
   projectId?: string
+  /** A file a reply of another computer's thread handed the person: read there by its ids, never by `path`. */
+  handed?: unknown
 }
 
 /**
@@ -426,6 +429,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     const existing = filesRef.current[key]
     const workspaceStore = useFileWorkspaceStore.getState()
     const savedTarget = fileTabTarget(workspaceStore.workspaces[targetScope], path)
+    // A handed file's tab reads it by its ids (HandedFileTab); nothing reads it by path, even with its target lost.
+    if (savedTarget?.handed || isHandedFileTabPath(path)) return
     if (existing) {
       if (savedTarget?.root && !existing.target.root) {
         if (!existing.loading && !existing.initialLoadFailed) {
@@ -720,6 +725,16 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         useAppStore.getState().switchToThread(targetThreadId)
         await selectOrSettle(targetThreadId)
         if (!stillCurrent()) return
+      }
+      if (detail.handed !== undefined) {
+        // Allowed by the reply and the file's id, not by the thread's folder: it may be outside it, or the folder
+        // unavailable. It opens read-only in its own tab and is never read by its path.
+        const handed = handedFileTarget(detail.handed)
+        if (!handed || handed.threadId !== targetThreadId) return
+        const targetScope = fileWorkspaceScope(ownerProfileId, targetThreadId, targetProjectId)
+        useAppStore.getState().openSurfaceKind('files')
+        useFileWorkspaceStore.getState().openFile(targetScope, handedFileTabPath(handed), { path: handed.path, handed })
+        return
       }
       const linkedPath = detail.path.trim()
       const remote = Boolean(targetThreadId && isQualifiedId(targetThreadId))
@@ -1025,16 +1040,19 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const showsSource = ready && rendered !== true && !isAssetView(selected!.kind)
   const readsMarkdown = rendered === true && selected?.kind === 'markdown'
   // What the open file shows can go full screen: anything shown, not a file still opening, unreadable or binary.
-  const shown = Boolean(selected && !selected.loading && !selected.initialLoadFailed && (
+  const selectedHanded = selectedPath ? fileTabTarget(workspace, selectedPath)?.handed : undefined
+  const shown = Boolean(selectedHanded) || Boolean(selected && !selected.loading && !selected.initialLoadFailed && (
     (isDocumentView(selected.kind) && selected.assetData) || ((selected.kind === 'image' || selected.kind === 'video') && selected.assetUrl) || !selected.binary))
   const region = useFileViewRegion(shown)
   const selectedLocation = selected && !selected.target.root && isAbsolutePath(selected.target.path)
     ? selected.target.path : selectedPath
-  const crumbPath = selectedLocation ? normalizeWorkspacePath(selectedLocation, filesRoot) : null
-  const crumbs = crumbPath ? fileCrumbs(crumbPath, filesRoot) : []
-  const fullPath = selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation
+  // A handed file is named by its name, and its path on its computer is its title.
+  const crumbPath = selectedHanded ? selectedHanded.name : selectedLocation ? normalizeWorkspacePath(selectedLocation, filesRoot) : null
+  const crumbs = selectedHanded ? [selectedHanded.name] : crumbPath ? fileCrumbs(crumbPath, filesRoot) : []
+  const fullPath = selectedHanded ? selectedHanded.path
+    : selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation
   // Only a file of this computer can be shown in its folder.
-  const folderPath = !remote && fullPath && isAbsolutePath(fullPath) ? normalizeFolderPath(fullPath) : null
+  const folderPath = !remote && !selectedHanded && fullPath && isAbsolutePath(fullPath) ? normalizeFolderPath(fullPath) : null
   const showInFolder = () => {
     if (!folderPath) return
     void window.mousse.localFiles.showInFolder(folderPath).catch((error: unknown) =>
@@ -1153,7 +1171,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           </div>}
         </div>}
         {readsMarkdown && <ViewerZoomBinding zoom={{ zoom: (how) => (how === 'reset' ? setReadingZoom(1) : onReadingZoomStep(how === 'in' ? 1 : -1)) }} />}
-        {selected?.loading ? <DelayedLoader label={`Opening ${basename(selected.path)}`} className="files-editor-loader" />
+        {selectedHanded ? <HandedFileTab key={selectedKey ?? undefined} file={selectedHanded} />
+          : selectedPath && isHandedFileTabPath(selectedPath) ? <div className="files-editor-empty">This file can’t be opened here any more. Open it again from its reply.</div>
+          : selected?.loading ? <DelayedLoader label={`Opening ${basename(selected.path)}`} className="files-editor-loader" />
           : selected?.initialLoadFailed ? <div className="files-editor-empty">Unable to read this file. Use Retry open above.</div>
           : selected && isDocumentView(selected.kind) && selected.assetData ? <DocumentViewer key={selectedKey ?? selected.path} kind={selected.kind} path={selected.path} data={selected.assetData} />
           : selected && selected.kind === 'image' && selected.assetUrl ? <ImageViewer key={selectedKey ?? selected.path} src={selected.assetUrl} alt={selected.path} />
