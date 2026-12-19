@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -81,66 +81,34 @@ function sourceTreeDigest(): string {
   return hash.digest('hex')
 }
 
-function assertRealDirectory(path: string, options: { allowMissing?: boolean } = {}): boolean {
-  const info = lstatSync(path, { throwIfNoEntry: false })
-  if (!info) {
-    if (options.allowMissing) return false
-    throw new Error(`${path} does not exist; run npm ci in this checkout`)
+function cacheRoot(): string {
+  // Keep bundles inside this checkout's node_modules so external imports resolve natively without linking.
+  let root = projectRoot
+  for (const part of ['node_modules', '.cache', 'mousse-test-builds']) {
+    root = join(root, part)
+    let info = lstatSync(root, { throwIfNoEntry: false })
+    if (!info && part !== 'node_modules') {
+      mkdirSync(root, { recursive: true })
+      info = lstatSync(root, { throwIfNoEntry: false })
+    }
+    if (!info?.isDirectory()) {
+      throw new Error(`${root} must be a real directory (not missing or linked); run npm ci in this checkout`)
+    }
   }
-  if (info.isSymbolicLink()) {
-    throw new Error(`${path} is a symlink or junction; refusing to use it for the test build cache`)
-  }
-  if (!info.isDirectory()) {
-    throw new Error(`${path} is not a directory; refusing to use it for the test build cache`)
-  }
-  return true
-}
-
-function ensureRealDirectory(path: string): void {
-  if (assertRealDirectory(path, { allowMissing: true })) return
-  try {
-    mkdirSync(path)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-  }
-  assertRealDirectory(path)
-}
-
-function ensureModuleManifest(root: string): void {
   const manifest = join(root, 'package.json')
   const info = lstatSync(manifest, { throwIfNoEntry: false })
-  if (info?.isSymbolicLink()) {
-    throw new Error(`${manifest} is a symlink; refusing to use it for the test build cache`)
-  }
-  if (info?.isFile()) return
-  if (info) {
-    throw new Error(`${manifest} is not a file; refusing to use it for the test build cache`)
-  }
-  const temporary = `${manifest}.building-${process.pid}`
+  if (info?.isFile()) return root
+  if (info) throw new Error(`${manifest} is not a real file; refusing to use it for the test build cache`)
+  const temporary = `${manifest}.${process.pid}.${randomUUID()}.tmp`
+  let created = false
   try {
-    writeFileSync(temporary, JSON.stringify({ type: 'module' }) + '\n')
-    try {
-      renameSync(temporary, manifest)
-    } catch (error) {
-      const existing = lstatSync(manifest, { throwIfNoEntry: false })
-      if (existing?.isFile() && !existing.isSymbolicLink()) return
-      throw error
-    }
-  } finally {
-    rmSync(temporary, { force: true })
+    writeFileSync(temporary, JSON.stringify({ type: 'module' }) + '\n', { flag: 'wx' })
+    created = true
+    renameSync(temporary, manifest)
+  } catch (error) {
+    if (created) rmSync(temporary, { force: true })
+    if (!lstatSync(manifest, { throwIfNoEntry: false })?.isFile()) throw error
   }
-}
-
-function cacheRoot(): string {
-  // Keep bundles inside this checkout's node_modules so external imports resolve natively
-  // without linking node_modules into a shared temp directory.
-  const modules = join(projectRoot, 'node_modules')
-  assertRealDirectory(modules)
-  const cache = join(modules, '.cache')
-  ensureRealDirectory(cache)
-  const root = join(cache, 'mousse-test-builds')
-  ensureRealDirectory(root)
-  ensureModuleManifest(root)
   return root
 }
 

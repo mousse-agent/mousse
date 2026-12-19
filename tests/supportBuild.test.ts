@@ -7,62 +7,31 @@ import { ownedTemp, type OwnedTemp } from './support/tmp'
 
 const repoRoot = resolve(import.meta.dirname, '..')
 const buildSource = readFileSync(join(repoRoot, 'tests/support/build.ts'), 'utf8')
-const temps: OwnedTemp[] = []
+const tempDirs: OwnedTemp[] = []
 
 function makeTemp(prefix: string): OwnedTemp {
   const dir = ownedTemp(prefix)
-  temps.push(dir)
+  tempDirs.push(dir)
   return dir
 }
 
-type BuildModule = typeof import('./support/build')
-
-interface DisposableCheckout {
-  root: string
-  cacheDir: string
-  entry: string
-  importBuild: () => Promise<BuildModule>
+function copyEsbuild(modulesDir: string): void {
+  mkdirSync(modulesDir, { recursive: true })
+  for (const pkg of ['esbuild', '@esbuild']) {
+    cpSync(join(repoRoot, 'node_modules', pkg), join(modulesDir, pkg), { recursive: true })
+  }
 }
 
-function makeStubBuildScripts(root: string): void {
-  const scriptsDir = join(root, 'scripts')
-  mkdirSync(scriptsDir, { recursive: true })
-  writeFileSync(
-    join(scriptsDir, 'build-cli.mjs'),
-    [
-      'import { resolve } from "node:path"',
-      'export function getCliBuildOptions(projectRoot) {',
-      '  return { entryPoints: [resolve(projectRoot, "src/index.js")], bundle: true, platform: "node", format: "esm", target: "node20", packages: "external" }',
-      '}',
-      'export function getCliBundleOptions(projectRoot, outdir) {',
-      '  return { ...getCliBuildOptions(projectRoot), outdir, splitting: true, entryNames: "[name]" }',
-      '}',
-      'export function getLanFrontWorkerBuildOptions(projectRoot, outdir = resolve(projectRoot, "out/cli")) {',
-      '  return { entryPoints: [resolve(projectRoot, "src/index.js")], outfile: resolve(outdir, "lanFrontWorker.cjs"), bundle: true, platform: "node", format: "cjs", target: "node20", packages: "external" }',
-      '}'
-    ].join('\n') + '\n'
-  )
-  writeFileSync(
-    join(scriptsDir, 'build-browser-worker.mjs'),
-    [
-      'import { resolve } from "node:path"',
-      'export function getBrowserWorkerBuildOptions(projectRoot) {',
-      '  return { entryPoints: [resolve(projectRoot, "src/index.js")], outfile: resolve(projectRoot, "out/browser-worker/index.mjs"), bundle: true, platform: "node", format: "esm", target: "node22", packages: "external" }',
-      '}'
-    ].join('\n') + '\n'
-  )
-  writeFileSync(
-    join(scriptsDir, 'build-net-native-reader.mjs'),
-    'export function buildPackagedNativeReader() { return { supported: false } }\n'
-  )
-}
-
-function createCheckout(root: string, label: string, options: { withModules?: boolean; withEsbuild?: boolean } = {}): DisposableCheckout {
+function createCheckout(root: string, label: string, options: { withModules?: boolean; withEsbuild?: boolean } = {}) {
   mkdirSync(join(root, 'tests/support'), { recursive: true })
+  mkdirSync(join(root, 'scripts'), { recursive: true })
   mkdirSync(join(root, 'src'), { recursive: true })
   writeFileSync(join(root, 'package.json'), JSON.stringify({ name: `fixture-${label}`, type: 'module' }) + '\n')
   writeFileSync(join(root, 'tests/support/build.ts'), buildSource)
-  makeStubBuildScripts(root)
+  // Static imports in build.ts only need the exported names present for sharedBuild/rejection tests.
+  writeFileSync(join(root, 'scripts/build-cli.mjs'), 'export const getCliBuildOptions = () => ({}), getCliBundleOptions = () => ({}), getLanFrontWorkerBuildOptions = () => ({})\n')
+  writeFileSync(join(root, 'scripts/build-browser-worker.mjs'), 'export const getBrowserWorkerBuildOptions = () => ({})\n')
+  writeFileSync(join(root, 'scripts/build-net-native-reader.mjs'), 'export const buildPackagedNativeReader = () => ({})\n')
   const entry = join(root, 'src/index.js')
   writeFileSync(entry, `import { tag } from 'fixture-ext'\nexport const value = tag + ':v1'\n`)
   if (options.withModules !== false) {
@@ -70,17 +39,13 @@ function createCheckout(root: string, label: string, options: { withModules?: bo
     mkdirSync(join(modules, 'fixture-ext'), { recursive: true })
     writeFileSync(join(modules, 'fixture-ext/package.json'), JSON.stringify({ name: 'fixture-ext', type: 'module', exports: './index.js' }) + '\n')
     writeFileSync(join(modules, 'fixture-ext/index.js'), `export const tag = '${label}'\n`)
-    if (options.withEsbuild !== false) {
-      cpSync(join(repoRoot, 'node_modules/esbuild'), join(modules, 'esbuild'), { recursive: true })
-      cpSync(join(repoRoot, 'node_modules/@esbuild'), join(modules, '@esbuild'), { recursive: true })
-    }
+    if (options.withEsbuild !== false) copyEsbuild(modules)
   }
-  const cacheDir = join(root, 'node_modules/.cache/mousse-test-builds')
   return {
     root,
-    cacheDir,
+    cacheDir: join(root, 'node_modules/.cache/mousse-test-builds'),
     entry,
-    importBuild: () => import(pathToFileURL(join(root, 'tests/support/build.ts')).href)
+    importBuild: (): Promise<typeof import('./support/build')> => import(pathToFileURL(join(root, 'tests/support/build.ts')).href)
   }
 }
 
@@ -105,7 +70,7 @@ function legacyEntries(): string[] {
 
 describe('tests/support/build.ts checkout-local cache', () => {
   afterEach(async () => {
-    while (temps.length > 0) await temps.pop()!.close()
+    while (tempDirs.length > 0) await tempDirs.pop()!.close()
   })
 
   it('stores bundles inside each checkout with a module manifest, native external resolution, and no symlinks', async () => {
@@ -195,37 +160,30 @@ describe('tests/support/build.ts checkout-local cache', () => {
     const target = temp.child('link-target')
     mkdirSync(target, { recursive: true })
     // Share esbuild only in the parent so each checkout can load build.ts even when its own node_modules is missing or linked.
-    mkdirSync(temp.child('node_modules'), { recursive: true })
-    cpSync(join(repoRoot, 'node_modules/esbuild'), temp.child('node_modules/esbuild'), { recursive: true })
-    cpSync(join(repoRoot, 'node_modules/@esbuild'), temp.child('node_modules/@esbuild'), { recursive: true })
+    copyEsbuild(temp.child('node_modules'))
 
     const missing = createCheckout(temp.child('missing'), 'missing', { withModules: false })
-    const missingBuild = await missing.importBuild()
-    await expect(missingBuild.productBuild()).rejects.toThrow(/node_modules.*does not exist/i)
+    await expect((await missing.importBuild()).productBuild()).rejects.toThrow(/real directory/i)
     expect(existsSync(join(missing.root, 'node_modules'))).toBe(false)
 
     const linkedModules = createCheckout(temp.child('linked-nm'), 'linked-nm', { withModules: false })
     symlinkSync(target, join(linkedModules.root, 'node_modules'), 'dir')
-    const linkedModulesBuild = await linkedModules.importBuild()
-    await expect(linkedModulesBuild.productBuild()).rejects.toThrow(/symlink or junction/i)
+    await expect((await linkedModules.importBuild()).productBuild()).rejects.toThrow(/real directory/i)
     expect(readdirSync(target)).toEqual([])
 
     const dangling = createCheckout(temp.child('dangling-nm'), 'dangling-nm', { withModules: false })
     symlinkSync(join(target, 'does-not-exist'), join(dangling.root, 'node_modules'), 'dir')
-    const danglingBuild = await dangling.importBuild()
-    await expect(danglingBuild.productBuild()).rejects.toThrow(/symlink or junction/i)
+    await expect((await dangling.importBuild()).productBuild()).rejects.toThrow(/real directory/i)
 
     const linkedCache = createCheckout(temp.child('linked-cache'), 'linked-cache', { withEsbuild: false })
     symlinkSync(target, join(linkedCache.root, 'node_modules/.cache'), 'dir')
-    const linkedCacheBuild = await linkedCache.importBuild()
-    await expect(linkedCacheBuild.productBuild()).rejects.toThrow(/symlink or junction/i)
+    await expect((await linkedCache.importBuild()).productBuild()).rejects.toThrow(/real directory/i)
     expect(readdirSync(target)).toEqual([])
 
     const linkedRoot = createCheckout(temp.child('linked-root'), 'linked-root', { withEsbuild: false })
     mkdirSync(join(linkedRoot.root, 'node_modules/.cache'), { recursive: true })
     symlinkSync(target, linkedRoot.cacheDir, 'dir')
-    const linkedRootBuild = await linkedRoot.importBuild()
-    await expect(linkedRootBuild.productBuild()).rejects.toThrow(/symlink or junction/i)
+    await expect((await linkedRoot.importBuild()).productBuild()).rejects.toThrow(/real directory/i)
     expect(readdirSync(target)).toEqual([])
 
     const linkedManifest = createCheckout(temp.child('linked-manifest'), 'linked-manifest', { withEsbuild: false })
@@ -233,8 +191,7 @@ describe('tests/support/build.ts checkout-local cache', () => {
     const targetManifest = join(target, 'package.json')
     writeFileSync(targetManifest, '{"sentinel":true}\n')
     symlinkSync(targetManifest, join(linkedManifest.cacheDir, 'package.json'))
-    const linkedManifestBuild = await linkedManifest.importBuild()
-    await expect(linkedManifestBuild.productBuild()).rejects.toThrow(/symlink/i)
+    await expect((await linkedManifest.importBuild()).productBuild()).rejects.toThrow(/real file/i)
     expect(readFileSync(targetManifest, 'utf8')).toBe('{"sentinel":true}\n')
   })
 })
