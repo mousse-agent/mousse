@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
 - The sidebar keeps the list you picked (Projects or Threads) after a project path, a bot's "See all" or a thread link shows another one.
 - Links in a bot chat open in that bot's browser, and Ctrl/Cmd+click opens them in your own browser.
 - You can now stop a bot while it works on a wake-up, a thread's update or another bot's message.
