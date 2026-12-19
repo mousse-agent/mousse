@@ -109,6 +109,22 @@
       "expiresAt": "2026-12-18T22:52:43.105Z"
     },
     {
+      "task": "fix-remote-test-import-overhead",
+      "session": "animatrix-k-146349",
+      "machine": "animatrix-k",
+      "branch": "mousse/fix-remote-test-import-overhead",
+      "paths": [
+        "tests/net/bridge/remote/usageHistory.test.ts",
+        "tests/net/bridge/remote/threadMenu.test.ts",
+        "tests/net/bridge/remote/storage.test.ts",
+        "tests/net/bridge/remote/phoneOpen.test.ts",
+        "tests/net/bridge/remote/snapshotAcrossTurns.test.ts",
+        "tests/net/bridge/remote/boundedStreams.test.ts"
+      ],
+      "claimedAt": "2026-12-19T10:17:47.001Z",
+      "expiresAt": "2026-12-19T12:17:47.001Z"
+    },
+    {
       "task": "fix-side-panel-close-blank-space",
       "session": "Aeonix-756de7",
       "machine": "Aeonix",
