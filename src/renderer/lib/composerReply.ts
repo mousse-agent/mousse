@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import { splitSentMessage, withLeadingQuote } from './composerQuotes'
+import { splitSentQuotes, withLeadingQuote } from './composerQuotes'
 
 /**
  * Replying to a message of a thread (#1049). Reply on a message keeps that message's opening as the thread's reply,
@@ -38,7 +38,7 @@ export function replyOpening(text: string): string {
  * reply to a reply quotes the reply). A message that is only quotes quotes them.
  */
 export function sentMessageWords(text: string): string {
-  const own = splitSentMessage(text)
+  const own = splitSentQuotes(text)
     .filter((segment) => segment.kind === 'text')
     .map((segment) => segment.text.trim())
     .filter(Boolean)

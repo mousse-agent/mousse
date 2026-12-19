@@ -34,9 +34,21 @@ export const IGNORED_COPY_LIMITS = { bytes: 16 * 1024 * 1024, files: 1_000 }
 /** The arguments that list ignored entries, a wholly ignored folder as one entry ending in `/`. */
 export const IGNORED_LISTING_ARGS: readonly string[] = ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']
 
-/** The entries of an {@link IGNORED_LISTING_ARGS} listing. */
+/**
+ * The entries of an {@link IGNORED_LISTING_ARGS} listing. Git 2.53 can emit a directory entry alongside its ignored
+ * descendants when the directory itself is not ignored (for example `build/\0build/.env\0` when only `.env` is ignored),
+ * so directory entries that have any descendant entry in the same listing are dropped in favor of their children.
+ */
 export function parseIgnoredListing(stdout: string): string[] {
-  return stdout.split('\0').filter(Boolean)
+  const entries = stdout.split('\0').filter(Boolean)
+  const parents = new Set<string>()
+  for (const entry of entries) {
+    const limit = entry.endsWith('/') ? entry.length - 1 : entry.length
+    for (let slash = entry.indexOf('/'); slash >= 0 && slash < limit; slash = entry.indexOf('/', slash + 1)) {
+      parents.add(entry.slice(0, slash + 1))
+    }
+  }
+  return parents.size ? entries.filter((entry) => !entry.endsWith('/') || !parents.has(entry)) : entries
 }
 
 /** Whether an entry of the listing is a rebuildable folder. */

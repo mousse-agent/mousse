@@ -2,7 +2,6 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { beginProfileSwitch } from '../../lib/providerSnapshots'
-import { migrateLegacyProfilePreferences } from '../../lib/profilePreferences'
 import { confirmNavigation } from '../../services/navigationGuards'
 import { useAppStore } from '../../stores/appStore'
 import { Modal } from '../ui/Modal'
@@ -44,7 +43,6 @@ export async function bindProfile(profileId: string): Promise<boolean> {
   try {
     const result = await window.mousse.profiles.bind(profileId)
     switched = true
-    migrateLegacyProfilePreferences(result.profile)
     useAppStore.getState().activateProfile(result.profile.id)
     return true
   } catch {

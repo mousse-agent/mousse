@@ -69,7 +69,7 @@ async function mount(enabled: boolean | 'profile' = true) {
   })
 }
 // The older Mousse Net Spaces are off, as on a new profile: the Groups list offers no "Open a Space".
-const OLDER_SPACES_OFF = { enabled: false, features: { netBridge: false, netSpaces: false, netBridgeThreads: false } }
+const OLDER_SPACES_OFF = { enabled: false }
 beforeEach(() => {
   const bots = fakeBots()
   installPreload(bots, {
@@ -2965,7 +2965,7 @@ it('offers Group management only as the client advertises it', async () => {
   profileClient(management)
   await mount('profile')
   await click('Group info for Atlas')
-  expect(find('Leave Group')).toBeTruthy()
+  expect(find('Leave Group')).toBeUndefined()
   expect(find('Delete Group')).toBeTruthy()
   await click('Manage Group')
   // Only retention is offered here: no renaming, no removals.
@@ -2992,7 +2992,9 @@ it('sets retention, admins-only posting and a mute, each frozen under its own op
 })
 
 it('leaves a Group after a confirm, and the Group is gone', async () => {
-  const { leave } = profileClient(management)
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const { leave } = profileClient(management, ['atlas'])
   await mount('profile')
   await click('Group info for Atlas')
   await click('Leave Group')
@@ -3004,6 +3006,8 @@ it('leaves a Group after a confirm, and the Group is gone', async () => {
 })
 
 it('says it cannot confirm a lost leave yet, and reads its receipt before trying again', async () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
   const { leave, status, gone } = profileClient(management)
   // The leave commits on the server, but its reply is lost.
   leave.mockImplementationOnce(async (input) => {
@@ -3025,7 +3029,7 @@ it('says it cannot confirm a lost leave yet, and reads its receipt before trying
 })
 
 it('deletes a Group only after its owner types the name', async () => {
-  const { remove } = profileClient(management)
+  const { remove } = profileClient(management, ['atlas'])
   await mount('profile')
   await click('Group info for Atlas')
   await click('Delete Group')
@@ -3076,6 +3080,8 @@ it('keeps a lost write and its opId when the receipt read is denied, and never s
 })
 
 it('never resends a lost leave to a client that cannot read receipts', async () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
   const { leave } = profileClient(management.filter((m) => m !== 'groups.commands.status'))
   leave.mockRejectedValueOnce(Object.assign(new Error(), { code: 'uncertain' }))
   await mount('profile')
@@ -3089,6 +3095,8 @@ it('never resends a lost leave to a client that cannot read receipts', async () 
 })
 
 it('does not let a receipt of another kind settle a lost leave', async () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
   const { leave, status } = profileClient(management)
   leave.mockRejectedValueOnce(Object.assign(new Error(), { code: 'uncertain' }))
   await mount('profile')
@@ -3103,6 +3111,8 @@ it('does not let a receipt of another kind settle a lost leave', async () => {
 })
 
 it('keeps a pending leave recoverable when the watch says access was lost', async () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
   const { leave, status, push, gone } = profileClient(management, [], { watch: true })
   leave.mockImplementationOnce(async (input) => {
     gone.add(input.groupId)

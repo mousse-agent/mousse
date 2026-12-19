@@ -103,7 +103,7 @@ describe('Settings → Providers of another computer', () => {
       dialog: { pickExecutable: async () => null },
       platformRequest: {
         request: async (method: string) => {
-          if (method === 'net.status') return { enabled: true, self: { node: 'nod_self00000000000000000000000' }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+          if (method === 'net.status') return { enabled: true, self: { node: 'nod_self00000000000000000000000' }, keystore: 'unlocked' }
           if (method === 'bridge.nodes') return { nodes }
           throw new Error('not here')
         }
@@ -161,6 +161,8 @@ describe('Settings → Providers of another computer', () => {
       [MAC, 'providers.instances.respondSignIn', { operationId: 'op-mac-1', response: { promptId: 'p1', kind: 'redirect_url', value: 'http://localhost:1455/auth/callback?code=c' } }]
     ])
     expect(local.respondSignIn).not.toHaveBeenCalled()
+    // A second paste must not go to the same prompt while the provider checks the first one.
+    expect(document.body.querySelector('#provider-signin-redirect')).toBeNull()
   })
 
   it('never opens here a link that returns to that computer with nothing to paste back; it says to finish there and keeps Copy link', async () => {

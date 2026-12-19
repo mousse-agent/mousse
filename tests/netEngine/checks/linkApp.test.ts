@@ -7,12 +7,6 @@
  * from the ticket's own outcome (`join.status`) only, never from a pin held before; "already paired" grants nothing
  * back; a computer added over SSH converts its row only on the ticket's `PAIRED`.
  *
- * Controls: the app's (`MOUSSE_NET_ENGINE_CONTROL`) and the helper's (`RUSTFLAGS='--cfg mousse_control="..."'`,
- * which the fake helper's defects mirror) each fail with the reason `checks/phase1b.toml` names. Four of them only
- * show against a helper that misbehaves (a host sending PAIRED before its key confirmation, a helper stopping between
- * PAIRED and storing the outcome, an unpinned host's "already paired" believed): `link-code-bypass`, `done-pin-only`,
- * `pin-stored-memory-only` and `link-pinned-journal` fail here with the fake helper only; the engine's send-link
- * check covers them for the real one.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { attachPairLinks, PAIR_LINK_IPC } from '../../../src/main/pairLink'

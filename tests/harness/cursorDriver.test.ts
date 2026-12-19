@@ -14,7 +14,6 @@ import { CursorHostCallError } from '../../src/mms/harness/cursor/hostClient'
 import { cursorToolActivity } from '../../src/mms/harness/cursor/session'
 import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
 import { isCursorAuthFailure, redactCursorText } from '../../src/mms/harness/hosts/cursorProtocol'
-import { piDriver } from '../../src/mms/harness/drivers/pi'
 import type { Harness, TurnSpec } from '../../src/mms/harness/gateway'
 import { instanceStateDir } from '../../src/mms/harness/instances'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -64,7 +63,8 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
       prompt: options.prompt ?? 'hi',
       cwd: options.cwd === undefined ? home : options.cwd,
       ...(options.child ? { child: options.child } : {}),
-      nativeHistory: options.history ?? '',
+      headEntryId: options.history ?? '',
+      priorHistory: options.history ?? '',
       signal: options.signal ?? new AbortController().signal
     } as unknown as TurnInput,
     sink: (options.hold ? options.hold.wrap.bind(options.hold) : <S>(sink: S) => sink)(options.sink ?? {
@@ -80,14 +80,14 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
     host: {
       ...(options.mcp ? { bridge: { mcp: options.mcp, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native' } } : {}),
       ...(options.prepareImages ? { prepareImages: options.prepareImages } : {}),
-      context: { nativeHistoryAfterTurn: (text: string) => text }
+      context: { headEntryIdAfterTurn: (text: string) => text }
     } as unknown as TurnSpec['host']
   })
   const turn = async (threadId: string, options: Parameters<typeof spec>[2] = {}) => {
     const binding = await harness.bind(harness.resolveStored({ instanceId: INSTANCE, llmProvider: '', model: 'default' }, { purpose: 'turn' }), { mode: 'agent', permissionMode: 'full' })
     return harness.startTurn(spec(threadId, binding, options))
   }
-  const state = () => JSON.parse(readFileSync(join(stateDir, 'cursor.json'), 'utf8')) as { sessions: Record<string, { agentId: string; runIds: string[]; historyKey?: string }> }
+  const state = () => JSON.parse(readFileSync(join(stateDir, 'cursor.json'), 'utf8')) as { sessions: Record<string, { agentId: string; runIds: string[]; headEntryId?: string }> }
   return { home, harness, turn, texts, notices, state }
 }
 
@@ -99,7 +99,7 @@ describe('Cursor turns at the host protocol', () => {
   it('recovers an active run of its own once: cancels the recorded run and sends the current message again', async () => {
     const transport = replay('active-run-conflict')
     const { turn } = setup(replayCursorHost(transport), (home) => ({
-      sessions: { thread: { agentId: 'agent-1', cwd: home, historyKey: createHash('sha256').update('').digest('hex'), runIds: ['run-0'] } }
+      sessions: { thread: { agentId: 'agent-1', cwd: home, headEntryId: '', runIds: ['run-0'] } }
     }))
     const result = await (await turn('thread', { prompt: 'Continue' })).result
     expect(result).toMatchObject({ text: 'Continuing', aborted: false })
@@ -115,7 +115,7 @@ describe('Cursor turns at the host protocol', () => {
       listRuns: () => ({ runs: [{ id: 'run-x', status: 'running' }] })
     })
     const { turn } = setup(host.connect, (home) => ({
-      sessions: { thread: { agentId: 'agent-1', cwd: home, historyKey: createHash('sha256').update('').digest('hex'), runIds: ['run-0'] } }
+      sessions: { thread: { agentId: 'agent-1', cwd: home, headEntryId: '', runIds: ['run-0'] } }
     }))
     await expect((await turn('thread')).result).rejects.toThrow(/still running an earlier request/)
     expect(host.calls('cancelRun')).toEqual([])
@@ -161,36 +161,10 @@ describe('Cursor turns at the host protocol', () => {
     expect(a).toMatchObject({ text: 'Looking', aborted: true })
     expect(b).toMatchObject({ text: 'Drafting', aborted: true })
     // Neither agent may be resumed: their runs ended in an unknown state.
-    expect(state().sessions.a?.historyKey).toBeUndefined()
+    expect(state().sessions.a?.headEntryId).toBeUndefined()
     const next = await (await turn('a', { prompt: 'Try again', history: 'user: Fix the build' })).result
     expect(next).toMatchObject({ text: 'Done', aborted: false })
     transport.assertDone()
-  })
-})
-
-describe('moving pi:cursor to Cursor', () => {
-  it('turns the model API off, gives Cursor its key when asked, and a pinned thread continues on Cursor', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-cursor-move-'))
-    homes.push(home)
-    const host = new FakeCursorHost({ me: (params) => ({ userId: params.apiKey === 'pi-cursor-key' ? 9 : 1 }), models: () => ({ models: [{ id: 'composer-1', displayName: 'Composer' }] }) })
-    let stored: unknown = { 'pi:cursor': { driver: 'pi', enabled: true }, [INSTANCE]: { driver: 'cursor', enabled: true, config: { displayName: 'Work' } } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
-    const harness = testHarness({
-      drivers: [
-        piDriver({ credentials: () => ({ has: () => true, storedApiKey: (id: string) => (id === 'cursor' ? 'pi-cursor-key' : undefined), getConfiguredProviders: () => [], getConfiguredLlmProviders: () => [] })
-        }),
-        cursorDriver({ connect: host.connect })
-      ],
-      instances,
-      profileHome: home
-    })
-    harnesses.push(harness)
-    const result = await harness.instances.move('pi:cursor', INSTANCE, { copyKey: true })
-    expect(result).toMatchObject({ from: 'pi:cursor', to: INSTANCE })
-    expect((stored as Record<string, unknown>)['pi:cursor']).toEqual({ driver: 'pi', enabled: false, config: { movedTo: INSTANCE } })
-    expect(host.calls('me')).toContainEqual({ apiKey: 'pi-cursor-key' })
-    const resolved = harness.resolveStored({ instanceId: 'pi:cursor', llmProvider: 'cursor', model: 'composer-1' }, { purpose: 'turn' })
-    expect(resolved).toMatchObject({ instanceId: INSTANCE, driver: 'cursor', movedFrom: 'pi:cursor' })
   })
 })
 
@@ -498,7 +472,7 @@ describe('Stop before the run exists', () => {
     const resuming = held()
     const host = new FakeCursorHost({ resume: () => resuming.promise, close: () => ({}) })
     const { turn, state } = setup(host.connect, (home) => ({
-      sessions: { thread: { agentId: 'agent-1', cwd: home, historyKey: createHash('sha256').update('').digest('hex'), runIds: [] } }
+      sessions: { thread: { agentId: 'agent-1', cwd: home, headEntryId: '', runIds: [] } }
     }))
     const stop = new AbortController()
     const handle = await turn('thread', { signal: stop.signal })
@@ -523,7 +497,7 @@ describe('Stop before the run exists', () => {
       }
     })
     const { turn } = setup(host.connect, (home) => ({
-      sessions: { thread: { agentId: 'agent-1', cwd: home, historyKey: createHash('sha256').update('').digest('hex'), runIds: [] } }
+      sessions: { thread: { agentId: 'agent-1', cwd: home, headEntryId: '', runIds: [] } }
     }))
     const stop = new AbortController()
     const first = await turn('thread', { signal: stop.signal })
@@ -570,7 +544,7 @@ describe('Stop before the run exists', () => {
       }
     })
     const { turn, notices } = setup(host.connect, (home) => ({
-      sessions: { thread: { agentId: 'agent-1', cwd: home, historyKey: createHash('sha256').update('').digest('hex'), runIds: [] } }
+      sessions: { thread: { agentId: 'agent-1', cwd: home, headEntryId: '', runIds: [] } }
     }), { loadDeadlineMs: 50 })
     expect(await (await turn('thread')).result).toMatchObject({ aborted: false })
     expect(notices).toContainEqual(['thread', "Work could not reopen this chat's agent, so the chat history was handed to a new one."])
@@ -632,7 +606,7 @@ describe('A host that ends while a send is in flight', () => {
       }
     })
     const { turn } = setup(host.connect, (home) => ({
-      sessions: { thread: { agentId: 'agent-1', cwd: home, historyKey: createHash('sha256').update('').digest('hex'), runIds: ['run-0'] } }
+      sessions: { thread: { agentId: 'agent-1', cwd: home, headEntryId: '', runIds: ['run-0'] } }
     }))
     expect(await (await turn('thread')).result).toMatchObject({ aborted: true })
     expect(host.calls('send')).toHaveLength(1)
@@ -751,7 +725,7 @@ describe('Cursor idle live agent retention', () => {
     await (await turn('child', { child: { readOnly: false } })).result
     expect(host.calls('close')).toEqual([{ agentId: 'agent-3' }])
     expect(state().sessions.child?.agentId).toBe('agent-3')
-    expect(state().sessions.child?.historyKey).toBeTruthy()
+    expect(state().sessions.child?.headEntryId).toBeTruthy()
     expect(host.calls('prune')).toEqual([])
 
     // Resuming the evicted child reopens agent-3 via `resume` (not `create`).

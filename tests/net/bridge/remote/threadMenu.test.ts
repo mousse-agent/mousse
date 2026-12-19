@@ -1,16 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { BRIDGE_REMOTE_METHODS, validateRemoteParams } from '../../../../src/mms/bridge/remote'
-import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
+import { describe, expect, it } from 'vitest'
+import type { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
+import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 
 // A phone's thread menu: Rename, Pin and Archive were already open to phones; Regenerate title, Archive after and Delete
 // are too, through the same handlers as a window here.
-
-const phone = { node: newId('node') as NodeId, user: newId('user') as UserId }
-
-const resources: Array<() => unknown> = []
-afterEach(async () => {
-  for (const dispose of resources.splice(0).reverse()) await dispose()
-})
 
 describe('the thread menu from a phone', () => {
   it('accepts only the keys the handlers read', () => {

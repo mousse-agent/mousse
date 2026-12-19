@@ -142,25 +142,6 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
     })
   })
 
-  it('a user-stopped integration run, active or queued, owes no outcome row: a user\'s Stop publishes at once (D2)', async () => {
-    f = delegationFixture()
-    const integration = async (clientRequestId: string) => {
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 'int', clientRequestId, source: 'integration' })
-      if (sent.status !== 'accepted') throw new Error('send rejected')
-      f!.outbox.enqueue({ threadId: 'int', runId: sent.runId, kind: 'turn.start', payload: { kind: 'integration', delegationId: 'delegation:x' } })
-      return sent.runId
-    }
-    const active = await integration('int-1')
-    f.engine.markStarting(active)
-    f.engine.markRunning(active)
-    const queued = await integration('int-2')
-    const result = f.engine.stopSubtree({ threadId: 'int', reason: 'user' })
-    expect(result.cancelledRuns.map((run) => run.runId)).toEqual([queued])
-    f.engine.markTerminal(active, 'interrupted', { interruptedBy: 'user' })
-    expect(f.engine.getRun(queued)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'user' } })
-    expect(f.engine.inbox.listForThread('int')).toEqual([])
-  })
-
   it('the owner\'s notice is written before its task leaves running, so a held task cannot publish an answer that predates the Stop', async () => {
     // P -> C -> G. C's turn ended while G still works: P's task is held on C's own task.
     const { c, g } = await tree()
@@ -260,7 +241,6 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
         wake: await mkRun('thread', 'wake'),
         steerLate: await mkRun('thread', 'steer-late'),
         continuation: await mkRun('thread', 'provider-continuation'),
-        integration: await mkRun('thread', 'integration'),
         gui: await mkRun('thread', 'gui'),
         cli: await mkRun('thread', 'cli'),
         remote: await mkRun('thread', 'remote'),
@@ -270,7 +250,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
       for (const runId of Object.values(runs)) expect(f.engine.isFenced(runId)).toBe(false)
       bumpStopGenerations(f.store, ['thread'], f.now())
       const fenced = Object.fromEntries(Object.entries(runs).map(([name, runId]) => [name, f!.engine.isFenced(runId)]))
-      expect(fenced).toEqual({ delegation: true, wake: true, steerLate: true, continuation: true, integration: true, gui: false, cli: false, remote: false, internal: false, steerFollowup: false })
+      expect(fenced).toEqual({ delegation: true, wake: true, steerLate: true, continuation: true, gui: false, cli: false, remote: false, internal: false, steerFollowup: false })
     })
 
     it('refuses delegate_task and continue_subagent from a run that started before the Stop; a run that starts after may', async () => {
@@ -362,15 +342,10 @@ class HostAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host.tools.delegation)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    const reply = {
-      role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions', provider: input.llmProvider,
-      model: input.model, stopReason: 'stop', timestamp: Date.now(),
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
-    } as Message
     return {
       text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted',
-      nativeMessages: [...input.messages, reply], providerRef
+      providerRef
     }
   }
 

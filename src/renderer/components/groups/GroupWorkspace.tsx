@@ -110,7 +110,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   // A chat Group client offers only what it advertised; the rest reads as text (Rule 7).
   const manage = MANAGE_METHODS.some(can) && canManageGroup(group)
   // Leaving and deleting are offered only where the client advertises them; deleting only to the owner.
-  const canLeave = can('groups.leave')
+  const canLeave = group.role !== 'owner' && can('groups.leave')
   const canDelete = can('groups.delete') && group.role === 'owner'
   const disabled = busy || !online
   const admin = group.role !== 'member'

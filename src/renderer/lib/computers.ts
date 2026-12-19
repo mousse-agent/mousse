@@ -38,7 +38,7 @@ export interface ComputersState {
   selfNode?: NodeId
   /** This computer's id (`cmp_…`) from net.status: a reference to it names a thread here. */
   selfComputer?: ComputerId
-  /** Threads of other computers are listed and routed (`netBridge` and `netBridgeThreads`). */
+  /** Threads of other computers are listed and routed. */
   routed: boolean
   byNode: Readonly<Record<string, Computer>>
   /**
@@ -73,11 +73,6 @@ export const NO_COMPUTERS: ComputersState = {
 }
 
 export const useComputersStore = create<ComputersState>(() => NO_COMPUTERS)
-
-/** Threads of other computers come in this computer's lists when Bridge is on and so is the routing flag. */
-export function routedThreadsOn(status: Pick<NetStatus, 'features'> | undefined): boolean {
-  return status?.features?.netBridge === true && status.features.netBridgeThreads === true
-}
 
 /**
  * Whether a device is one of the user's other computers, the one rule every picker of computers uses (Run on, the side
@@ -246,10 +241,10 @@ export function refreshComputers(): Promise<void> {
       // A roster read can fail independently of the profile's own identity.
       useComputersStore.setState({ selfNode: status.self?.node, selfComputer: status.computer })
       const engineOn = engine?.on === true
-      const routed = routedThreadsOn(status) || engineOn
-      // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
+      const routed = status.enabled || engineOn
+      // v1's computers need a local node and an unlocked keystore.
       const listed =
-        (status.features?.netBridge === true && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
+        (status.enabled && status.self && status.keystore === 'unlocked') || engineOn
       const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return

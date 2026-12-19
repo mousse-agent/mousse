@@ -136,6 +136,58 @@ async function sampleFrames(frames: number) {
     render(name, thread(name, 1, prompt), 440)
     return sampleFrames(8)
   },
+  /**
+   * Opens a long thread whose first page is shorter than the viewport (e.g. folded tool calls) while older messages
+   * exist (`earlierByThread`). Older pages then prepend above it until the viewport fills. Records the last turn's
+   * viewport bottom (`bottom`), content width (`width`) and `distEnd` across each stage, plus a control short thread
+   * with no earlier messages (which must still start at the top).
+   */
+  openShortFirstPageWithEarlier: async () => {
+    const measureLast = (turnKey: string) => {
+      const box = container().getBoundingClientRect()
+      const row = container().querySelector<HTMLElement>(`[data-turn-key="${turnKey}"]`)
+      const content = container().firstElementChild as HTMLElement | null
+      return {
+        bottom: row ? Math.round(row.getBoundingClientRect().bottom - box.top) : null,
+        top: row ? Math.round(row.getBoundingClientRect().top - box.top) : null,
+        width: content ? Math.round(content.getBoundingClientRect().width) : null,
+        distEnd: Math.round(container().scrollHeight - container().scrollTop - container().clientHeight),
+        unfilled: container().scrollHeight - container().clientHeight < 1,
+      }
+    }
+    const name = 'short-earlier'
+    const lastTurn = turn(name, 9)
+    const lastKey = `${name}-u-9`
+    useAppStore.setState({ activeThreadId: name, earlierByThread: { [name]: { before: lastKey, count: 9 } } })
+    render(name, lastTurn, 900)
+    await frame()
+    await frame()
+    const initial = measureLast(lastKey)
+
+    const mid = [...turn(name, 7), ...turn(name, 8), ...lastTurn]
+    useAppStore.setState({ earlierByThread: { [name]: { before: `${name}-u-7`, count: 7 } } })
+    render(name, mid, 900)
+    await frame()
+    await frame()
+    const afterMid = measureLast(lastKey)
+
+    const full = [...Array.from({ length: 7 }, (_, i) => turn(name, i)).flat(), ...mid]
+    useAppStore.setState({ earlierByThread: {} })
+    render(name, full, 900)
+    await frame()
+    await frame()
+    const afterFull = measureLast(lastKey)
+
+    // Control: a short thread with no earlier messages stays top-aligned.
+    const plain = 'short-no-earlier'
+    useAppStore.setState({ activeThreadId: plain, earlierByThread: {} })
+    render(plain, turn(plain, 0), 900)
+    await frame()
+    await frame()
+    const plainShort = measureLast(`${plain}-u-0`)
+
+    return { initial, afterMid, afterFull, plainShort }
+  },
   errors: () => errors,
   unmount: () => root.unmount(),
 }

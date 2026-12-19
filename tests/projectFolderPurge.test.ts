@@ -35,7 +35,7 @@ async function fixture() {
   await new ThreadWorkspaceManager(location).ensureProjectFolder('task', 'main', repo)
   await new ThreadActionService(location).runCheckpointedAction({
     threadId: 'task', turnId: 'edit', conversationBranchId: 'main', workspacePath: repo, actor: { kind: 'user' }, allowDirtyInput: true,
-    presentationMessageStart: 0, presentationMessageEnd: 0, nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
+    presentationMessageStart: 0, presentationMessageEnd: 0, conversationBoundary: { headEntryId: null }
   }, async () => { writeFileSync(join(repo, 'a.txt'), 'edited by the thread\n') })
 
   // What must survive: the person's own work, another thread's pin and files a restore kept.

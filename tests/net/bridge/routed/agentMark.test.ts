@@ -2,7 +2,7 @@
  * Issue #1160: a routed call marked as an agent's (`ROUTED_AGENT_KEY`), over two real daemons linked by Bridge. The
  * caller's daemon sends the mark through its own routed client, as remote subagents do; the owner handles the call as an
  * agent's, through the remote agent actor, and never as a person's. Turns are not run (no provider here): the owner's
- * `startTurn` is stood in for, so what is checked is what the owner records and hands to a turn.
+ * turn body is stood in for, so what is checked is what the owner records and hands to the worker.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { RoutedAgentMark } from '../../../../src/shared/bridge/routed'
@@ -25,11 +25,11 @@ type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
 let policy: SqliteNodePolicy
 let audit: SqliteBridgeAudit
-let startTurn: ReturnType<typeof vi.fn>
+let handedToTurn: ReturnType<typeof vi.fn>
 let seq = 0
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
   // These are about holding at the pause limit, which is off by default (Settings → Agents → Guardrails).
   pauseChainsAt(t.owner.runEngine)
   const options = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy; audit: SqliteBridgeAudit } }).options
@@ -43,15 +43,12 @@ afterEach(() => {
 })
 
 /**
- * What a turn is handed is recorded as `{ input, permissionMode, agent }`; no turn runs. A queued message starts through
- * `startTurn`, a send to an idle thread through `runTurnOnSession` (this fixture runs no effect worker).
+ * Record what the worker hands to the turn body after admission, without running a provider.
  */
 function standInForTurns(): void {
-  startTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) =>
-    startTurn({ input: request.input, permissionMode: request.permissionMode, agent: request.agent })) as never)
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
-    startTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
+  handedToTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
+  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'executeTurn').mockImplementation(((input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
+    handedToTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
 const mark = (extra: Partial<RoutedAgentMark> = {}): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'full', ...extra })
@@ -107,8 +104,8 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const run = t.owner.runEngine.getRun(sent.runId)!
     expect(run.source).toBe('mcp')
     expect(run.outcome).toMatchObject({ sentByAgent: true, agentHops: 1 })
-    await vi.waitFor(() => expect(startTurn).toHaveBeenCalled())
-    const request = startTurn.mock.calls.at(-1)![0] as Loose
+    await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled())
+    const request = handedToTurn.mock.calls.at(-1)![0] as Loose
     // The sender's Full access, narrowed to what this computer now allows the device (Auto). The turn narrows it again to
     // the thread's own mode, as it does for every message.
     expect(request.permissionMode).toBe('auto')
@@ -150,8 +147,8 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     await call('queue.enqueue', { threadId: id, content: 'and this', mode: 'agent', requestId: 'q-2', agent: mark() })
     t.owner.orchestrator.removeQueuedItem(id, item.id)
     ;(t.owner.orchestrator as unknown as Loose).scheduleQueueDrain(t.owner.orchestrator.getOrCreateSession(id))
-    await vi.waitFor(() => expect(startTurn).toHaveBeenCalled(), { timeout: 15_000 })
-    expect((startTurn.mock.calls.at(-1)![0] as Loose).agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread' } })
+    await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled(), { timeout: 15_000 })
+    expect((handedToTurn.mock.calls.at(-1)![0] as Loose).agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread' } })
   }, 120_000)
 
   it('with no pause limit here (the default), a message however deep in a row goes, and nothing is held', async () => {
@@ -271,7 +268,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     policy.set(t.callerNode, { maxPermissionMode: 'ask' })
     let card = t.owner.orchestrator.getTurnState(id).chainHold!
     expect(await t.owner.orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
-    expect((startTurn.mock.calls.at(-1)![0] as Loose).permissionMode).toBe('ask')
+    await vi.waitFor(() => expect((handedToTurn.mock.calls.at(-1)?.[0] as Loose | undefined)?.permissionMode).toBe('ask'))
     policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
     // Blocked since: Continue is refused with the reason, and nothing runs; the block's clean-up drops it as Stop would.
     const other = await call('orchestrator.send', { threadId: id, content: 'from a blocked device', clientRequestId: 'lower-2', agent: mark({ hops: TEST_CHAIN_PAUSE + 1 }), agentChain: 'chain:blocked' })
@@ -281,9 +278,9 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const real = orchestrator.remoteSenderPolicy!
     orchestrator.remoteSenderPolicy = (node) => ({ ...real(node), blocked: true })
     try {
-      const turns = startTurn.mock.calls.length
+      const turns = handedToTurn.mock.calls.length
       await expect(orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'sender_blocked' } })
-      expect(startTurn.mock.calls.length).toBe(turns)
+      expect(handedToTurn.mock.calls.length).toBe(turns)
     } finally {
       orchestrator.remoteSenderPolicy = real
     }

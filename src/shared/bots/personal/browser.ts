@@ -90,7 +90,7 @@ export const BOT_BROWSER_HOLD_BEAT_MS = WATCHED_BROWSER_HOLD_BEAT_MS
 export const BOT_BROWSER_HOLD_LEASE_MS = WATCHED_BROWSER_HOLD_LEASE_MS
 /** The most inputs in one `bots.browser.send`. */
 export const MAX_BOT_BROWSER_SENT = MAX_WATCHED_BROWSER_SENT
-/** The capability under which `hold` and `send` are offered: a daemon without it takes `control` and `input`. */
+/** The capability under which tokenized browser holds and input are offered. */
 export const BOTS_BROWSER_HOLD_CAPABILITY = 'bots.browser.hold.v1'
 
 /**
@@ -112,7 +112,7 @@ export interface BotBrowserFilesApi {
 }
 
 /** The bot-browser methods (`bots.browser.*`), apart from the required Bot UI set: an older daemon lacks them. */
-export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab', 'bots.browser.resume'] as const
+export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab', 'bots.browser.resume'] as const
 export type BotsBrowserMethod = (typeof BOTS_BROWSER_METHODS)[number]
 
 /** What a view asks of its hold: take it (`force`: from another view), say it is still there, or give it back. */
@@ -121,8 +121,8 @@ export type BotBrowserHoldRequest = WatchedBrowserHoldRequest
 export type BotBrowserTabRequest = WatchedBrowserTabRequest
 
 export interface BotsBrowserApi {
-  /** The browser's state; `frame: true` adds a fresh picture (kept for views that do not watch). `viewId`: who holds it, as this view sees it. */
-  'bots.browser.get': { params: { botId: string; frame?: boolean; viewId?: string }; result: { browser: BotBrowserView } }
+  /** The browser's state, including who holds it as seen by `viewId`. */
+  'bots.browser.get': { params: { botId: string; viewId?: string }; result: { browser: BotBrowserView } }
   /**
    * Starts (or renews, or resizes) this connection's watch of a bot's browser: pictures are then
    * pushed as `bots.browser.frame` while the page paints, at most `fps` a second and `width` wide
@@ -144,10 +144,6 @@ export interface BotsBrowserApi {
    * a duplicate, or refused with a reason). Several may be on their way at once.
    */
   'bots.browser.send': { params: { botId: string; viewId: string; holdId: string; inputs: BotBrowserSent[] }; result: { acks: BotBrowserAck[]; lastSeq: number } }
-  /** An older app's Take over (`owner`) and Give back (`bot`): a hold of its window's own. */
-  'bots.browser.control': { params: { botId: string; control: 'owner' | 'bot' }; result: { browser: BotBrowserView } }
-  /** An older app's input, while it holds the browser (`control`). */
-  'bots.browser.input': { params: { botId: string; input: BotBrowserInput }; result: { browser: BotBrowserView } }
   /** Opens the bot's browser for the owner (to sign in for it), under the owner's control: a hold of `viewId`'s. */
   'bots.browser.open': { params: { botId: string; url?: string; viewId?: string; platform?: 'mac' | 'other' }; result: { browser: BotBrowserView; hold?: BotBrowserHold } }
   'bots.browser.close': { params: { botId: string }; result: { browser: BotBrowserView } }

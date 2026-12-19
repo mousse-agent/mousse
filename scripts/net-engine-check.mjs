@@ -20,8 +20,8 @@
  * `MOUSSE_RELAY_TEST_LINKS` (one per computer of the case): each computer adds one as its own relay. Pairing setup
  * runs direct; every conn.up after setup must be kind relay, through one of those relays.
  *
- * `MOUSSE_NET_ENGINE_CONTROL` (a control's deliberate defect) and `MOUSSE_NET_HELPER` pass through to the run. Each
- * check is a test file under tests/netEngine/checks; its first failed step writes its reason to the run's folder.
+ * `MOUSSE_NET_HELPER` passes through to the run. Each check is a test file under tests/netEngine/checks.
+ * Its first failed step writes its reason to the run's folder.
  *
  * A cross-machine cell runs once per computer: `--role host` on the computer that listens, `--role caller` on the one
  * that dials, with `--topology` naming the cell's endpoints. The run gets them as `MOUSSE_NET_ENGINE_CHECK_ROLE` and
@@ -138,8 +138,6 @@ if (helper && !existsSync(helper)) {
   process.exit(1)
 }
 console.log(helper ? `helper=${helper}` : 'helper=fake')
-if (process.env.MOUSSE_NET_ENGINE_CONTROL)
-  console.log(`control=${process.env.MOUSSE_NET_ENGINE_CONTROL}`)
 if (flags.role) console.log(`role=${flags.role}`)
 if (flags.topology) console.log(`topology=${flags.topology}`)
 if (flags.route) console.log(`route=${flags.route}`)

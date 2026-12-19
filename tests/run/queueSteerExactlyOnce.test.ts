@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isModelDeliveredMessage } from '../../src/mms/orchestrator/sliceRecentExchanges'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { mutateDurableQueue, readDurableQueue } from '../../src/mms/queue/durableQueue'
@@ -22,7 +23,7 @@ import { RunEngine, steerNowCommandKey } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { ActivityPatch } from '../../src/shared/agentActivity'
 import type { ChatImageAttachment, ChatMessage, QueuedMessage } from '../../src/shared/types'
-import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { holdTurnStarts, phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../src/mms/protocol/types'
 import { TINY_PNG } from '../support/imageData'
@@ -30,7 +31,7 @@ import { TINY_PNG } from '../support/imageData'
 vi.setConfig({ testTimeout: 60_000 })
 
 const NL = String.fromCharCode(10)
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 /** A provider whose turns take steers while they run, and hold until released or interrupted. */
 class SteeringAdapter implements ProviderAdapter {
@@ -148,7 +149,7 @@ class SteeringAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text,
@@ -390,15 +391,20 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     const { first, c } = await w.queuedBehindTurn()
     const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
     mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
-    // On disk, C's id is saved as accepted (the other process's write); this process's memory never saw it.
+    // On disk, C's steer message is saved as accepted (the other process's write); this process's memory never saw it.
     const load = w.d.store.loadThreadData.bind(w.d.store)
     vi.spyOn(w.d.store, 'loadThreadData').mockImplementation((threadId: string) => {
       const data = load(threadId)
       if (threadId !== w.thread.id) return data
-      const llmContext = data.llmContext ?? { messages: [] }
-      return { ...data, llmContext: { ...llmContext, acceptedSteerItemIds: [...(llmContext.acceptedSteerItemIds ?? []), c.id] } } as typeof data
+      return {
+        ...data,
+        messages: [
+          ...data.messages,
+          { id: 'peer-steer-c', role: 'user', content: 'C', timestamp: new Date().toISOString(), steered: true, steerItemId: c.id, steerAccepted: true, hidden: true }
+        ]
+      }
     })
-    expect(w.d.orch.getOrCreateSession(w.thread.id).nativeContext.acceptedSteerItemIds ?? []).not.toContain(c.id)
+    expect(w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.steerItemId === c.id && m.steerAccepted)).toBe(false)
 
     w.adapter.release('first')
     await first
@@ -408,7 +414,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.adapter.steers).toEqual([])
     expect(w.shownUserMessages()).toEqual(['first', 'A', 'B'])
     // Nothing from disk is copied into this process's memory.
-    expect(w.d.orch.getOrCreateSession(w.thread.id).nativeContext.acceptedSteerItemIds ?? []).not.toContain(c.id)
+    expect(w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.steerItemId === c.id && m.steerAccepted)).toBe(false)
   })
 
   it('a failure while returning leftover steers ends the drain as failed and claims nothing; the next drain runs them', async () => {
@@ -548,7 +554,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
 
     it('recovers a saved Steer held by a Stop committed before the journal marker', async () => {
       const w = world(false)
-      await w.d.worker.stop()
+      holdTurnStarts(w.d.engine, w.thread.id)
       const { runId } = await w.d.orch.send('first', false, {
         threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
       })
@@ -603,10 +609,10 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
 
     it.each(['replay', 'restart'] as const)('recovers the message and attachments after admission before the queue write (%s)', async (recovery) => {
       const w = world(false)
-      // A stopped worker leaves the acknowledged first turn waiting in its durable start effect on the restart path.
+      // The restart path leaves the acknowledged first turn waiting in its durable start effect.
       // The replay path keeps an executor running but holds it before it can accept the steer.
       const setting = recovery === 'replay' ? await settingUp(w) : undefined
-      if (!setting) await w.d.worker.stop()
+      if (!setting) holdTurnStarts(w.d.engine, w.thread.id)
       const runId = setting?.runId ?? (await w.d.orch.send('first', false, {
         threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
       })).runId
@@ -833,7 +839,7 @@ class ManualSteerAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text, aborted, modelName: 'Scripted', totalResponseTimeMs: 1,
@@ -880,9 +886,9 @@ describe('A steer is accepted by its own drain token', () => {
     /** The durable queue as `[content, state]`. */
     const queue = () => readDurableQueue(d.store, thread.id).map((item) => [item.content, item.state])
     const shownUserMessages = () => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)
-    /** How many times `text` is a user message of the model's context. */
-    const inContext = (text: string) => d.orch.getNativeContext(thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message).includes(JSON.stringify(text))).length
-    const acceptedIds = () => d.orch.getNativeContext(thread.id).acceptedSteerItemIds ?? []
+    /** How many times `text` is a model-visible user message in the thread transcript. */
+    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && isModelDeliveredMessage(message) && message.content.includes(text)).length
+    const acceptedIds = () => d.orch.getOrCreateSession(thread.id).messages.filter((m) => m.steerItemId && m.steerAccepted === true).map((m) => m.steerItemId!)
     const idle = async (label: string): Promise<void> => {
       await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && readDurableQueue(d.store, thread.id).length === 0 && d.engine.getActiveRun(thread.id) === null, label)
       await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1059,7 +1065,7 @@ class HoldingAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return { text, aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
@@ -1220,7 +1226,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
      */
     const holding = () => (d.orch as unknown as { steerHolds: Map<string, { holdGeneration?: number }> }).steerHolds.get(adapter.runId ?? '')?.holdGeneration !== undefined
     const delivered = () => adapter.log.filter((entry) => /^(cut|forced|native):/.test(entry))
-    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).nativeContext.messages.filter((message) => message.role === 'user' && JSON.stringify(message.content).includes(text)).length
+    const inContext = (text: string) => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && isModelDeliveredMessage(message) && message.content.includes(text)).length
     const events = (type: string) => d.engine.listEvents(thread.id).filter((event) => event.type === type)
     const finish = async () => {
       adapter.end()

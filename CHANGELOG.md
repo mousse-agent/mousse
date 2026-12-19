@@ -7,10 +7,36 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Create a Group from the Groups list with no setup first: it turns on networking for you, never the old Bridge.
+- Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
+- Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
+- Mousse uses less graphics power while replies stream and dialogs cover running tasks.
+- You can finish creating a Group on Mousse servers after updating the desktop app.
+- Antigravity turns no longer stop after 15 minutes while a long command runs, and a command that never ends is named in the error.
+- Provider launch settings and sign-out state are saved with each provider entry.
+- Antigravity uses agy, and Grok Build is the Grok agent in Providers.
+- Requests to another computer now ask for an update when that computer cannot do what you asked.
+- Thread links wrapped alone in inline code now appear as clickable thread chips.
+- Agent notes fold behind the turn summary and group into one expandable row when shown.
+- Markdown checklists now keep normal text styling, nesting, bullets, hanging alignment, and themed checkboxes.
+- Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
+- Worktree cleanup can now remove large ignored dependency and build folders while preserving other ignored files.
+- Computers can reconnect when their clocks differ by up to 30 seconds.
+- Computers signed in with your Mousse ID connect automatically. Change access in Settings → Devices.
+- Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
+- In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.
+- Read Aloud starts playing right away, pauses smoothly, and reads markdown, links, dates, numbers, and nested brackets naturally without speaking punctuation or paths.
+- Cancelling a bot terminal restart or retry no longer opens a shell on a computer from an earlier move.
+- The Working section grows smoothly on hover again instead of stuttering for over a second.
+- After you submit a sign-in code, Mousse shows progress and confirms when you are signed in.
+- Finished background helpers no longer show as working again when a new turn starts.
+- Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
+- This computer uses one switch for thread access, and bot faces use one style with no Labs toggle.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
+- On Linux, the window uses less GPU while a thread works or a reply streams, with the same rounded corners.
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.
 - Antigravity 1.6 and later can use less memory when two chats run at the same time.
 - Add one of your bots to a chat Group, and choose who can mention it there.
+- Cancel a Group while it is being created, leave a hosted Group or delete one you own.
 - Transfer Group ownership to another member from Group info.
 - Groups on your own server can now set how long messages are kept, mute a channel for yourself, let only admins post in a channel, and leave or delete a Group. A channel says when older messages were removed.
 - Live messages in an open chat Group now highlight mentioned bots as they arrive.

@@ -70,13 +70,9 @@
 .error-line-copy:hover { color: var(--text-primary); }
 .error-line-copy:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .chat-composer-error { padding: 0 20px; }
-/* The dim, blur, surface, edge and shadow are the modal surface's (modal-surface.css). */
-/* Above Settings (.settings-page, 1100) so dialogs opened from it, such as New bot in Settings › Pill, show in front; below the usage overlay (1200). */
-.chat-dialog-backdrop { position: fixed; z-index: 1150; inset: 0; display: grid; place-items: center; }
-.chat-dialog { width: min(420px, calc(100vw - 40px)); max-height: 85vh; overflow: auto; padding: 20px; }
-.chat-dialog-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-.chat-dialog h2 { font-size: 17px; margin: 0; }
-.chat-dialog button { color: inherit; }
+/* New bot also opens above Settings from the Pill page. */
+.modal-overlay.chat-dialog { z-index: 1150; padding: 20px; }
+.chat-dialog > .modal { width: 420px; max-height: 85vh; --modal-inset: 20px; }
 .chat-dialog form > label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; margin: 14px 0; }
 .chat-dialog input:not([type=radio]):not([type=checkbox]), .chat-dialog select { background: #0002; color: var(--text-primary); border: 1px solid rgba(var(--accent-pale-rgb), .15); border-radius: 7px; padding: 9px; width: 100%; }
 .chat-dialog fieldset { border: 0; padding: 0; margin: 18px 0; }
@@ -87,7 +83,7 @@
 .chat-kind-switch { display: flex; gap: 5px; padding: 4px; background: #0002; border-radius: 8px; }
 .chat-kind-switch button { flex: 1; padding: 7px; font-size: 12px; border-radius: 5px; }
 .chat-kind-switch button[aria-pressed=true] { background: rgba(var(--accent-rgb), .16); }
-.chat-workspace button:focus-visible, .chats-sidebar-content button:focus-visible, .chat-dialog button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.chat-workspace button:focus-visible, .chats-sidebar-content button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 @media (max-width: 950px) { .chat-conversation-header { padding: 12px; } .chat-transcript { padding: 16px 12px; } .agent-chat-composer { margin: 10px 12px 12px; } .chat-runtime-badge, .chat-composer-device { display: none; } }
 .chat-resources { width: clamp(300px, 40%, 600px); min-width: 270px; display: flex; flex-direction: column; border-left: 1px solid rgba(var(--accent-pale-rgb), .12); overflow: hidden; }
 .chat-resource-header { display: flex; align-items: center; justify-content: space-between; padding: 18px 14px; font-size: 12px; border-bottom: 1px solid rgba(var(--accent-pale-rgb), .1); }

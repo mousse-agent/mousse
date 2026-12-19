@@ -44,7 +44,6 @@ export interface HarnessCaps {
   events: 'rich' | 'sparse'
   /** `strong` only with evidence for the whole execution profile; weak never auto-restores. */
   containment: 'strong' | 'weak'
-  historyInjection: 'native' | 'prompt'
   /** The Mousse MCP server can be attached to a turn. */
   mcp: boolean
   /**
@@ -92,11 +91,11 @@ export interface HarnessCaps {
  */
 export type RunCapabilities = Pick<
   HarnessCaps,
-  'steer' | 'steerBoundary' | 'steerSettleMs' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'historyInjection' | 'mcp' | 'childPolicy'
+  'steer' | 'steerBoundary' | 'steerSettleMs' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'mcp' | 'childPolicy'
 >
 
 export const HARNESS_CAP_KEYS = [
-  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'historyInjection', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
+  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
 ] as const satisfies ReadonlyArray<keyof HarnessCaps>
 
 /** What a caller picks to run an agent. */
@@ -291,7 +290,6 @@ export const HARNESS_ERROR_CODES = [
   /** A turn, tool-call, token or cost limit refused the next step (`HarnessError.limit`). */
   'budget_exhausted',
   /** The connection was retired by a Mousse update and must be moved before it runs again. */
-  'provider_retired'
 ] as const
 export type HarnessErrorCode = (typeof HARNESS_ERROR_CODES)[number]
 
@@ -339,18 +337,6 @@ export function isRetriesExhausted(error: unknown): boolean {
   return error instanceof AppError && (error.details as { retriesExhausted?: unknown } | undefined)?.retriesExhausted === true
 }
 
-/**
- * The instance id that runs and provider refs carried when a turn with no selection ran on the bare
- * pi loop. That route is gone: such a record never resolves again (a binding is `binding_stale`, a
- * ref is not active), and the thread's next turn resolves the default model.
- */
-const RETIRED_BARE_ROUTE_ID = 'pi'
-
-/** Whether a stored binding or ref was made on the retired bare pi route. */
-export function onRetiredBareRoute(instanceId: string | undefined): boolean {
-  return instanceId === RETIRED_BARE_ROUTE_ID
-}
-
 const HARNESS_ERROR_CATEGORY: Record<HarnessErrorCode, ErrorCategory> = {
   instance_unknown: 'invalid',
   instance_disabled: 'unavailable',
@@ -378,7 +364,6 @@ const HARNESS_ERROR_CATEGORY: Record<HarnessErrorCode, ErrorCategory> = {
   binding_stale: 'conflict',
   no_model_selected: 'invalid',
   budget_exhausted: 'denied',
-  provider_retired: 'unsupported'
 }
 
 /** The protocol-safe error for a `HarnessError` (its message is audited text, never vendor output). */
@@ -511,11 +496,6 @@ export interface InstanceConfigPatch {
    * own) or `existing` (the user's Codex CLI). Set when the entry is added; it cannot change.
    */
   setup?: 'managed' | 'existing'
-  /**
-   * Takes the settings an older Mousse version left in the provider's own settings file
-   * (`InstanceSnapshot.settingsNotice` `older_conflict`); every other field is ignored.
-   */
-  useOlderSettings?: true
   /**
    * A model API's provider (`pi`), at add only: the entry's id carries it (`pi:<provider>`), so it is
    * never stored and never changes.

@@ -44,7 +44,7 @@ An agent's reply (a thread's or a bot's), and a person's sent message, draws eve
 | Does not list it, and the id names a computer that is not connected (or unknown), or stopped sharing | "A thread on another computer", and why |
 | Does not list it otherwise | "A thread", struck through, "Deleted" |
 
-Only links become chips. A thread id written in prose, or a link inside inline code or a code block, stays text.
+Only links become chips, including a thread link alone inside inline code. A thread id written in prose, a code block, or inline code with other text around the link stays text.
 
 When an agent starts a thread with `thread_create`, Mousse writes a note in the agent's thread's record with a `launchedThread` field (`ChatMessage.launchedThread`): the new thread, and the model, mode and place it chose. The chat does not show the note, because the agent's reply names and links the new thread; agents that read the thread (`thread_read`) see it. The new thread shows "Started by an agent in «title»" at its top (`ThreadStartedByBar`), whose title opens the launching thread; a launcher that is no longer listed is named without a link.
 

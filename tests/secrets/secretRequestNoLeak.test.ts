@@ -19,7 +19,8 @@ import { registerSecretMethods } from '../../src/mms/secrets/registerMethods'
 import { SecretRequests } from '../../src/mms/secrets/SecretRequests'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
-import { CLAUDE, PI, claudeAdapter, createOrchestrator, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from '../run/phase6Fixture'
+import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from '../run/phase6Fixture'
+import { createOrchestrator } from '../run/testOrchestrator'
 
 const VALUE = 'hf_Secr3tValue-that-must-never-leak'
 
@@ -71,7 +72,7 @@ describe('a secret given through the card', () => {
     orch.setPersistCallback((threadId) => {
       if (!threadId) return
       const existing = store.loadThreadData(threadId)
-      store.saveThreadData(threadId, { messages: orch.liveMessagesForSave(threadId) as never, agents: existing.agents, tasks: existing.tasks, llmContext: orch.getNativeContext(threadId) })
+      store.saveThreadData(threadId, { messages: orch.liveMessagesForSave(threadId) as never, agents: existing.agents, tasks: existing.tasks, contextState: orch.getContextStateForSave(threadId) })
     })
     const host = createSecretToolHost({ vault, requests, scratchRoot: join(home, 'secrets', 'run') })
     orch.setSecrets({ tools: host, masker: (threadId) => vault.maskerFor(threadId), copies: copyControl() })
@@ -133,7 +134,7 @@ describe('a secret given through the card', () => {
       sink.providerRef({ provider: input.llmProvider, model: input.model })
       if (agentToolResult) {
         // A later turn: what the runtime is sent again (the history, the prompt) is kept to be checked.
-        laterTurnInputs.push(JSON.stringify({ messages: input.messages, nativeHistory: input.nativeHistory, prompt: input.prompt }))
+        laterTurnInputs.push(JSON.stringify({ priorHistory: input.priorHistory, prompt: input.prompt }))
         sink.text({ phase: 'complete', content: 'ok', contentIndex: 0 })
         return { text: 'ok', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef: { provider: input.llmProvider, model: input.model } }
       }
@@ -186,7 +187,7 @@ describe('a secret given through the card', () => {
     expect(existsSync(join(home, 'secrets', 'threads', threadId, 'HF_TOKEN'))).toBe(false)
     expect(messages).not.toContain(VALUE)
     expect(messages).not.toContain(Buffer.from(VALUE).toString('base64'))
-    expect(JSON.stringify(orch.getNativeContext(threadId))).not.toContain(VALUE)
+    expect(JSON.stringify(orch.getContextStateForSave(threadId) ?? null)).not.toContain(VALUE)
     // A window never received it, in any event; the protocol's replies and the card events never held it.
     expect(events.length).toBeGreaterThan(0)
     for (const event of events) expect(event).not.toContain(VALUE)

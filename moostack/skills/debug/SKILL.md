@@ -43,7 +43,7 @@ Change one thing at a time, and write each result next to the candidate it ruled
 ## 5. Fix it where it first went wrong
 
 - Fix the first place the system went wrong, not the place where it showed.
-- The reproduction becomes the test, and it fails without the fix, when the failure is one the suite keeps ([test-the-claim](../test-the-claim/SKILL.md) section 1). Add the sibling inputs now (section 4), not in the next PR. A failure anyone would see on screen is checked in the app and recorded in the PR instead.
+- The reproduction becomes the test when the failure is one the suite keeps ([test-the-claim](../test-the-claim/SKILL.md) section 1). Run it without the fix and see it fail on the assertion about the bug (section 6). Add the sibling inputs that change the outcome now (section 4), not in the next PR. A failure anyone would see on screen is checked in the app and recorded in the PR instead.
 - Remove the logging you added.
 - The PR says what the cause was and how it was found, in two lines.
 

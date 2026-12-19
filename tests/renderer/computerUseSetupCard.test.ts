@@ -24,9 +24,9 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const now = new Date().toISOString()
-const THREAD: Thread = { id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { llmProvider: 'claude-subscription', model: 'opus' } } as unknown as Thread
+const THREAD: Thread = { id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } } as unknown as Thread
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'accept_edits' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
@@ -104,7 +104,7 @@ async function settle(rounds = 10): Promise<void> {
 
 async function renderChat(messages: ChatMessage[] = [{ id: 'm-1', role: 'user', content: 'Export the logo', timestamp: now } as ChatMessage]): Promise<void> {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false, activeThreadId: THREAD.id, threads: [THREAD], messages })
+  useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, settingsOpen: false, activeThreadId: THREAD.id, threads: [THREAD], messages })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()

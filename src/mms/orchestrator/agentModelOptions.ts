@@ -2,7 +2,6 @@ import type { BotModelPick } from '../../shared/bots/personal/definition'
 import { describeStatus, type InstanceSnapshot } from '../../shared/harness/status'
 import type { ProviderSelection } from '../../shared/harness/types'
 import { findListedModel } from '../../shared/modelChoice'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { legacyProviderForInstance } from '../../shared/providerInstances'
 import { purposeAllowed } from '../harness/policy'
 import { accountOf, credentialOf, instanceReady } from '../models/modelCandidates'
@@ -76,10 +75,9 @@ export function agentModelEntries(snapshots: readonly InstanceSnapshot[]): Agent
 /** Match a configured Work pick to the models the destination can run. Account hashes are local to a profile. */
 export function botThreadModelChoice(
   snapshots: readonly InstanceSnapshot[],
-  configured: BotModelPick,
+  pick: BotModelPick,
   remote?: { driver?: InstanceSnapshot['driver'] }
 ): ProviderSelection | undefined {
-  const pick = upgradeSelection(configured)
   const equivalentProvider = pick.instanceId && remote?.driver
     ? legacyProviderForInstance(pick.instanceId, { driver: remote.driver })
     : undefined

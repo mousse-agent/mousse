@@ -47,7 +47,7 @@ class DeafAdapter implements ProviderAdapter {
     const text = hold ? '' : 'Done'
     if (!hold) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.nativeHistoryAfterTurn(text)
+      host.context.headEntryIdAfterTurn(text)
     }
     return { text, aborted: hold, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
@@ -90,7 +90,7 @@ describe('Stop latency', () => {
     const d = phase6Daemon(home, [adapter])
     daemon = d
     const thread = d.store.createThread('Stop latency')
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     const phases: string[] = []
     d.orch.on('turn-state', (state: { threadId: string; phase: string }) => {
       if (state.threadId === thread.id) phases.push(state.phase)

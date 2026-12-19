@@ -51,7 +51,7 @@ class WritingAdapter implements ProviderAdapter {
     this.turns.push(input)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const prompt = input.prompt.replace(/^[\s\S]*<\/handoff>\s*/, '')
+    const prompt = input.prompt.replace(/^[\s\S]*<\/(handoff|transfer|recent_conversation)>\s*/, '')
     const operation = prompt.match(/\b(write|fail) (\w+)/)
     const name = operation?.[2]
     if (name && input.cwd) writeFileSync(join(input.cwd, `${name}.txt`), `${name}\n`)
@@ -67,7 +67,7 @@ class WritingAdapter implements ProviderAdapter {
     }
     if (operation?.[1] === 'fail') throw new Error('scripted failure')
     sink.text({ phase: 'complete', content: 'Done', contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn('Done')
+    host.context.headEntryIdAfterTurn('Done')
     return { text: 'Done', modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
   async interrupt(): Promise<'interrupted' | 'not_active'> { return 'not_active' }
@@ -172,7 +172,7 @@ describe('a turn in the thread\'s own worktree', () => {
     }
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Own start', project.id, undefined, placement === 'project-folder' ? { worktreeEnabled: false } : {})
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     if (placement === 'shared') d.orch.getOrCreateSession(thread.id).sharedWorkspace = { path: projectDir, parentThreadId: 'parent', access: 'write' }
     if (placement === 'primary') d.orch.getOrCreateSession(thread.id).primaryCheckout = { path: projectDir }
     const threadDir = d.store.getThreadDir(thread.id)

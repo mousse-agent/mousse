@@ -65,8 +65,8 @@ class StoppableAdapter implements ProviderAdapter {
   }
 }
 
-/** How many `<handoff>` blocks a prompt carries. */
-const headers = (prompt: string) => prompt.split('<handoff ').length - 1
+/** How many `<transfer>` blocks a prompt carries. */
+const headers = (prompt: string) => prompt.split('<transfer ').length - 1
 
 describe('thread fork (SPEC §16.2)', () => {
   let home: string | undefined
@@ -127,7 +127,7 @@ describe('thread fork (SPEC §16.2)', () => {
     const f = foundation
     const pi = piAdapter((input) => {
       if (input.cwd && input.prompt.startsWith('Write ')) writeFileSync(join(input.cwd, 'value.txt'), `${input.prompt.slice(6)}\n`)
-      return `done: ${String(input.messages.at(-1)!.content)}`
+      return `done: ${input.prompt.split('\n\n').at(-1)}`
     })
     const d = (daemon = phase6Daemon(f.home, [pi]))
     const project = d.projects.openProject(f.repo)
@@ -192,11 +192,11 @@ describe('thread fork (SPEC §16.2)', () => {
 
     const turn = pi.turns.at(-1)!
     expect(turn.threadId).toBe(forked.threadId)
-    // A prompt runtime gets the source's history as a `<handoff>` block before the message.
+    // A prompt runtime gets the source's history as a `<transfer>` block before the message.
     expect(headers(turn.prompt)).toBe(1)
-    expect(turn.prompt).toContain('<handoff strategy="full_summary" covered="1"')
-    expect(turn.prompt).toContain('[user] Write one')
-    expect(turn.prompt).toContain('[assistant] done: Write one')
+    expect(turn.prompt).toContain('<transfer label="fork (runs 1-1)">')
+    expect(turn.prompt).toContain('User: Write one')
+    expect(turn.prompt).toContain('Assistant: done: Write one')
     expect(turn.prompt.endsWith('What is in value.txt?')).toBe(true)
     expect(JSON.stringify(turn)).not.toContain('Write two')
 
@@ -208,8 +208,7 @@ describe('thread fork (SPEC §16.2)', () => {
     expect(git(f.repo, 'for-each-ref', '--format=%(refname)', pin)).toBe('')
 
     const transfer = d.engine.transfers.get(forked.transferId)!
-    expect(transfer).toMatchObject({ status: 'consumed', payload: { forkStrategy: 'portable', strategy: 'full_summary', seed: { kind: 'checkpoint' } } })
-    expect(d.engine.handoffs.listForThread(forked.threadId)).toMatchObject([{ strategy: 'full_summary', status: 'delivered', coveredFromOrdinal: 1, coveredToOrdinal: 1 }])
+    expect(transfer).toMatchObject({ status: 'consumed', payload: { forkStrategy: 'portable', seed: { kind: 'checkpoint' } } })
     expect(d.orch.getMessages(forked.threadId).find((message) => message.kind === 'context_handoff')?.contextHandoff).toMatchObject({ transfer: 'fork', strategy: 'full_summary' })
   }, 150_000)
 

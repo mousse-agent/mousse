@@ -127,7 +127,7 @@ it('offers conversation-only continuation on current code after exact-code eligi
   // The current code is a snapshot of the files as they are now, taken on top of HEAD, kept under the branch's ref.
   expect(git(f.repo, 'rev-parse', `${branch.retainedRef}^^`)).toBe(head)
   expect(git(f.repo, 'show', `${branch.retainedRef}:value.txt`)).toBe('current')
-  expect(branch.contextBoundary).toEqual(target.nativeContextBoundary)
+  expect(branch.contextBoundary).toEqual(target.conversationBoundary)
 })
 
 it.each([

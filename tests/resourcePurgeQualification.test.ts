@@ -15,8 +15,6 @@ import { archived } from './support/archived'
 it('preserves a shared artifact across its first owner purge and reclaims its bytes after the final owner in repeated public-protocol cycles', async () => {
   const f = await lifecycleHarness()
   try {
-    // The conversation that keeps the artifact is written as a JSON transcript: these threads use JSON storage.
-    f.services.threads.setSqliteStoreEnabled(false)
     const artifactRoot = join(f.home, 'profiles', f.alice.id, 'artifacts')
     const baseline = measureTree(artifactRoot)
     for (let cycle = 0; cycle < 3; cycle++) {
@@ -25,8 +23,9 @@ it('preserves a shared artifact across its first owner purge and reclaims its by
       const bytes = new Uint8Array(4096 * (cycle + 1)).fill(cycle + 41)
       const ref = await f.services.platform.browserArtifacts.put({ profileId: f.alice.id, threadId: owners[0].id, sessionId: `qualification-artifact-${cycle}` },
         { bytes, mediaType: 'application/octet-stream', displayName: `shared artifact ${cycle}` }, 64 * 1024)
-      const retainedPath = f.services.threads.getThreadDir(owners[1].id)
-      writeFileSync(join(retainedPath, 'messages.json'), JSON.stringify([{ id: `attachment-${cycle}`, role: 'assistant', content: 'Keep this result', timestamp: new Date().toISOString(), artifactRef: ref.id }]))
+      f.services.threads.mutateThreadData(owners[1].id, () => ({
+        messages: [{ id: `attachment-${cycle}`, role: 'assistant', content: 'Keep this result', timestamp: new Date().toISOString(), artifactRef: ref.id }]
+      }))
       const artifactPath = join(artifactRoot, ref.id)
       expect(readFileSync(join(artifactPath, 'blob'))).toEqual(Buffer.from(bytes))
       for (const [index, thread] of owners.entries()) {

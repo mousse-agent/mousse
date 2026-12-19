@@ -34,7 +34,7 @@ export { PRESERVED_REFS }
 export { PRESERVED_EXPIRY_OPERATION }
 
 /** Operation types whose restores, or keeps of a copy, write `<operation>-<12 hex>` refs. */
-const RESTORE_OPERATION_TYPES = new Set<string>(['undo', 'redo', 'change-undo', 'change-redo', 'code-revert', 'conversation-activate', ...KEEP_COPY_OPERATIONS])
+const RESTORE_OPERATION_TYPES = new Set<string>(['undo', 'redo', 'code-revert', 'conversation-activate', ...KEEP_COPY_OPERATIONS])
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const OPERATION_ID = new RegExp(`^${UUID}$`)
 const RESTORE_REF = new RegExp(`^refs/mousse/preserved/(${UUID})-[0-9a-f]{12}$`)

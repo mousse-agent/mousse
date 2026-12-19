@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../../run/db/ProfileDatabase'
-import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn, BotSchedule } from '../../../shared/bots/personal/definition'
+import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole } from '../../../shared/bots/personal/authority'
@@ -181,24 +181,14 @@ CREATE TABLE bot_contexts(
 `
   },
   {
-    // 6d: when each schedule of a bot runs next (the schedule as it was read, so an edit restarts
-    // it), and `reply_status`, which only the removed Channels feature used.
+    // Used by the Channels feature.
     version: 3,
     sql: `
-CREATE TABLE bot_schedule_state(
-  bot_id TEXT NOT NULL,
-  schedule_id TEXT NOT NULL,
-  spec_json TEXT NOT NULL,
-  next_run_at TEXT,
-  last_skip_at TEXT,
-  last_skip_reason TEXT,
-  PRIMARY KEY(bot_id, schedule_id)
-) STRICT;
 ALTER TABLE bot_activations ADD COLUMN reply_status TEXT;
 `
   },
   {
-    // Bot Phase 1 (§5.1.2): the chat, schedules owned by bots.db, pause and failures on the
+    // Bot Phase 1 (§5.1.2): the chat, pause and failures on the
     // registry, lanes and model overrides on activations, and asks that never expire (one open ask
     // per permission). Open escalations of the form editor are withdrawn. The memory tables
     // (bot-context.md §3) are created by the same migration, so the journal starts with the chat.
@@ -221,17 +211,6 @@ CREATE TABLE bot_messages(
 ) STRICT;
 CREATE INDEX bot_messages_bot ON bot_messages(bot_id, seq);
 CREATE INDEX bot_messages_ask ON bot_messages(ask_id);
-CREATE TABLE bot_schedules(
-  id TEXT NOT NULL,
-  bot_id TEXT NOT NULL,
-  when_json TEXT NOT NULL,
-  prompt TEXT NOT NULL,
-  label TEXT NOT NULL,
-  created_by TEXT NOT NULL CHECK(created_by IN ('owner','bot')),
-  created_at TEXT NOT NULL,
-  removed_at TEXT,
-  PRIMARY KEY(bot_id, id)
-) STRICT;
 ALTER TABLE bot_registry ADD COLUMN paused_reason TEXT;
 ALTER TABLE bot_registry ADD COLUMN paused_until TEXT;
 ALTER TABLE bot_registry ADD COLUMN failure_streak INTEGER NOT NULL DEFAULT 0;
@@ -278,16 +257,6 @@ CREATE UNIQUE INDEX bot_escalations_open ON bot_escalations(bot_id, fingerprint)
 -- An activation that waited on a withdrawn wall would wait forever: it ends with the upgrade.
 UPDATE bot_activations SET status = 'cancelled', end_reason = 'bots_upgraded', ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'waiting_grant';
 ${BOT_MEMORY_SCHEMA_SQL}
-`
-  },
-  {
-    // Path step 3 ("One scheduler"): a bot's schedules move to the shared scheduled-job store. Each row is copied
-    // there once and marked here with the job it became; nothing is deleted, so an older build's copy
-    // (`bots.db.pre-v5`) and `unmigrateBotSchedules` can undo the move.
-    version: 5,
-    sql: `
-ALTER TABLE bot_schedules ADD COLUMN migrated_at TEXT;
-ALTER TABLE bot_schedules ADD COLUMN migrated_job_id TEXT;
 `
   },
   {
@@ -507,9 +476,8 @@ ALTER TABLE bot_activations ADD COLUMN provenance TEXT;
   {
     // A work's subagents are delegations in the run database, which keeps their lifecycle, lineage and results. Here is
     // only each one's place on its work's counts and spend, keyed by (work activation, child run): reserved before its
-    // turn runs, its running time charged once (`charged_at`), and its end recorded as told to the work once
-    // (`delivered_at`), before the run database's inbox row is acknowledged. Older subagents (`bot_dispatches`) are
-    // settled at startup and never written again.
+    // turn runs and its running time charges once (`charged_at`). The end is recorded (`delivered_at`) before the
+    // run database acknowledges the inbox row. The work reading that end is recorded separately (`told_at`).
     version: 15,
     sql: `
 CREATE TABLE bot_subagent_runs(
@@ -672,6 +640,8 @@ ALTER TABLE bot_reminders ADD COLUMN exchange INTEGER NOT NULL DEFAULT 0;
 `
   },
   {
+    // The request ids of deleted bot messages (`deletedSend`), so the retry of a send whose outcome was unknown is
+    // refused as `message_deleted` instead of sending again. Filled by the trigger on every delete from bot_messages.
     version: 24,
     sql: `
 CREATE TABLE bot_send_tombstones(
@@ -908,7 +878,7 @@ function questionOf(row: Row): BotQuestionRow {
 
 /** One one-off reminder (`bot_reminders`): a message at a time, or work started then. */
 export interface BotReminderRow {
-  /** The owner's asks a wake carries on, each with what it was issued for (`OwnerAskBinding`); an older build's are plain ids. */
+  /** The owner's asks a wake carries on, each with what it was issued for (`OwnerAskBinding`). */
   ownerAsks?: readonly unknown[]
   id: string
   botId: string
@@ -1035,36 +1005,6 @@ function cardsOf(value: unknown): BotCard[] | undefined {
   return cards.length ? cards : undefined
 }
 
-/** One of a bot's schedules (`bot_schedules`), the only place schedules live. */
-export interface BotScheduleRow {
-  id: string
-  botId: string
-  when: BotSchedule['when']
-  prompt: string
-  label: string
-  createdBy: 'owner' | 'bot'
-  createdAt: string
-  removedAt: string | null
-  /** When it was copied to the shared scheduled-job store, and the job it became (v5). */
-  migratedAt: string | null
-  migratedJobId: string | null
-}
-
-function scheduleOf(row: Row): BotScheduleRow {
-  return {
-    id: row.id as string,
-    botId: row.bot_id as string,
-    when: JSON.parse(row.when_json as string) as BotSchedule['when'],
-    prompt: row.prompt as string,
-    label: row.label as string,
-    createdBy: row.created_by as BotScheduleRow['createdBy'],
-    createdAt: row.created_at as string,
-    removedAt: str(row.removed_at),
-    migratedAt: str(row.migrated_at),
-    migratedJobId: str(row.migrated_job_id)
-  }
-}
-
 export interface BotGrantRow {
   botId: string
   digest: string
@@ -1160,20 +1100,14 @@ export interface BotActivationRow {
 export interface BotDispatchRow {
   activationId: string
   n: number
-  /**
-   * `start` and `continue` are the activation's main dispatches; a `consult` and a `subagent` attach to one (`mainN`). A
-   * subagent's turn is kept as a consult in `bots.db` (`SUBAGENT_DISPATCH`), so the database needs no new version and an
-   * older build ends it at its start as it ends any consult its turn left.
-   */
-  kind: 'start' | 'continue' | 'consult' | 'subagent'
+  /** Main dispatches start or continue work. A consult attaches to a main dispatch by its number. */
+  kind: 'start' | 'continue' | 'consult'
   mainN: number | null
   clientRequestId: string
   runId: string | null
   threadId: string
-  /** `subagent`: what a subagent's turn runs as, on its every dispatch (`BotSubagentSpec`). */
   prompt: {
     text: string
-    subagent?: BotSubagentSpec
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'
     workWaitIds?: string[]
@@ -1444,7 +1378,7 @@ function activationRowOf(row: Row): BotActivationRow {
 }
 
 /**
- * What a subagent of a bot's work runs as, kept with each of its dispatches: its title, its model in plain words, the
+ * What a subagent of a bot's work runs as, kept with each delegated turn: its title, its model in plain words, the
  * selection it runs on, and the pick the work named (checked again before each of its turns). Absent `pick`: the work's
  * own model.
  */
@@ -1508,9 +1442,6 @@ function subagentRunOf(row: Row): BotSubagentRunRow {
   }
 }
 
-/** A subagent's dispatch id: `<activationId>:s<n>`; a consult's is `<activationId>:c<n>`. Both are `consult` in `bots.db`. */
-const SUBAGENT_DISPATCH = /:s\d+$/
-
 /** The key a subagent's thread is kept under in `bots.db`, as a context thread no definition can name. */
 export const SUBAGENT_THREAD_KEY = '@subagent:'
 
@@ -1532,11 +1463,13 @@ function roleOfRow(row: Row): BotThreadKind {
   return row.role === 'context' && typeof row.key === 'string' && row.key.startsWith(SUBAGENT_THREAD_KEY) ? 'subagent' : row.role as 'home' | BotThreadRole
 }
 
-function dispatchOf(row: Row): BotDispatchRow {
+function dispatchOf(row: Row): BotDispatchRow | undefined {
+  // Only a dispatch written by the consult path can attach to a live main turn.
+  if (row.kind === 'consult' && row.client_request_id !== `${row.activation_id}:c${row.n}`) return undefined
   return {
     activationId: row.activation_id as string,
     n: num(row.n)!,
-    kind: row.kind === 'consult' && SUBAGENT_DISPATCH.test(row.client_request_id as string) ? 'subagent' : row.kind as BotDispatchRow['kind'],
+    kind: row.kind as BotDispatchRow['kind'],
     mainN: num(row.main_n),
     clientRequestId: row.client_request_id as string,
     runId: str(row.run_id),
@@ -2301,12 +2234,7 @@ export class BotStore {
   }
 
   dispatches(activationId: string): BotDispatchRow[] {
-    return this.all('SELECT * FROM bot_dispatches WHERE activation_id = ? ORDER BY n', activationId).map(dispatchOf)
-  }
-
-  dispatchByRequest(clientRequestId: string): BotDispatchRow | undefined {
-    const row = this.get('SELECT * FROM bot_dispatches WHERE client_request_id = ?', clientRequestId)
-    return row ? dispatchOf(row) : undefined
+    return this.all('SELECT * FROM bot_dispatches WHERE activation_id = ? ORDER BY n', activationId).map(dispatchOf).filter((dispatch) => dispatch !== undefined)
   }
 
   dispatchByRun(runId: string): BotDispatchRow | undefined {
@@ -2314,16 +2242,11 @@ export class BotStore {
     return row ? dispatchOf(row) : undefined
   }
 
-  /** The dispatches whose run's end is not settled yet. */
-  openDispatches(): BotDispatchRow[] {
-    return this.all('SELECT * FROM bot_dispatches WHERE ended_at IS NULL ORDER BY activation_id, n').map(dispatchOf)
-  }
-
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.activationId, row.n, row.kind === 'subagent' ? 'consult' : row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
+      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
   }
 
@@ -2855,19 +2778,6 @@ export class BotStore {
   activationsWith(statuses: readonly BotActivationStatus[]): BotActivationRow[] {
     const marks = statuses.map(() => '?').join(', ')
     return this.all(`SELECT * FROM bot_activations WHERE status IN (${marks}) ORDER BY created_at, id`, ...statuses).map((row) => this.activationOf(row))
-  }
-
-  // -- Schedules (6d; moved to the shared store in v5) ---------------------------------------------
-
-  /** When each schedule ran next, as the old bot scheduler kept it: the move keeps these times. */
-  scheduleStates(botId: string): Array<{ scheduleId: string; spec: string; nextRunAt: string | null; lastSkipAt: string | null; lastSkipReason: string | null }> {
-    return this.all('SELECT * FROM bot_schedule_state WHERE bot_id = ? ORDER BY schedule_id', botId).map((row) => ({
-      scheduleId: row.schedule_id as string,
-      spec: row.spec_json as string,
-      nextRunAt: str(row.next_run_at),
-      lastSkipAt: str(row.last_skip_at),
-      lastSkipReason: str(row.last_skip_reason)
-    }))
   }
 
   /**
@@ -3620,55 +3530,7 @@ export class BotStore {
   }
 
   deleteMessages(botId: string): void {
-    this.db.transaction(() => {
-      this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'cursor:telling-legacy:*'", botId)
-      this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
-    })
-  }
-
-  // -- Schedules (bot_schedules: where earlier builds kept them; the shared store holds them now) -------
-
-  /** A bot's schedules that are not removed, oldest first, moved or not. */
-  schedules(botId: string): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE bot_id = ? AND removed_at IS NULL ORDER BY created_at, id', botId).map(scheduleOf)
-  }
-
-  /** Every bot's schedules that are not removed and not moved to the shared store yet, oldest first. */
-  unmigratedSchedules(): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE removed_at IS NULL AND migrated_at IS NULL ORDER BY bot_id, created_at, id').map(scheduleOf)
-  }
-
-  /** Every schedule removed, moved or not: one an older build removed after its move goes from the shared store too. */
-  removedSchedules(): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE removed_at IS NOT NULL ORDER BY bot_id, created_at, id').map(scheduleOf)
-  }
-
-  /** Every schedule moved to the shared store, for `unmigrateBotSchedules`. */
-  migratedSchedules(): BotScheduleRow[] {
-    return this.all('SELECT * FROM bot_schedules WHERE migrated_at IS NOT NULL ORDER BY bot_id, created_at, id').map(scheduleOf)
-  }
-
-  /** Marks a schedule moved to the shared store, as `jobId`; the row itself stays. */
-  markScheduleMigrated(botId: string, id: string, jobId: string, at: string): boolean {
-    return this.run('UPDATE bot_schedules SET migrated_at = ?, migrated_job_id = ? WHERE bot_id = ? AND id = ? AND migrated_at IS NULL', at, jobId, botId, id) > 0
-  }
-
-  /** Undoes the mark (`unmigrateBotSchedules`): the row is a schedule of its bot again for a build that reads it. */
-  clearScheduleMigrated(botId: string, id: string): boolean {
-    return this.run('UPDATE bot_schedules SET migrated_at = NULL, migrated_job_id = NULL WHERE bot_id = ? AND id = ?', botId, id) > 0
-  }
-
-  /** Adds a schedule; false when its id exists already (a schedule moved by the v4 upgrade included). */
-  putSchedule(row: Omit<BotScheduleRow, 'removedAt' | 'migratedAt' | 'migratedJobId'>): boolean {
-    return this.run(
-      'INSERT INTO bot_schedules(id, bot_id, when_json, prompt, label, created_by, created_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      row.id, row.botId, JSON.stringify(row.when), row.prompt, row.label, row.createdBy, row.createdAt
-    ) > 0
-  }
-
-  deleteSchedules(botId: string): void {
-    this.run('DELETE FROM bot_schedules WHERE bot_id = ?', botId)
-    this.run('DELETE FROM bot_schedule_state WHERE bot_id = ?', botId)
+    this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
   }
 
   /** The bot's threads, for the delete and the purge. */

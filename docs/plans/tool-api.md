@@ -256,14 +256,14 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 | `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `already_answered`, or refused | `canAnswerApproval`: any agent, for any thread but its own, within its own mode (`mode_forbids`), never "always" (a standing rule outlives the turn, so the user makes it), never a request the provider keeps for a person (`person_only`). A plain question's text is labelled as the answering agent's. |
 
 **Old names map as follows.**
-- `delegate_task`, bot `subagent_start`, bot `work_start` and `create_subagent(s)` → `thread_create kind: subagent`. `create_subagent` keeps its reader default, and `create_subagents` returns per-child receipts.
-- `continue_subagent`, `subagent_send` and `recall_subagent` → `thread_send intent: work`.
+- `delegate_task`, bot `subagent_start` and bot `work_start` → `thread_create kind: subagent`.
+- `continue_subagent` and `subagent_send` → `thread_send intent: work`.
 - `thread_steer` and `work_note` → `thread_send intent: note` with `runId`.
 - `task_status`, `subagent_wait` and `subagent_result` → `thread_wait`.
 - `task_cancel`, `subagent_stop`, `work_stop` and `thread_interrupt` → `thread_stop`.
 - `list_subagents` and `work_list` → `thread_list`.
 - `list_delegations` → `thread_read view: delegations`.
-- `integrate_*` reads the frozen result and reports that nothing was merged.
+- Read a subagent’s frozen workspace result with `thread_wait`. The report includes the Git commits or snapshots the parent can apply.
 
 ### 2.2 Delivery
 

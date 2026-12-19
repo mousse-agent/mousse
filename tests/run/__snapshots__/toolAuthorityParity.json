@@ -162,14 +162,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -500,14 +494,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -846,14 +834,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -1181,14 +1163,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -1401,15 +1377,10 @@
    "browser_extract",
    "browser_request_human",
    "browser_screenshot",
-   "publish_applet",
-   "read_applet",
-   "preview_applet",
    "files_attach",
    "wake",
    "reminder_list",
    "reminder_cancel",
-   "theme_read",
-   "theme_set",
    "terminal_read"
   ],
   "pi": [
@@ -1456,15 +1427,10 @@
    "browser_extract:read",
    "browser_request_human:mutation",
    "browser_screenshot:read",
-   "publish_applet:read",
-   "read_applet:read",
-   "preview_applet:read",
    "files_attach:read",
    "wake:mutation",
    "reminder_list:read",
    "reminder_cancel:mutation",
-   "theme_read:read",
-   "theme_set:mutation",
    "terminal_read:read"
   ],
   "userMcp": [
@@ -1508,19 +1474,11 @@
    "wake",
    "reminder_list",
    "reminder_cancel",
-   "theme_read",
-   "theme_set",
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -1707,8 +1665,6 @@
    "skill_load",
    "web_search",
    "web_fetch",
-   "read_applet",
-   "theme_read",
    "terminal_read"
   ],
   "pi": [
@@ -1729,8 +1685,6 @@
    "skill_load:read",
    "web_search:read",
    "web_fetch:read",
-   "read_applet:read",
-   "theme_read:read",
    "terminal_read:read"
   ],
   "userMcp": [],
@@ -1751,18 +1705,11 @@
    "skill_load",
    "web_search",
    "web_fetch",
-   "theme_read",
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
    "thread_create subagent": "held",
    "thread_create thread": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "thread_create thread-b": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "thread_create thread-private": "lacks lacks_capability (mousse_read_only): thread_create can change threads or the workspace; a read-only subagent cannot call it.",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -2139,14 +2086,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -2385,14 +2326,8 @@
    "asks_save"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -2755,14 +2690,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks not_granted: This bot is not allowed to use thread_create with kind \"subagent\".",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "lacks unavailable: You can't ask your owner from here: carry on, and ask in your report.",
@@ -3015,14 +2944,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "lacks unavailable: Only your work starts subagents: not the chat, a consult or a subagent.",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "lacks unavailable: Only a bot can use this.",
    "question_ask": "lacks unavailable: You can't ask your owner from here: carry on, and ask in your report.",
@@ -3310,14 +3233,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "thread_create subagent": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
    "thread_create thread": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "thread_create thread-b": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "thread_create thread-private": "lacks not_granted: Tool \"thread_create\" is not granted to this agent definition.",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "lacks not_granted: Tool \"computer_list\" is not granted to this agent definition.",
    "model_list": "lacks not_granted: Tool \"model_list\" is not granted to this agent definition.",
    "question_ask": "held",
@@ -3646,14 +3563,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "lacks needs_person: Nobody can answer questions here. Continue without asking.",
@@ -3984,14 +3895,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",
@@ -4322,14 +4227,8 @@
    "terminal_read"
   ],
   "dispatch": {
-   "thread_create": "held",
    "thread_create subagent": "held",
    "thread_create thread": "held",
-   "thread_create thread-b": "held",
-   "thread_create thread-private": "held",
-   "integrate_delegation": "fault: mousse_unknown_tool: No Mousse tool named integrate_delegation.",
-   "create_subagents": "fault: mousse_unknown_tool: No Mousse tool named create_subagents.",
-   "integrate_subagent": "fault: mousse_unknown_tool: No Mousse tool named integrate_subagent.",
    "computer_list": "held",
    "model_list": "held",
    "question_ask": "held",

@@ -97,19 +97,6 @@ function profile(options: { platform?: NodeJS.Platform; version?: string; owner?
 const LOCKED = 'claude:mine'
 const withLocked = (binaryPath: string) => ({ claude: { driver: 'claude', enabled: true, config: { binaryPath } }, [LOCKED]: { driver: 'claude', enabled: true, config: { home: 'private', profile: 'locked', binaryPath } } })
 
-describe('bots run on the owner\'s own provider entries', () => {
-  it('the "Claude for bots" entry an earlier build added is removed; one the owner renamed stays', async () => {
-    const runner = (displayName: string) => (binaryPath: string) => ({ claude: { driver: 'claude', enabled: true, config: { binaryPath } }, 'claude:bots': { driver: 'claude', enabled: true, config: { home: 'private', profile: 'locked', displayName, binaryPath } } })
-    const old = profile({ stored: runner('Claude for bots') })
-    expect(await old.harness.removeRetiredBotRunner()).toBe(true)
-    expect(Object.keys(old.stored())).toEqual(['claude'])
-    expect(await old.harness.removeRetiredBotRunner()).toBe(false)
-    const renamed = profile({ stored: runner('My bot Claude') })
-    expect(await renamed.harness.removeRetiredBotRunner()).toBe(false)
-    expect(Object.keys(renamed.stored()).sort()).toEqual(['claude', 'claude:bots'])
-  })
-})
-
 describe('canHoldBot on a locked Claude Code entry with the recorded evidence (§5.9 item 5)', () => {
   it('admits a bot policy on Linux on a recorded version, and refuses it on macOS and Windows', async () => {
     for (const platform of ['linux', 'darwin', 'win32'] as const) {

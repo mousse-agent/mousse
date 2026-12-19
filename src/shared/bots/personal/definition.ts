@@ -1,6 +1,5 @@
 import type { ScheduledMissedRuns, TellMe } from '../../types'
 import type { NeutralTool } from '../../harness/tools'
-import type { ProviderSelection } from '../../harness/types'
 import type { BotMessageSender, BotOwnerBotMark } from './botMessages'
 import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
@@ -290,38 +289,8 @@ export interface BotDefinition {
   /** Context threads it consults (6c-2); at most `MAX_BOT_CONTEXT_THREADS`. */
   context: BotThreadSpec[]
   permissions: BotManifest
-  /** Manual activation always. Schedules live in `bots.db` (`bot_schedules`), not on the definition. */
+  /** Manual activation always. The shared scheduler stores the schedules. */
   triggers: { manual: true }
-}
-
-/**
- * A format-1 thread: a fixed model selection. Read only to upgrade old files.
- */
-export interface BotThreadSpecV1 {
-  key: string
-  title: string
-  agent: { definitionId: string; pinRevision: string } | { instructions: string }
-  selection: ProviderSelection
-  /** Removes permissions for this thread only; never adds any. */
-  narrow?: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace' | 'extensions'>>
-}
-
-/**
- * A format-1 definition (no `format` field), as the Automations → Bots form wrote it. Read only to
- * upgrade old files (Bot Phase 1 §5.2).
- */
-export interface BotDefinitionV1 {
-  id: string
-  /** Content hash of the published revision (absent on a draft). */
-  revision?: string
-  name: string
-  role: string
-  main: BotThreadSpecV1
-  /** Context threads it consults (6c-2); at most `MAX_BOT_CONTEXT_THREADS`. */
-  context: BotThreadSpecV1[]
-  permissions: BotManifest
-  /** Manual activation always; schedules on the bot itself (6d). */
-  triggers: { manual: true; schedules?: BotSchedule[] }
 }
 
 /** Which lane an activation runs in: the owner's chat on the home thread, or a run on a child thread. */

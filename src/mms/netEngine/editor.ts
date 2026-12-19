@@ -13,7 +13,7 @@ import { systemProcessHost } from '../net/editor/endpoint/systemHost'
 import { findSshdHelper } from '../net/editor/endpoint/windowsHost'
 import { EditorTunnels, type EditorTunnelOptions } from '../net/editor/tunnel'
 import type { NetRuntime } from '../net/NetService'
-import { engineControl, engineLimits } from './limits'
+import { engineLimits } from './limits'
 import { LoopbackTunnels, type LoopbackLink } from './loopback'
 import type { EngineClient } from './session/client'
 import { Channel, type EngineConnection, type EngineStream } from './session/transport'
@@ -234,8 +234,7 @@ export function engineEditorRefusal(
   if (!row || rights.blocked(node) || !rights.connected(node)) return 'blocked'
   if (!row.grant || (grant !== undefined && grant !== row.grant)) return 'capability'
   if (!rights.workOnThreads()) return 'setting_off'
-  // The editor check's control skips the device's own switch.
-  if (!engineControl('tunnel-ignores-editor') && !rights.editor(node)) return 'editor_off'
+  if (!rights.editor(node)) return 'editor_off'
   return undefined
 }
 
@@ -406,8 +405,6 @@ export class EngineEditor {
 
   /** Every right that could have changed: tunnels without one end, and what the endpoint started for them stops. */
   reconcile(): void {
-    // The editor check's control: engine rights changes leave tunnels as they are.
-    if (engineControl('no-reconcile')) return
     this.tunnels.reconcile()
     this.loopback.reconcile()
   }

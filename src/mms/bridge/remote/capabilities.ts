@@ -21,8 +21,6 @@ export const BRIDGE_REMOTE_METHODS = {
   'threads.rename': { capability: 'write', mutating: true },
   'threads.pin': { capability: 'write', mutating: true },
   'threads.archive': { capability: 'write', mutating: true },
-  // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
-  'threads.settle': { capability: 'write', mutating: true },
   // The thread menu's Regenerate title, Archive after and Delete: the same handlers as a window here. Only an archived
   // thread is deleted, for good.
   'threads.regenerateTitle': { capability: 'write', mutating: true },

@@ -19,7 +19,6 @@ export const ACP_BASE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: 'portable',
   events: 'sparse',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'isolated_only'
 })

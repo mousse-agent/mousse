@@ -30,7 +30,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.removeEverywhere.plan': ['node'],
   'netEngine.removeEverywhere': ['node'],
   'netEngine.removeEverywhere.answer': ['identity', 'host'],
-  'netEngine.address.remove': ['node', 'address'],
+  'netEngine.route.remove': ['node', 'destination'],
   'netEngine.address.use': ['node'],
   'netEngine.join.preview': ['ticket'],
   'netEngine.join.check': ['ticket'],
@@ -171,7 +171,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     (fields.choice !== 'allow' || !hexList(fields.computers))
   )
     throw new DomainRpcError('bad_request', `${method} takes computers, a list of memberships, with allow`)
-  if (method === 'netEngine.account.acceptShared' && typeof fields.on !== 'boolean')
+  if ((method === 'netEngine.account.acceptShared' || method === 'netEngine.account.automaticComputers') && typeof fields.on !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
@@ -259,7 +259,6 @@ export function registerNetEngineMethods(
               // An invitation stays open after the window that made it closes, until it is used, expires or is
               // revoked: Active invites lists it (without its link or code) and offers Copy and Revoke.
               if (p.kind === 'direct') return await engine.pairing().inviteDirect(p.way)
-              await engine.leakBeforeInvite()
               return await engine
                 .pairing()
                 .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.access)
@@ -363,8 +362,8 @@ export function registerNetEngineMethods(
             case 'netEngine.plusAddress':
               await engine.setPlusAddress(p.address)
               return engine.status()
-            case 'netEngine.address.remove':
-              await engine.removeAddress(p.node, p.address)
+            case 'netEngine.route.remove':
+              await engine.removeRoute(p.node, p.destination)
               return engine.status()
             case 'netEngine.address.use':
               await engine.useOffered(p.node)
@@ -455,6 +454,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)
+              return engine.status()
+            case 'netEngine.account.automaticComputers':
+              await engine.setAutomaticComputers(p.on)
               return engine.status()
             case 'netEngine.account.acceptShared':
               await engine.plus.account.setAcceptShared(p.on)

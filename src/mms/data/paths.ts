@@ -34,14 +34,6 @@ export function getScheduledDir(): string {
   return join(getMousseHomeDir(), 'scheduled')
 }
 
-export function getScheduledJobsPath(): string {
-  return join(getScheduledDir(), 'jobs.json')
-}
-
-export function getScheduledJobsLockPath(): string {
-  return join(getScheduledDir(), '.jobs.lock')
-}
-
 export function getScheduledTickLockPath(): string {
   return join(getScheduledDir(), '.tick.lock')
 }

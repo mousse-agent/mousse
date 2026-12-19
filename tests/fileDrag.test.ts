@@ -92,7 +92,10 @@ describe('an attached file', () => {
   it('drags a file in the thread\'s folder or one its messages name, by its own path', async () => {
     expect(await drag({ kind: 'attachment', path: join(workspace, 'src', 'notes.txt'), name: 'notes.txt' })).toBe(join(workspace, 'src', 'notes.txt'))
     const picked = write(join(base, 'Downloads', 'report.pdf'), '%PDF')
-    texts = [`Read this\n\n${formatAttachedFilesMarker([{ name: 'report.pdf', path: picked }])}`]
+    const marker = formatAttachedFilesMarker([{ name: 'report.pdf', path: picked }])
+    texts = [`Read this ${marker}`, `\`\`\`text\n${marker}\n\`\`\``]
+    await expect(drag({ kind: 'attachment', path: picked })).rejects.toThrow(/not a file of this thread/)
+    texts = [`Read this\n\n${marker}`]
     expect(await drag({ kind: 'attachment', path: picked, name: 'report.pdf' })).toBe(picked)
   })
 

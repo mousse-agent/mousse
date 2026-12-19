@@ -1,3 +1,4 @@
+import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { formatBinding, getCommand } from '../../shared/commands'
 import type { ThreadSearchResult, ThreadSearchSkipped } from '../../shared/types'
@@ -325,6 +326,7 @@ function PaletteDialog({ closing = false, onClosed }: { closing?: boolean; onClo
 
   return (
     <div
+      ref={coverMotion}
       className={`ui-modal-overlay thread-search-overlay${closing ? ' is-closing' : ''}`}
       onClick={closing ? undefined : () => dismissPalette()}
       onAnimationEnd={closing ? (event) => { if (event.animationName === PALETTE_EXIT_ANIMATION) onClosed?.() } : undefined}

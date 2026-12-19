@@ -44,6 +44,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
     requireOwnership: false
   })
   cleanup.push(() => target.stop())
+  await target.start()
   const caller = await MousseMainService.create({
     homeDir: join(root, 'caller'),
     repoRoot: repo,
@@ -78,7 +79,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
   vi.spyOn(target.providerAuth.models, 'getAuth').mockResolvedValue({
     apiKey: 'deterministic-fixture-only'
   } as never)
-  target.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+  target.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
   return { root, repo, target, caller, node, provider, model }
 }
 function deferred() {
@@ -111,7 +112,7 @@ function steeringTurns(mms: MousseMainService, gates: Array<{ promise: Promise<v
       sink.steerAccepted(steer)
       await step(steer)
     }
-    if (!input.signal.aborted) host.context.nativeHistoryAfterTurn(text)
+    if (!input.signal.aborted) host.context.headEntryIdAfterTurn(text)
     return { text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [] }
   }
   mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: mms.getProfileHomeDir() }))

@@ -212,7 +212,7 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(status.enabled).toBe(false)
       expect(status.routes).toEqual([])
       expect(status.transports ?? []).toEqual([])
-      expect(mms.net.featureEnabled('netBridge')).toBe(false)
+      expect(mms.net.v1On()).toBe(false)
     }
   })
 
@@ -372,7 +372,7 @@ describe('Bridge over an engine session, v1 off', () => {
         expect(JSON.stringify(send.mock.calls)).toContain(content)
         expect(send).toHaveBeenCalledTimes(1)
         const steps = kinds(from)
-        // No separate upload step: neither the parts nor the whole upload of the older paths.
+        // An engine send carries its bytes on the bulk lane.
         for (const older of ['routed.stage.open', 'routed.stage.part', 'routed.stage', 'bridge.artifacts.open'])
           expect(steps).not.toContain(`caller mousse.rpc call ${older}`)
         const order = [
@@ -387,38 +387,6 @@ describe('Bridge over an engine session, v1 off', () => {
         // The bytes went on the bulk lane, never as routed calls.
         expect(steps.filter((line) => line === 'caller mousse.put bytes').length).toBeGreaterThan(0)
       } finally {
-        send.mockRestore()
-      }
-    }, 60_000)
-
-    it('stages a large write a part at a time to an owner from before routed.send.open (routed.stage.open and routed.stage.part, then routed.orchestrator.send)', async () => {
-      const thread = owner.threads.createThread('Staged')
-      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-      // The owner as the caller sees one from before `routed.send.open`.
-      const client = caller.bridge.router.client
-      const offered = client.versions.bind(client)
-      const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
-        const versions = await offered(...args)
-        if (!versions) return versions
-        const { 'send.open': _send, ...rest } = versions
-        return rest
-      })
-      try {
-        const from = crossed.length
-        const content = 'y'.repeat(100 * 1024)
-        await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-1' })
-        expect(JSON.stringify(send.mock.calls)).toContain(content)
-        const steps = kinds(from).filter((line) => line.startsWith('caller'))
-        expect(steps).not.toContain('caller mousse.rpc call bridge.artifacts.open')
-        expect(steps).not.toContain('caller mousse.rpc call routed.send.open')
-        const opened = steps.indexOf('caller mousse.rpc call routed.stage.open')
-        const firstPart = steps.indexOf('caller mousse.rpc call routed.stage.part')
-        const sent = steps.indexOf('caller mousse.rpc call routed.orchestrator.send')
-        expect(opened).toBeGreaterThanOrEqual(0)
-        expect(firstPart).toBeGreaterThan(opened)
-        expect(steps.lastIndexOf('caller mousse.rpc call routed.stage.part')).toBeLessThan(sent)
-      } finally {
-        older.mockRestore()
         send.mockRestore()
       }
     }, 60_000)
@@ -458,39 +426,21 @@ describe('Bridge over an engine session, v1 off', () => {
       }
     }, 60_000)
 
-    it('stages a large write whole to an owner from before parts (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
-      const thread = owner.threads.createThread('Staged whole')
-      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-      // The owner as the caller sees one from before parts: no `routed.send.open`, `routed.stage.open` nor `routed.stage.part`.
+    it('refuses a large engine send when the owner does not offer send manifests', async () => {
+      const thread = owner.threads.createThread('No manifest support')
       const client = caller.bridge.router.client
       const offered = client.versions.bind(client)
       const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
-        const versions = await offered(...args)
-        if (!versions) return versions
-        const { 'send.open': _send, 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
+        const { 'send.open': _send, ...rest } = (await offered(...args)) ?? {}
         return rest
       })
       try {
         const from = crossed.length
-        const content = 'w'.repeat(100 * 1024)
-        await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-whole' })
-        expect(JSON.stringify(send.mock.calls)).toContain(content)
-        const steps = kinds(from).filter((line) => line.startsWith('caller'))
-        expect(steps).not.toContain('caller mousse.rpc call routed.stage.open')
-        expect(steps).not.toContain('caller mousse.rpc call routed.stage.part')
-        const order = [
-          'caller mousse.rpc call bridge.artifacts.open',
-          'caller mousse.put blob.put',
-          'caller mousse.put commit',
-          'caller mousse.put append',
-          'caller mousse.rpc call routed.stage',
-          'caller mousse.rpc call routed.orchestrator.send'
-        ].map((line) => steps.indexOf(line))
-        expect(order.every((at) => at >= 0)).toBe(true)
-        expect([...order].sort((a, b) => a - b)).toEqual(order)
+        await expect(dispatch('orchestrator.send', { threadId: q(thread.id), content: 'w'.repeat(100 * 1024) }))
+          .rejects.toMatchObject({ code: 'computer_outdated', details: { key: 'stagedValues' } })
+        expect(kinds(from).filter((line) => line.startsWith('caller mousse.put'))).toEqual([])
       } finally {
         older.mockRestore()
-        send.mockRestore()
       }
     }, 60_000)
 
@@ -665,23 +615,15 @@ describe('Bridge over an engine session, v1 off', () => {
       // The bots feed and a bot's chat, on streams of their own beside thread sharing: the same stream fields as `mousse.sub`.
       'caller mousse.botsub subscribe after.stream = stream',
       'caller mousse.botsub subscribe stream = stream',
-      // The staged record's envelope names the caller's own author; the owner ignores it (§3.3).
-      'caller mousse.put append <part> = callerSelf',
-      'caller mousse.put append stream = stream',
-      'caller mousse.put blob.put stream = stream',
-      'caller mousse.rpc call routed.stage params.input.stream = stream',
       'caller mousse.sub subscribe after.stream = stream',
       'caller mousse.sub subscribe stream = stream',
       'owner mousse.botrpc result result.descriptor.authority = ownerSelf',
       'owner mousse.botrpc result result.descriptor.id = stream',
       'owner mousse.botsub records <part> = ownerSelf',
-      'owner mousse.rpc result result.artifact.caller = callerOnOwner',
       'owner mousse.rpc result result.artifact.stream = stream',
-      'owner mousse.rpc result result.authority = ownerSelf',
       'owner mousse.rpc result result.descriptor.artifact.caller = callerOnOwner',
       'owner mousse.rpc result result.descriptor.authority = ownerSelf',
       'owner mousse.rpc result result.descriptor.id = stream',
-      'owner mousse.rpc result result.id = stream',
       'owner mousse.rpc result result.result.descriptor.authority = ownerSelf',
       'owner mousse.rpc result result.result.descriptor.id = stream',
       'owner mousse.rpc result result.result.streamHead.stream = stream',
@@ -851,16 +793,15 @@ describe('a profile that joined another computer’s v1 network', () => {
     await engine.stop()
 
     // v1 saved off, as a previous run's Networking switch off leaves it.
-    const net = t.caller.net as unknown as { config: { enabled: boolean; features: { netBridge: boolean; netSpaces: boolean } } }
+    const net = t.caller.net as unknown as { config: { enabled: boolean } }
     net.config.enabled = false
-    net.config.features = { ...net.config.features, netBridge: false, netSpaces: false }
     // A start on its own (the daemon's, at launch) leaves v1 as the owner left it, and says how to reconnect.
     await expect(engine.start()).rejects.toMatchObject({
       code: 'forbidden',
       message: NON_KEEPER_MESSAGE,
       details: { reason: 'not_keeper' }
     })
-    expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
+    expect(t.caller.net.v1On()).toBe(false)
     // Turned on to create a Group (the window's netEngine.enable with leaveBridge) needs only the engine: it is refused
     // here, before the switch moves, and Bridge stays off.
     const local = {
@@ -881,7 +822,7 @@ describe('a profile that joined another computer’s v1 network', () => {
       const statusBefore = engine.helperStatus()
       expect(switchBefore?.enabled).toBe(switchOn)
       await expect(forGroups()).rejects.toMatchObject({ message, details: { reason: 'needs_bridge' } })
-      expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
+      expect(t.caller.net.v1On()).toBe(false)
       // Nothing moved: the switch, and what it shows (no problem text, no retry).
       expect(engine.settings()).toEqual(switchBefore)
       expect(engine.helperStatus()).toEqual(statusBefore)
@@ -890,7 +831,7 @@ describe('a profile that joined another computer’s v1 network', () => {
     // The switch turns v1 back on, and the engine starts.
     await engine.enable()
     expect(engine.on()).toBe(true)
-    expect(t.caller.net.featureEnabled('netBridge')).toBe(true)
+    expect(t.caller.net.v1On()).toBe(true)
     await engine.disable()
 
     // v1 turned off in this run cannot come back until the service restarts: the switch says so.

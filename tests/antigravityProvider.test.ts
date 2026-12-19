@@ -7,23 +7,12 @@ import { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService, terminalLoginFailure } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityStdout, forwardAntigravityCallback, terminalLoginAnswer, terminalLoginState } from '../src/mms/harness/acp/presets/antigravity'
+import { forwardAntigravityCallback, terminalLoginAnswer, terminalLoginState } from '../src/mms/harness/acp/presets/antigravity'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
 const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=owned-state&redirect_uri=http%3A%2F%2F127.0.0.1%3A41414%2F'
 
 describe('Antigravity ACP auth transport', () => {
-  it('removes the official auth line from ACP stdout without altering JSON-RPC', async () => {
-    const onAuth = vi.fn()
-    const output: Buffer[] = []
-    const transform = antigravityStdout(onAuth)
-    transform.on('data', (chunk: Buffer) => output.push(chunk))
-    Readable.from([`{"jsonrpc":"2.0","id":1}\nOpen the following link to authenticate the ACP server: ${authUrl}\n`, '{"jsonrpc":"2.0","id":2}\n']).pipe(transform)
-    await once(transform, 'end')
-    expect(onAuth).toHaveBeenCalledWith(authUrl)
-    expect(Buffer.concat(output).toString()).toBe('{"jsonrpc":"2.0","id":1}\n{"jsonrpc":"2.0","id":2}\n')
-  })
-
   // `agy acp --login` (agy 1.5.20): Google's page `https://antigravity.google/oauth-callback` shows the code. The link's
   // other parameters as that agy printed them; the ids here are made up.
   const oob = 'https://accounts.google.com/o/oauth2/auth?client_id=c&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s1'
@@ -86,20 +75,18 @@ describe('Antigravity ACP auth transport', () => {
 
   it.skipIf(process.platform === 'win32')('runs a selected model through an ACP session and streams its reply', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-acp-test-'))
-    const binaryDir = join(home, 'official-pair')
+    const binaryDir = join(home, 'bin')
     mkdirSync(binaryDir)
-    const binary = join(binaryDir, process.platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par')
-    const helper = join(binaryDir, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external')
+    const binary = join(binaryDir, 'agy')
     const sdk = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), '../node_modules/@agentclientprotocol/sdk/dist/acp.js')).href
     const script = `import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from '${sdk}';\nimport { Readable, Writable } from 'node:stream';\nagent({name:'fixture'}).onRequest(methods.agent.initialize, () => ({protocolVersion:PROTOCOL_VERSION,authMethods:[],agentCapabilities:{}})).onRequest(methods.agent.session.new, () => ({sessionId:'fixture-session',configOptions:[{id:'model',name:'Model',type:'select',currentValue:'account-model',options:[{value:'account-model',name:'Account Model'}]}]})).onRequest(methods.agent.session.setConfigOption, () => ({configOptions:[]})).onRequest(methods.agent.session.prompt, async (c) => {await c.client.notify(methods.client.session.update,{sessionId:c.params.sessionId,update:{sessionUpdate:'tool_call',toolCallId:'tool-1',title:'Research',name:'start_subagent'}});await c.client.notify(methods.client.session.update,{sessionId:c.params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ACP says hello'}}});await c.client.notify(methods.client.session.update,{sessionId:c.params.sessionId,update:{sessionUpdate:'tool_call_update',toolCallId:'tool-1',status:'completed'}});return {stopReason:'end_turn'};}).onNotification(methods.agent.session.cancel,()=>{}).connect(ndJsonStream(Writable.toWeb(process.stdout),Readable.toWeb(process.stdin)));\n`
     const fixture = join(binaryDir, 'fixture.mjs')
     writeFileSync(fixture, script)
     writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' '${fixture.replaceAll("'", "'\\''")}' "$@"\n`)
-    writeFileSync(helper, '')
     chmodSync(binary, 0o755)
     const profile = join(home, 'profile')
     mkdirSync(join(profile, 'providers', 'antigravity'), { recursive: true })
-    writeFileSync(join(profile, 'providers', 'antigravity', 'settings.json'), JSON.stringify({ signedIn: true, models: [{ id: 'older-model', label: 'Older Model' }] }))
+    writeFileSync(join(profile, 'providers', 'antigravity', 'settings.json'), JSON.stringify({ nativeSignedIn: true, models: [{ id: 'older-model', label: 'Older Model' }] }))
     // The manual agent path is the instance config's, handed over by the gateway.
     const service = new AntigravityProviderService(profile, home, new UserQuestionService(), undefined, { launch: () => ({ binaryPath: binary }) })
     try {

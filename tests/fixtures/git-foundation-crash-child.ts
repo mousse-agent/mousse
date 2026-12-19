@@ -20,7 +20,8 @@ const append = ThreadJournal.prototype.append
 // Fault instrumentation preserves every real write and exits immediately after the selected durable boundary.
 ThreadJournal.prototype.append = function (record) {
   const result = append.call(this, record)
-  if ((phase === 'receipt' && record.operationType === `change-${operation}` && record.state === 'git_applied') ||
+  const receiptWrite = record.state === 'git_applied' && record.details && typeof record.details === 'object' && 'receipt' in record.details
+  if ((phase === 'receipt' && record.operationType === operation && receiptWrite) ||
       (phase === 'context' && record.operationType === operation && record.state === 'context_pending')) {
     process.exit(86)
   }

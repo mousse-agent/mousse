@@ -203,7 +203,7 @@ function freshProfile(olderSpaces = false, enable: 'on' | 'refused' | 'slow' = '
     for (const fn of signals.engine) fn({})
   }
   const answer = async (method: string, input: unknown): Promise<unknown> => {
-    if (method === 'net.status') return { enabled: olderSpaces, features: { netBridge: olderSpaces, netSpaces: olderSpaces } }
+    if (method === 'net.status') return { enabled: olderSpaces }
     if (method === 'netEngine.status') return { on, enabled: on, helper: { state: on ? 'running' : 'stopped' } }
     if (method === 'netEngine.enable') {
       enabled.push(input)

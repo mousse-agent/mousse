@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
 import { newId } from '../../../src/shared/net'
-import { DEFAULT_NET_FEATURE_FLAGS } from '../../../src/shared/featureFlags'
 const cleanup: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -88,7 +87,7 @@ it('retains actual late RPC ownership and open SQL after bounded uncertain drain
       JSON.parse(
         rt.db.database.prepare('SELECT value FROM net_service_config').get()!.value as string
       )
-    ).toMatchObject({ enabled: false, features: { netBridge: false, netSpaces: false } })
+    ).toMatchObject({ enabled: false })
   } finally {
     release()
     await rpc
@@ -103,27 +102,12 @@ it('retains actual late RPC ownership and open SQL after bounded uncertain drain
     'settled after deadline'
   )
 }, 15000)
-it('does not silently grandfather previously enabled profiles lacking explicit rollout flags', async () => {
+it('keeps the network opt-in after a profile restart', async () => {
   const { path, net } = service()
-  await net.request('net.init', { listen: true })
-  const rt = net.runtime(),
-    prior = JSON.parse(
-      rt.db.database.prepare('SELECT value FROM net_service_config').get()!.value as string
-    )
-  delete prior.features
-  rt.db.database.prepare('UPDATE net_service_config SET value=?').run(JSON.stringify(prior))
+  await net.request('net.init', {})
   await net.shutdown()
   const restarted = new NetService({ profileDir: path })
   cleanup.push(() => restarted.shutdown())
   await restarted.start()
-  expect(restarted.status()).toMatchObject({
-    enabled: false,
-    features: DEFAULT_NET_FEATURE_FLAGS,
-    routes: []
-  })
-  await restarted.request('net.init', {})
-  expect(restarted.status()).toMatchObject({
-    enabled: true,
-    features: { netBridge: true, netSpaces: true, netBridgeThreads: true }
-  })
+  expect(restarted.status().enabled).toBe(true)
 })

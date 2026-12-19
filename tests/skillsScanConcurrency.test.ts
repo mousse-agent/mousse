@@ -40,7 +40,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 })
 
 const { SKILL_SCAN_CONCURRENCY, SkillsRegistry } = await import('../src/mms/integrations/skills/SkillsRegistry')
-const { createLegacySingleProfileContext } = await import('../src/mms/integrations/profileContext')
+const { testProfileContext } = await import('./fixtures/agent-platform/integrations/helpers')
 const { getProjectIdentity } = await import('../src/mms/integrations/nativePaths')
 
 let root: string
@@ -75,7 +75,7 @@ describe('Skills scan concurrency', () => {
     await mkdir(local, { recursive: true })
     await writeFile(join(local, 'SKILL.md'), '---\nname: local-skill\ndescription: A local skill\n---\nBody.\n')
     await symlink(project, alias, 'junction')
-    const registry = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: join(root, 'profile') }))
+    const registry = new SkillsRegistry(testProfileContext({ profileRoot: join(root, 'profile') }))
     const projectId = getProjectIdentity(project)
     reads.syncRealpaths = 0
     reads.asyncRealpaths = 0

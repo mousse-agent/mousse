@@ -6,10 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
-import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
-import { BLOB_TEXT_THRESHOLD, blobPath, collectBlobs, encodeRow, missingPlaceholder, publishStagedBlobs, readBlob, writeBlob } from '../src/mms/data/threadDb/threadBlobs'
-import { legacyFingerprint } from '../src/mms/data/legacyThreadData'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import { BLOB_TEXT_THRESHOLD, blobPath, collectBlobs, encodeRow, missingPlaceholder, readBlob, writeBlob } from '../src/mms/data/threadDb/threadBlobs'
+import type { ChatMessage } from '../src/shared/types'
 
 const image = (bytes = 150_000): string => randomBytes(bytes).toString('base64')
 const message = (id: string, content: string, extra: Record<string, unknown> = {}): ChatMessage =>
@@ -137,12 +135,15 @@ describe('thread blobs', () => {
     expect(blobFiles(dir)).toHaveLength(0)
   })
 
-  it('moves images in the model context too', () => {
+  it('moves images in subagent session messages too', () => {
     const data = image()
-    const llmContext = { version: 2, messages: [{ role: 'user', content: [{ type: 'image', data, mimeType: 'image/png' }] }], fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
-    store.save(dir, { messages: [], llmContext })
+    const mousseAgentSessions = [{
+      version: 2 as const, agentId: 'a1', worktreePath: '/w', task: 't', assignment: {}, runState: 'idle' as const, updatedAt: 'x',
+      messages: [message('s1', 'sub', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })]
+    }]
+    store.save(dir, { messages: [], mousseAgentSessions })
     expect(rawPayloads(dir).some((payload) => payload.includes(data.slice(0, 200)))).toBe(false)
-    expect(new ThreadDbStore(client).load(dir).llmContext).toEqual(llmContext)
+    expect(new ThreadDbStore(client).load(dir).mousseAgentSessions).toEqual(mousseAgentSessions)
   })
 
   it('opens a thread whose blob is gone, and a later save keeps the reference', () => {
@@ -286,52 +287,5 @@ describe('thread blobs, second look', () => {
     writeFileSync(blobPath(dir, blobFiles(dir)[0]!), 'damaged')
     store.save(dir, { messages: [message('b', 'y', { images: [{ name: 'b.png', mimeType: 'image/png', data }] })] })
     expect(new ThreadDbStore(client).load(dir).messages[0]!.images![0]!.data).toBe(data)
-  })
-})
-
-describe('importing through the store', () => {
-  it('publishes an imported thread\'s images with its database', async () => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-blob-store-import-')))
-    try {
-      const { ProjectManager } = await import('../src/mms/data/ProjectManager')
-      const { ThreadDataStore } = await import('../src/mms/data/ThreadDataStore')
-      const json = new ThreadDataStore(new ProjectManager(home), home, { allowLegacyProjectData: false })
-      json.setSqliteStoreEnabled(false)
-      const data = image()
-      const thread = json.createThread('With image', undefined, undefined, { started: true })
-      json.mutateThreadData(thread.id, () => ({ messages: [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })] }))
-      const store = new ThreadDataStore(new ProjectManager(home), home, { allowLegacyProjectData: false })
-      store.setSqliteStoreEnabled(true)
-      expect(await store.importThreadStorage(thread.id)).toMatchObject({ status: 'imported' })
-      const dir = store.getThreadDir(thread.id)
-      expect(blobFiles(dir)).toHaveLength(1)
-      expect(readdirSync(dir).filter((name) => name.endsWith('.stage'))).toEqual([])
-      expect(store.loadThreadData(thread.id).messages[0]!.images![0]!.data).toBe(data)
-      store.closeThreadStorage()
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  })
-})
-
-describe('publishing staged blobs', () => {
-  it('replaces a damaged copy already in blobs/ with the staged one', () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-blob-publish-')))
-    try {
-      const data = image()
-      const messages = [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })]
-      writeFileSync(join(dir, 'messages.json'), JSON.stringify(messages))
-      const engine = new ThreadDbEngine({ idleCloseMs: 0 })
-      expect(engine.build(dir, { tmpName: 'thread.db.import-x', fingerprint: legacyFingerprint(dir) })).toMatchObject({ ok: true })
-      const staged = blobFiles(join(dir, 'thread.db.import-x.stage'))
-      expect(staged).toHaveLength(1)
-      const hash = staged[0]!.split('/').at(-1)!
-      mkdirSync(join(dir, 'blobs', hash.slice(0, 2)), { recursive: true })
-      writeFileSync(join(dir, 'blobs', hash.slice(0, 2), hash), 'damaged')
-      publishStagedBlobs(dir, join(dir, 'thread.db.import-x.stage'))
-      expect(readBlob(dir, { v: 1, path: [], sha256: hash, bytes: 0, kind: 'base64' })).toBe(data)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
   })
 })

@@ -1,7 +1,14 @@
-import type { CreationResult, GroupCreateRequest, HostedGroupsState, Prepared } from '../../../shared/groups'
+import type {
+  GroupUsage,
+  CancelCreation,
+  CreationResult,
+  GroupCreateRequest,
+  HostedGroupsState,
+  Prepared
+} from '../../../shared/groups'
 
 /** The helper's `plus.spaces` routes the chat Group client path uses: reserve, status, resolve and issuers. */
-export type SpacesRoute = 'status' | 'reserve' | 'resolve' | 'issuers'
+export type SpacesRoute = 'list' | 'status' | 'reserve' | 'resolve' | 'issuers'
 export type SpacesReply = { status: number; body: Uint8Array }
 
 /** A failure before Plus answered, by the helper's fixed code (`not_linked`, `unavailable`, ...). */
@@ -31,6 +38,8 @@ export type HostedAvailability = 'ready' | 'hosted_unsupported' | 'hosted_not_re
 
 /** The chat Group client path (`ManagedHosted`): the only way a hosted Group is created. */
 export interface HostedCreator {
+  cancel(opId: string): Promise<CancelCreation>
+  usage(): Promise<GroupUsage | undefined>
   availability(): Promise<HostedAvailability>
   owns(opId: string): boolean
   create(request: GroupCreateRequest): Promise<CreationResult>
@@ -50,13 +59,20 @@ export class HostedGroups {
     private readonly creator?: HostedCreator
   ) {}
 
-  async state(): Promise<HostedGroupsState> {
+  async state(includeUsage = false): Promise<HostedGroupsState> {
     const available = await this.transport.available().catch(() => false)
     const linked = available && this.transport.linked()
     const account = linked ? (this.transport.account() ?? 'linked') : 'signed-out'
     const scope = `${this.profileId}:${account}`
     const name = this.displayName().trim().slice(0, 120) || 'Owner'
-    return { available, linked, recoveryScope: Buffer.from(scope).toString('base64url'), displayName: name }
+    const usage = includeUsage && linked ? await this.creator?.usage() : undefined
+    return {
+      usage,
+      available,
+      linked,
+      recoveryScope: Buffer.from(scope).toString('base64url'),
+      displayName: name
+    }
   }
 
   private async availability(): Promise<HostedAvailability> {
@@ -65,10 +81,13 @@ export class HostedGroups {
   }
 
   async prepare(): Promise<Prepared> {
-    if (!(await this.transport.available().catch(() => false))) return { state: 'failed', errorCode: 'unsupported' }
+    if (!(await this.transport.available().catch(() => false)))
+      return { state: 'failed', errorCode: 'unsupported' }
     if (!this.transport.linked()) return { state: 'sign_in' }
     const availability = await this.availability()
-    return availability === 'ready' ? { state: 'ready' } : { state: 'failed', errorCode: availability }
+    return availability === 'ready'
+      ? { state: 'ready' }
+      : { state: 'failed', errorCode: availability }
   }
 
   async create(request: GroupCreateRequest): Promise<CreationResult> {
@@ -77,7 +96,8 @@ export class HostedGroups {
     if (this.creator?.owns(request.opId)) return this.creator.create(request)
     if (!this.transport.linked()) return { state: 'failed', errorCode: 'unauthorized' }
     const availability = await this.availability()
-    if (availability !== 'ready' || !this.creator) return { state: 'failed', errorCode: availability }
+    if (availability !== 'ready' || !this.creator)
+      return { state: 'failed', errorCode: availability }
     return this.creator.create(request)
   }
 
@@ -86,7 +106,8 @@ export class HostedGroups {
     return { state: 'failed', errorCode: 'not_found' }
   }
 
-  cancel(_operationId: string): { state: 'cancelled' } {
-    return { state: 'cancelled' }
+  async cancel(operationId: string): Promise<CancelCreation> {
+    if (!this.creator?.owns(operationId)) return { state: 'cancelled' }
+    return this.creator.cancel(operationId)
   }
 }

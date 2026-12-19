@@ -84,7 +84,7 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread with one finished turn: the person's prompt and the agent's answer.
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {}, stopRequests: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {}, stopRequests: {},
     turnStates: { 'thread-a': { threadId: 'thread-a', phase: 'completed', turnId: 'run-1', updatedAt: now } } as never,
     activeThreadId: 'thread-a',
     composerDrafts: {},
@@ -126,11 +126,10 @@ describe('Reply in a thread', () => {
 describe('a reply steered into a running turn', () => {
   it('comes back to its thread when the steer is refused after another thread was opened', async () => {
     let answer!: (result: unknown) => void
-    orchestrator.isTurnActive = vi.fn(async () => true)
     orchestrator.steer = vi.fn(() => new Promise((resolve) => { answer = resolve }))
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     // A turn running in thread A: Ctrl+Enter steers into it.
-    useAppStore.setState({ loading: true, turnStates: {} })
+    useAppStore.setState({ threadActivity: { 'thread-a': 'processing' }, turnStates: {} })
     await openThread()
     await act(async () => replyOn('prompt')!.click())
     await type('Use eu-west-1')

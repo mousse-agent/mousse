@@ -6,7 +6,7 @@ import { useComputerModelsStore } from '../../src/renderer/lib/computerModels'
 import { groupProjects } from '../../src/renderer/lib/projectGroups'
 import { ProjectsSettings } from '../../src/renderer/components/settings/ProjectsSettings'
 import { dismissToast, ToastHost } from '../../src/renderer/components/ui/Toast'
-import { openProjectSettings, takePendingSettingsSection } from '../../src/renderer/lib/settingsNavigation'
+import { openProjectSettings, takePendingSettingsRequest } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Project } from '../../src/shared/types'
 
@@ -71,7 +71,7 @@ it('opens on the chosen project and saves the permission to exactly the selected
   } finally {
     act(() => root.unmount())
     host.remove()
-    takePendingSettingsSection()
+    takePendingSettingsRequest()
     useAppStore.setState(previous)
     Reflect.deleteProperty(window, 'mousse')
     vi.unstubAllGlobals()
@@ -95,7 +95,7 @@ async function showProjects(projects: Project[], projectId: string, mousse: Reco
     host.remove()
     // The dialogs float outside the host.
     document.querySelectorAll('[role="dialog"]').forEach((dialog) => dialog.remove())
-    takePendingSettingsSection()
+    takePendingSettingsRequest()
     useAppStore.setState(previous)
     useComputerModelsStore.setState(previousModels, true)
     Reflect.deleteProperty(window, 'mousse')

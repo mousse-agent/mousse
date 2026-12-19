@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { getDefaultSettings } from '../src/shared/settings'
 import { defaultIntegrationActor } from '../src/shared/integrations/actor'
 import { resolveEffectiveSkills } from '../src/mms/integrations/catalog/EffectiveIntegrationResolver'
@@ -58,13 +59,13 @@ describe('I01 actor grants and MCP gating', () => {
       settings.integrations.mcp.enabledServers = ['inst-echo']
     })
     const manager = new McpManager(
-      {
+      { context: testProfileContext(),
         discover: async () => ({
           servers: [testServerConfig()],
           sources: [],
           diagnostics: []
         })
-      } as never,
+      },
       store as never,
       async () => {},
       { clientFactory: injectedFactory() }
@@ -88,13 +89,13 @@ describe('I01 actor grants and MCP gating', () => {
       settings.integrations.mcp.enabledServers = ['inst-echo']
     })
     const manager = new McpManager(
-      {
+      { context: testProfileContext(),
         discover: async () => ({
           servers: [testServerConfig({ configRevision: revision })],
           sources: [],
           diagnostics: []
         })
-      } as never,
+      },
       store as never,
       async () => {},
       { clientFactory: injectedFactory() }
@@ -119,13 +120,13 @@ describe('I01 actor grants and MCP gating', () => {
     settings.integrations.mcp.enableForAgents.mousse = true
     settings.integrations.mcp.enabledServers = ['inst-echo']
     const manager = new McpManager(
-      {
+      { context: testProfileContext(),
         discover: async () => ({
           servers: [testServerConfig()],
           sources: [],
           diagnostics: []
         })
-      } as never,
+      },
       { get: () => settings } as never,
       async () => {},
       { clientFactory: injectedFactory() }

@@ -172,8 +172,6 @@ const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 30
 
 function measureRoom(listNeed: number, open = true) {
   // Six rows under a 40px heading; the list starts at 100px and Working ends at 700px.
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'room-section' ? 140 : 0 })
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'room-scroll' ? 100 : 0 })
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return this.id === 'room-scroll' ? 6 * 62 + 2 : this.id === 'room-list' ? listNeed : 0
   })

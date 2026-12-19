@@ -52,8 +52,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
       return {
         defaultProfileId: host.getDefaultProfileId(),
         activeCount: host.activeProfileCount(),
-        binding: ctx.connection?.binding ?? null,
-        singleProfileLegacyClients: host.activeProfileCount() <= 1
+        binding: ctx.connection?.binding ?? null
       }
     }
   })

@@ -618,7 +618,7 @@ describe('reader approval and dispatch boundary', () => {
         'mcp_read',
         'safe_search',
         'write',
-        'create_subagent'
+        'thread_create'
       ])
         await expect(
           port.execute({ type: 'toolCall', id: name, name, arguments: { path: 'a' } })

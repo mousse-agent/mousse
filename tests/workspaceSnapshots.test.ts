@@ -349,7 +349,7 @@ describe('recovery', () => {
     const startSha = git(cwd, 'rev-parse', 'HEAD')
     const action: ThreadAction = {
       id: 'legacy-action', turnId: 'legacy-turn', conversationBranchId: 'main', actor: { kind: 'main' },
-      presentationMessageStart: 0, presentationMessageEnd: 2, nativeContextBoundary: { messageIndex: 2, compactionGeneration: 0, fidelity: 'exact' },
+      presentationMessageStart: 0, presentationMessageEnd: 2, conversationBoundary: { headEntryId: 'msg-2' },
       startSha, endSha: startSha, commits: [], childIntegrations: [], changedPaths: [], externalEffects: [],
       reversible: true, state: 'running', createdAt: new Date().toISOString()
     }

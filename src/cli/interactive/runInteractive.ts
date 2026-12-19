@@ -7,12 +7,12 @@ import { createInterface } from 'readline'
 import { createHash, randomUUID } from 'node:crypto'
 import { ensureWindowsConsoleTty, shouldUseReadlineTerminal, type OutputMode } from '../parseArgs'
 import type { DaemonClient } from '../daemonClient'
+import type { ModelOverride } from '../../shared/providerInstances'
 import type { ContextUsageSnapshot } from '../../shared/types'
 import {
   handleInteractiveSlash,
   type InteractiveCommandContext,
-  type InteractiveSessionState,
-  type SessionModel
+  type InteractiveSessionState
 } from './sessionCommands'
 import {
   classifySigint,
@@ -141,17 +141,17 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
   let threadCache: Array<{ id: string; name?: string }> = []
   let modelCache: Awaited<ReturnType<typeof listModels>> = []
   let contextUsage: ContextUsageSnapshot | null = null
-  let globalModel: SessionModel = { llmProvider: 'mock', model: 'mock' }
+  let globalModel: ModelOverride = { instanceId: '', llmProvider: '', model: '' }
 
   const refreshCaches = async (): Promise<void> => {
     threadCache = await listThreads()
     modelCache = await listModels()
     try {
       const s = await client.request<{
-        settings: { provider: SessionModel }
+        settings: { provider: ModelOverride }
       }>('settings.get')
       const { instanceId, llmProvider, model, effort, name } = s.settings.provider
-      globalModel = { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
+      globalModel = { instanceId, llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
     } catch {
       /* keep prior */
     }
@@ -173,7 +173,7 @@ export async function runInteractiveChat(opts: InteractiveChatOptions): Promise<
     listModels: () => modelCache,
     getGlobalModel: () => globalModel,
     getContextUsage: () => contextUsage,
-    setGlobalModel: (model: SessionModel) => {
+    setGlobalModel: (model: ModelOverride) => {
       globalModel = model
       void client.request('settings.set', {
         partial: { provider: { instanceId: model.instanceId, llmProvider: model.llmProvider, model: model.model } }

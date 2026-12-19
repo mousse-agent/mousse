@@ -25,13 +25,7 @@ import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
-import { toolOutputClearingEdits } from './toolOutputClearing'
-import { mousseCompaction } from './compaction'
-import { rehydrationSection } from './rehydrate'
 import { pinnedFetch } from '../../../providers/local/http'
-
-/** The input key the app-tool registry reads a `per_call` runtime's turn token from (`registry.ts`). */
-const TURN_TOKEN_KEY = '_mousse_turn'
 import {
   PI_BRIDGE_ENV,
   type PiBridgeAddress,
@@ -81,6 +75,8 @@ import {
  * warning, and Pi answers without it).
  */
 export const MOUSSE_EXTENSION_MARKER = 'mousse-extension'
+
+const TURN_TOKEN_KEY = '_mousse_turn'
 
 /** Set by test builds only (esbuild `define`); production builds drop the code it guards. */
 declare const __MOUSSE_PI_TEST__: boolean | undefined
@@ -547,43 +543,6 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     rewrites.delete(message.toolCallId)
     return { message: { ...message, content: [{ type: 'text', text: rewrite }] } as typeof event.message }
   })
-
-  // Older tool results are cleared once the context passes half the window (`toolOutputClearing.ts`). The edits are
-  // entries of the session, so the next request, a resumed session and Pi's own compaction all see them.
-  pi.on('turn_end', (event, ctx: ExtensionContext) => {
-    const clearing = turn?.toolOutputClearing
-    if (!clearing) return undefined
-    const entries = toolOutputClearingEdits(event, ctx.getContextUsage(), clearing.sizeTokens)
-    return entries.length ? { entries } : undefined
-  })
-
-  // Every compaction (Pi's threshold, an overflow, `/compact <focus>`) is Mousse's full summary (`compaction.ts`);
-  // Pi's own runs only when that summary fails. With compaction turned off, Pi's threshold compacts nothing (the turn
-  // fetched last says so; Pi compacts before a prompt, ahead of `before_agent_start`).
-  // After the checkpoint come the thread's tasks and running work (asked of Mousse for the live turn; a stale turn's
-  // token is refused and they are left out) and the files used last (`rehydrate.ts`).
-  const mousseToolText = async (name: string): Promise<string | undefined> => {
-    const current = turn
-    if (!current?.mcp || !current.attemptToken) return undefined
-    const id = `compaction-${name}-${Date.now()}`
-    const response = await postJson<{ result?: { content?: Array<Record<string, unknown>>; isError?: boolean }; error?: unknown }>(
-      current.mcp.url,
-      current.mcp.token,
-      { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { clientRequestId: id, [TURN_TOKEN_KEY]: current.attemptToken } } },
-      AbortSignal.timeout(5_000),
-      { accept: 'application/json, text/event-stream' }
-    )
-    if (response.error || !response.result || response.result.isError) return undefined
-    return resultText(response.result)
-  }
-  const restore = (branch: Parameters<typeof rehydrationSection>[0], window: number) => rehydrationSection(branch, window, {
-    cwd: process.cwd(),
-    // A bot's files are read only through its gate-checked tools.
-    readFiles: !turn?.commandSandbox && !botCommands,
-    mousseTool: mousseToolText
-  })
-  pi.on('session_before_compact', (event, ctx: ExtensionContext) =>
-    event.reason === 'threshold' && turn?.compactionOff ? { cancel: true } : mousseCompaction(event, ctx, undefined, hidden, restore))
 
   // A second layer only: the request wrapper is what refuses.
   pi.on('before_provider_headers', (event) => {

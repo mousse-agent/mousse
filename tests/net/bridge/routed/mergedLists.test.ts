@@ -211,11 +211,11 @@ function harness(
 }
 
 describe('rows of another computer', () => {
-  it('read as archived when a computer that runs an older Mousse names the archive time settledAt', async () => {
+  it('reads the archive time from another computer', async () => {
     const h = harness()
     await h.feed(
       snapshot([
-        { id: 'old', updatedAt: iso(20), settledAt: iso(5) },
+        { id: 'old', updatedAt: iso(20), archivedAt: iso(5) },
         { id: 'open', updatedAt: iso(10) }
       ])
     )
@@ -263,42 +263,26 @@ describe('a computer that is out of reach', () => {
     expect(h.attachments.get(h.node)!.close).toHaveBeenCalled()
   })
 
-  it('reads an older computer through the API a phone uses', async () => {
+  it('asks for an update when a computer cannot stream its lists', async () => {
     const h = harness()
-    h.client.openStream.mockRejectedValueOnce(
-      new DomainRpcError('computer_outdated', 'Update Mousse')
-    )
-    h.hub.threads.mockResolvedValueOnce({
-      threads: [{ id: 'old1', name: 'Old', createdAt: iso(0), updatedAt: iso(4), order: 0 }]
-    } as never)
     h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_outdated', 'Update Mousse'))
     await h.lists.reconcile()
-    await vi.waitFor(() => expect(h.lists.threads().map((row) => row.id)).toEqual([h.q('old1')]))
-    expect(h.lists.state()[0]).toMatchObject({ mode: 'read', live: true })
+    expect(h.lists.projectLists()).toMatchObject([{ kind: 'failed', failure: 'update' }])
+    expect(h.lists.threads()).toEqual([])
+    expect(h.hub.threads).not.toHaveBeenCalled()
   })
 
-  it('streams its lists again once it reconnects after an upgrade', async () => {
+  it('opens the lists stream when the computer reconnects after an update', async () => {
     const h = harness()
     h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_outdated', 'Update Mousse'))
     await h.lists.reconcile()
-    await vi.waitFor(() => expect(h.lists.state()[0]).toMatchObject({ mode: 'read' }))
-    // It goes away, is upgraded, and comes back: the stream opens now.
     h.online.delete(h.node)
     h.lists.nodeOffline(h.node)
     h.online.add(h.node)
     h.lists.nodeOnline(h.node)
-    await vi.waitFor(() => expect(h.lists.state()[0]).toMatchObject({ mode: 'stream' }))
-    expect(h.hub.attach).toHaveBeenCalledTimes(2)
-  })
-
-  it('stays on reads when it reconnects still outdated', async () => {
-    const h = harness()
-    h.hub.attach.mockRejectedValue(new DomainRpcError('computer_outdated', 'Update Mousse'))
-    await h.lists.reconcile()
-    await vi.waitFor(() => expect(h.lists.state()[0]).toMatchObject({ mode: 'read' }))
-    h.lists.nodeOnline(h.node)
-    await vi.waitFor(() => expect(h.hub.attach).toHaveBeenCalledTimes(2))
-    await vi.waitFor(() => expect(h.lists.state()[0]).toMatchObject({ mode: 'read' }))
+    await h.feed(snapshot([{ id: 'restored', updatedAt: iso(20) }]))
+    expect(h.lists.threads().map((row) => row.id)).toEqual([h.q('restored')])
+    expect(h.lists.state()[0]).toMatchObject({ live: true })
   })
 })
 
@@ -531,7 +515,7 @@ describe('threads A started, read on another computer C', () => {
     } as never, undefined, options).snapshot()
   const filterContext = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
   const shows = (row: Thread | undefined, show: 'mine' | 'bots' | 'all') =>
-    Boolean(row) && threadInFilter(row!, { query: '', show, projectId: null, botId: null, computerIds: [], archived: false }, filterContext)
+    Boolean(row) && threadInFilter(row!, { query: '', show, projectId: null, botIds: [], computerIds: [], archived: false }, filterContext)
 
   it('lists a bot\'s threads under Bot threads, shown or hidden, and names a bot C may not see as "a bot"', async () => {
     const h = harness()

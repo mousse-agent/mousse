@@ -6,17 +6,16 @@ import { decodeInstanceConfig, type DriverAddOption, type DriverContext, type Dr
 import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from './instance'
 import { PI_WORKER_APIS, piModelApi } from './oneShot'
 import { defaultPiWorkerScript, piWorkerRoute } from './workerOneShot'
-import { createRpcRuntime, markLoopConnections, PI_RPC_CAPS, piRpcCaps, piRpcEvidenceOf, type PiRpcDriverOptions } from './engines/rpc'
+import { createRpcRuntime, PI_RPC_CAPS, piRpcCaps, piRpcEvidenceOf, type PiRpcDriverOptions } from './engines/rpc'
 import { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
 import { piChatFolder } from '../../pi/engine'
-import { piRetiredOf, piRetiredPrompt } from './retired'
+import { EXCLUDED_PI_PROVIDER_IDS } from './supportedProviders'
 import { PI_DIRECT_FACTS, PI_LOCAL_FACTS } from '../../oneShot/routes'
 import { mousseRunnerSupport } from '../../../bots/sandbox/runnerSupport'
 
 export type { PiCredentials } from './instance'
 export { PI_RPC_CAPS, PI_RPC_EXACT_CAPS, PI_RPC_NO_SHELL_CAPS, piRpcCaps, piRpcEvidenceLevel, piRpcHasEvidence, type PiRpcDriverOptions, type PiRpcEvidenceLevel } from './engines/rpc'
 export { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
-export { PI_RETIRED, piRetiredOf } from './retired'
 
 /**
  * A build without Pi's packaged runtime (no `rpc` options): the instance keeps its sign-in and
@@ -34,7 +33,6 @@ function noRuntimeAdapter(): ProviderAdapter {
       fork: PI_RPC_CAPS.fork,
       events: PI_RPC_CAPS.events,
       containment: PI_RPC_CAPS.containment,
-      historyInjection: PI_RPC_CAPS.historyInjection,
       mcp: PI_RPC_CAPS.mcp,
       childPolicy: PI_RPC_CAPS.childPolicy
     },
@@ -47,7 +45,7 @@ function noRuntimeAdapter(): ProviderAdapter {
 
 /**
  * What Add provider offers for the model APIs: one option per pi-ai provider in the catalogue (its
- * sign-in methods merged), retired providers left out.
+ * sign-in methods merged).
  */
 function piAddOptions(credentials: PiCredentials | undefined): DriverAddOption[] {
   const byId = new Map<string, DriverAddOption>()
@@ -58,7 +56,7 @@ function piAddOptions(credentials: PiCredentials | undefined): DriverAddOption[]
     return []
   }
   for (const option of listed) {
-    if (piRetiredOf(option.id)) continue
+    if (EXCLUDED_PI_PROVIDER_IDS.has(option.id)) continue
     const method: AddOptionMethod = option.authType === 'oauth' ? 'oauth' : option.ambient ? 'ambient' : 'api_key'
     let entry = byId.get(option.id)
     if (!entry) {
@@ -105,10 +103,7 @@ function piProviderKnown(credentials: PiCredentials | undefined, providerId: str
 /**
  * The `pi` driver: every `pi:<provider>` instance, on Pi's agent as its own process per thread
  * (`harness/pi/engine.ts`) once the profile gave the driver its `rpc` options (the packaged runtime
- * exists); without them every turn is refused. `openai-codex` and `cursor` are retired
- * (`retired.ts`). Each instance has a Mousse-owned home under its state dir (Pi's agent dir).
- *
- * A stored `engine` (the removed Advanced → Engine setting) is ignored and dropped on the next write.
+ * exists). Each instance has a Mousse-owned home under its state dir.
  */
 export function piDriver(options: { credentials?: () => PiCredentials | undefined; rpc?: PiRpcDriverOptions; worker?: { script?: string; env?: Readonly<Record<string, string>> } } = {}): HarnessDriver {
   const credentials = () => options.credentials?.()
@@ -132,7 +127,7 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     instanceIdFor: (patch) => {
       const providerId = patch.provider?.trim()
       if (!providerId) throw harnessAppError({ code: 'unsupported', message: 'Choose the model provider to add.' })
-      if (piRetiredOf(providerId) || !piProviderKnown(credentials(), providerId))
+      if (EXCLUDED_PI_PROVIDER_IDS.has(providerId) || !piProviderKnown(credentials(), providerId))
         throw harnessAppError({ code: 'unsupported', message: `Mousse cannot add the model provider "${providerId}".` })
       return piInstanceId(providerId)
     },
@@ -172,12 +167,6 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Also for an entry this build cannot run (no Pi runtime, a provider it does not know): its folders stay otherwise.
     standaloneWorkspaces: ({ stateDir }, threadId) => [piChatFolder(stateDir, threadId)],
-    // The connections that ran on the deleted loop get a one-time notice on their first turn.
-    upgrade: ({ profileHome, instances }) => markLoopConnections(profileHome, instances),
-    retired: (instanceId) => {
-      const retired = piRetiredOf(piProviderIdOf(instanceId))
-      return retired ? piRetiredPrompt(retired) : undefined
-    },
     // Where the evidence suite passed for this platform and Pi version, `exact` tool control (with or
     // without the contained shell); elsewhere `approval_only`, so agent definitions are refused there
     // with a typed reason. With a no-shell record, a definition's shell asks a person first and an

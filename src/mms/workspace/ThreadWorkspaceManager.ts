@@ -1429,7 +1429,7 @@ export class ThreadWorkspaceManager {
    */
   hasPendingOperation(inFlight?: InFlightTest): boolean {
     // A publish waiting to be settled concerns the primary checkout only, so it does not hold up the thread.
-    return this.journal.unsettled().some((entry) => ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && !['publish', 'change-publish'].includes(entry.operationType) && !settlesItself(entry.operationType) && !inFlight?.(entry))
+    return this.journal.unsettled().some((entry) => ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && entry.operationType !== 'publish' && !settlesItself(entry.operationType) && !inFlight?.(entry))
   }
 
   /**

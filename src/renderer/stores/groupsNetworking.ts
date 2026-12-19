@@ -84,7 +84,7 @@ export function useOlderSpaces(): boolean {
       clearTimeout(timer)
       void platform.request<NetStatus>('net.status', {}).then(
         (status) => {
-          if (active) setKnown({ profile, on: status?.enabled === true && status.features?.netSpaces === true })
+          if (active) setKnown({ profile, on: status?.enabled === true })
         },
         () => {
           if (active && ++tries < OLDER_SPACES_TRIES) timer = setTimeout(read, OLDER_SPACES_RETRY_MS * tries)

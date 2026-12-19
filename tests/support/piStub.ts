@@ -12,7 +12,6 @@ export const PI_TEST_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: 'portable',
   events: 'rich',
   containment: 'strong',
-  historyInjection: 'prompt',
   mcp: false,
   childPolicy: 'enforced'
 })

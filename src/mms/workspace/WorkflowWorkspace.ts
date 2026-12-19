@@ -271,7 +271,7 @@ export async function resolveOwnedThreadWorkspace(
     await validateThreadWorkspaceMetadata(manager, existing, repository, context.threadId)
     // `recovery_required` is admitted too: a thread an older version left waiting recovers on its own instead of staying locked.
     const pending = [...manager.journal.latestByOperation().values()].some((entry) =>
-      ['action-checkpoint', 'change-checkpoint', 'child-integration', 'change-integration', 'publish', 'change-publish', 'code-revert', 'change-revert'].includes(entry.operationType)
+      ['action-checkpoint', 'child-integration', 'change-integration', 'publish', 'code-revert'].includes(entry.operationType)
       && ['running', 'prepared', 'git_applied', 'recovery_required'].includes(entry.state))
     if (pending) {
       const lease = await waitAcquireExecutionLease(threadDirectory, { source: 'workflow-workspace-recovery', signal, maxAttempts: 36_000 })
@@ -496,7 +496,7 @@ export async function acquireWorkspaceMutationLease(
     // Files changed outside Mousse since the last action are recorded first; the workflow starts from the snapshot.
     const startSha = (await new ThreadActionService(workspace.threadDirectory).recordOutsideChanges({
       threadId: context.threadId, conversationBranchId, workspacePath: workspace.workspacePath, heldThreadLease: threadLease,
-      presentationMessageStart: 0, nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
+      presentationMessageStart: 0, conversationBoundary: { headEntryId: null }
     })).startSha
     const turnId = `${context.turnId ?? context.runId ?? 'workflow'}:${crypto.randomUUID()}`
     const actions = new ThreadActionService(workspace.threadDirectory)
@@ -505,7 +505,7 @@ export async function acquireWorkspaceMutationLease(
     actions.beginTurn({
       threadId: context.threadId, turnId, conversationBranchId, workspacePath: workspace.workspacePath,
       presentationMessageStart: 0, presentationMessageEnd: 0,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' },
+      conversationBoundary: { headEntryId: null },
       actor: { kind: 'workflow', id: context.runId }, runId: context.runId, heldThreadLease: threadLease
     }, startSha, startCheck)
     let revision: ExecutionWorkspaceRevision | undefined
@@ -523,7 +523,7 @@ export async function acquireWorkspaceMutationLease(
           threadId: context.threadId, turnId, conversationBranchId,
           workspacePath: workspace.workspacePath,
           presentationMessageStart: 0, presentationMessageEnd: 0,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' },
+          conversationBoundary: { headEntryId: null },
           actor: { kind: 'workflow', id: context.runId }, runId: context.runId,
           heldThreadLease: threadLease,
           externalEffects: [{ kind: 'unknown', description: 'Workflow execution may include process or external effects; code undo does not reverse them.', reversible: false }]

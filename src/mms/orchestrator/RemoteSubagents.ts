@@ -1,6 +1,6 @@
 import { modelFacingReplyText } from '../../shared/applets'
 import { qualifyRoutedResult, type QualifyContext } from '../../shared/bridge/routedIds'
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_DEADLINE_SINCE, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { qualifyId } from '../../shared/threadRef'
 import type { ThreadRunsOn } from '../../shared/types'
 import { notice } from '../../shared/mousseContext'
@@ -12,7 +12,7 @@ import type { RunTerminalStatus } from '../run/terminal'
 import { TERMINAL_RUN_STATUSES, type RunOutcome, type RunStatus } from '../run/types'
 import { remoteReachRefusal } from './RemoteLaunchedThreads'
 import { isUnreachedCode } from '../../shared/bridge/computerErrors'
-import { hiddenOnTheWire, readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId, subagentOnTheWire } from './remoteThreadStart'
+import { readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
 
 /**
  * Remote subagents (issue #469): a subagent an agent starts on another of the user's computers. That
@@ -40,16 +40,9 @@ import { hiddenOnTheWire, readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteTh
  * person does not let agents here change that thread) leaves its thread open there, and the row says why. An agent's
  * `thread_archive` of a stand-in does not come here: it waits for that computer's answer before it changes anything here.
  *
- * A task with `maxMinutes` (`limitMinutes`) gives that computer the limit as running time where it takes one
- * (`ROUTED_DEADLINE_KEY`): it counts only the time the run works, not the time it waits on a person, and stops the run
- * itself. An older computer is stopped from here instead, after that many minutes of wall time (`deadlineAt`).
- *
- * Every call is a routed call, so the other computer applies its own limits to it: its switch for working on its
- * threads, and the permission limit it set for this computer. Where that computer knows the agent mark
- * (`ROUTED_AGENT_KEY`), the calls that change its threads carry it, and it handles them as an agent's, not a person's.
- * An older computer gets them unmarked, as before. Which form a subagent's calls take is decided by its first call and
- * kept on its rows (`marked`): the other computer's replay ledger is keyed by method, so a task that changed form
- * mid-flight could be sent twice.
+ * The owner enforces a task’s `maxMinutes` using running time, excluding time spent waiting on a person.
+ * Every new task uses the agent mark so the owner enforces its limits and records the agent identity. The mark is
+ * stored before the first request and remains stable across retries. Existing unmarked tasks may finish or stop.
  * A call that fails because that computer is offline is tried again on the next pass; the row says why.
  */
 
@@ -462,24 +455,19 @@ export class RemoteSubagents {
     this.deps.changed(record.childThreadId)
   }
 
-  /**
-   * Whether the task's calls carry the agent mark, decided once: the form of the subagent's earlier tasks when it has
-   * any (a subagent never mixes forms), else whether its computer takes the mark now. Kept on the row before any call.
-   */
-  private async markedForm(record: RemoteSubagentRecord): Promise<boolean> {
-    if (record.marked !== null) return record.marked
+  /** Require a marked start before creating a thread or adding work to it. */
+  private async requireAgentMark(record: RemoteSubagentRecord): Promise<void> {
+    if (record.marked === true) return
     const earlier = this.records.listForChildThread(record.childThreadId).find((task) => task.marked !== null)
-    let marked: boolean
-    if (earlier) marked = earlier.marked!
-    else if (record.remoteThreadId) marked = false
-    else {
+    const marked = record.marked ?? earlier?.marked
+    if (marked !== true) {
       const port = this.deps.port()
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
-      marked = await port.takesAgentMark(record.node)
+      if (marked === false || record.remoteThreadId || !(await port.takesAgentMark(record.node)))
+        throw new DomainRpcError('computer_outdated', `${this.computerName(record.node)} cannot accept this task as an agent’s call.`)
     }
-    this.records.update(record.delegationId, { marked })
-    record.marked = marked
-    return marked
+    this.records.update(record.delegationId, { marked: true })
+    record.marked = true
   }
 
   /**
@@ -523,26 +511,13 @@ export class RemoteSubagents {
     try {
       if (record.legacyReadOnly)
         throw new DomainRpcError('read_only_legacy', 'This task was started read-only by an older version, which that computer did not hold read-only. Start a new subagent.')
-      await this.markedForm(record)
-      const deadlineMinutes = await this.runningLimitThere(record)
+      await this.requireAgentMark(record)
+      const deadlineMinutes = record.limitMinutes ?? undefined
       const port = this.deps.port()
-      const hidden = port
-        ? await hiddenOnTheWire(port, record.node, record.hidden, record.remoteThreadId !== null, () => {
-          this.records.update(record.delegationId, { hidden: null })
-          record.hidden = null
-        })
-        : record.hidden
-      // Its thread there is this one's subagent, with the mark only; decided like `hidden`, by the first attempt.
-      const subagent = port && record.marked === true
-        ? await subagentOnTheWire(port, record.node, record.subagent, record.remoteThreadId !== null, () => {
-          this.records.update(record.delegationId, { subagent: null })
-          record.subagent = null
-        })
-        : null
       // A read-only task's thread there is made held read-only, or not at all: an older computer would run it as an
       // ordinary subagent. A follow-up sends to the thread already made.
       if (record.readOnly && !record.remoteThreadId) {
-        const takes = port && subagent ? await readOnlyOnTheWire(port, record.node) : false
+        const takes = port && record.subagent ? await readOnlyOnTheWire(port, record.node) : false
         if (takes === undefined) throw new DomainRpcError('computer_offline', `${name} can't be reached right now.`)
         if (!takes) throw new DomainRpcError('update_needed', `${name} runs an older version of Mousse that can't hold a subagent read-only. Update Mousse there, or leave out readOnly.`)
       }
@@ -551,21 +526,20 @@ export class RemoteSubagents {
         name: this.deps.titleOf(record.childThreadId) ?? 'Subagent',
         projectId: record.projectId,
         worktree: record.worktree,
-        // Out of that computer's sidebar; none for a task from before this, or for a computer that does not take it when
-        // the first attempt goes out: every retry sends what that attempt did.
-        ...(hidden !== null ? { hidden } : {}),
-        ...(subagent ? { subagent: true as const } : {}),
+        ...(record.hidden !== null ? { hidden: record.hidden } : {}),
+        ...(record.subagent ? { subagent: true as const } : {}),
         ...(record.readOnly ? { readOnly: true as const } : {}),
         instanceId: record.instanceId,
         model: record.model,
+        effort: record.effort,
         permissionMode: record.permissionMode,
         remoteThreadId: record.remoteThreadId,
+        modelPending: !!record.instanceId,
         mark: this.markOf(record),
         message: {
           content: record.prompt,
           clientRequestId: `remote-subagent:${record.delegationId}`,
           // A follow-up on a thread that may be paused by a usage limit refuses, as a follow-up on one computer does.
-          // A thread made for this task has never run, so the first task sends nothing extra to an older computer.
           ...(record.remoteThreadId ? { refuseWhilePaused: true } : {}),
           ...(deadlineMinutes ? { deadlineMinutes } : {})
         }
@@ -606,18 +580,6 @@ export class RemoteSubagents {
       if (onRefusal === 'settle') await this.deps.engine.settleRemoteRun(record.childRunId, 'failed', { error: `${name} refused the task: ${message}` })
       return { ok: false, code, message }
     }
-  }
-
-  /**
-   * The minutes of running time to send with the task: its limit, when its calls are marked and that computer takes a
-   * limit on a send (`ROUTED_DEADLINE_KEY`). Undefined for no limit, or an older computer (stopped from here instead).
-   */
-  private async runningLimitThere(record: RemoteSubagentRecord): Promise<number | undefined> {
-    if (!record.limitMinutes || record.marked !== true) return undefined
-    const port = this.deps.port()
-    if (!port?.versions) return undefined
-    const versions = await port.versions(record.node)
-    return (versions?.['orchestrator.send'] ?? 0) >= ROUTED_DEADLINE_SINCE ? record.limitMinutes : undefined
   }
 
   /** Reads the far run; once it ended, ends the stand-in with its status and final message. */

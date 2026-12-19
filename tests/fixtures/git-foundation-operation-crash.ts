@@ -11,7 +11,8 @@ const config = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 const append = ThreadJournal.prototype.append
 ThreadJournal.prototype.append = function (record) {
   if (config.phase === 'before-capture-journal' && record.operationType === 'action-checkpoint' && record.state === 'git_applied') process.exit(86)
-  const target = record.operationType === `change-${config.kind === 'nested-checkpoint' ? 'checkpoint' : config.kind}` && record.state === 'git_applied'
+  const receipt = (record.details as { receipt?: { kind: string } } | undefined)?.receipt
+  const target = record.state === 'git_applied' && receipt?.kind === (config.kind === 'nested-checkpoint' ? 'checkpoint' : config.kind)
   if (target && config.phase === 'before') process.exit(86)
   const result = append.call(this, record)
   if (target && config.phase === 'after') process.exit(86)

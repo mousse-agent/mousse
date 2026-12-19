@@ -5,6 +5,7 @@ import { Check, Copy, ExternalLink, Loader2 } from '../../lib/icons'
 import { useProviderSnapshotsStore } from '../../lib/providerSnapshots'
 import { useProvidersComputer } from '../../lib/providersComputer'
 import { Modal } from '../ui/Modal'
+import { showToast } from '../ui/Toast'
 import { errorText } from './parts'
 
 /** Whole seconds since `active` turned true, counted each second while it stays true; 0 otherwise. */
@@ -87,8 +88,8 @@ export function SignInDialog({
   /** An answered field or choice gives way to progress until the next step arrives. */
   const [answered, setAnswered] = useState<string | null>(null)
   const failed = event?.phase === 'failed'
-  const prompt: SignInPrompt | null =
-    latestPrompt && !failed && (latestPrompt.promptId !== answered || latestPrompt.type === 'auth_url' || latestPrompt.type === 'device_code') ? latestPrompt : null
+  const prompt = latestPrompt && !failed && latestPrompt.promptId !== answered ? latestPrompt : null
+  const checkingPaste = latestPrompt?.type === 'auth_url' && latestPrompt.promptId === answered
   const progress = event?.phase === 'progress' ? event.message : null
   const [value, setValue] = useState('')
   const [showPaste, setShowPaste] = useState(false)
@@ -115,8 +116,11 @@ export function SignInDialog({
   }, [pasteBack, pasteOnly])
 
   useEffect(() => {
+    if (event?.phase === 'completed' && checkingPaste && !event.warning) {
+      showToast({ key: `sign-in-${operationId}`, tone: 'success', message: `Signed in to ${name}` })
+    }
     if (event?.phase === 'completed' || event?.phase === 'cancelled') onClose()
-  }, [event, onClose])
+  }, [event, onClose, checkingPaste, operationId, name])
 
   // A link of another computer that returns there with nothing to paste back: this browser cannot finish it, and
   // opening it here would hand the provider's code to whatever listens on that port here. It is never opened here.
@@ -149,7 +153,10 @@ export function SignInDialog({
         setAnswered(null)
         setError(refusedText(response))
       })
-      .catch((failure) => setError(errorText(failure)))
+      .catch((failure) => {
+        setAnswered(null)
+        setError(errorText(failure))
+      })
   }
   const cancel = () => {
     if (event?.phase !== 'failed') respond({ kind: 'cancel' })
@@ -172,7 +179,7 @@ export function SignInDialog({
         {!prompt && !failed && (
           <div className="provider-login-loading" role="status">
             <Loader2 size={16} className="icon-spin" aria-hidden="true" />
-            <span>{progress ?? 'Starting sign-in…'}</span>
+            <span>{progress ?? (checkingPaste ? 'Finishing sign-in…' : 'Starting sign-in…')}</span>
             {elapsed > 0 && <span className="provider-login-elapsed">{elapsed} s</span>}
           </div>
         )}

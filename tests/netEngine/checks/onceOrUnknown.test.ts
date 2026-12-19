@@ -7,8 +7,7 @@
  * - A durable call (`orchestrator.send`): the caller asks for the result of the same request id before anything else.
  * - A durable call still running when the link goes: asked again, the owner holds the answer until it finishes.
  *
- * Its control (`MOUSSE_NET_ENGINE_CONTROL=no-host-dedupe`) applies a repeated input number again and fails it with
- * `duplicate_effect`. `scripts/net-engine-check.mjs phase1a.once-or-unknown` runs it and prints the marker.
+ * `scripts/net-engine-check.mjs phase1a.once-or-unknown` runs it and prints the marker.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { PROJECT_SHELL_AGENT_ID } from '../../../src/shared/types'

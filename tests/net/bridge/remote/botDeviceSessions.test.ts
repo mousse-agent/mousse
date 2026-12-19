@@ -41,11 +41,11 @@ function profileAt(home: string, profileId: string) {
   const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
-    MousseConfigStore.load(home),
+    MousseConfigStore.loadProfile(home),
     { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
     null,
     home,
-    { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId, allowLegacyProjectData: false }
+    { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId }
   )
   cleanup.push(() => services.stop())
   return services

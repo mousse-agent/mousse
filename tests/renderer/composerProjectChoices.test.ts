@@ -23,7 +23,7 @@ let defaultMode = 'accept_edits'
 /** How many reads of settings fail before they answer, as while the service stalls or is replaced. */
 let settingsFailures = 0
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)

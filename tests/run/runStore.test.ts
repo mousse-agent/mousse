@@ -247,4 +247,37 @@ describe('RunStore', () => {
     expect(store.listRuns('t')).toEqual([])
     expect(store.maxSeq('t')).toBe(0)
   })
+
+  it('activeRunIds returns only active runs and uses runs_non_terminal instead of scanning every run', () => {
+    const store = open()
+    const mk = (threadId: string, status?: 'starting' | 'running' | 'finalizing' | 'paused' | 'completed' | 'interrupted' | 'failed' | 'cancelled' | 'uncertain') => {
+      const run = store.createRun({ threadId, source: 'gui' })
+      if (status) store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status })
+      return run.runId
+    }
+    const starting = mk('t-starting', 'starting')
+    const running = mk('t-running', 'running')
+    const finalizing = mk('t-finalizing', 'finalizing')
+    mk('t-queued')
+    mk('t-paused', 'paused')
+    mk('t-completed', 'completed')
+    mk('t-interrupted', 'interrupted')
+    mk('t-failed', 'failed')
+    mk('t-cancelled', 'cancelled')
+    mk('t-uncertain', 'uncertain')
+
+    const seenSql: string[] = []
+    const orig = store.db.statement.bind(store.db)
+    store.db.statement = ((sql: string) => {
+      seenSql.push(sql)
+      return orig(sql)
+    }) as typeof store.db.statement
+    const active = store.activeRunIds()
+    store.db.statement = orig
+
+    expect(active.sort()).toEqual([starting, running, finalizing].sort())
+    expect(seenSql).toHaveLength(1)
+    const plan = store.db.statement(`EXPLAIN QUERY PLAN ${seenSql[0]}`).all() as Array<{ detail: string }>
+    expect(plan.map((row) => row.detail).join(' | ')).toContain('runs_non_terminal')
+  })
 })

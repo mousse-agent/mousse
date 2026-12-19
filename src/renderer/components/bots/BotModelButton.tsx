@@ -216,9 +216,9 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
   const save = async (rows: Partial<BotShownRows>) => {
     const before = useBotsStore.getState().modelInfo[botId]
     setError(null)
-    if (before?.slots) {
+    if (before) {
       const next = { ...before.slots, ...rows }
-      useBotsStore.setState((state) => ({ modelInfo: { ...state.modelInfo, [botId]: { ...before, slots: next, model: next.talk?.model ?? null } } }))
+      useBotsStore.setState((state) => ({ modelInfo: { ...state.modelInfo, [botId]: { ...before, slots: next } } }))
     }
     try {
       await botsClient().setSlots(botId, { slots: rows })

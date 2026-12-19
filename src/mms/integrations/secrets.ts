@@ -16,19 +16,6 @@ export interface IntegrationSecretAdapter {
   canUseSecretRef?(ref: string): boolean
 }
 
-export function createProcessEnvSecretAdapter(
-  env: NodeJS.ProcessEnv = process.env
-): IntegrationSecretAdapter {
-  return {
-    resolveEnv(value: string): string {
-      return resolveEnvValue(value, env)
-    },
-    resolveSecretRef(ref: string): string | undefined {
-      return env[ref]
-    }
-  }
-}
-
 export function extractEnvVariableReferences(value: string): string[] {
   const names = new Set<string>()
   for (const { regex, nameIndex } of ENV_PATTERNS) {

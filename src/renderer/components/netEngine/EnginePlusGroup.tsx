@@ -315,6 +315,20 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             </span>
           }
         />
+        {status.automaticComputers !== undefined && (
+          <SettingsRow
+            title="Connect automatically to my other computers"
+            description="Computers signed in with your Mousse ID can work here. Bots start off."
+            control={
+              <Switch
+                checked={status.automaticComputers}
+                label="Connect automatically to my other computers"
+                disabled={busy}
+                onChange={(on) => void call('netEngine.account.automaticComputers', { on })}
+              />
+            }
+          />
+        )}
         {status.account?.acceptShared !== undefined && (
           <SettingsRow
             title="Accept phone approvals from your other computers"

@@ -19,7 +19,6 @@ function setup() {
   const projects = new ProjectManager(path),
     threads = new ThreadDataStore(projects, path, {
       profileId: 'test',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   let failing = ''
@@ -94,11 +93,7 @@ describe('actual MMS standalone bot threads and preplanned owned workspace', () 
       expect(marker.execution).toBe(f.record.id)
       expect(marker.workspaceId).toBe(f.record.binding!.workspaceId)
       expect(f.threads.listThreads()).toHaveLength(1)
-      expect(
-        JSON.parse(
-          readFileSync(join(f.threads.getThreadDir(workspace.threadId), 'messages.json'), 'utf8')
-        )
-      ).toEqual([])
+      expect(f.threads.loadThreadData(workspace.threadId).messages).toEqual([])
       expect(f.materializer.materialize(f.record, f.bot)).toEqual(workspace)
       expect(readdirSync(workspace.scratchRoot)).toEqual(['.net-bot-workspace.json'])
     }

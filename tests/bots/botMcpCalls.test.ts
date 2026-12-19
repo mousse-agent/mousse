@@ -6,6 +6,7 @@
  * or was removed gives the bot a plain answer.
  */
 import { describe, expect, it, vi } from 'vitest'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { BOT_MCP_MAX_RESULT_CHARS, BotMcp, callForBot, failureText, looksLikeMousse } from '../../src/mms/bots/mcp/BotMcp'
 import { ClaudeLockedGate, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
@@ -275,7 +276,7 @@ describe('Pi: the user MCP proxy on a bot\'s turn (real McpManager, catalogue an
     const servers = () => options.removed?.value
       ? [testServerConfig({ id: 'mousse:srv-notes', installationId: 'srv-notes', name: 'Notes' })]
       : [testServerConfig({ id: 'mousse:srv-github', installationId: 'srv-github', name: 'GitHub' }), testServerConfig({ id: 'mousse:srv-notes', installationId: 'srv-notes', name: 'Notes' })]
-    const manager = new McpManager({ discover: async () => ({ servers: servers(), sources: [], diagnostics: [] }) } as never, store as never, async () => {}, {
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: servers(), sources: [], diagnostics: [] }) }, store as never, async () => {}, {
       clientFactory: {
         async connect(server: McpServerConfig) {
           return {

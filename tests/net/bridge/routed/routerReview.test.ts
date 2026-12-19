@@ -132,7 +132,6 @@ describe('version skew, leases and ids', () => {
       signal: new AbortController().signal,
       // A wait for the computer listens to the router's own directory, as the router's client does.
       changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
-      stager: undefined
     })
   }
   const using = async <T>(client: RoutedClient, run: () => Promise<T>): Promise<T> => {

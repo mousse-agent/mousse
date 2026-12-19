@@ -20,7 +20,6 @@ export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   // Cursor cannot hold a delegated child to read-only.
   childPolicy: 'isolated_only'
@@ -29,7 +28,7 @@ export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
 /** The slice of the Cursor runtime a turn drives. */
 export interface CursorTurnClient {
   chat(input: CursorChatInput): Promise<CursorChatResult>
-  commitConversation(threadId: string, history: string): void
+  commitConversation(threadId: string, headEntryId: string | null): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
   configured(): boolean
@@ -80,7 +79,8 @@ export class CursorAdapter implements ProviderAdapter {
       ...(input.images ? { images: input.images } : {}),
       signal: input.signal,
       ...(host.bridge?.turnPreamble ? { turnPreamble: host.bridge.turnPreamble } : {}),
-      ...(input.nativeHistory !== undefined ? { history: input.nativeHistory } : {}),
+      headEntryId: input.headEntryId ?? null,
+      ...(input.priorHistory !== undefined ? { history: input.priorHistory } : {}),
       // SPEC §15.2: the Mousse MCP server over HTTP, and the shared guidance in the first prompt.
       mcp: host.bridge?.mcp ?? null,
       ...(host.bridge?.sessionInstructions ? { orchestrationInstructions: host.bridge.sessionInstructions } : {}),
@@ -139,7 +139,7 @@ export class CursorAdapter implements ProviderAdapter {
     if (result.usage) sink.usage(usage)
     // The reply joins the transcript once, stopped or not. A turn whose host ended commits nothing:
     // its agent is gone, so the next turn hands the history over.
-    client.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(result.text))
+    client.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(result.text))
     const aborted = result.interrupted || input.signal.aborted
     // A stopped reply stays open: the orchestrator keeps it as the incomplete reply.
     if (!aborted) streams.text.complete(result.text)
@@ -154,7 +154,6 @@ export class CursorAdapter implements ProviderAdapter {
       usage,
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
       drain: { toolCalls: toolCalls.size, toolsSettled: [...toolCalls.values()].every((status) => status === 'completed') }
     }

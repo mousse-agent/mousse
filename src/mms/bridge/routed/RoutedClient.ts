@@ -5,16 +5,13 @@ import {
   ROUTED_RUN_WAIT_DEADLINE_MS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_METHODS,
-  ROUTED_RENAMED_METHODS,
   ROUTED_REPLY_BLOB_VERSION,
-  ROUTED_DROPPABLE_KEYS,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGED_KEY,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
   routedNetMethod,
-  routedParamsForOwner,
   type RoutedPage,
   type RoutedPaged,
   type RoutedReply,
@@ -44,7 +41,7 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { readPagedReply } from './pages'
-import { uploadInParts, type RoutedStager } from './stager'
+import { uploadInParts } from './stager'
 import { sendIdOf, sendWithValues, valueOfBytes, type SendDeps, type SendValue } from './sendUpload'
 
 /** A value larger than this goes ahead of the call as a staged value instead of inside it. */
@@ -95,7 +92,6 @@ export interface RoutedClientDeps {
    */
   changed(node: NodeId, signal: AbortSignal): Promise<void>
   computer(node: NodeId): ComputerRef
-  stager?: RoutedStager
   /**
    * Reads a durable result the owner sent as an artifact (a result over a reply's size) and answers the reply it
    * holds. `method` is the owner's method name. Without it such a reply is unreadable.
@@ -119,11 +115,6 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
-  /**
-   * Told, before the call is sent, which of its keys the owner's version does not take, so the call goes without them
-   * (`ROUTED_DROPPABLE_KEYS`). Decided where every call is, so it keeps its place among a thread's sends.
-   */
-  onDropped?: (keys: readonly string[]) => void
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -275,19 +266,20 @@ export class RoutedClient {
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>
-  ): Promise<{ outdated: boolean; key?: string; version?: number }> {
+  ): Promise<{ outdated: boolean; key?: string }> {
     const versions = await this.versions(node)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
-    const droppable = ROUTED_DROPPABLE_KEYS[method] ?? []
     for (const [key, value] of Object.entries(params))
-      if (value !== undefined && !known.has(key) && !droppable.includes(key)) return { outdated: true, key }
+      if (value !== undefined && !known.has(key)) return { outdated: true, key }
+    if (method === 'threads.setPermissionMode' && params.mode === 'auto' && version < 2)
+      return { outdated: true, key: 'mode' }
     // The owner knows `files` but not videos in it: it would refuse them only after they were uploaded.
     const videoSince = (ROUTED_VIDEO_FILES_SINCE as Readonly<Record<string, number>>)[method]
     if (videoSince !== undefined && version < videoSince && threadFilesHaveVideo(params[ROUTED_FILES_KEY]))
       return { outdated: true, key: ROUTED_FILES_KEY }
-    return { outdated: false, version }
+    return { outdated: false }
   }
 
   /**
@@ -331,32 +323,20 @@ export class RoutedClient {
     if (!row) throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
     const computer = this.deps.computer(node)
     const session = await this.sessionFor(node, computer, options.signal)
-    // An owner that runs an older Mousse knows a renamed row only by its old name.
-    const renamed = ROUTED_RENAMED_METHODS[method]
-    if (renamed) {
-      const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-      if (versions?.[method] === undefined && versions?.[renamed.legacy] !== undefined)
-        return this.call(node, renamed.legacy, renamed.params(given), options)
-    }
-    const known = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, known))
+    const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
+    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, params))
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
-    // A value the owner's version of the row does not take yet is sent as the nearest one it does.
-    const params = routedParamsForOwner(method, verdict.version ?? row.version, known)
-    if (options.onDropped) {
-      const dropped = Object.keys(known).filter((key) => !Object.hasOwn(params, key))
-      if (dropped.length) options.onDropped(dropped)
-    }
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
     const reply = await this.inOrder(node, method, params, asked, async () => {
       const big = (row.stageable ?? []).filter((key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES)
       // Values too large for the request can travel as one send: their bytes arrive first, then the call names them.
       // This gives a marked call the same stage IDs on every retry, including over a v1 link.
-      if (big.length && (await this.takesSends(node, session, computer, method, row, params[ROUTED_AGENT_KEY] !== undefined)))
+      if (big.length && (session.putStaged || params[ROUTED_AGENT_KEY] !== undefined)) {
+        await this.requireSendUpload(node, session, computer, method, row)
         return this.sendWithValues(node, computer, method, row, params, big, options, asked)
-      // To an older owner they go up first, with a deadline that follows their progress: a large image over a slow relay
-      // takes as long as it keeps moving. The call's own total time starts once they are up.
+      }
+      // Without a bulk lane, upload each value in parts over routed RPCs.
       const sent = big.length ? await this.stageLarge(node, session, computer, method, row, params, big, asked) : params
       return this.callOnce(node, computer, method, row, sent, options, asked)
     })
@@ -429,12 +409,14 @@ export class RoutedClient {
     }
   }
 
-  /** A marked send needs stable stage IDs on v1 links too, where parts travel as routed calls. */
-  private async takesSends(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow, agent: boolean): Promise<boolean> {
-    const bulk = typeof session.putStaged === 'function'
-    if (!bulk && !agent) return false
+  /** Both carriers use a send manifest for large agent sends. The transport decides how the bytes travel. */
+  private async requireSendUpload(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow): Promise<void> {
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    return versions?.['send.open'] !== undefined && (bulk || versions['stage.part'] !== undefined) && routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY)
+    if (
+      versions?.['send.open'] === undefined ||
+      (!session.putStaged && versions['stage.part'] === undefined) ||
+      !routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY)
+    ) throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
   }
 
   /**
@@ -750,12 +732,7 @@ export class RoutedClient {
     }
   }
 
-  /**
-   * Moves a value too large for a request into a staged value the call names. An owner that takes parts
-   * (`routed.stage.part`) gets the value a part at a time, each part a write sent like any other: a lost link waits for
-   * the link to come back and finds the part again by its request id. An older owner gets it whole, sent once more
-   * after a lost link. Either way a failure says what happened, not "offline" for every hiccup.
-   */
+  /** Moves large values into resumable uploads that the routed call names by id. */
   private async stageLarge(
     node: NodeId,
     session: BridgeClient,
@@ -767,16 +744,12 @@ export class RoutedClient {
     signal: AbortSignal
   ): Promise<Record<string, unknown>> {
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    const inParts = versions?.['stage.open'] !== undefined
-    if ((!inParts && !this.deps.stager) || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))
+    if (versions?.['stage.open'] === undefined || versions['stage.part'] === undefined || !routedKeysAt(row, versions[method] ?? 0).includes(ROUTED_STAGED_KEY))
       throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
     const out = { ...params }
     const staged: Record<string, string> = {}
     for (const key of big) {
-      staged[key] = inParts
-        ? await this.stageInParts(node, computer, params[key], signal)
-        : // A whole upload has no progress to follow: it gets the time one call does.
-          await this.stageWhole(node, computer, params[key], AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS)]))
+      staged[key] = await this.stageInParts(node, computer, params[key], signal)
       delete out[key]
     }
     out[ROUTED_STAGED_KEY] = staged
@@ -805,27 +778,6 @@ export class RoutedClient {
             ? new DomainRpcError('cancelled', 'The request was cancelled.')
             : timedOut(computer)
       throw error
-    }
-  }
-
-  /** One value, whole, to an owner from before parts (`RoutedStager`): sent once more after a lost link. */
-  private async stageWhole(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
-    let session = await this.sessionFor(node, computer, signal)
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await this.deps.stager!.stage(session, value, signal)
-      } catch (error) {
-        if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
-        if (signal.aborted)
-          throw (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
-            ? timedOut(computer)
-            : new DomainRpcError('cancelled', 'The request was cancelled.')
-        const lost = isLinkLoss(error) || session.state() !== 'open'
-        if (!lost) throw translateNetError(error, computer, 'stage') ?? error
-        if (attempt > 0) throw computerOffline(computer)
-        // The whole value goes again, as a new upload: the owner lets go of a half-sent one when it expires.
-        session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)
-      }
     }
   }
 

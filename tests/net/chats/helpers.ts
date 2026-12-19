@@ -54,17 +54,23 @@ export async function profile(input: { home?: string; profileId?: string; initia
   const botRuns: Array<{ adapter: string; prompt: string; history: string[] }> = [], botRuntimes = new Map<string, ScriptedBotRuntime>()
   const definitions=new Map([['qa-public',definition('PUBLIC')],['qa-private',definition('PRIVATE')]])
   for (const adapter of definitions.keys()) botRuntimes.set(adapter, new ScriptedBotRuntime({ id: adapter, answer: 'LOCAL ONLY ANSWER', profiles: ['chat'], script: async ({ request }) => { botRuns.push({ adapter, prompt: request.prompt, history: services.bots.compartments.history(request.compartment, 100).map(turn => turn.text) }); return 'LOCAL ONLY ANSWER' } }))
-  const services = new MmsProfileServices(MousseConfigStore.load(home), { homeDir: home, repoRoot: home, headless: true, requireOwnership: false,
+  const services = new MmsProfileServices(MousseConfigStore.loadProfile(home), { homeDir: home, repoRoot: home, headless: true, requireOwnership: false,
     trustedQaBotAdapters:input.native?()=>botRuntimes:undefined }, null, home,
-    { providerAuth: auth, domains, installationHome: home, profileId, allowLegacyProjectData: false })
-  cleanup.push(() => services.stop())
-  // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-  services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
+    { providerAuth: auth, domains, installationHome: home, profileId })
+  let stopHarness: (() => Promise<void>) | undefined
+  cleanup.push(async () => {
+    try {
+      await services.stop()
+    } finally {
+      await stopHarness?.()
+    }
+  })
   // Agent turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; each request's context is recorded.
   const { harness } = installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: model.provider, profileHome: home, captured: contexts, next })
-  cleanup.push(() => harness.stop())
+  stopHarness = () => harness.stop()
   registerChatMethods(domains, () => services.platform.chats, () => services.chatNetwork)
   registerChatNetworkMethods(domains, () => services.chatNetwork)
+  await services.start()
   if (input.initialize !== false) {
     const rt = services.net.runtime()
     if (rt.identity.self() && rt.keys.state() === 'locked') await services.net.request('net.unlock', { passphrase: 'chats-candidate-fixture-protection' })
@@ -74,7 +80,7 @@ export async function profile(input: { home?: string; profileId?: string; initia
   const createGroup = async () => {
     const registry = services.platform.agentDefinitions
     const settings = defaultAgentSettings({ name: 'Local agent', slug: 'local-agent', purpose: 'Local only' })
-    settings.primaryModel.ref = { providerId: model.provider, modelId: model.id }
+    settings.primaryModel.ref = { instanceId: `pi:${model.provider}`, providerId: model.provider, modelId: model.id }
     settings.memory.scope = 'off'; settings.recovery.retryCount = 0
     const draft = registry.createDraft({ settings, systemPrompt: 'LOCAL ONLY PROMPT' })
     registry.publish(draft.id, draft.draftHash, { integrationLookup: new StaticAgentIntegrationLookup({ builtinToolIds: ['read', 'write'] }) })

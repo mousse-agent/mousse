@@ -333,7 +333,7 @@ describe('while it works', () => {
   it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
     fake.live.inbox = { activationId: 'act1' }
-    await open({ ...inbox, state: 'working', stateText: 'Working…' })
+    await open({ ...inbox, state: 'working', stateText: 'Working…', chat: { activationId: 'act1' } })
     let answer: ((row: ReturnType<typeof message>) => void) | undefined
     vi.mocked(fake.client.send).mockImplementationOnce((_botId, text, clientRequestId) => new Promise((resolve) => { answer = (row) => resolve({ ...row, text, clientRequestId }) }))
     await type(box(), 'and this')
@@ -616,7 +616,7 @@ describe('the menu', () => {
     await click(button('Bot menu'))
     await click(button('Delete bot'))
     const confirm = host.querySelector('[role="dialog"]')!
-    expect(confirm.querySelector('h2')?.textContent).toBe('Delete Inbox helper?')
+    expect(document.getElementById(confirm.getAttribute('aria-labelledby')!)?.textContent).toBe('Delete Inbox helper?')
     expect(confirm.textContent).toContain('Its chat and memory are kept for 30 days, then erased.')
     expect(fake.calls.some(([name]) => name === 'remove')).toBe(false)
     await click(button('Delete bot', confirm))
@@ -938,7 +938,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         expect(all.textContent).toBe('See all 2 threads')
         await click(all)
         expect(document.querySelector('.bot-work')).toBeNull()
-        expect(useThreadFilterStore.getState().botId).toBe(inbox.id)
+        expect(useThreadFilterStore.getState().botIds).toEqual([inbox.id])
         expect(useAppStore.getState().threadsSidebarView).toBe('threads')
       } finally {
         useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
@@ -987,7 +987,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         const all = () => document.querySelector<HTMLButtonElement>('.bot-thread-all')
         expect(all()?.textContent).toBe('See all 2 threads')
         await click(all())
-        expect(useThreadFilterStore.getState().botId).toBe(desk.id)
+        expect(useThreadFilterStore.getState().botIds).toEqual([desk.id])
 
         await act(async () => useChatsStore.getState().openBot(inbox.id))
         await click(presence())
@@ -1581,6 +1581,22 @@ describe('the Terminal view of the side panel', () => {
     await click(pick('Terminal'))
     await settle()
   }
+
+  it('cancelling a retry after a failed move does not reopen the earlier computer', async () => {
+    useComputersStore.setState(({ devices }) => ({
+      devices: [...devices, { ...devices[0], node: 'node_laptop', name: 'Laptop' }]
+    }))
+    await terminalTab()
+    answer = async () => { throw new Error('Could not start shell') }
+    await choose('Mac mini')
+    await choose('Laptop')
+    answer = () => new Promise(() => {})
+    await click(button('Retry', panel()))
+    answer = async () => ({ ptyId: 'local', folder: FOLDER })
+    await click(button('Cancel', panel()))
+    await settle()
+    expect(tabs()).toEqual(['Terminal', 'Terminal'])
+  })
 
   it('Cancel while it connects goes back to the computer the tab was on (this computer when it had none), and a late shell is stopped', async () => {
     await terminalTab()

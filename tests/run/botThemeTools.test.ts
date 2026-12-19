@@ -60,7 +60,7 @@ describe('a bot\'s theme tools', () => {
       activationId: 'act-1', role, permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
-    const settings = new SettingsStore(MousseConfigStore.load(base))
+    const settings = new SettingsStore(MousseConfigStore.loadProfile(base))
     const saves: unknown[] = []
     // The profile's real wallpaper store, wired as the daemon wires it for every agent: never a network share.
     const wallpapers = new WallpaperStore(profile)

@@ -79,6 +79,8 @@ const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.t
 const locator: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,4096}$/.test(v)
 const hex: Rule = (v) => typeof v === 'string' && /^(?:[a-f0-9]{2}){1,64}$/.test(v)
 const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+// Recognized on the child pipe only. A desktop window can still preview only private invitations.
+export const managedJoinPreview = exact({ kind: (v) => v === 'managed', expires: millis })
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
@@ -544,7 +546,7 @@ function validServer(method: keyof GroupServerCalls, input: unknown, value: unkn
 
 const hostedOp = { operationId: id }
 const hostedInputs: Record<HostedGroupMethod, Rule> = {
-  'groups.hosted.state': exact({}),
+  'groups.hosted.state': exact({}, { usage: (x) => x === true }),
   'groups.hosted.prepare': exact({ draftId: id, target: (v) => v === 'hosted' }),
   'groups.hosted.create': exact(
     {

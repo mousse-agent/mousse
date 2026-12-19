@@ -26,7 +26,7 @@ import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
-import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
+import { isCustomSlotName, isPinned, plainLabel, shownPick, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
 import { readOpened } from '../../pictures/readOpened'
@@ -156,7 +156,7 @@ function offeredOption(options: readonly BotModelOption[], pick: BotModelPick): 
   return option && (pick.effort === undefined || option.efforts.includes(pick.effort)) ? option : undefined
 }
 
-/** A model by name (the single picker before rows) on the entry that offers it, ranked as `use_model` ranks. */
+/** Resolves a schedule's named model, preferring a subscription when more than one entry offers it. */
 function optionByName(model: string, options: readonly BotModelOption[]): BotModelOption | undefined {
   const offering = options.filter((option) => option.model === model)
   return offering.find((option) => option.credential === 'subscription') ?? offering[0]
@@ -626,7 +626,7 @@ export class BotChatService {
    * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing. `sandbox`: New
    * bot's Sandbox step, written with the bot, before its first turn; absent, the default.
    */
-  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[] }): Promise<{ bot: BotSummary }> {
+  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[] }): Promise<{ bot: BotSummary }> {
     // New bot's Extensions step (opt-in, Mousse Extensions Rule 7): installed extensions the owner ticked, approved with
     // the bot's first grant. None ticked: the grant has no `extensions` and hashes as every bot's did before.
     if (input.extensions !== undefined && (!Array.isArray(input.extensions) || input.extensions.length > MAX_NEW_BOT_EXTENSIONS || !input.extensions.every((id) => typeof id === 'string' && botExtensionIdValid(id))))
@@ -652,21 +652,15 @@ export class BotChatService {
       return { bot: this.summaryOf(created.botId) }
     }
     // Every pick is checked here, before anything of the bot exists: one not offered now is `BotCreateModelRefused`.
-    let slots: BotModelSlots = { ...UNPICKED_SLOTS }
-    const picked = input.model?.trim() || undefined
+    const slots: BotModelSlots = { ...UNPICKED_SLOTS }
     if (input.slots) {
       if (!BOT_MODEL_SLOT_KEYS.every((row) => isPinned(input.slots![row]))) throw new BotEngineError('invalid_params', 'Pick a model for Talk and for Work.')
       const options = await this.pickableOptions().catch(() => [])
-      slots = { ...UNPICKED_SLOTS }
       for (const row of BOT_MODEL_SLOT_KEYS) {
         const option = offeredOption(options, input.slots[row]!)
         if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
         slots[row] = stampedPick(option, input.slots[row]!.effort)
       }
-    } else if (picked) {
-      const option = optionByName(picked, await this.pickableOptions().catch(() => []))
-      if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
-      slots = slotsAllOn(stampedPick(option))
     }
     // The Images row (#1088), when New bot picked one: offered now, or the create is refused like a row's pick.
     let image: BotModelPick | undefined
@@ -1692,7 +1686,7 @@ export class BotChatService {
    * are this one and the person's other computers: one the bot can move to can be picked (it asks to move the bot), the
    * others say why not (`unavailable`), an offline one that it is offline.
    */
-  async modelGet(botId: string): Promise<{ model: string | null; slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom: BotCustomSlot[] } & BotRunsOnChoices> {
+  async modelGet(botId: string): Promise<{ slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom: BotCustomSlot[] } & BotRunsOnChoices> {
     this.engine.definitionOf(botId)
     const choices = await this.modelChoices()
     // Read after the choices: a change the bot made meanwhile shows.
@@ -1705,13 +1699,13 @@ export class BotChatService {
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)), images: this.options.images.usage(botId) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
-    return { model: slots.talk?.model ?? null, slots: shownRows(slots), ...(Object.keys(named).length ? { named } : {}), ...images, custom, ...offered, computers: this.computerChoices('move') }
+    return { slots: shownRows(slots), ...(Object.keys(named).length ? { named } : {}), ...images, custom, ...offered, computers: this.computerChoices('move') }
   }
 
   /**
    * `bots.model.choices`: what `bots.model.get` offers, before a bot exists (New bot's Runs on). `providers` are every
    * entry's models for the rows' picker, `last` the rows of the owner's newest bot with picks (null where one is not
-   * offered now), and `models`, one per model name, serve an app from before rows.
+   * offered now).
    */
   async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows }> {
     const options = await this.pickableOptions().catch(() => [])
@@ -1721,12 +1715,6 @@ export class BotChatService {
     } catch {
       // No listing now: the rows offer nothing to pick until it is back.
     }
-    const seen = new Set<string>()
-    const models = options.flatMap((option) => {
-      if (seen.has(option.model)) return []
-      seen.add(option.model)
-      return [{ model: option.model, label: `${option.entry} · ${option.label}` }]
-    })
     const remembered = this.engine.lastPicks()
     const last = remembered ? shownRows(remembered) : undefined
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
@@ -1746,7 +1734,6 @@ export class BotChatService {
       return reason ? [{ instanceId, label, reason }] : []
     })
     return {
-      models,
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
@@ -1791,22 +1778,6 @@ export class BotChatService {
     const option = offeredOption(options, pick)
     if (!option) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
     return stampedPick(option, pick.effort)
-  }
-
-  /**
-   * `bots.model.set` (the single picker before rows): one model by name on every row, on the entry that offers it now;
-   * null leaves a bot from before picks by usage. A bot whose rows are all picks is never set back to by usage.
-   */
-  async modelSet(botId: string, model: string | null): Promise<{ bot: BotSummary }> {
-    this.engine.definitionOf(botId)
-    if (!model) {
-      if (allPinned(this.engine.ownerSlots(botId))) throw new BotEngineError('invalid_params', 'Pick a model for Talk and for Work.')
-      return { bot: this.summaryOf(botId) }
-    }
-    const option = optionByName(model, await this.pickableOptions().catch(() => []))
-    if (!option) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
-    this.engine.setOwnerSlots(botId, slotsAllOn(stampedPick(option)))
-    return { bot: this.summaryOf(botId) }
   }
 
   /**
