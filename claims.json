@@ -137,6 +137,17 @@
       "expiresAt": "2026-12-19T08:25:08.768Z"
     },
     {
+      "task": "fix/thread-open-loading-cue",
+      "session": "animatrix-k-3e806e",
+      "machine": "animatrix-k",
+      "branch": "fix/thread-open-loading-cue",
+      "paths": [
+        "src/renderer/components/ThreadOpening.tsx"
+      ],
+      "claimedAt": "2026-12-19T10:26:29.563Z",
+      "expiresAt": "2026-12-19T12:26:29.563Z"
+    },
+    {
       "task": "groups-hosted-create-stall",
       "session": "animatrix-k-daac6e",
       "machine": "animatrix-k",
