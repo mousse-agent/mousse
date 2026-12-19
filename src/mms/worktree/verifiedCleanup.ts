@@ -12,10 +12,12 @@ import { convertedPathsAsync } from '../actions/snapshots'
 import { withDrivers } from '../git/gitEnv'
 import { withGitAccess } from '../git/gitPolicy'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
+import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
 import { lifecycleReadAsync } from '../lifecycle/lifecycleGit'
 import { renameFolderAsync } from '../lifecycle/renameFolder'
 import { deleteVerifiedAsync, lockedText, sameProven, samePath, unregisterDeletedAsync, walkOwnedContentAsync, worktreeLockAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
 import { adminDigest, linkedAdminDir, readAdminFilesAsync, storeAdminBeforeRemoval } from '../lifecycle/worktreeAdminData'
+import { IGNORED_LISTING_ARGS, isRebuildableFolderEntry, parseIgnoredListing, rebuildableFolders, removeRebuildableFoldersAsync } from './ignoredContent'
 import type { KeepIgnoredFiles, WorktreeCleanupResult } from './WorktreeManager'
 
 /**
@@ -86,6 +88,8 @@ export interface CleanupRecord {
   filters: boolean
   /** Ignored files it held, for what the person reads. */
   ignoredFiles: number
+  /** Ignored rebuildable folders (`ignoredContent.ts`) skipped during capture and deleted after the rename. */
+  rebuildableFolders?: string[]
   /**
    * The person confirmed deleting its ignored files: they are in no copy. The proof records each with its digest and the
    * mark `confirmed`; a resume lets one go only while Git still finds its path ignored and its bytes are still those.
@@ -118,6 +122,9 @@ const present = (path: string): Promise<boolean> => lstat(path).then(() => true,
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`
 const firstLine = (error: unknown): string => (error as Error).message.split(/\r?\n/)[0]!
 const named = (paths: readonly string[]): string => `${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`
+const atOrInside = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`)
+const insideAnyFolder = (path: string, folders: readonly string[]): boolean => folders.some((folder) => atOrInside(path, folder))
+const isSafeRebuildableFolder = (path: string): boolean => path.length > 0 && !isAbsolute(path) && !path.includes('\\') && !path.split('/').some((part) => !part || part === '.' || part === '..') && isRebuildableFolderEntry(`${path}/`)
 
 /** Where Mousse keeps the records of cleanups under way: in its own folder, never beside the worktree. */
 export function cleanupRecordsFolder(home: string): string {
@@ -138,6 +145,7 @@ export async function loadCleanupRecord(home: string, id: string): Promise<Clean
   if (typeof value.branch !== 'string' || typeof value.identity !== 'string' || typeof value.adminState !== 'string' || typeof value.gitFile !== 'string' || !value.gitFile.startsWith('gitdir:')
     || (value.objectFormat !== 'sha1' && value.objectFormat !== 'sha256') || typeof value.filters !== 'boolean' || !Array.isArray(value.heldByForm)
     || typeof value.ignoredFiles !== 'number' || typeof value.deleteIgnored !== 'boolean' || !Array.isArray(value.proof) || !Array.isArray(value.late) || !Array.isArray(value.admin) || !value.admin.length) return undefined
+  if (value.rebuildableFolders !== undefined && (!Array.isArray(value.rebuildableFolders) || !value.rebuildableFolders.every((item) => typeof item === 'string' && isSafeRebuildableFolder(item)))) return undefined
   return value as CleanupRecord
 }
 
@@ -295,36 +303,47 @@ async function heldByBlobsAsync(top: string, proof: readonly ContentEntry[], tra
 }
 
 /** The proof as read, and which of its files and links a blob holds; what is left needs a copy. */
-interface ReadFiles { proof: ContentEntry[]; heldByForm: string[]; paths: string[] }
+interface ReadFiles { proof: ContentEntry[]; heldByForm: string[]; paths: string[]; rebuildable: string[]; ignoredFiles: number }
 
 /**
  * Reads the proof and finds what needs a copy: every file and link no blob holds ({@link heldByBlobsAsync}), unless the
- * person confirmed deleting the ignored ones. The copy's size is checked from `lstat` before any file is read. Reads only:
- * it needs none of the repository's locks. `changing`: a file changed while it was read.
+ * person confirmed deleting the ignored ones. Ignored rebuildable folders (`ignoredContent.ts`) are skipped here and
+ * removed only after the rename in {@link finishCleanupAsync}. The copy's size is checked from `lstat` before any file
+ * is read. Reads only: it needs none of the repository's locks. `changing`: a file changed while it was read.
  */
-async function readFilesAsync(input: CleanupInput, kept: (code: Kept['code'], reason: string) => { kept: Kept }, objectFormat: 'sha1' | 'sha256'): Promise<ReadFiles | { kept: Kept } | 'changing'> {
+async function readFilesAsync(input: CleanupInput, kept: (code: Kept['code'], reason: string, ignoredFiles?: number) => { kept: Kept }, objectFormat: 'sha1' | 'sha256'): Promise<ReadFiles | { kept: Kept } | 'changing'> {
   const { worktreePath: top } = input
-  const deleted = input.keep.deleteIgnored ? new Set(input.ignored) : undefined
   const tracked = await trackedFiles(input.git)
+  let listedRebuildable: string[]
+  try {
+    listedRebuildable = rebuildableFolders(parseIgnoredListing(await input.git([...IGNORED_LISTING_ARGS]))).filter(isSafeRebuildableFolder)
+  } catch (error) {
+    return kept('keep_copy_refused', `Git's listing of ignored folders could not be read (${firstLine(error)}).`)
+  }
+  const trackedPaths = listedRebuildable.length ? [...tracked.keys()] : []
+  const rebuildable = listedRebuildable.filter((folder) => !trackedPaths.some((path) => atOrInside(path, folder)))
+  const keptIgnored = rebuildable.length ? input.ignored.filter((path) => !insideAnyFolder(path, rebuildable)) : input.ignored
+  const ignoredFiles = input.keep.deleteIgnored ? 0 : keptIgnored.length
+  const deleted = input.keep.deleteIgnored ? new Set(keptIgnored) : undefined
   // Read here: tracked files, for the id Git gives their bytes, and those the person confirmed deleting, for the digest a
   // resume holds them to. Every other file is read once, by its copy, which supplies its digest; meanwhile `lstat` proves
   // it. Every entry is listed first, and what needs a copy is checked against its limit from `lstat`, before any read.
   let proof: ContentEntry[]
   try {
-    proof = await walkOwnedContentAsync(top, true, { ...CLEANUP_WALK, objectFormat, read: (path) => tracked.has(path) || deleted?.has(path) === true, beforeReading: (entries) => {
+    proof = await walkOwnedContentAsync(top, true, { ...CLEANUP_WALK, objectFormat, ...(rebuildable.length ? { skip: new Set(rebuildable) } : {}), read: (path) => tracked.has(path) || deleted?.has(path) === true, beforeReading: (entries) => {
       const untracked = entries.filter((entry) => entry.kind !== 'directory' && !tracked.has(entry.path) && !deleted?.has(entry.path))
       const total = untracked.reduce((sum, entry) => sum + entry.bytes, 0)
       if (total > KEEP_COPY_LIMITS.bytes) throw new KeepCopyTooLargeError('Worktree cleanup', total, [...untracked].sort((a, b) => b.bytes - a.bytes).slice(0, 5).map((entry) => ({ path: entry.path, bytes: entry.bytes })))
     } })
   } catch (error) {
-    if (error instanceof KeepCopyTooLargeError) return kept('keep_copy_too_large', error.message.replace(/ Nothing was changed\..*$/s, ''))
+    if (error instanceof KeepCopyTooLargeError) return kept('keep_copy_too_large', error.message.replace(/ Nothing was changed\..*$/s, ''), ignoredFiles)
     if (/changed while it was read/.test((error as Error).message)) return 'changing'
-    return kept('keep_copy_refused', `cleanup could not read every file in it (${firstLine(error)}).`)
+    return kept('keep_copy_refused', `cleanup could not read every file in it (${firstLine(error)}).`, ignoredFiles)
   }
   for (const entry of proof) if (entry.kind !== 'directory' && deleted?.has(entry.path)) entry.confirmed = true
   // A file no blob holds is copied as its raw bytes, a dispatch's file under a filter driver too: the copy runs no driver.
   const { held, heldByForm } = await heldByBlobsAsync(top, proof, tracked, input.filters)
-  return { proof, heldByForm, paths: proof.filter((entry) => entry.kind !== 'directory' && !held.has(entry.path) && !deleted?.has(entry.path)).map((entry) => entry.path) }
+  return { proof, heldByForm, paths: proof.filter((entry) => entry.kind !== 'directory' && !held.has(entry.path) && !deleted?.has(entry.path)).map((entry) => entry.path), rebuildable, ignoredFiles }
 }
 
 /**
@@ -332,20 +351,20 @@ async function readFilesAsync(input: CleanupInput, kept: (code: Kept['code'], re
  * a read made before the locks were taken. A file that changes while it is read, or between the proof and its copy,
  * makes it read again, at most {@link CLEANUP_ROUNDS} times.
  */
-async function captureFilesAsync(input: CleanupInput, kept: (code: Kept['code'], reason: string) => { kept: Kept }, objectFormat: 'sha1' | 'sha256', first: ReadFiles | 'changing'): Promise<{ proof: ContentEntry[]; copy?: KeptCopy; files: number; heldByForm: string[] } | { kept: Kept }> {
+async function captureFilesAsync(input: CleanupInput, kept: (code: Kept['code'], reason: string, ignoredFiles?: number) => { kept: Kept }, objectFormat: 'sha1' | 'sha256', first: ReadFiles | 'changing'): Promise<{ proof: ContentEntry[]; copy?: KeptCopy; files: number; heldByForm: string[]; rebuildable: string[]; ignoredFiles: number } | { kept: Kept }> {
   let changing: string[] = []
   for (let attempt = 1; attempt <= CLEANUP_ROUNDS; attempt++) {
     const read = attempt === 1 ? first : await readFilesAsync(input, kept, objectFormat)
     if (read === 'changing') { changing = ['the worktree']; continue }
     if ('kept' in read) return read
-    const { proof, heldByForm, paths } = read
-    if (!paths.length) return { proof, files: 0, heldByForm }
+    const { proof, heldByForm, paths, rebuildable, ignoredFiles } = read
+    if (!paths.length) return { proof, files: 0, heldByForm, rebuildable, ignoredFiles }
     let copy: KeptCopy
     try {
       copy = await keepCopy({ owner: input.keep.owner, top: input.worktreePath, operationType: 'worktree-cleanup', action: 'Worktree cleanup', paths })
     } catch (error) {
       if (!(error instanceof KeepCopyRefusedError)) throw error
-      return kept(error instanceof KeepCopyTooLargeError ? 'keep_copy_too_large' : 'keep_copy_refused', error.message.replace(/ Nothing was changed\..*$/s, ''))
+      return kept(error instanceof KeepCopyTooLargeError ? 'keep_copy_too_large' : 'keep_copy_refused', error.message.replace(/ Nothing was changed\..*$/s, ''), ignoredFiles)
     }
     const expected = new Map(proof.map((entry) => [entry.path, entry]))
     // A file read here too must be the bytes its copy read; any other takes its digest, and its blob id, from its copy.
@@ -363,7 +382,7 @@ async function captureFilesAsync(input: CleanupInput, kept: (code: Kept['code'],
       if (!digest || !blob) { changing = [path]; break }
       entry.digest = digest; entry.blob = blob
     }
-    if (!changing.length) return { proof, copy, files: paths.length, heldByForm }
+    if (!changing.length) return { proof, copy, files: paths.length, heldByForm, rebuildable, ignoredFiles }
   }
   return kept('keep_copy_refused', `${named(changing)} kept changing while cleanup copied it.`)
 }
@@ -386,9 +405,11 @@ export async function verifiedCleanupAsync(input: CleanupInput): Promise<Removed
   return withGitAccess('worktree.cleanup', 'owned', () => withDrivers(input.filters, input.worktreePath, async () => {
     const locked = lockedFor({ owner: input.keep.owner, repositoryRoot: input.repositoryRoot }, input.heldThreadLease)
     // The files are read before the locks are taken: reading needs none, and other Git work in the repository goes on.
-    const ignoredFiles = input.keep.deleteIgnored ? 0 : input.ignored.length
-    const holds = ignoredFiles ? `Kept, ${plural(ignoredFiles, 'ignored file')}` : 'Kept'
-    const kept = (code: Kept['code'], reason: string): { kept: Kept } => ({ kept: { ignoredFiles, code, reason: `${holds}: ${reason}` } })
+    const defaultIgnored = input.keep.deleteIgnored ? 0 : input.ignored.length
+    const kept = (code: Kept['code'], reason: string, ignoredFiles = defaultIgnored): { kept: Kept } => {
+      const holds = ignoredFiles ? `Kept, ${plural(ignoredFiles, 'ignored file')}` : 'Kept'
+      return { kept: { ignoredFiles, code, reason: `${holds}: ${reason}` } }
+    }
     let objectFormat: 'sha1' | 'sha256'
     try { objectFormat = (await lifecycleReadAsync((await linkedAdminDir(input.worktreePath)).commonDir, ['rev-parse', '--show-object-format'])) === 'sha256' ? 'sha256' : 'sha1' }
     catch (error) { return kept('keep_copy_refused', `Git's own data of it could not be found (${firstLine(error)}).`) }
@@ -405,19 +426,19 @@ export async function verifiedCleanupAsync(input: CleanupInput): Promise<Removed
   }))
 }
 
-async function captureAndRenameAsync(input: CleanupInput, kept: (code: Kept['code'], reason: string) => { kept: Kept }, objectFormat: 'sha1' | 'sha256', first: ReadFiles | 'changing'): Promise<{ record: CleanupRecord; release: () => void } | { kept: Kept }> {
+async function captureAndRenameAsync(input: CleanupInput, kept: (code: Kept['code'], reason: string, ignoredFiles?: number) => { kept: Kept }, objectFormat: 'sha1' | 'sha256', first: ReadFiles | 'changing'): Promise<{ record: CleanupRecord; release: () => void } | { kept: Kept }> {
   const { keep, worktreePath, branch } = input
-  const ignoredFiles = keep.deleteIgnored ? 0 : input.ignored.length
-  const holds = ignoredFiles ? `Kept, ${plural(ignoredFiles, 'ignored file')}` : 'Kept'
-  keep.record?.({ phase: 'keeping', files: ignoredFiles })
+  const initialIgnored = first !== 'changing' ? first.ignoredFiles : (keep.deleteIgnored ? 0 : input.ignored.length)
+  const holdsFor = (count: number): string => count ? `Kept, ${plural(count, 'ignored file')}` : 'Kept'
+  keep.record?.({ phase: 'keeping', files: initialIgnored })
   let commonDir: string, adminDir: string, gitFile: string
   try {
     ({ commonDir, adminDir } = await linkedAdminDir(worktreePath))
     if (!(await lstat(join(worktreePath, '.git'))).isFile()) throw new Error('its .git is not a file')
     gitFile = await readFile(join(worktreePath, '.git'), 'utf8')
-  } catch (error) { return { kept: { ignoredFiles, code: 'keep_copy_refused', reason: `${holds}: Git's own data of it could not be found (${firstLine(error)}).` } } }
+  } catch (error) { return { kept: { ignoredFiles: initialIgnored, code: 'keep_copy_refused', reason: `${holdsFor(initialIgnored)}: Git's own data of it could not be found (${firstLine(error)}).` } } }
   const locked = await worktreeLockAsync(commonDir, worktreePath)
-  if (locked !== undefined) return { kept: { ignoredFiles, code: 'worktree_locked', reason: `${holds}: ${lockedText(locked, worktreePath, 'cleanup')}` } }
+  if (locked !== undefined) return { kept: { ignoredFiles: initialIgnored, code: 'worktree_locked', reason: `${holdsFor(initialIgnored)}: ${lockedText(locked, worktreePath, 'cleanup')}` } }
   // Read before the capture, so a change while it runs is captured again before `.git` goes.
   const adminState = await adminStateAt(worktreePath)
   let admin: Awaited<ReturnType<typeof storeAdminBeforeRemoval>>
@@ -425,11 +446,13 @@ async function captureAndRenameAsync(input: CleanupInput, kept: (code: Kept['cod
     // The worktree's branch counts as going too: what only it holds is kept with Git's data, whatever happens to it later.
     admin = await storeAdminBeforeRemoval(worktreePath, [`refs/heads/${branch}`])
   } catch (error) {
-    return { kept: { ignoredFiles, code: 'keep_copy_refused', reason: `${holds}: Git's own data of it (its settings and HEAD history) could not be kept (${firstLine(error)}).` } }
+    return { kept: { ignoredFiles: initialIgnored, code: 'keep_copy_refused', reason: `${holdsFor(initialIgnored)}: Git's own data of it (its settings and HEAD history) could not be kept (${firstLine(error)}).` } }
   }
   const head = await lifecycleReadAsync(worktreePath, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']).catch(() => '')
   const files = await captureFilesAsync(input, kept, objectFormat, first)
   if ('kept' in files) return files
+  const { ignoredFiles } = files
+  const holds = holdsFor(ignoredFiles)
   const adminKept = await keepExistingCommit({ owner: keep.owner, top: worktreePath, operationType: 'worktree-cleanup', sha: admin.commit })
   const lockedNow = await worktreeLockAsync(commonDir, worktreePath)
   if (lockedNow !== undefined) return { kept: { ignoredFiles, code: 'worktree_locked', reason: `${holds}: ${lockedText(lockedNow, worktreePath, 'cleanup')}` } }
@@ -440,7 +463,7 @@ async function captureAndRenameAsync(input: CleanupInput, kept: (code: Kept['cod
   const record: CleanupRecord = {
     schemaVersion: 2, id, worktreePath, deletingPath, realPath: await canonical(deletingPath), identity: `${root.dev}:${root.ino}`,
     branch, repositoryRoot: input.repositoryRoot, commonDir, adminDir, owner: keep.owner, objectFormat, ...(head ? { head } : {}),
-    heldByForm: files.heldByForm, filters: input.filters, ignoredFiles, deleteIgnored: keep.deleteIgnored === true, startedAt: new Date().toISOString(), adminState, gitFile, proof: files.proof,
+    heldByForm: files.heldByForm, filters: input.filters, ignoredFiles, ...(files.rebuildable.length ? { rebuildableFolders: files.rebuildable } : {}), deleteIgnored: keep.deleteIgnored === true, startedAt: new Date().toISOString(), adminState, gitFile, proof: files.proof,
     ...(files.copy ? { copy: { ref: files.copy.ref, sha: files.copy.sha, files: files.files } } : {}),
     late: [], admin: [{ ref: adminKept.ref, sha: admin.commit }]
   }
@@ -515,6 +538,34 @@ async function registeredAsAsync(record: CleanupRecord): Promise<string | undefi
 }
 
 /**
+ * Revalidates recorded rebuildable folders against the moved folder before deletion. Only entries still reported as
+ * wholly ignored rebuildable folders by Git, absent from the proof, and still real non-symlink directories are returned.
+ */
+async function revalidateRebuildableFoldersAsync(record: CleanupRecord): Promise<{ folders: string[] } | { refused: string }> {
+  const recorded = record.rebuildableFolders
+  if (!recorded?.length) return { folders: [] }
+  let current: Set<string>
+  try {
+    current = new Set(rebuildableFolders(parseIgnoredListing(await lifecycleReadAsync(record.deletingPath, [...IGNORED_LISTING_ARGS], undefined, LISTING_MAX_BUFFER))).filter(isSafeRebuildableFolder))
+  } catch (error) {
+    return { refused: `Git's listing of ignored folders could not be read (${firstLine(error)})` }
+  }
+  const folders: string[] = []
+  for (const folder of recorded) {
+    if (!isSafeRebuildableFolder(folder)) continue
+    if (!current.has(folder)) continue
+    if (record.proof.some((entry) => atOrInside(entry.path, folder))) continue
+    const path = join(record.deletingPath, folder)
+    try { await assertLifecyclePathAsync(record.deletingPath, dirname(path)) }
+    catch (error) { return { refused: firstLine(error) } }
+    const stat = await lstat(path).catch(() => undefined)
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue
+    folders.push(folder)
+  }
+  return { folders }
+}
+
+/**
  * The proof a resume deletes against, made again from what is on disk, never from the record alone. Every file and link
  * in the folder is read again (between two `lstat`s that agree), and enters the proof only when its bytes are held now:
  * - the id Git gives them is the blob at its path in one of this cleanup's own kept copies (present under the ref it
@@ -526,7 +577,7 @@ async function registeredAsAsync(record: CleanupRecord): Promise<string | undefi
  * ones the record names, it is marked confirmed, or it has no digest. Anything else (changed or written since the
  * record) stays out of the proof, so the delete keeps it as a late write before it goes.
  */
-async function reproveAsync(record: CleanupRecord): Promise<string | undefined> {
+async function reproveAsync(record: CleanupRecord, skip?: ReadonlySet<string>): Promise<{ proof: ContentEntry[] } | string> {
   const index = threadPreservedIndex(record.owner)
   for (const copy of [...(record.copy ? [record.copy] : []), ...record.late, ...record.admin]) {
     const sha = await lifecycleReadAsync(record.commonDir, ['rev-parse', '--verify', '-q', `${copy.ref}^{commit}`]).catch(() => '')
@@ -545,7 +596,7 @@ async function reproveAsync(record: CleanupRecord): Promise<string | undefined> 
     for (const [path, blob] of await treeOf(commit)) blobs.set(path, (blobs.get(path) ?? new Set()).add(blob))
   }
   let current: ContentEntry[]
-  try { current = await walkOwnedContentAsync(record.deletingPath, true, { ...CLEANUP_WALK, objectFormat: record.objectFormat }) }
+  try { current = await walkOwnedContentAsync(record.deletingPath, true, { ...CLEANUP_WALK, objectFormat: record.objectFormat, ...(skip?.size ? { skip } : {}) }) }
   catch (error) { return `what is left of it could not be read again (${firstLine(error)})` }
   const recorded = new Map(record.proof.map((entry) => [entry.path, entry]))
   const byBlob = (entry: ContentEntry): boolean => Boolean(entry.blob && blobs.get(entry.path)?.has(entry.blob))
@@ -576,8 +627,7 @@ async function reproveAsync(record: CleanupRecord): Promise<string | undefined> 
     if (was && (was.digest === entry.digest || was.digest === '' || was.confirmed)) unheld.push(entry.path)
   }
   if (unheld.length) return `its record lists ${named(unheld)}, which no kept copy, commit or confirmed delete holds`
-  record.proof = proof
-  return undefined
+  return { proof }
 }
 
 /** What is in the renamed folder now that no proof entry describes: written there and held only by the folder. */
@@ -618,11 +668,26 @@ async function finishCleanupAsync(home: string, record: CleanupRecord, beforeRem
   if (resuming) {
     const unregistered = await registeredAsAsync(record)
     if (unregistered) return stop(`Cleanup stopped: ${unregistered}`, true)
-    // `.git` back first, when it went: Git's form of a file is read in the folder.
-    await restoreGitFile(record)
-    const refused = await reproveAsync(record)
-    if (refused) return stop(`Cleanup stopped: ${refused}`, true)
   }
+  // `.git` back first, when it went: Git's form of a file and ignored status are read in the folder.
+  await restoreGitFile(record)
+  let toRemove: string[] = []
+  if (record.rebuildableFolders?.length) {
+    const validated = await revalidateRebuildableFoldersAsync(record)
+    if ('refused' in validated) return stop(`Cleanup stopped: ${validated.refused}`, true)
+    toRemove = validated.folders
+  }
+  let nextProof = record.proof
+  if (resuming) {
+    const reproved = await reproveAsync(record, toRemove.length ? new Set(toRemove) : undefined)
+    if (typeof reproved === 'string') return stop(`Cleanup stopped: ${reproved}`, true)
+    nextProof = reproved.proof
+  }
+  if (toRemove.length) {
+    try { await removeRebuildableFoldersAsync(record.deletingPath, toRemove) }
+    catch (error) { return stop(`Cleanup stopped: a folder that can be rebuilt could not be deleted (${firstLine(error)})`, true) }
+  }
+  record.proof = nextProof
   delete record.stopped
   for (let round = 1; round <= CLEANUP_ROUNDS; round++) {
     let refused: string | undefined

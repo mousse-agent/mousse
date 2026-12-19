@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
+import { cleanupRecordFor } from '../src/mms/worktree/verifiedCleanup'
 import { ownedHome } from './support/fixtureGit'
+import { canCreateSymlinks } from './support/symlinks'
 
 // Any read of the large file is refused and noted, so the test shows whether cleanup reads it at all. A path with
 // `coarse` in its name has its times rounded to whole milliseconds, as a FAT or HFS+ volume gives them.
@@ -41,6 +43,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+const keptBytes = (cwd: string, ref: string, path: string): Buffer => execFileSync('git', ['cat-file', 'blob', `${ref}:${path}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+const SYMLINKS = canCreateSymlinks()
 
 function setup() {
   vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null'); vi.stubEnv('GIT_CONFIG_SYSTEM', '/dev/null'); vi.stubEnv('MOUSSE_GIT_POLICY', 'refuse')
@@ -82,4 +86,85 @@ it('a confirmed delete whose ignored file has coarse times resumes and finishes'
   const result = await manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: cwd }, { safeCheckout: true })
   expect(result).toMatchObject({ success: true })
   expect(existsSync(deleting)).toBe(false)
+})
+
+it('skips a >2 GiB sparse rebuildable folder without copying or counting it, preserves user files and symlink targets, and removes it only after rename', async () => {
+  const { cwd, home, owner, manager } = setup()
+  writeFileSync(join(cwd, '.gitignore'), 'ignored/\nnode_modules/\n'); git(cwd, 'add', '.gitignore'); git(cwd, 'commit', '-qm', 'ignore node_modules')
+  const info = await manager.createWorktree('rebuildable-agent', cwd)
+  const outside = join(dirname(cwd), 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'keep.txt'), 'outside target\n')
+  mkdirSync(join(info.path, 'ignored')); writeFileSync(join(info.path, 'ignored', 'note.txt'), 'user note\n')
+  mkdirSync(join(info.path, 'node_modules', 'pkg'), { recursive: true })
+  const large = join(info.path, 'node_modules', 'pkg', 'big.bin')
+  writeFileSync(large, ''); execFileSync('truncate', ['-s', String(3 * 1024 ** 3), large])
+  if (SYMLINKS) symlinkSync(outside, join(info.path, 'node_modules', 'linked'))
+  reads.target = large
+
+  let presentBeforeDelete = false
+  const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner, record: (step) => {
+    if (step.phase === 'deleting') presentBeforeDelete = existsSync(large)
+  } } })
+
+  expect(result).toMatchObject({ success: true, copy: { files: 1 } })
+  expect(presentBeforeDelete).toBe(true)
+  expect(reads.attempted).toBe(false)
+  expect(existsSync(info.path)).toBe(false)
+  expect(keptBytes(cwd, result.copy!.ref, 'ignored/note.txt').toString()).toBe('user note\n')
+  expect(git(cwd, 'ls-tree', '-r', '--name-only', result.copy!.ref).split('\n').some((path) => path.startsWith('node_modules/'))).toBe(false)
+  expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('outside target\n')
+  expect(readdirSync(join(home, 'worktree-cleanups')).filter((name) => name.endsWith('.json'))).toEqual([])
+})
+
+it('keeps rebuildable folders intact in the live worktree when a user file exceeds the copy limit or the worktree is locked', async () => {
+  const { cwd, owner, manager } = setup()
+  writeFileSync(join(cwd, '.gitignore'), 'ignored/\nnode_modules/\n'); git(cwd, 'add', '.gitignore'); git(cwd, 'commit', '-qm', 'ignore node_modules')
+  const info = await manager.createWorktree('rebuildable-refused', cwd)
+  mkdirSync(join(info.path, 'node_modules', 'pkg'), { recursive: true })
+  const rebuildable = join(info.path, 'node_modules', 'pkg', 'big.bin')
+  writeFileSync(rebuildable, ''); execFileSync('truncate', ['-s', String(3 * 1024 ** 3), rebuildable])
+  mkdirSync(join(info.path, 'ignored'))
+  const userLarge = join(info.path, 'ignored', 'user.bin')
+  writeFileSync(userLarge, ''); execFileSync('truncate', ['-s', String(3 * 1024 ** 3), userLarge])
+  reads.target = rebuildable
+
+  const tooLarge = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner } })
+  expect(tooLarge).toMatchObject({ success: false, kept: { ignoredFiles: 1, code: 'keep_copy_too_large', reason: expect.stringContaining('ignored/user.bin') } })
+  expect(reads.attempted).toBe(false)
+  expect(existsSync(rebuildable)).toBe(true)
+
+  rmSync(userLarge)
+  writeFileSync(join(info.path, 'ignored', 'note.txt'), 'user note\n')
+  git(cwd, 'worktree', 'lock', '--reason', 'busy', info.path)
+  const locked = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner } })
+  expect(locked).toMatchObject({ success: false, kept: { ignoredFiles: 1, code: 'worktree_locked' } })
+  expect(existsSync(rebuildable)).toBe(true)
+  expect(readFileSync(join(info.path, 'ignored', 'note.txt'), 'utf8')).toBe('user note\n')
+})
+
+it('resumes a crash with a >2 GiB sparse rebuildable folder still on disk without reading or copying it, keeping late user writes', async () => {
+  const { cwd, home, owner, manager } = setup()
+  writeFileSync(join(cwd, '.gitignore'), 'ignored/\nnode_modules/\n'); git(cwd, 'add', '.gitignore'); git(cwd, 'commit', '-qm', 'ignore node_modules')
+  const info = await manager.createWorktree('rebuildable-resume', cwd)
+  mkdirSync(join(info.path, 'ignored')); writeFileSync(join(info.path, 'ignored', 'note.txt'), 'user note\n')
+  mkdirSync(join(info.path, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(info.path, 'node_modules', 'pkg', 'big.bin'), ''); execFileSync('truncate', ['-s', String(3 * 1024 ** 3), join(info.path, 'node_modules', 'pkg', 'big.bin')])
+  const crashed = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner }, beforeRemove: () => { throw new Error('The process ended') } })
+  expect(crashed).toMatchObject({ success: false, error: 'The process ended' })
+
+  // Recreate the exact post-rename, pre-rebuildable-removal state on disk.
+  const deleting = join(dirname(info.path), readdirSync(dirname(info.path)).find((entry) => entry.startsWith('.deleting-'))!)
+  const record = (await cleanupRecordFor(home, deleting))!
+  expect(record.rebuildableFolders).toEqual(['node_modules'])
+  mkdirSync(join(deleting, 'node_modules', 'pkg'), { recursive: true })
+  const large = join(deleting, 'node_modules', 'pkg', 'big.bin')
+  writeFileSync(large, ''); execFileSync('truncate', ['-s', String(3 * 1024 ** 3), large])
+  writeFileSync(join(deleting, 'ignored', 'after.bin'), 'late user bytes\n')
+  reads.target = large
+
+  const resumed = await manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: cwd }, { safeCheckout: true })
+  expect(resumed).toMatchObject({ success: true, copy: { files: 1 } })
+  expect(reads.attempted).toBe(false)
+  expect(existsSync(deleting)).toBe(false)
+  expect(keptBytes(cwd, resumed.copy!.ref, 'ignored/note.txt').toString()).toBe('user note\n')
+  expect(resumed.late!.some((copy) => { try { return keptBytes(cwd, copy.ref, 'ignored/after.bin').toString() === 'late user bytes\n' } catch { return false } })).toBe(true)
 })
