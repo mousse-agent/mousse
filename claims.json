@@ -195,7 +195,7 @@
         "native/spaces-client/SPACES_COMMIT"
       ],
       "claimedAt": "2026-12-19T06:41:24.837Z",
-      "expiresAt": "2026-12-19T08:41:24.837Z"
+      "expiresAt": "2026-12-19T10:03:48.083Z"
     },
     {
       "task": "native-compaction-only",
