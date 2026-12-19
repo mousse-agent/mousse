@@ -226,7 +226,8 @@ describe('usage readings', () => {
 
   it('an Antigravity pool used up limits only the models in that pool', () => {
     const ARGON = { id: 'gemini-4-argon', label: 'Gemini 4 Argon' }
-    const list = instances({ antigravity: { models: [NEON, ARGON, OPUS] } })
+    const HYDROGEN = { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }
+    const list = instances({ antigravity: { models: [NEON, HYDROGEN, ARGON, OPUS] } })
     const pool = (name: string, slug: string, remainingPercent: number) => ({ id: `${slug}:5h`, label: `${name} · 5-hour limit`, remainingPercent, resetsAt: at(60) })
     noteUsageReading({ id: 'antigravity', instanceId: 'antigravity', windows: [
       pool('Gemini Models', 'gemini-models', 0),
@@ -235,9 +236,22 @@ describe('usage readings', () => {
     ] }, NOW)
     const found = statuses(NOW, list)
     expect(found[`${NEON.id}@antigravity`]).toBe('limited')
+    expect(found[`${HYDROGEN.id}@antigravity`]).toBe('limited')
     expect(found[`${ARGON.id}@antigravity`]).toBe('ready')
     expect(found[`${OPUS.id}@antigravity`]).toBe('ready')
     expect(found[`${NEON.id}@antigravity-2`]).toBe('ready')
+
+    // A dedicated model pool running out (e.g. Gemini 4 Argon weekly) must not mark other Gemini models limited.
+    noteUsageReading({ id: 'antigravity', instanceId: 'antigravity', windows: [
+      pool('Gemini Models', 'gemini-models', 80),
+      pool('Claude and GPT models', 'claude-and-gpt-models', 50),
+      { id: 'gemini-4-argon:weekly', label: 'Gemini 4 Argon · Weekly limit', remainingPercent: 0, resetsAt: at(600) }
+    ] }, NOW)
+    const afterArgon = statuses(NOW, list)
+    expect(afterArgon[`${ARGON.id}@antigravity`]).toBe('limited')
+    expect(afterArgon[`${NEON.id}@antigravity`]).toBe('ready')
+    expect(afterArgon[`${HYDROGEN.id}@antigravity`]).toBe('ready')
+    expect(afterArgon[`${OPUS.id}@antigravity`]).toBe('ready')
   })
 
   it('a later reading with nothing used up clears what readings set, but not a refused review\'s limit; an empty one clears nothing', () => {

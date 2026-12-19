@@ -78,7 +78,12 @@ export interface ReviewUse {
 }
 
 /** A model or account the person cannot use until a time (a usage limit). */
-export type ReviewLimit = (instanceId: string, model: string, label?: string) => { until?: number; text: string } | undefined
+export type ReviewLimit = (
+  instanceId: string,
+  model: string,
+  label?: string,
+  siblings?: ReadonlyArray<{ id: string; label: string }>
+) => { until?: number; text: string } | undefined
 
 const DRIVER_ALIASES: Partial<Record<HarnessDriverKind, string[]>> = {
   claude: ['claude'],
@@ -156,7 +161,7 @@ export function collectReviewModels(input: {
       }
       if (!entry.older) row.older = false
       if (row.accounts.some((account) => account.instanceId === instance.instanceId)) continue
-      const limited = instance.status === 'ready' ? input.limit?.(instance.instanceId, entry.id, entry.label) : undefined
+      const limited = instance.status === 'ready' ? input.limit?.(instance.instanceId, entry.id, entry.label, instance.models) : undefined
       const lastUsedAt = lastUse.get(`${instance.instanceId}\0${entry.id}`)
       row.accounts.push({
         instanceId: instance.instanceId,
@@ -376,28 +381,38 @@ export function markReviewLimited(instanceId: string, model: string | undefined,
 const POOL_FILLER = new Set(['models', 'model', 'and', 'or', 'the', 'other'])
 
 /**
- * Whether a usage pool's limit holds `model`: a pool named exactly as the model ("Gemini 4 Argon") is its own and the
- * only one that does; otherwise a pool whose name shares a word with the model's ("Gemini Models", "Claude and GPT
- * models"). A model no pool names is not held by any.
+ * Whether a usage pool's limit holds `model`: a pool named exactly as a model ("Gemini 4 Argon") covers only that
+ * model (and never another model on the same account); otherwise a pool whose name shares a word with the model's
+ * ("Gemini Models", "Claude and GPT models"). A model no pool names is not held by any.
  */
-export function usagePoolCovers(pool: string, pools: readonly string[], model: string, label = model): boolean {
-  const exact = (name: string) => squeeze(name) === squeeze(label) || squeeze(name) === squeeze(model)
-  if (exact(pool)) return true
-  if (pools.some(exact)) return false
+export function usagePoolCovers(
+  pool: string,
+  pools: readonly string[],
+  model: string,
+  label = model,
+  siblings?: ReadonlyArray<{ id: string; label: string }>
+): boolean {
+  const matchesModel = (name: string, id: string, display: string) => {
+    const target = squeeze(name)
+    return Boolean(target) && (target === squeeze(display) || target === squeeze(extractFamilyLabel(display)) || target === squeeze(id))
+  }
+  if (matchesModel(pool, model, label)) return true
+  if (pools.some((other) => matchesModel(other, model, label))) return false
+  if (siblings?.some((other) => other.id !== model && matchesModel(pool, other.id, other.label))) return false
   const modelWords = new Set([...words(label), ...words(model.replace(/[/:_-]/g, ' '))])
   return words(pool).some((word) => !POOL_FILLER.has(word) && !/^[\d.]+$/.test(word) && modelWords.has(word))
 }
 
 /** The limit known for this account and model now, if any; with several, the one that lasts longest. */
 export function reviewLimitAt(now: number): ReviewLimit {
-  return (instanceId, model, label) => {
+  return (instanceId, model, label, siblings) => {
     const usage = usageLimits.get(instanceId)
     const names = usage?.pools.map((pool) => pool.name) ?? []
     const found = latest([
       refusedLimits.get(`${instanceId}\0${model}`),
       refusedLimits.get(`${instanceId}\0`),
       usage?.account,
-      ...(usage?.pools ?? []).filter((pool) => usagePoolCovers(pool.name, names, model, label)).map((pool) => pool.limit)
+      ...(usage?.pools ?? []).filter((pool) => usagePoolCovers(pool.name, names, model, label, siblings)).map((pool) => pool.limit)
     ].filter((limit) => limit && limit.until > now))
     return found ? { until: found.until, text: found.text } : undefined
   }
