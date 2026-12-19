@@ -15,7 +15,6 @@ import type { TurnBudget } from './budget'
 import type { DefinitionAuthority } from '../agentDefinitions/definitionGate'
 import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { ProviderRef } from '../run/types'
-import type { SteerDelivery } from '../run/CommandPolicy'
 
 /**
  * Static capability manifest of a provider adapter (docs/run-engine/SPEC.md §13.2). Every key
@@ -23,29 +22,10 @@ import type { SteerDelivery } from '../run/CommandPolicy'
  * `capabilityReaders` test fails when a key gains no reader.
  */
 export interface ProviderCapabilities {
-  /**
-   * How steer text reaches a live turn; read by `CommandPolicy.steerStrategy`.
-   * - `native`: the text joins the live turn without cancelling in-flight work (a running tool
-   *   call finishes; the model sees the text at its next step). Only this lets reconciler rule 4
-   *   deliver a delegation notice into a live run (SPEC §14.3).
-   * - `interrupt_restart`: delivered by interrupting the turn and resuming or restarting the
-   *   session with the text as a new user message; a tool call in flight is cancelled.
-   * - `queue_only`: the text waits for the turn to end.
-   */
-  steer: 'native' | 'interrupt_restart' | 'queue_only'
-  /**
-   * `CommandPolicy.steerDelivery`: when this adapter reports a tool call. `announce`: before it runs (a person's steer
-   * waits from the announcement); `start`: when it starts; `none`: the adapter has not adopted the hold, and a steer
-   * cuts in at once as before. Setting an adapter back to `none` is the per-provider rollback.
-   */
-  steerBoundary: 'announce' | 'start' | 'none'
-  /**
-   * `CommandPolicy.steerReleaseWindow`: on a `start` provider, how long a held steer still waits after the last tool's
-   * result when the model shows nothing (spike S4: twice the largest gap seen between a result and the next start of
-   * the same response, plus 100 ms). `null` on other providers, and on a `start` provider whose gap was never
-   * measured: a held steer there waits for the provider's own turn to end (strict release), whatever the setting.
-   */
-  steerSettleMs: number | null
+  /** How a person's steer reaches a live turn (`DeliveryController`, `HarnessCaps.humanSteerMode`). */
+  humanSteerMode: 'native' | 'cut_on_announce' | 'turn_end'
+  /** How an agent's note or a subagent notice reaches a live turn (`DeliveryController`, `CommandPolicy.steerStrategy`). */
+  agentNoticeDelivery: 'native_background' | 'tool_boundary'
   /** `CommandPolicy.stopStrategy`. */
   interrupt: boolean
   /** `featureGates.canUndoNatively` (Phase 6). */
@@ -211,21 +191,9 @@ export interface TurnSink {
   status?(status: 'waiting' | 'reasoning'): void
   /**
    * A person is asked about the call `callId` (an approval or a question), and it waits for them; `false` once they
-   * answered or the ask ended. Such a call is not a foreground tool: a person's steer does not wait for it, it answers it.
+   * answered or the ask ended. While one waits, nothing is delivered into the turn (`DeliveryController`).
    */
   toolAwaiting?(callId: string, waiting: boolean): void
-  /**
-   * The provider's own turn ended inside the Mousse turn (Pi's `turn_end`, Codex's `turn/completed`) and no tool
-   * runs: a held steer goes in natively, as the next provider turn, with no cut. Holds until the next model output,
-   * tool event or provider turn (`providerTurn`). `false`: the provider's next request started (Pi's `turn_start`, a
-   * retry or a compaction), so the boundary is over.
-   */
-  boundary?(at?: boolean): void
-  /**
-   * The provider began another turn of its own inside the Mousse turn (a Codex `turn/start` accepted, an ACP prompt
-   * or a Cursor run sent): the boundary `boundary()` reported is over, so a steer now cuts or waits again.
-   */
-  providerTurn?(): void
   /**
    * Token usage; the orchestrator adds it to the usage statistics, attributed to the latest
    * `providerMetrics` model.
@@ -245,17 +213,6 @@ export interface TurnSink {
   }): void
   /** The provider session reference, as soon as it is known and whenever it changes (§13.1 `nativeRef`). */
   providerRef(ref: ProviderRef): void
-  /**
-   * A drained steer reached a runtime that keeps its own transcript. The orchestrator appends it
-   * to the canonical transcript and acknowledges the drained queue items. (The pi loop reports
-   * steers through `nativeMessages` instead.)
-   *
-   * `token` names the drain (`TurnControl.drainSteerEntry`): only that drain's queue items are
-   * acknowledged, after the text and their ids are saved, so another drain still outstanding stays
-   * unread. A token this turn does not know, or already accepted, changes nothing. Without a token,
-   * every drained item is acknowledged, which is right only while one drain is outstanding.
-   */
-  steerAccepted(text: string, token?: string): void
   /** Turn-level measurements from a runtime that reports them (may arrive on failure too). */
   providerMetrics(metrics: ProviderMetrics): void
   /** Live occupancy of the provider's context window. An empty report starts a new attempt. */
@@ -308,51 +265,90 @@ export interface PlanWindowUse {
   resetsAt?: number
 }
 
+/**
+ * When the orchestrator offers queued messages to a live turn (`TurnDelivery.offer`):
+ * - `mid_turn`: while the turn runs, as the provider's `humanSteerMode` / `agentNoticeDelivery` allow;
+ * - `interrupt`: a person pressed Interrupt & send: stop what runs and continue with the batch now;
+ * - `boundary`: the provider's own turn ended (`TurnDeliveryPort.atBoundary`): continue with the batch as its next turn.
+ */
+export type DeliveryTrigger = 'mid_turn' | 'interrupt' | 'boundary'
+
+/** One queued message of a batch. */
+export interface DeliveryMessage {
+  messageId: string
+  text: string
+  images?: ChatImageAttachment[]
+  /** A person's message (or one an agent sent as the person, or a person's answer to a question). */
+  person: boolean
+}
+
+/** Messages a turn already took responsibility for under an earlier token (`TurnDeliveryPort.providerOwned`). */
+export interface OwnedDelivery {
+  token: string
+  messages: readonly DeliveryMessage[]
+}
+
+/**
+ * What the orchestrator offers a live turn. Every message in it is `dispatched` under `token` (`queue_messages`):
+ * the adapter reports what became of it by that token, once (`TurnDeliveryPort`).
+ */
+export interface DeliveryBatch {
+  readonly token: string
+  readonly messages: readonly DeliveryMessage[]
+  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction first). */
+  readonly text: string
+  readonly images: readonly ChatImageAttachment[]
+  /** A person's message is in it. */
+  readonly person: boolean
+  /**
+   * Messages the provider already owns in this turn and has not read (Pi's queue, a Claude `next` message): an
+   * `interrupt` (or a provider that cuts) carries them into the same continuation, and reports each by its own token.
+   */
+  readonly owned: readonly OwnedDelivery[]
+  /**
+   * Whether the offer may still go ahead, checked synchronously right before an irreversible step (a push, an
+   * interrupt, an abort): false once the batch's rows left `dispatched`, the turn ended, or what the turn does now
+   * no longer allows this trigger (a question, a compaction, a tool that started). False: report `rejected(token)`.
+   */
+  canProceed(): boolean
+}
+
+/** What an adapter registers to be offered queued messages (`TurnDeliveryPort.register`). */
+export interface TurnDelivery {
+  /** Never throws for a refusal: it reports `rejected(token)`. A throw counts as `rejected`. */
+  offer(batch: DeliveryBatch, trigger: DeliveryTrigger): void | Promise<void>
+}
+
+/**
+ * The turn's single delivery path (`DeliveryController`). The adapter registers its `offer`, and reports each batch's
+ * fate strictly by its token. Reports for a token the turn does not hold change nothing.
+ */
+export interface TurnDeliveryPort {
+  /** Registers the adapter's offer; returns the unregister. Nothing is offered before a registration. */
+  register(delivery: TurnDelivery): () => void
+  /**
+   * The provider's own turn ended: the eligible messages are offered once more (`boundary`) through the same claim and
+   * offer path. True when the adapter accepted a batch (it continues with it as the provider's next turn).
+   */
+  atBoundary(): Promise<boolean>
+  /** The provider took responsibility for the batch (queued it on its side). */
+  providerOwned(token: string): void
+  /** The provider read the batch: it is written to the transcript once. */
+  consumed(token: string): void
+  /**
+   * The provider refused or never received the batch: it is queued again. `until: 'turn_end'`: the provider can take
+   * nothing more mid-turn; it waits for `atBoundary` (or Interrupt & send).
+   */
+  rejected(token: string, opts?: { until?: 'turn_end' }): void
+  /** Whether the provider read the batch cannot be established (a cancel nobody confirmed). A person resends or dismisses it. */
+  uncertain(token: string): void
+  /** A Stop, and the provider confirmed it never read the batch: it waits for the person. */
+  held(token: string): void
+}
+
 export interface TurnControl {
-  /** Pending steer text for the live turn, or undefined. */
-  drainSteer(): string | undefined
-  /**
-   * Hands back text `drainSteer` returned that the turn could not take (its result had already
-   * arrived): it becomes the next turn instead of being lost. Optional for adapters that never refuse a steer.
-   */
-  returnSteer?(text: string, token?: string): void
-  /**
-   * `drainSteer` with a token naming this drain, for a provider that takes steers asynchronously and may
-   * hand back several: `returnSteer(text, token)` then restores what that drain took and nothing else.
-   * `cut`: the drain holds a person's message, which the model must read now. A provider whose own steer
-   * waits for the current reply or command to end cuts the reply instead and continues with the text.
-   * `images`: the images the drained messages carry, in order, for a provider whose steer can take them; one that
-   * cannot sends the text alone. The orchestrator keeps them with the drain, so the transcript shows them either way.
-   */
-  drainSteerEntry?(opts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-  /**
-   * The note for the model a cut of drain `token` carries (`steerCutNote`), from the turn's calls open now; undefined
-   * when none is open. `drainSteerEntry` puts the note of the drain's own moment at the end of `text` (and in `note`):
-   * an adapter that sends the drain later (after preparing images, moving subagents) swaps it for this one, so it names
-   * the calls that are open when the steer goes in.
-   */
-  steerNote?(token: string): string | undefined
-  /**
-   * What a drain now would do, without taking anything; undefined when nothing is pending
-   * (docs/design/steer-and-interruptions.md §2.2). An adapter on the hold (`steerBoundary` not `none`)
-   * calls it on its poll and drains only with `drainSteerEntry({ expect })` for the delivery it can make:
-   * with `expect`, a drain takes nothing unless the decision at that moment is one of them. `forced` on a
-   * drain: Send now asked for it, and the adapter stops the running tool. `holdGeneration` names the hold
-   * a Send now click was shown for.
-   */
-  peekSteer?(): { delivery: SteerDelivery; holdGeneration?: number } | undefined
-  /**
-   * The check at dispatch: called right before the adapter sends the cut for the drain `token`, after any
-   * await. False: a foreground tool is known or the release window is open, so the adapter hands the drain
-   * back with `returnSteer(text, token)`, and the hold resumes in the same generation. A forced drain may always cut.
-   */
-  mayCut?(token: string): boolean
-  /**
-   * The provider took the drain `token` names. Nothing is saved or acknowledged until
-   * `TurnSink.steerAccepted(text, token)`. Until then the drain can still be handed back with
-   * `returnSteer`, and it is restored whole; once accepted, a hand-back is ignored.
-   */
-  steerTaken?(token?: string): void
+  /** Queued messages for the live turn (steers, agent notes, notices). */
+  delivery: TurnDeliveryPort
   /** Liveness touch; the orchestrator throttles the store write. */
   heartbeat(): void
 }

@@ -31,12 +31,11 @@ import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../
  *   the history over.
  */
 export const PI_RPC_CAPS: HarnessCaps = Object.freeze({
-  steer: 'native',
   // An assistant message ends with its tool calls before Pi runs them: a person's steer waits from there to their
-  // results, and cuts in while Pi writes (docs/design/steer-and-interruptions.md §3). No release window: it is for
-  // `start` providers.
-  steerBoundary: 'announce',
-  steerSettleMs: null,
+  // results, and cuts in while Pi writes (abort, then the continuation carries it). An agent's note or a notice goes
+  // into Pi's own queue (`steer`), which Pi reads at its next step.
+  humanSteerMode: 'cut_on_announce',
+  agentNoticeDelivery: 'native_background',
   interrupt: true,
   rollback: 'none',
   fork: 'native',
@@ -180,9 +179,8 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     provider: providerId,
     label,
     capabilities: {
-      steer: capabilities.steer,
-      steerBoundary: capabilities.steerBoundary,
-      steerSettleMs: capabilities.steerSettleMs,
+      humanSteerMode: capabilities.humanSteerMode,
+      agentNoticeDelivery: capabilities.agentNoticeDelivery,
       interrupt: capabilities.interrupt,
       rollback: capabilities.rollback,
       fork: capabilities.fork,

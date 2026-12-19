@@ -16,6 +16,7 @@ import { EffectOutbox } from '../src/mms/run/EffectOutbox'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
 import { parseModelCatalog, type ModelCatalog } from '../src/shared/modelCatalog'
+import { fakeDelivery } from './support/deliveryControl'
 
 /** No catalog models: a test that checks older models passes its own made-up catalog. */
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
@@ -1164,10 +1165,15 @@ describe('Claude Subscription native provider', () => {
       queries.push(q)
       return q
     })
-    const onSteer = vi.fn()
-    const drainSteer = vi.fn().mockReturnValueOnce('new guidance').mockReturnValue(undefined)
-    expect(await service.chat({ ...chatInput(home), drainSteer, onSteer })).toBe('hello\n\nhello')
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('new guidance')
+    const onSteerRead = vi.fn()
+    const delivery = fakeDelivery()
+    const running = service.chat({ ...chatInput(home), delivery: delivery.port, onSteerRead })
+    await vi.waitFor(() => expect(queries).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const token = delivery.offer('new guidance', 'mid_turn')
+    expect(await running).toBe('hello\n\nhello')
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
+    expect(onSteerRead).toHaveBeenCalledOnce()
     expect(queries[0].interrupt).toHaveBeenCalledOnce()
     expect(captured[1].options.resume).toBe('vendor-session')
     const messages = []
@@ -1192,8 +1198,12 @@ describe('Claude Subscription native provider', () => {
       queries.push(q)
       return q
     })
-    const drainSteer = vi.fn().mockReturnValueOnce('new guidance').mockReturnValue(undefined)
-    expect(await service.chat({ ...chatInput(home), drainSteer })).toBe('hello')
+    const delivery = fakeDelivery()
+    const running = service.chat({ ...chatInput(home), delivery: delivery.port })
+    await vi.waitFor(() => expect(queries).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    delivery.offer('new guidance', 'mid_turn')
+    expect(await running).toBe('hello')
     expect(queries).toHaveLength(2)
   })
 })

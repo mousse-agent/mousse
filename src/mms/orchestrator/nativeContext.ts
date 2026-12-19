@@ -157,7 +157,6 @@ export function nativeContextBoundary(context: NativeLlmContext, safeBoundaryPro
     activeStartIndex: context.activeStartIndex,
     compactionGeneration: context.compaction?.generation ?? 0,
     compaction: context.compaction ? structuredClone(context.compaction) : undefined,
-    acceptedSteerItemIds: structuredClone(context.acceptedSteerItemIds ?? []),
     fidelity: context.fidelity === 'legacy-estimated' ? 'legacy' : context.compaction ? 'compacted' : 'exact',
     safeBoundaryProof
   }

@@ -232,10 +232,6 @@ export class MmsThreadSource implements ThreadSourcePort {
         // A picture that cannot be read now is not worth failing the stream for; the reader reads it when it opens the thread.
       }
     })
-    // A Send now click's outcome, for the window on another computer that clicked it (`orchestrator.steerNow`).
-    on(s.orchestrator, 'steer-now', (payload: { threadId?: string; requestId?: string; outcome?: string }) => {
-      if (payload?.threadId === threadId) deliver('steer.now', { requestId: payload.requestId, outcome: payload.outcome }, true)
-    })
     // Saves, Undo and workspace changes raise these through the protocol server, whichever window or computer asked.
     on(s.events, 'thread:event', (event: { type?: string; data?: unknown; threadId?: string }) => {
       if (event?.threadId !== threadId) return

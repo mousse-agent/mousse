@@ -9,6 +9,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // PR 4 4b2 through the real gateway: the run's budget reaches the runtime, attempts share it, a
 // later attempt with no record fails closed, settlement drops it, and a definition's authority
@@ -20,7 +21,7 @@ afterEach(() => {
 })
 
 const noop = () => {}
-const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop })
+const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
 
 function setup(caps: Partial<HarnessCaps> = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-budget-gw-'))
@@ -51,7 +52,7 @@ function setup(caps: Partial<HarnessCaps> = {}) {
       binding,
       input,
       sink: sink(),
-      control: { drainSteer: () => undefined, heartbeat: noop },
+      control: { delivery: noDelivery(), heartbeat: noop },
       host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } },
       ...rest
     }

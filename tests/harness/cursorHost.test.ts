@@ -16,6 +16,7 @@ import { LoginSession } from '../../src/mms/providers/LoginSession'
 import type { TurnResult } from '../../src/mms/harness/adapter'
 import { crashChild } from '../support/build'
 import { pasteCursorKey } from './fixtures/cursorSignIn'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const FAKE_SDK = join(__dirname, 'fakeCursorSdk.cjs')
 let hostScript: string
@@ -67,10 +68,9 @@ function setup() {
       tool: (event: { phase: string; title: string }) => tools.push({ phase: event.phase, title: event.title }),
       progress: () => {},
       providerRef: () => {},
-      steerAccepted: () => {},
       usage: () => {}
     } as never,
-    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    { delivery: noDelivery(), heartbeat: () => {} } as never,
     { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
   )
   return { runtime, calls, turn, tools, thinking, stateDir }

@@ -15,6 +15,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import { FakeCursorHost, hostFailure } from './fakeCursorHost'
 import { pasteCursorKey } from './fixtures/cursorSignIn'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 const runtimes: DriverRuntime[] = []
@@ -113,8 +114,8 @@ describe('Cursor keys', () => {
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_in', methodLabel: 'API key' })
     await runtime.adapter.startTurn(
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
-      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
       { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
     )
     expect(host.calls('create')[0]).toMatchObject({ apiKey: 'user-key' })
@@ -160,8 +161,8 @@ describe('Cursor keys', () => {
     expect(await pasteCursorKey(runtime, '/tmp', 'user-key')).toMatchObject({ success: true })
     await expect(runtime.adapter.startTurn(
       { threadId: 't', instanceId: 'cursor:work', llmProvider: '', model: 'default', mode: 'agent', prompt: 'hi', cwd: '/tmp', nativeHistory: '', signal: new AbortController().signal } as never,
-      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
       { mcp: null, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
     )).rejects.toThrow(/Sign in to Work/)
     expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/refused/) })

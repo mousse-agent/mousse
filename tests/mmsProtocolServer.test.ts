@@ -1299,7 +1299,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     expect(sendResult.queued || sendResult.message).toBeTruthy()
 
     const session = mms.orchestrator.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     await client.request('orchestrator.send', {
       threadId: thread.id,
       content: 'queued-msg',
@@ -1335,7 +1335,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     await client.connect()
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
-    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
     const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
     const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })

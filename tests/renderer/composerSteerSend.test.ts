@@ -138,7 +138,7 @@ describe('a steer from the composer', () => {
 
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     await act(async () => { useAppStore.getState().switchToThread('thread-b') })
-    const queueItem = { id: 'q-first', threadId: 'thread-a', content: 'Use the id', state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0, sendsNext: true }
+    const queueItem = { id: 'q-first', threadId: 'thread-a', content: 'Use the id', state: 'steering', intent: 'steer', steerRunId: 'run-1', enqueuedAt: new Date().toISOString(), order: 0 }
     await act(async () => { answer({ message: '', actions: [], queued: true, queueItem, steerApplied: true }) })
     // Nothing more to do here: the service took it, once.
     expect(promote).not.toHaveBeenCalled()
@@ -355,7 +355,7 @@ const steeredShown = () =>
     .map((message) => (message.parts ?? []).filter((part) => part.type === 'text').map((part) => part.text).join(''))
 
 describe('a steer on its way into the reply', () => {
-  it('shows in the reply from the click, before the service answers, and once when its copy arrives', async () => {
+  it('shows in the reply once the service lists it, and once when the turn reads it', async () => {
     // The thread's turn runs: the transcript's last turn is the one the steer joins.
     const { useAppStore: store } = await import('../../src/renderer/stores/appStore')
     store.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-1' } } as never })
@@ -364,19 +364,24 @@ describe('a steer on its way into the reply', () => {
     await mount()
     await send('Use the id', { ctrlKey: true })
     expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('')
-    // The service has not answered: the message is in the reply already, not gone.
-    expect(steeredShown()).toEqual(['Use the id'])
 
-    // The copy the service writes into the turn arrives, then the answer: still shown once.
+    // The service lists it as the turn's steer: it shows in the reply, not in the queue.
+    const steer = { id: 'q-s', threadId: 'thread-a', content: 'Use the id', state: 'steering', intent: 'steer', steerRunId: 'run-1', enqueuedAt: new Date().toISOString(), order: 0 }
+    await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [steer] }) })
+    await settle()
+    expect(steeredShown()).toEqual(['Use the id'])
+    expect(host.querySelector('[data-queued-id]')).toBeNull()
+
+    // The turn reads it: the row the service writes has its id, and replaces it in place. Shown once.
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     await act(async () => {
-      useAppStore.getState().addMessage({ id: 'echo-1', role: 'user', content: 'Use the id', timestamp: new Date(Date.now() + 1000).toISOString(), steered: true } as never)
+      useAppStore.getState().addMessage({ id: 'q-s', role: 'user', content: 'Use the id', timestamp: new Date(Date.now() + 1000).toISOString(), steered: true } as never)
     })
     expect(steeredShown()).toEqual(['Use the id'])
     await act(async () => { answer(true) })
+    await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [] }) })
     await settle()
     expect(steeredShown()).toEqual(['Use the id'])
-    expect(transcript.messages.some((message) => message.id === 'echo-1')).toBe(true)
   })
 
   it('leaves the reply when the turn could not take it: it is in the queue instead', async () => {
@@ -395,7 +400,7 @@ describe('a steer made while a prompt is on its way', () => {
     useAppStore.setState({ turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never })
     // The turn is still being set up: it takes no steer yet.
     orchestrator.steer = vi.fn(async () => false)
-    const queueItem = { id: 'q-steer', threadId: 'thread-a', content: 'Use the id', state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0, sendsNext: true }
+    const queueItem = { id: 'q-steer', threadId: 'thread-a', content: 'Use the id', state: 'steering', intent: 'steer', steerRunId: 'run-2', enqueuedAt: new Date().toISOString(), order: 0 }
     orchestrator.sendToThread = vi.fn((_thread: string, request: { content: string }) =>
       request.content === 'Use the id' ? Promise.resolve({ message: '', actions: [], queued: true, queueItem, steerApplied: true }) : new Promise(() => undefined))
     await mount()
@@ -411,7 +416,10 @@ describe('a steer made while a prompt is on its way', () => {
     expect(orchestrator.steer).not.toHaveBeenCalled()
     expect(orchestrator.sendToThread).toHaveBeenCalledWith('thread-a', expect.objectContaining({ content: 'Use the id', steer: true }))
     expect(promoteToSteer).not.toHaveBeenCalled()
-    expect(host.textContent).toContain('Sends next')
+    // It waits first in the queue for the turn being set up, never in the finished reply; it cannot be sent again.
+    const row = host.querySelector<HTMLElement>('[data-queued-id="q-steer"]')!
+    expect(row.textContent).toContain('Use the id')
+    expect(row.querySelector<HTMLButtonElement>('.queued-message-send')!.disabled).toBe(true)
     expect(steeredShown()).toEqual([])
   })
 })
@@ -605,15 +613,17 @@ it('starts A and B independently and keeps ordinary and Steer sends with A befor
   const rows = () => [...host.querySelectorAll<HTMLElement>('[data-queued-id]')]
   expect(rows()).toHaveLength(2)
   expect(rows().every((row) => row.textContent?.includes('Follow up'))).toBe(true)
-  expect(rows().filter((row) => row.textContent?.includes('Sends next'))).toHaveLength(1)
+  // The Steer waits for its turn: it cannot be sent again.
+  const fixed = () => rows().filter((row) => row.querySelector<HTMLButtonElement>('.queued-message-send')?.getAttribute('aria-label') === 'Sent into the running reply')
+  expect(fixed()).toHaveLength(1)
 
   await act(async () => { await selectThread('thread-b') })
   expect(rows()).toHaveLength(0)
   expect(transcript.messages.map((message) => message.parts?.[0]?.text)).toContain('First B')
   const saved = sends.slice(2).map(({ request }, index): QueuedMessage => ({
     id: `saved-${index}`, threadId: 'thread-a', clientRequestId: request.requestId, content: request.content,
-    state: 'pending', intent: 'normal', enqueuedAt: now, order: index,
-    ...(request.steer ? { sendsNext: true } : {})
+    enqueuedAt: now, order: index,
+    ...(request.steer ? { state: 'steering' as const, intent: 'steer' as const, steerRunId: 'run-a' } : { state: 'pending' as const, intent: 'normal' as const })
   }))
   await act(async () => sends.slice(2).forEach(({ answer }, index) => answer({ message: '', actions: [], queued: true, queueItem: saved[index] })))
   await act(async () => { await selectThread('thread-a') })
@@ -622,7 +632,7 @@ it('starts A and B independently and keeps ordinary and Steer sends with A befor
     for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: saved })
   })
   expect(rows().map((row) => row.dataset.queuedId)).toEqual(['saved-0', 'saved-1'])
-  expect(rows().filter((row) => row.textContent?.includes('Sends next'))).toHaveLength(1)
+  expect(fixed().map((row) => row.dataset.queuedId)).toEqual(['saved-1'])
 })
 
 describe('follow-ups while switching between starting threads', () => {

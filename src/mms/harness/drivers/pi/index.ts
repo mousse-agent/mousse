@@ -25,9 +25,8 @@ function noRuntimeAdapter(): ProviderAdapter {
   return {
     driver: 'pi',
     capabilities: {
-      steer: PI_RPC_CAPS.steer,
-      steerBoundary: PI_RPC_CAPS.steerBoundary,
-      steerSettleMs: PI_RPC_CAPS.steerSettleMs,
+      humanSteerMode: PI_RPC_CAPS.humanSteerMode,
+      agentNoticeDelivery: PI_RPC_CAPS.agentNoticeDelivery,
       interrupt: PI_RPC_CAPS.interrupt,
       rollback: PI_RPC_CAPS.rollback,
       fork: PI_RPC_CAPS.fork,

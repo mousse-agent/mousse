@@ -1096,7 +1096,7 @@ it('selects a cold admitted thread through sidebar IPC while the transcript and 
     expect(sent('orchestrator.send')[0]?.params).toMatchObject({
       threadId: cold.id, content: 'Follow-up', clientRequestId: 'steer', steer: true, steerRunId: result.runId
     })
-    expect(followUp).toMatchObject({ queueItem: { content: 'Follow-up', sendsNext: true, steerOnStart: { runId: result.runId } } })
+    expect(followUp).toMatchObject({ queueItem: { content: 'Follow-up', intent: 'steer', steerRunId: result.runId } })
     for (const [threadId, accepted] of [[cold.id, true], [warm.id, false]] as const) {
       request.mockImplementationOnce(sendThroughDaemon)
       await expect(invoke('platform:request', {

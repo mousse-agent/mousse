@@ -14,7 +14,7 @@ import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 const T0 = Date.parse('2026-10-12T00:00:00.000Z')
 
 /** Steer only by queueing: rule 4 must leave rows pending for such a parent. */
-export const QUEUE_ONLY_CAPABILITIES: ProviderCapabilities = { ...PI_TEST_CAPABILITIES, steer: 'queue_only' }
+export const QUEUE_ONLY_CAPABILITIES: ProviderCapabilities = { ...PI_TEST_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' }
 
 /**
  * One run database, engine and reconciler on a fake clock, with a delegation host that names child

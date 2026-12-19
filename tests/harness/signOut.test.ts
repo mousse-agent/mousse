@@ -13,6 +13,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import type { ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 const harnesses: Harness[] = []
@@ -35,9 +36,9 @@ function turnSpec(binding: TurnSpec['binding'], attemptId: string, previous?: Tu
     },
     sink: {
       text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop,
-      usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+      usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
-    control: { drainSteer: () => undefined, heartbeat: noop },
+    control: { delivery: noDelivery(), heartbeat: noop },
     host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
   }
 }

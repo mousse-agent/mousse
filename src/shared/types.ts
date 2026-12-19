@@ -584,8 +584,8 @@ export interface OrchestratorSendRequest {
   await?: 'ack'
   /**
    * Steer: the message is meant for the turn that runs or is being set up, not for after it. When the thread is busy
-   * the service queues it and sends it into that turn at once, or, while the turn is set up, keeps it first to join
-   * the turn as it runs (`QueuedMessage.steerOnStart`). Decided with the send's admission, so it holds whatever the
+   * the service queues it as a steer bound to that turn's run (`QueuedMessage.steerRunId`), which the turn takes once it
+   * runs. Decided with the send's admission, so it holds whatever the
    * window shows by the time the send answers. This computer's threads only.
    */
   steer?: boolean
@@ -1048,11 +1048,6 @@ export interface ChatMessage {
    * Older transcripts do not carry it.
    */
   steered?: boolean
-  /**
-   * On a steered message that is the copy of a queued message sent now: that queue item's id. A turn that ends
-   * before it reads the steer hides exactly this copy, never another message with the same words.
-   */
-  steerItemId?: string
   /** Durable model-context input that is intentionally omitted from the user-facing transcript. */
   hidden?: boolean
   /** Original presentation visibility while a conversation-undo is active. */
@@ -1374,30 +1369,10 @@ export interface QueuedMessage {
    */
   steerRunId?: string
   /**
-   * Set on a `steering` item this build promoted: every copy it writes of the steer into the turn names the item
-   * (`ChatMessage.steerItemId`), so a steered message with no item named is never this item's copy. Absent on an
-   * item an older build promoted, whose copy may carry no name; only those are matched to such copies by their words.
+   * On a steer that carries notices (`inboxIds`): the `turn.steer` effect that delivered its rows. While it waits its
+   * rows are the item's own (`queue:<id>`); once the turn reads it they go back to that effect, read by the run.
    */
-  promotedWithCopyId?: true
-  /**
-   * Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the run and hold the click was shown for,
-   * and its request. The run that holds the item forces the hold once, only for that run and that hold; every path
-   * that moves the item out of `steering` drops the field.
-   */
-  steerNow?: { runId: string; holdGeneration: number; requestId: string }
-  /**
-   * Steered (Steer, or Send now) while its run was still being set up: the item waits first in the queue and joins that
-   * run (`runId`) once, as soon as it runs. The saved target also identifies a steer returned unread to the queue.
-   * An explicit Send now into a different run clears it.
-   */
-  steerOnStart?: { runId: string }
-  /**
-   * Set only on the lists the service sends (never saved). `sendsNext`: the item waits to join the run being set up
-   * (`steerOnStart`). `steerMissed`: it was steered, but its run ended before it could join; it is an ordinary queued
-   * message again, first in the queue.
-   */
-  sendsNext?: true
-  steerMissed?: true
+  inboxEffectId?: string
   /**
    * Who the item is from when it is not a person. `schedule`: set on the occurrence of a scheduled job
    * that found its thread busy; the run drains with the job's model and origin, and the ids travel on to
@@ -2042,10 +2017,10 @@ export interface TurnState {
    */
   uncertain?: { runId: string; tools: string[] }
   /**
-   * A person's steer the turn holds until a foreground tool has its result (docs/design/steer-and-interruptions.md §2.9).
-   * In memory, like `step`; set only while the turn is active.
+   * The thread's queued steers the live turn has not read yet, and why they wait (`DeliveryController`). In memory,
+   * like `step`; set only while the turn is active and something waits.
    */
-  heldSteer?: HeldSteer
+  steerWait?: SteerWaitState
   /**
    * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
    * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it
@@ -2070,34 +2045,38 @@ export interface ChainHoldView {
   between: Array<{ threadId: string; title: string | null }>
 }
 
-/** What a held steer waits for (`TurnState.heldSteer`). */
-export interface HeldSteer {
-  /** The oldest foreground tool's name (`Bash`), or `compaction`. Kept while the release window is open after the last result. */
-  waitsFor: string
-  /** That tool's first input line (its command, a path). */
+/** A call a steer waits for (`SteerWaitReason` `tool`). */
+export interface SteerToolRef {
+  callId: string
+  /** The tool's display name (`Bash`, an MCP tool's own name). */
+  name: string
+  /** Its first input line (a command, a path). */
   detail?: string
+}
+
+/**
+ * Why the live turn has not read a queued steer yet. `interruptible`: Interrupt & send may deliver it now
+ * (`queue.interrupt`); never while the turn waits for a person's answer or a compaction.
+ */
+export type SteerWaitReason =
+  | { kind: 'approval'; interruptible: false }
+  | { kind: 'compaction'; interruptible: false }
+  | { kind: 'tool'; calls: SteerToolRef[]; interruptible: boolean }
+  | { kind: 'turn_end'; interruptible: boolean }
+
+/** What a live turn's queued steers wait for (`TurnState.steerWait`). */
+export interface SteerWaitState {
+  runId: string
   /**
-   * No tool runs any more: strict release keeps the steer until the provider's turn ends (`waitsFor` is `turn`).
-   * The line says so instead of naming a tool that already finished.
+   * Rises whenever the reason's kind, the waiting messages or the calls waited for change. Interrupt & send names the
+   * revision it was shown for; any other is stale and refused.
    */
-  untilTurnEnd?: true
-  /**
-   * A call of the turn waits for the person's answer (an approval, a question; `waitsFor` is `answer`): the steer goes
-   * in once they have answered it and the call is over. A message never answers it, so the line offers no Send now.
-   */
-  untilAnswered?: true
-  /** How many foreground tools run. */
-  tools: number
-  /** Every foreground tool, for the tooltip. */
-  toolList?: Array<{ name: string; detail?: string }>
-  /** When the hold began. */
+  waitRev: number
+  /** The queued messages that wait, oldest first. */
+  messageIds: string[]
+  reason: SteerWaitReason
+  /** When this wait began. */
   since: string
-  /** The hold a Send now click names; it rises when the held steers change. */
-  holdGeneration: number
-  /** The held queue items, a row another process promoted included. */
-  itemIds: string[]
-  /** The run the hold belongs to: Send now names it. */
-  runId?: string
 }
 
 export type TurnStateSnapshot = Record<string, TurnState>
@@ -2262,8 +2241,6 @@ export interface NativeLlmContext {
   activeStartIndex: number
   /** Incremented whenever provider-visible history or its checkpoint changes. */
   revision?: number
-  /** Steer queue IDs whose content has been checkpointed into native history. */
-  acceptedSteerItemIds?: string[]
   compaction?: NativeCompactionCheckpoint
   /**
    * Where the last `/clear` started the context again: the messages before it are kept for the record

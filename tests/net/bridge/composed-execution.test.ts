@@ -106,12 +106,19 @@ function steeringTurns(mms: MousseMainService, gates: Array<{ promise: Promise<v
       sink.text({ phase: 'delta', content: text, contentIndex: 0 })
       await Promise.race([gates[index].promise, new Promise<void>((done) => input.signal.addEventListener('abort', () => done(), { once: true }))])
     }
+    // A steer is taken between the two steps (the boundary), read at once.
+    let steer: string | undefined
+    const unregister = control.delivery.register({
+      offer: (batch, trigger) => {
+        if (trigger !== 'boundary' || input.signal.aborted || steer !== undefined) return control.delivery.rejected(batch.token, { until: 'turn_end' })
+        steer = batch.text
+        control.delivery.consumed(batch.token)
+      }
+    })
     await step()
-    const steer = input.signal.aborted ? undefined : control.drainSteer()
-    if (steer) {
-      sink.steerAccepted(steer)
-      await step(steer)
-    }
+    if (!input.signal.aborted) await control.delivery.atBoundary()
+    unregister()
+    if (steer) await step(steer)
     if (!input.signal.aborted) host.context.nativeHistoryAfterTurn(text)
     return { text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [] }
   }

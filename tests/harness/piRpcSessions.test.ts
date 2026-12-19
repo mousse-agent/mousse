@@ -9,6 +9,7 @@ import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mm
 import type { ProviderRef } from '../../src/mms/run/types'
 import type { Message } from '../../src/shared/transcript'
 import { cleanBase, piPackage, scratchDir, startRecorder, testExtension, type RecordedRequest, type Recorder } from './piRpcFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // Pi sessions across threads with the real pinned Pi child and an OpenAI-compatible mock on
 // 127.0.0.1: native forks, and history handed to a new session (seeded, or as a preamble). Fake key
@@ -81,9 +82,9 @@ function harness(project: string, overrides: Partial<TurnInput> = {}) {
   }
   const sink: TurnSink = {
     text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {},
-    usage: () => {}, providerRef: () => {}, steerAccepted: () => {}, providerMetrics: () => {}, lineEdits: () => {}
+    usage: () => {}, providerRef: () => {}, providerMetrics: () => {}, lineEdits: () => {}
   }
-  const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: () => {} }
+  const ctl: TurnControl = { delivery: noDelivery(), heartbeat: () => {} }
   const host: AdapterHost = {
     tools: {},
     context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => `${input.nativeHistory ?? ''}\nuser: ${prompt}\nassistant: ${text}` }

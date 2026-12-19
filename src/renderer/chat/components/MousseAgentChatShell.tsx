@@ -19,7 +19,7 @@ import {
 import { PermissionRequestContext, type PermissionRequestControls } from './agent-elements/tools/permission-request'
 import { TurnActionsContext, type TurnActions } from './agent-elements/turn-actions'
 import { TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
-import { HeldSteerContext, newestSteerMessageId, type HeldSteerState } from './agent-elements/steer-hold'
+import { SteerWaitContext, type SteerWaitContextValue } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
 import { mousseToUIMessages } from '../adapters/mousseToUI'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
@@ -93,11 +93,10 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
   const stopping = useAppStore(state => Boolean(threadId && state.stopRequests[threadId]))
   const turnStartedAt = useAppStore(state => (threadId ? state.turnStates[threadId]?.startedAt : undefined))
   const turnUpdatedAt = useAppStore(state => (threadId ? state.turnStates[threadId]?.updatedAt : undefined))
-  // A steer waits for the running tool, or (strict release, nothing of the turn running) for the turn's end: the line's
-  // tooltip says when it goes in.
+  // A steer waits for the running tool, or for the turn's end: the line's tooltip says when it goes in.
   const steerHeld = useAppStore((state): boolean | 'turn_end' => {
-    const held = threadId ? state.turnStates[threadId]?.heldSteer : undefined
-    return held?.untilTurnEnd ? 'turn_end' : Boolean(held)
+    const wait = threadId ? state.turnStates[threadId]?.steerWait : undefined
+    return wait?.reason.kind === 'turn_end' ? 'turn_end' : wait?.reason.kind === 'tool'
   })
   const startedAt = turnStartedAt ?? startingSince
   const turnProgress = useMemo<TurnProgressState>(
@@ -107,13 +106,11 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
   return <TurnProgressContext.Provider value={turnProgress}>{children}</TurnProgressContext.Provider>
 }
 
-/** The Steer block's wait line and Send now (`SteerHoldLine`): only what reads it renders when the hold changes. */
-function HeldSteerProvider({ threadId, messages, children }: { threadId?: string | null; messages: UIMessage[]; children: ReactNode }) {
-  const held = useAppStore(state => (threadId ? state.turnStates[threadId]?.heldSteer : undefined))
-  // A held steer with no queue item (a device's limited steer, a run-bound steer) is shown on the newest Steer block.
-  const newestSteerId = useMemo(() => (held && held.itemIds.length === 0 ? newestSteerMessageId(messages) : undefined), [held, messages])
-  const value = useMemo<HeldSteerState>(() => ({ threadId, held, ...(newestSteerId ? { newestSteerId } : {}) }), [threadId, held, newestSteerId])
-  return <HeldSteerContext.Provider value={value}>{children}</HeldSteerContext.Provider>
+/** The Steer block's wait line and Interrupt & send (`SteerWaitLine`): only what reads it renders when the wait changes. */
+function SteerWaitProvider({ threadId, children }: { threadId?: string | null; children: ReactNode }) {
+  const wait = useAppStore(state => (threadId ? state.turnStates[threadId]?.steerWait : undefined))
+  const value = useMemo<SteerWaitContextValue>(() => ({ threadId, ...(wait ? { wait } : {}) }), [threadId, wait])
+  return <SteerWaitContext.Provider value={value}>{children}</SteerWaitContext.Provider>
 }
 
 interface MousseAgentChatShellProps {
@@ -242,7 +239,7 @@ export function MousseAgentChatShell({
       <SubagentInheritedProviderContext.Provider value={threadProvider}>
       <TurnActionsContext.Provider value={turnActions ?? null}>
       <TurnProgressProvider threadId={threadId} startingSince={startingSince}>
-      <HeldSteerProvider threadId={threadId} messages={messages}>
+      <SteerWaitProvider threadId={threadId}>
         <AgentChat
           className="mousse-chat-shell"
           messages={messages}
@@ -263,7 +260,7 @@ export function MousseAgentChatShell({
           enableFind={enableFind}
           threadId={threadId}
         />
-      </HeldSteerProvider>
+      </SteerWaitProvider>
       </TurnProgressProvider>
       </TurnActionsContext.Provider>
       </SubagentInheritedProviderContext.Provider>

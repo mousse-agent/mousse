@@ -10,6 +10,7 @@ import type { PiProcess } from '../../src/mms/harness/pi/launch'
 import type { PiReadyRequest } from '../../src/mms/harness/pi/extension/protocol'
 import type { AdapterHost, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { cleanBase, piPackage, scratchDir, startRecorder, testExtension, type RecordedRequest, type Recorder, type Scratch } from './piRpcFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 /**
  * The containment evidence suite (PR 2 §4 items 1–9) against the real pinned Pi child, Mousse's
@@ -82,7 +83,7 @@ function turn(project: string, mcp: Recorder, overrides: Partial<TurnInput> = {}
   }
   const sink: TurnSink = {
     text: noop, thinking: noop, tool: (event) => void tools.push(event), nativeMessages: noop, compaction: noop, retry: noop, progress: noop,
-    usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+    usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
   }
   const host: AdapterHost = {
     // The parent's writer is refused: every mutation-class call must be denied at the gate.
@@ -90,7 +91,7 @@ function turn(project: string, mcp: Recorder, overrides: Partial<TurnInput> = {}
     bridge: { mcp: { url: `${mcp.url}/mcp`, token: 'fake-mcp-bearer' }, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy' },
     context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => `user: Say hello\nassistant: ${text}` }
   }
-  return { input, sink, ctl: { drainSteer: () => undefined, heartbeat: noop }, host, tools }
+  return { input, sink, ctl: { delivery: noDelivery(), heartbeat: noop }, host, tools }
 }
 
 describe('Pi containment evidence (real pinned Pi child)', () => {

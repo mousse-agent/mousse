@@ -27,6 +27,7 @@ import type { SkillDescriptor } from '../../src/shared/integrations'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { callTool } from './appToolVendorFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const skill = (name: string, extra: Partial<SkillDescriptor> = {}): SkillDescriptor => ({
   id: name,
@@ -222,7 +223,7 @@ function transport(frames: TranscriptFrame[]): ReplayTransport {
 }
 
 const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefined })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 /** A host whose bridge carries `preamble` and `instructions`, with no MCP attachment. */
 function bridged(preamble: string, instructions: string, mcp: { url: string; token: string } | null = null): AdapterHost {

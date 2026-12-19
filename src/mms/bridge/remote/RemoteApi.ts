@@ -46,11 +46,16 @@ export interface RemoteBackendPort {
   run(
     threadId: string,
     content: string,
-    control: { signal: AbortSignal; drainSteer(): string | undefined; drainSteerEntry?(): { text: string; spoken?: true } | undefined; onAccepted(): void; caller?: NodeId; verifiedOwner?: boolean },
+    control: { signal: AbortSignal; onAccepted(): void; caller?: NodeId; verifiedOwner?: boolean },
     extras?: RemoteChatExtras
   ): Promise<unknown>
   /** A device may need Reach to add input to a running turn. */
   steerRefusal?(threadId: string, caller: NodeId): string | undefined
+  /**
+   * A device's steer of its own running remote turn: a queued steer of the thread's run, which the turn's delivery takes
+   * (or the next turn, once the turn reads nothing more). False when it could be neither.
+   */
+  steer?(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean
   /**
    * A device's Stop, as a person's Stop in the window: the thread and every subagent below it, whoever runs its turn (the
    * run's own signal ends only the turn it carries). With `runId`, the run the device saw: a run that has ended or been
@@ -107,8 +112,6 @@ interface OwnedRun {
   caller: NodeId
   user: UserId
   abort: AbortController
-  pending: Array<{ text: string; spoken?: true }>
-  bytes: number
 }
 /** How many ended remote runs are remembered, so a late Stop naming one never ends later work (oldest go first). */
 const ENDED_RUNS_KEPT = 512
@@ -236,9 +239,7 @@ export class RemoteApi {
           threadId,
           caller: context.caller.node,
           user: context.caller.user,
-          abort,
-          pending: [],
-          bytes: 0
+          abort
         }
       let resolved: ResolvedExtras
       try {
@@ -270,18 +271,6 @@ export class RemoteApi {
             // verified as the same user in the owner's signed roster (`RpcDispatcher.authorize`). An engine pairing
             // cannot call it (`ENGINE_OWNER_METHODS`); if one ever did, it would not count as the person.
             verifiedOwner: !isEngineCaller(context.caller),
-            drainSteer: () => {
-              if (this.backend.steerRefusal?.(threadId, run.caller)) return undefined
-              const item = run.pending.shift()
-              if (item !== undefined) run.bytes -= Buffer.byteLength(item.text)
-              return item?.text
-            },
-            drainSteerEntry: () => {
-              if (this.backend.steerRefusal?.(threadId, run.caller)) return undefined
-              const item = run.pending.shift()
-              if (item !== undefined) run.bytes -= Buffer.byteLength(item.text)
-              return item
-            },
             onAccepted: () => {
               accepted = true
               timer.cancel()
@@ -333,13 +322,9 @@ export class RemoteApi {
       if (run.abort.signal.aborted) return { ok: false }
       const refusal = this.backend.steerRefusal?.(run.threadId, context.caller.node)
       if (refusal) return { ok: false, error: refusal }
-      const text = params.text as string,
-        bytes = Buffer.byteLength(text)
-      if (run.pending.length >= 32 || run.bytes + bytes > 128 * 1024)
-        throw new NetError('rate_limited')
-      run.pending.push({ text, ...(params.spoken === true ? { spoken: true as const } : {}) })
-      run.bytes += bytes
-      return { ok: true }
+      const text = params.text as string
+      if (Buffer.byteLength(text) > 128 * 1024) throw new NetError('rate_limited')
+      return { ok: this.backend.steer?.(run.threadId, text, { caller: context.caller.node, ...(params.spoken === true ? { spoken: true as const } : {}) }) === true }
     }
     // A thread remembers the device that created it, so every device can list it; and a thread a bot started names the
     // bot only to a device that reaches it, so every result knows who asks.
