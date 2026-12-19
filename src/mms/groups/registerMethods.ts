@@ -35,6 +35,7 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.bots.register': { params: { text: ['name'] } },
   'groups.bots.approve': 'none',
   'groups.bots.remove': 'none',
+  'groups.bots.look': 'none',
   'groups.bots.list': { result: { text: ['bots[].name'] } },
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   'groups.bots.mentions': { result: { text: ['mentions[].text'] } },

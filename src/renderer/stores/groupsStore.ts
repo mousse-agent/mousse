@@ -485,6 +485,8 @@ interface GroupsState {
   edits: ReadonlySet<string> | null
   /** The chat Group client offers a member's own bots (Rule 7). */
   botOps: boolean
+  /** The chat Group client supports sharing bot looks (Rule 7). */
+  botLook: boolean
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -528,6 +530,7 @@ const initial = {
   chat: null,
   edits: null,
   botOps: false,
+  botLook: false,
   connected: false,
   online: false,
   groups: [],
@@ -1149,6 +1152,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
         botOps: !!(port && 'chat' in port && port.botOps),
+        botLook: !!(port && 'chat' in port && port.botLook),
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
