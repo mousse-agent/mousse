@@ -141,7 +141,7 @@ describe('Stop while the thread\'s repository is busy', () => {
     const action = actions.find((item) => item.turnId === stopped.runId)!
     expect(action).toMatchObject({ state: 'stopped' })
     expect(action.presentationMessageEnd).toBeGreaterThan(action.presentationMessageStart)
-    expect(action.nativeContextBoundary).not.toEqual(action.nativeContextStartBoundary)
+    expect(action.conversationBoundary).not.toEqual(action.conversationStartBoundary)
     // The next turn starts where the stopped one ended.
     const next = actions.find((item) => item.turnId === w.d.engine.listRuns(thread.id).find((run) => run.status === 'completed' && run.runId !== stopped.runId)?.runId)
     if (next) expect(next.presentationMessageStart).toBeGreaterThanOrEqual(action.presentationMessageEnd)

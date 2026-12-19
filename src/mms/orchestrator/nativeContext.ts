@@ -17,7 +17,7 @@ import { contextCompactionPoint, DEFAULT_COMPACTION_RESERVE_TOKENS } from '../..
 import { STEER_MARKER_CLOSE, STEER_MARKER_OPEN } from './steer'
 import { estimateMessageTokens, MESSAGE_OVERHEAD, withoutMissingImages } from './contextEstimate'
 import { isMousseContext } from '../../shared/mousseContext'
-import type { NativeContextBoundary } from '../../shared/threadActions'
+import { nativeAgentAssistantMessage } from '../providers/nativeAgentHistory'
 
 // Shared with Settings, which shows where a thread compacts.
 export { DEFAULT_COMPACTION_RESERVE_TOKENS, EXACT_COMPACTION_USAGE_RATIO } from '../../shared/settings'
@@ -151,17 +151,24 @@ export function hasConversationHistory(messages: readonly ChatMessage[]): boolea
         message.kind !== 'context_cleared' && message.kind !== 'context_compaction' && message.kind !== 'provider_retry')))
 }
 
-export function nativeContextBoundary(context: NativeLlmContext, safeBoundaryProof?: string): NativeContextBoundary {
-  return {
-    messageIndex: context.messages.length,
-    activeStartIndex: context.activeStartIndex,
-    compactionGeneration: context.compaction?.generation ?? 0,
-    compaction: context.compaction ? structuredClone(context.compaction) : undefined,
-    acceptedQueueItemIds: structuredClone(context.acceptedQueueItemIds ?? []),
-    acceptedSteerItemIds: structuredClone(context.acceptedSteerItemIds ?? []),
-    fidelity: context.fidelity === 'legacy-estimated' ? 'legacy' : context.compaction ? 'compacted' : 'exact',
-    safeBoundaryProof
+/** Temporary bridge for undo/redo/branch until NativeLlmContext is removed. */
+export function nativeContextFromTranscript(messages: readonly ChatMessage[], revision = 0): NativeLlmContext {
+  let start = 0
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.kind === 'context_cleared') { start = i + 1; break }
   }
+  const rebuilt: Message[] = []
+  for (let i = start; i < messages.length; i += 1) {
+    const message = messages[i]!
+    if (message.hidden || message.streaming || message.notSent || message.ownerRelay || message.launchedThread || message.secretShare) continue
+    if (message.kind === 'thinking' || message.kind === 'context_handoff' || message.kind === 'context_cleared' || message.kind === 'context_compaction' || message.kind === 'provider_retry') continue
+    if (message.role === 'user') {
+      if (message.content || message.images?.length) rebuilt.push(userMessage(message.content, message.images))
+    } else if (message.role === 'assistant') {
+      if (message.content) rebuilt.push(nativeAgentAssistantMessage(message.content, 'restored', 'mousse'))
+    }
+  }
+  return { ...createNativeContext(rebuilt), revision }
 }
 
 export function userMessage(content: string, images?: Array<{ mimeType: string; data: string }>): UserMessage {

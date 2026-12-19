@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { AppError } from '../../shared/errors'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { ThreadJournal } from '../data/ThreadJournal'
-import type { ConversationBranch, NativeContextBoundary } from '../../shared/threadActions'
+import { EMPTY_CONVERSATION_BOUNDARY, type ConversationBoundary, type ConversationBranch } from '../../shared/threadActions'
 import type { ConversationBranchId, ThreadWorkspaceMetadata } from '../../shared/workspace'
 import { ThreadActionService, USER_CHANGES_TURN_PREFIX } from './ThreadActionService'
 import { UndoRetentionService } from './UndoRetentionService'
@@ -124,7 +124,7 @@ export class ConversationBranchService {
   private withFirstBranch(branches: ConversationBranch[], metadata: ThreadWorkspaceMetadata | undefined, current: ConversationBranchId): { branches: ConversationBranch[]; added: boolean } {
     if (current !== FIRST_BRANCH_ID || branches.some((branch) => branch.id === FIRST_BRANCH_ID)) return { branches, added: false }
     const threadId = metadata?.threadId
-    const boundary: NativeContextBoundary = this.actions.latest(FIRST_BRANCH_ID)?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+    const boundary: ConversationBoundary = this.actions.latest(FIRST_BRANCH_ID)?.conversationBoundary ?? EMPTY_CONVERSATION_BOUNDARY
     const first: ConversationBranch = {
       id: FIRST_BRANCH_ID,
       name: 'Main',
@@ -554,8 +554,8 @@ export class ConversationBranchService {
         if (action.receiptId) await requireLiveUndoRef(repository, workspacePath, action.receiptId, 'after', action.endSha)
       }
       if (action.conversationBranchId !== sourceBranchId) throw new Error('Action does not belong to the source conversation branch.')
-      const boundary = at === 'start' ? action.nativeContextStartBoundary : action.nativeContextBoundary
-      if (!boundary?.safeBoundaryProof || (at === 'start' && boundary.fidelity === 'legacy')) throw new Error('The selected turn has no validated native-context boundary.')
+      const boundary = at === 'start' ? action.conversationStartBoundary : action.conversationBoundary
+      if (!boundary) throw new Error('The selected turn has no validated conversation boundary.')
       const id = randomUUID()
       const operationId = randomUUID()
       const retainedRef = `refs/mousse/conversation-branches/${id}`

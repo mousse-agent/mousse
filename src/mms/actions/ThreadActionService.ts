@@ -6,7 +6,7 @@ import { readActions, readActionsCopy, writeActions } from './actionsFile'
 import { dirname, join, resolve } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { ThreadJournal } from '../data/ThreadJournal'
-import type { NativeContextBoundary, ThreadAction, ExternalEffect } from '../../shared/threadActions'
+import { EMPTY_CONVERSATION_BOUNDARY, type ConversationBoundary, type ThreadAction, type ExternalEffect } from '../../shared/threadActions'
 import type { ConversationBranchId, WorkspaceActor } from '../../shared/workspace'
 import { releaseExecutionLeaseHandle, waitAcquireExecutionLease, type ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import { RepositoryIdentityError } from '../git/RepositoryIdentity'
@@ -35,8 +35,8 @@ export interface RunThreadActionOptions {
   workspacePath: string
   presentationMessageStart: number
   presentationMessageEnd: number
-  nativeContextStartBoundary?: NativeContextBoundary
-  nativeContextBoundary: NativeContextBoundary
+  conversationStartBoundary?: ConversationBoundary
+  conversationBoundary: ConversationBoundary
   /** Compare under the owning mutation lock before changing Git or metadata. */
   expectedJournalRevision?: number
   signal?: AbortSignal
@@ -56,7 +56,7 @@ export interface OutsideChangesOptions extends Pick<RunThreadActionOptions, 'thr
   /** Where the next turn's messages start; the record covers none. Defaults to the end of the latest action. */
   presentationMessageStart?: number
   /** The conversation position the next turn starts from. Defaults to the latest action's. */
-  nativeContextBoundary?: NativeContextBoundary
+  conversationBoundary?: ConversationBoundary
 }
 
 export { IN_PROGRESS_GIT_MARKERS }
@@ -148,7 +148,7 @@ export class ThreadActionService {
       actor: options.actor ?? { kind: 'main' }, runId: options.runId,
       parentActionId: actions.filter((item) => item.conversationBranchId === options.conversationBranchId).at(-1)?.id,
       presentationMessageStart: options.presentationMessageStart, presentationMessageEnd: options.presentationMessageEnd,
-      nativeContextStartBoundary: options.nativeContextStartBoundary, nativeContextBoundary: options.nativeContextBoundary,
+      conversationStartBoundary: options.conversationStartBoundary, conversationBoundary: options.conversationBoundary,
       startSha, endSha: startSha, commits: [], childIntegrations: [], changedPaths: [],
       externalEffects: options.externalEffects ?? [], reversible: true, state: 'running', createdAt: new Date().toISOString(),
       ...(options.startNote ? { startNote: options.startNote } : {})
@@ -241,7 +241,7 @@ export class ThreadActionService {
       threadId: options.threadId, turnId: `${USER_CHANGES_TURN_PREFIX}${randomUUID()}`, actor: { kind: 'user' },
       conversationBranchId: options.conversationBranchId, workspacePath: options.workspacePath,
       presentationMessageStart: at, presentationMessageEnd: at,
-      nativeContextBoundary: options.nativeContextBoundary ?? latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' },
+      conversationBoundary: options.conversationBoundary ?? latest?.conversationBoundary ?? EMPTY_CONVERSATION_BOUNDARY,
       externalEffects: []
     }, known, 'completed')
     if (unrecorded) {
@@ -294,7 +294,7 @@ export class ThreadActionService {
         this.journal.append({ operationId: action.id, operationType: 'action-checkpoint', state: 'running', expectedPreState: { startSha, actionId: action.id } })
       }
       action.presentationMessageEnd = options.presentationMessageEnd
-      action.nativeContextBoundary = options.nativeContextBoundary
+      action.conversationBoundary = options.conversationBoundary
       action.externalEffects = options.externalEffects ?? action.externalEffects
       if (options.startNote) action.startNote = options.startNote
       action.endSha = action.startSha
@@ -334,7 +334,7 @@ export class ThreadActionService {
     if (!found) return
     const action = structuredClone(found)
     action.presentationMessageEnd = options.presentationMessageEnd
-    action.nativeContextBoundary = options.nativeContextBoundary
+    action.conversationBoundary = options.conversationBoundary
     action.externalEffects = options.externalEffects ?? action.externalEffects
     if (options.startNote) action.startNote = options.startNote
     this.replace(actions.map((item) => item === found ? action : item))
@@ -349,7 +349,7 @@ export class ThreadActionService {
     if (completed) {
       if (completed.startSha !== startSha || completed.conversationBranchId !== options.conversationBranchId || completed.runId !== options.runId ||
           completed.presentationMessageStart !== options.presentationMessageStart || completed.presentationMessageEnd !== options.presentationMessageEnd ||
-          !isDeepStrictEqual(completed.nativeContextBoundary, options.nativeContextBoundary) || !isDeepStrictEqual(completed.nativeContextStartBoundary, options.nativeContextStartBoundary) ||
+          !isDeepStrictEqual(completed.conversationBoundary, options.conversationBoundary) || !isDeepStrictEqual(completed.conversationStartBoundary, options.conversationStartBoundary) ||
           !isDeepStrictEqual(completed.actor ?? { kind: 'main' }, options.actor ?? { kind: 'main' })) throw new Error('Turn identity was reused for a different workspace boundary or context payload.')
       if (this.journal.latestOf(completed.id)?.state !== 'completed') throw new Error('Checkpoint result requires operation recovery.')
       return structuredClone(completed)
@@ -365,7 +365,7 @@ export class ThreadActionService {
       this.journal.append({ operationId: action.id, operationType: 'action-checkpoint', state: 'running', expectedPreState: { startSha, actionId: action.id } })
     }
     action.presentationMessageEnd = options.presentationMessageEnd
-    action.nativeContextBoundary = options.nativeContextBoundary
+    action.conversationBoundary = options.conversationBoundary
     action.externalEffects = options.externalEffects ?? action.externalEffects
     if (options.startNote) action.startNote = options.startNote
     try {

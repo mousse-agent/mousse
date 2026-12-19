@@ -109,10 +109,10 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const drained = (orch as unknown as { drainSteerForSession: (s: unknown, t: unknown) => { entries: Array<{ text: string; itemId?: string }> } | undefined }).drainSteerForSession(session, session.activeTurn)
     expect(drained?.entries).toEqual([expect.objectContaining({ text: 'please prefer tests', itemId: item.id })])
     // Drain alone is not an acknowledgement: a crash here must leave the steer
-    // recoverable. It is removed only after the native checkpoint is durable.
+    // recoverable. It is removed only after durable steer acceptance is persisted.
     expect(orch.listQueue(thread.id).find((i) => i.id === item.id)?.state).toBe('steering')
-    session.nativeContext.acceptedSteerItemIds = [item.id]
-    store.mutateThreadData(thread.id, () => ({ llmContext: session.nativeContext }))
+    session.messages.push({ id: 'steer-accepted', role: 'user', content: 'please prefer tests', timestamp: new Date().toISOString(), steered: true, steerItemId: item.id, steerAccepted: true })
+    store.mutateThreadData(thread.id, () => ({ messages: session.messages }))
     const internals = orch as unknown as { acknowledgeDrainedSteers: (s: unknown) => void }
     internals.acknowledgeDrainedSteers(session)
     expect(orch.listQueue(thread.id).find((i) => i.id === item.id)).toBeUndefined()
@@ -407,8 +407,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
         version: 2,
         messages: [{ role: 'user', content: 'held', timestamp: Date.now() }],
         fidelity: 'native',
-        activeStartIndex: 0,
-        acceptedQueueItemIds: [claimed.id]
+        activeStartIndex: 0
       }
     })
 
@@ -429,10 +428,10 @@ describe('OrchestratorService concurrent threads and queue', () => {
     saveSpy.mockRestore()
   })
 
-  it('presentation-only queue provenance is ambiguous and never re-executed', () => {
-    const thread = store.createThread('Torn queue provenance')
+  it('persisted transcript queueItemId is sufficient provenance to complete a dead-owner claim without re-executing', () => {
+    const thread = store.createThread('Single-source queue provenance')
     mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'maybe-accepted' }).items
+      enqueueMessage(items, { threadId: thread.id, content: 'already-accepted' }).items
     )
     const claimed = claimNextNormalDurable(store, thread.id, {
       ownerPid: 2_147_000_071,
@@ -440,9 +439,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     })!
     store.saveThreadData(thread.id, {
       messages: [{
-        id: 'presentation-only',
+        id: 'accepted-row',
         role: 'user',
-        content: 'maybe-accepted',
+        content: 'already-accepted',
         timestamp: new Date().toISOString(),
         queueItemId: claimed.id
       }],
@@ -450,8 +449,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
       tasks: []
     })
 
-    expect(() => orch.reclaimAbandonedClaimsForThread(thread.id)).toThrow(/QUEUE_PROVENANCE_UNAVAILABLE/)
-    expect(store.loadMessageQueue(thread.id).find((item) => item.id === claimed.id)?.state).toBe('claimed')
+    const remaining = orch.reclaimAbandonedClaimsForThread(thread.id)
+    expect(remaining.find((item) => item.id === claimed.id)).toBeUndefined()
+    expect(store.loadMessageQueue(thread.id).find((item) => item.id === claimed.id)).toBeUndefined()
   })
 
   it('pre-accept failure with unreadable provenance does not release the claim', async () => {

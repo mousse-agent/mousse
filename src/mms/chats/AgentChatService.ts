@@ -196,7 +196,7 @@ export class AgentChatService {
           threadId: thread.id, turnId: `chat-instructions:${randomUUID()}`, actor: { kind: 'user' },
           conversationBranchId: metadata.conversationBranchId, workspacePath: workspaceRoot,
           presentationMessageStart: 0, presentationMessageEnd: 0,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+          conversationBoundary: { headEntryId: null }
         }, () => copyFile(source, target))
       }
     } else {
@@ -404,7 +404,7 @@ export class AgentChatService {
           heldThreadLease: owned.lease, conversationBranchId: metadata.conversationBranchId, workspacePath: workspaceRoot,
           presentationMessageStart: actions!.latest(metadata.conversationBranchId)?.presentationMessageEnd ?? 0,
           presentationMessageEnd: record.conversation.messages.length,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' },
+          conversationBoundary: { headEntryId: null },
           externalEffects: [{ kind: 'unknown', reversible: false, description: 'Agent tools may affect external services or ignored files.' }]
         } : undefined
         // Edits made outside this response are recorded as their own action first, so its Undo leaves them.

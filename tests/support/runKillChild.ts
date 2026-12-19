@@ -238,7 +238,7 @@ async function first(): Promise<void> {
           next: queued.queueItem!.id,
           later: later.queueItem!.id,
           acknowledging: ids,
-          accepted: d.store.loadThreadData(thread.id).llmContext?.acceptedSteerItemIds ?? [],
+          accepted: d.store.loadThreadData(thread.id).messages.filter((message) => message.steerItemId && message.steerAccepted === true).map((message) => message.steerItemId!),
           steering: readDurableQueue(d.store, thread.id).filter((item) => item.state === 'steering').map((item) => item.id)
         }))
         die()

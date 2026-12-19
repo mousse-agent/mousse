@@ -376,7 +376,7 @@ import { ConversationBranchService } from '../actions/ConversationBranchService'
 import { ThreadActionService, UNCAPTURED_START_FILE, UNRECORDED_END_FILE, type TurnStartCheck } from '../actions/ThreadActionService'
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
-import type { NativeContextBoundary, ThreadAction } from '../../shared/threadActions'
+import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
 import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { coverageNotice, SnapshotRefusedError, snapshotOriginAsync, takeSnapshotAsync } from '../actions/snapshots'
@@ -470,7 +470,7 @@ import {
   getCompactionSummary,
   hasConversationHistory,
   NATIVE_HISTORY_UNAVAILABLE,
-  nativeContextBoundary,
+  nativeContextFromTranscript,
   nextPromptCache,
   normalizeNativeContext,
   promptCacheOf,
@@ -4923,7 +4923,7 @@ export class OrchestratorService extends EventEmitter {
       const branch = new ConversationBranchService(threadDirectory).list().find((item) => item.id === branchId)
       if (branch?.files !== 'shared' || !branch.parentTurnId) return undefined
       const actions = new ThreadActionService(threadDirectory).list()
-      const prompted = (action: import('../../shared/threadActions').ThreadAction) => action.actor?.kind !== 'user' && Boolean(action.nativeContextStartBoundary)
+      const prompted = (action: import('../../shared/threadActions').ThreadAction) => action.actor?.kind !== 'user' && Boolean(action.conversationStartBoundary)
       if (actions.some((action) => action.conversationBranchId === branchId && action.turnId !== turnId && prompted(action))) return undefined
       const index = actions.findIndex((action) => action.turnId === branch.parentTurnId)
       const replaced = actions[index]
@@ -15538,12 +15538,7 @@ export class OrchestratorService extends EventEmitter {
     try {
       if (!this.threadStore.getThread(threadId)) return 'not_accepted'
       const data = this.threadStore.loadThreadData(threadId)
-      const transcriptAccepted = data.messages.some((message) => message.queueItemId === queueItemId)
-      const contextAccepted = data.llmContext?.acceptedQueueItemIds?.includes(queueItemId) === true
-      if (transcriptAccepted && contextAccepted) return 'accepted'
-      if (!transcriptAccepted && !contextAccepted) return 'not_accepted'
-      // A torn/legacy admission is not proof that execution may safely repeat.
-      return 'unavailable'
+      return data.messages.some((message) => message.queueItemId === queueItemId) ? 'accepted' : 'not_accepted'
     } catch {
       return 'unavailable'
     }
@@ -15690,15 +15685,6 @@ export class OrchestratorService extends EventEmitter {
     }
     this.messages.push(addedMessage)
     this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(userContent, images))
-    if (queueItemId) {
-      this.nativeContext = {
-        ...this.nativeContext,
-        acceptedQueueItemIds: Array.from(new Set([
-          ...(this.nativeContext.acceptedQueueItemIds ?? []),
-          queueItemId
-        ]))
-      }
-    }
     // Queue provenance and the durable run link must become visible together.
     const workflowMessage: ChatMessage | undefined = workflowRun ? {
       id: uuidv4(), role: 'assistant', timestamp: new Date().toISOString(), workflowRun,
@@ -17678,8 +17664,8 @@ export class OrchestratorService extends EventEmitter {
     if (recoveryDirectory && session.executionLease) {
       new ConversationActionService(recoveryDirectory).recover(session.executionLease, (action, kind) => {
         this.validateConversationActionRestore(session.threadId, action, kind)
-        if (kind === 'redo') this.restoreConversationActionEnd(session.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.nativeContextBoundary)
-        else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.nativeContextStartBoundary!)
+        if (kind === 'redo') this.restoreConversationActionEnd(session.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.conversationBoundary)
+        else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.conversationStartBoundary!)
       })
     }
     turnTimingMark(session.threadId, 'recoveryConversation')
@@ -17707,9 +17693,9 @@ export class OrchestratorService extends EventEmitter {
       await new CodeRevertService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, heldLease, setupSignal)
       turnTimingMark(session.threadId, 'recoveryReverts')
       await new UndoService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (action, kind) => {
-        if (!action.nativeContextStartBoundary) return
-        if (kind === 'redo') this.restoreConversationActionEnd(session.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.nativeContextBoundary)
-        else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.nativeContextStartBoundary)
+        if (!action.conversationStartBoundary) return
+        if (kind === 'redo') this.restoreConversationActionEnd(session.threadId, action.presentationMessageStart, action.presentationMessageEnd, action.conversationBoundary)
+        else this.restoreConversationBoundary(session.threadId, action.presentationMessageStart, action.conversationStartBoundary)
       }, heldLease, setupSignal)
       turnTimingMark(session.threadId, 'recoveryUndo')
       await new ConversationBranchService(recoveryDirectory).recoverPending(recoveryWorkspace.worktreePath, (branch) => {
@@ -17851,7 +17837,8 @@ export class OrchestratorService extends EventEmitter {
     // An older thread names its previous model only in its replies: the level it ran at is not known.
     const previousLevelKnown = admittedSelection(session.messages) !== undefined
     const turnPresentationStart = session.messages.length
-    const turnNativeStartBoundary = nativeContextBoundary(this.nativeContext, 'captured before admitting the turn user message')
+    const turnStartBoundary = conversationBoundaryOf(session.messages, turnPresentationStart)
+    const turnNativeStartIndex = this.nativeContext.messages.length
     let turnStartSha: string | undefined
     /** The snapshot just made or found the start's commit there: it is not checked again (`OutsideChangesResult`). */
     let recordedStartCheck: TurnStartCheck | undefined
@@ -17875,7 +17862,7 @@ export class OrchestratorService extends EventEmitter {
           const recorded = await new ThreadActionService(snapshotFolder.directory).recordOutsideChanges({
             threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
             heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, nativeContextBoundary: turnNativeStartBoundary
+            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
           })
           turnStartSha = recorded.startSha
           recordedStartCheck = recorded.startCheck
@@ -17895,7 +17882,7 @@ export class OrchestratorService extends EventEmitter {
           const recorded = await new ThreadActionService(directory).recordOutsideChanges({
             threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
             heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, nativeContextBoundary: turnNativeStartBoundary
+            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
           })
           turnStartSha = recorded.startSha
           recordedStartCheck = recorded.startCheck
@@ -18024,7 +18011,7 @@ export class OrchestratorService extends EventEmitter {
     let providerProgress = false
     const conversationDirectory = !checkpointEnabled && !reuseLastUser && displayUserMessage && session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
     if (conversationDirectory && session.executionLease) {
-      new ConversationActionService(conversationDirectory).begin(turnId, conversationBranchId, turnPresentationStart, turnNativeStartBoundary, session.executionLease)
+      new ConversationActionService(conversationDirectory).begin(turnId, conversationBranchId, turnPresentationStart, turnStartBoundary, session.executionLease)
     }
     turnTimingMark(session.threadId, 'checkpoint')
     if (checkpointEnabled && turnStartSha && checkpointCwd) {
@@ -18034,7 +18021,7 @@ export class OrchestratorService extends EventEmitter {
         workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, externalEffects,
         ...(turnStartNote ? { startNote: turnStartNote } : {}),
         presentationMessageStart: turnPresentationStart, presentationMessageEnd: session.messages.length,
-        nativeContextStartBoundary: turnNativeStartBoundary, nativeContextBoundary: turnNativeStartBoundary
+        conversationStartBoundary: turnStartBoundary, conversationBoundary: turnStartBoundary
       }, turnStartSha, turnStartCheck)
     }
     turnBoundaryMark(session.threadId, 'beginTurn')
@@ -18086,10 +18073,8 @@ export class OrchestratorService extends EventEmitter {
         workspacePath: checkpointCwd!,
         presentationMessageStart: turnPresentationStart,
         presentationMessageEnd: session.messages.length,
-        nativeContextStartBoundary: turnNativeStartBoundary,
-        nativeContextBoundary: nativeContextBoundary(
-          this.nativeContext, state === 'completed' ? 'turn completed outside a partial tool call/result boundary' : undefined
-        )
+        conversationStartBoundary: turnStartBoundary,
+        conversationBoundary: conversationBoundaryOf(session.messages)
       }
       if (how?.endOnly && !conversationDirectory) {
         new ThreadActionService(threadDir).recordTurnEndOnly(checkpointOptions, state)
@@ -18098,7 +18083,7 @@ export class OrchestratorService extends EventEmitter {
       // The end reads the folder afresh, once for all its callers (`repositoryFacts.ts`): HEAD and the branch are where
       // the agent left them.
       const action = conversationDirectory
-        ? new ConversationActionService(conversationDirectory).settle(turnId, session.messages.length, checkpointOptions.nativeContextBoundary, state, conversationToolsUsed, session.executionLease!, snapshotsOff, snapshotsNotCovered)
+        ? new ConversationActionService(conversationDirectory).settle(turnId, session.messages.length, checkpointOptions.conversationBoundary, state, conversationToolsUsed, session.executionLease!, snapshotsOff, snapshotsNotCovered)
         : await (async () => {
           openRepositoryFacts()
           try { return await new ThreadActionService(threadDir).checkpointExistingTurn(checkpointOptions, turnStartSha!, state) } finally { closeRepositoryFacts() }
@@ -18269,7 +18254,7 @@ export class OrchestratorService extends EventEmitter {
     const compactedContext = (): RecoveredContext => ({
       messages: getActiveMessages(this.nativeContext),
       contextSummary: getCompactionSummary(this.nativeContext),
-      nativeHistory: nativeAgentHistory(this.nativeContext, turnNativeStartBoundary.messageIndex)
+      nativeHistory: nativeAgentHistory(this.nativeContext, turnNativeStartIndex)
     })
     // Prompt-injected runtimes keep their own transcript; their reply and reported metrics reach
     // the canonical transcript once, through `commitPromptTurn`.
@@ -18407,7 +18392,7 @@ export class OrchestratorService extends EventEmitter {
         contextSummary: handoffs?.replaceHistory ? undefined : getCompactionSummary(this.nativeContext),
         images,
         appletInstructions: this.appletStore ? this.appletCatalogue() : undefined,
-        nativeHistory: handoffs?.replaceHistory ? '' : nativeAgentHistory(this.nativeContext, turnNativeStartBoundary.messageIndex),
+        nativeHistory: handoffs?.replaceHistory ? '' : nativeAgentHistory(this.nativeContext, turnNativeStartIndex),
         ...(handoffs?.historyHandedOver ? { historyHandedOver: true } : {}),
         // A branch forked for this very turn holds the parent's history: it stays trusted even when
         // planning failed after it was made.
@@ -18600,13 +18585,7 @@ export class OrchestratorService extends EventEmitter {
           this.clearLastTurnUsage()
           this.commitActiveNativeMessages(handoffs && !checkpoint ? handoffs.canonical(nativeMessages) : nativeMessages, checkpoint)
           if (session.drainedExternalSteerIds.size > 0) {
-            this.nativeContext = {
-              ...this.nativeContext,
-              acceptedSteerItemIds: Array.from(new Set([
-                ...(this.nativeContext.acceptedSteerItemIds ?? []),
-                ...session.drainedExternalSteerIds
-              ]))
-            }
+            this.recordAcceptedSteers(session, [...session.drainedExternalSteerIds])
           }
           this.persist(true)
           // The fork or merge-back history this turn was handed is canonical now (SPEC §16.2).
@@ -18723,9 +18702,7 @@ export class OrchestratorService extends EventEmitter {
             : stripSpokenSteerPreamble(text).text
           // The saved history keeps the images with the text, so a later turn sees them too.
           this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(savedText, images))
-          this.nativeContext.acceptedSteerItemIds = Array.from(new Set([
-            ...(this.nativeContext.acceptedSteerItemIds ?? []), ...ids
-          ]))
+          this.recordAcceptedSteers(session, ids, savedText, images)
           this.persist(true)
           if (token !== undefined) {
             this.acknowledgeDrainedSteers(session, ids)
@@ -19772,6 +19749,44 @@ export class OrchestratorService extends EventEmitter {
    * Remove steer queue entries only after their content and IDs are durable: the items `ids` names (one accepted
    * drain), or every drained item.
    */
+  private recordAcceptedSteers(
+    session: ThreadSession,
+    ids: readonly string[],
+    fallbackText?: string,
+    fallbackImages?: ChatImageAttachment[]
+  ): void {
+    if (ids.length === 0) return
+    const pending = new Set(ids)
+    for (let index = 0; index < session.messages.length; index += 1) {
+      const message = session.messages[index]!
+      if (message.role === 'user' && message.steerItemId && pending.has(message.steerItemId)) {
+        if (!message.steerAccepted) session.messages[index] = { ...message, steerAccepted: true }
+        pending.delete(message.steerItemId)
+      }
+    }
+    for (const id of pending) {
+      session.messages.push({
+        id: uuidv4(),
+        role: 'user',
+        content: fallbackText ?? '',
+        timestamp: new Date().toISOString(),
+        ...(fallbackImages?.length ? { images: fallbackImages } : {}),
+        steered: true,
+        steerItemId: id,
+        steerAccepted: true,
+        hidden: true
+      })
+    }
+  }
+
+  private acceptedSteerIds(messages: readonly ChatMessage[]): Set<string> {
+    const ids = new Set<string>()
+    for (const message of messages) {
+      if (message.steerItemId && message.steerAccepted === true) ids.add(message.steerItemId)
+    }
+    return ids
+  }
+
   private acknowledgeDrainedSteers(session: ThreadSession, ids: string[] = [...session.drainedExternalSteerIds]): void {
     if (ids.length === 0) return
     const acceptedIds = new Set(ids)
@@ -19780,13 +19795,6 @@ export class OrchestratorService extends EventEmitter {
       : this.dropAcceptedSteers(session.queue, acceptedIds)
     for (const id of ids) session.drainedExternalSteerIds.delete(id)
     this.emitQueueUpdated(session.threadId, session.queue)
-    const accepted = new Set(this.nativeContext.acceptedSteerItemIds ?? [])
-    for (const id of ids) accepted.delete(id)
-    this.nativeContext = {
-      ...this.nativeContext,
-      acceptedSteerItemIds: accepted.size > 0 ? [...accepted] : undefined
-    }
-    this.persist(true)
   }
 
   /**
@@ -19872,27 +19880,12 @@ export class OrchestratorService extends EventEmitter {
         session.queue = mutateDurableQueue(store, threadId, (disk) => {
           // Provenance inside the same critical section as reclaim/claim (fail closed).
           const data = store.loadThreadData(threadId)
-          const nativeAcceptedQueueIds = new Set(data.llmContext?.acceptedQueueItemIds ?? [])
-          const transcriptAcceptedQueueIds = new Set(
+          const acceptedIds = new Set(
             data.messages
               .filter((message) => typeof message.queueItemId === 'string')
               .map((message) => message.queueItemId as string)
           )
-          const ambiguous = disk.find((item) =>
-            transcriptAcceptedQueueIds.has(item.id) !== nativeAcceptedQueueIds.has(item.id)
-          )
-          if (ambiguous) {
-            throw new Error(`QUEUE_PROVENANCE_UNAVAILABLE:${ambiguous.id}`)
-          }
-          const acceptedIds = new Set(
-            data.messages
-              .filter((message) =>
-                typeof message.queueItemId === 'string' &&
-                nativeAcceptedQueueIds.has(message.queueItemId)
-              )
-              .map((message) => message.queueItemId as string)
-          )
-          const acceptedSteerIds = new Set(data.llmContext?.acceptedSteerItemIds ?? [])
+          const acceptedSteerIds = this.acceptedSteerIds(data.messages)
           // Opportunistically complete accepted claims whose queue-file complete failed earlier.
           // Does not release unaccepted live-owner claims.
           const cleaned = reclaimAbandonedClaims(disk, {
@@ -20302,7 +20295,7 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Startup, and before each claim after a turn: messages sent with Steer into a turn that has ended (the previous
    * daemon's, or one here that ended before it reported them read) are still `steering` on disk, and no turn will read
-   * them. One the provider accepted (its id is saved in `acceptedSteerItemIds`, the daemon died before
+   * them. One the provider accepted (`steerAccepted: true` on its message, the daemon died before
    * the queue dropped it) is dropped now, as the drain's claim does. The others go back first in the queue, in the
    * order they were steered, as a Stop hands them back (`returnUnreadSteerItems`), and the startup drain runs them
    * once, as turns of their own, before what was queued behind them. That give-back is at-least-once: a steer handed
@@ -20329,20 +20322,12 @@ export class OrchestratorService extends EventEmitter {
       const store = this.threadStore
       const threadId = session.threadId
       // What was accepted is read from disk, under the queue lock, as the claim reads it: another process may have
-      // accepted a steer and saved its id, then died before it dropped the row, and this process's memory never saw
-      // that id. A read that fails throws, and the queue is left as it was.
+      // accepted a steer and persisted `steerAccepted` on its message, then died before it dropped the row, and this
+      // process's memory never saw it. A read that fails throws, and the queue is left as it was.
       session.queue = mutateDurableQueue(store, threadId, (items) =>
-        settle(items, new Set(store.loadThreadData(threadId).llmContext?.acceptedSteerItemIds ?? [])))
+        settle(items, this.acceptedSteerIds(store.loadThreadData(threadId).messages)))
     } else {
-      session.queue = settle(session.queue, new Set(session.nativeContext.acceptedSteerItemIds ?? []))
-    }
-    if (taken.length) {
-      // As the acknowledgement would have: the ids leave this process's own record once their items have left the
-      // queue. Nothing is saved for it. Ids another process saved stay on disk, where they match no row any more,
-      // and this memory, which may be older than that process's, is not written back over them.
-      const own = session.nativeContext.acceptedSteerItemIds ?? []
-      const left = own.filter((id) => !taken.includes(id))
-      if (left.length !== own.length) session.nativeContext = { ...session.nativeContext, acceptedSteerItemIds: left.length ? left : undefined }
+      session.queue = settle(session.queue, this.acceptedSteerIds(session.messages))
     }
     // The copy of each returned steer inside the turn it was steered into, found by the queue item it is a copy of
     // (`steerItemId`), never by its words: an earlier message with the same text stays.
@@ -20642,14 +20627,6 @@ export class OrchestratorService extends EventEmitter {
         })
         session.queue = readDurableQueue(this.threadStore, session.threadId)
         this.emitQueueUpdated(session.threadId, session.queue)
-        if (completed && session.nativeContext.acceptedQueueItemIds?.includes(itemId)) {
-          const remaining = session.nativeContext.acceptedQueueItemIds.filter((id) => id !== itemId)
-          session.nativeContext = {
-            ...session.nativeContext,
-            acceptedQueueItemIds: remaining.length > 0 ? remaining : undefined
-          }
-          this.persist(true)
-        }
         return completed
       } catch (err) {
         this.emit('queue-drain-failed', {
@@ -20913,7 +20890,7 @@ export class OrchestratorService extends EventEmitter {
           actor: { kind: 'agent', id: agent.id }, workspacePath: agent.worktreePath,
           externalEffects: [{ kind: 'unknown', reversible: false, description: 'Child tools may affect ignored files or external services; Mousse records the files only.' }],
           presentationMessageStart: 0, presentationMessageEnd: 0,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
+          conversationBoundary: { headEntryId: null }
         }, base, 'completed')
         const report = await buildSubagentResultReportAsync({
           cwd: agent.worktreePath, workedIn: agent.worktreePath, shared: false, baseSha: base, resultSha: workerAction.endSha,
@@ -20992,28 +20969,31 @@ export class OrchestratorService extends EventEmitter {
     return logs
   }
 
-  validateConversationActionRestore(threadId: string, action: import('../../shared/threadActions').ThreadAction, kind: 'undo' | 'redo'): void {
+  validateConversationActionRestore(threadId: string, action: import('../../shared/threadActions').ThreadAction, _kind: 'undo' | 'redo'): void {
     assertConversationBoundary(action)
     const directory = this.resolveThreadDir(threadId)
     if (directory && (new ThreadWorkspaceManager(directory).load()?.conversationBranchId ?? 'main') !== action.conversationBranchId) throw new Error('Conversation recovery requires the active branch.')
     const session = this.getOrCreateSession(threadId)
-    const start = action.nativeContextStartBoundary!, end = action.nativeContextBoundary
-    const count = session.nativeContext.messages.length
-    const desired = kind === 'undo' ? start.messageIndex : end.messageIndex
-    const source = kind === 'undo' ? end.messageIndex : start.messageIndex
-    if (count !== desired && count !== source || (session.nativeContext.compaction?.generation ?? 0) !== start.compactionGeneration || session.messages.length !== action.presentationMessageEnd || session.messages.slice(action.presentationMessageStart, action.presentationMessageEnd).some((message) => message.turnId !== action.turnId)) throw new Error('Conversation context no longer matches the recorded turn boundary.')
-    if (kind === 'redo' && end.messageIndex - count > (session.nativeContext.retiredMessages?.length ?? 0)) throw new Error('Conversation redo context archive is incomplete.')
+    const startHead = conversationBoundaryOf(session.messages, action.presentationMessageStart).headEntryId
+    const endHead = conversationBoundaryOf(session.messages, action.presentationMessageEnd).headEntryId
+    if (
+      session.messages.length !== action.presentationMessageEnd ||
+      startHead !== action.conversationStartBoundary!.headEntryId ||
+      endHead !== action.conversationBoundary.headEntryId ||
+      session.messages.slice(action.presentationMessageStart, action.presentationMessageEnd).some((message) => message.turnId !== action.turnId)
+    ) {
+      throw new Error('Conversation context no longer matches the recorded turn boundary.')
+    }
   }
 
   /** Rewind the visible/model lineage after conversation undo without erasing audit events. */
   restoreConversationBoundary(
     threadId: string,
     presentationMessageStart: number,
-    boundary: NativeContextBoundary
+    _boundary: ConversationBoundary
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot restore conversation context while a turn is running.')
-    const context = session.nativeContext
     this.sessionAls.run(session, () => {
       const undoneTurns = new Set<string>()
       for (let index = Math.max(0, presentationMessageStart); index < session.messages.length; index += 1) {
@@ -21032,23 +21012,8 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('the kept answers of an undone turn could not be removed', { threadId, error: error instanceof Error ? error.message : String(error) })
       }
-      const cut = Math.max(0, Math.min(boundary.messageIndex, context.messages.length))
-      const removed = context.messages.slice(cut)
-      session.nativeContext = {
-        ...context,
-        version: 2,
-        messages: context.messages.slice(0, cut),
-        retiredMessages: [
-          ...(context.retiredMessages ?? []),
-          ...removed
-        ],
-        activeStartIndex: Math.max(0, Math.min(boundary.activeStartIndex ?? 0, cut)),
-        revision: (context.revision ?? 0) + 1,
-        compaction: boundary.compaction ? structuredClone(boundary.compaction) : undefined,
-        acceptedQueueItemIds: structuredClone(boundary.acceptedQueueItemIds ?? []),
-        acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
-        lastTurnUsage: undefined
-      }
+      const nextRevision = (session.nativeContextIfAvailable?.revision ?? 0) + 1
+      session.nativeContext = nativeContextFromTranscript(session.messages, nextRevision)
       // The window the runtime reported was of the history before this.
       this.providerContexts.delete(threadId)
       this.persist(true)
@@ -21061,13 +21026,10 @@ export class OrchestratorService extends EventEmitter {
     threadId: string,
     presentationMessageStart: number,
     presentationMessageEnd: number,
-    boundary: NativeContextBoundary
+    _boundary: ConversationBoundary
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot redo conversation context while a turn is running.')
-    const needed = Math.max(0, boundary.messageIndex - session.nativeContext.messages.length)
-    const retired = session.nativeContext.retiredMessages ?? []
-    if (needed > retired.length) throw new Error('Conversation redo context archive is incomplete.')
     this.sessionAls.run(session, () => {
       for (
         let index = Math.max(0, presentationMessageStart);
@@ -21081,18 +21043,8 @@ export class OrchestratorService extends EventEmitter {
           hidden: hiddenBeforeUndo ? true : undefined
         }
       }
-      const restored = needed > 0 ? retired.slice(-needed) : []
-      session.nativeContext = {
-        ...session.nativeContext,
-        messages: [...session.nativeContext.messages, ...structuredClone(restored)],
-        retiredMessages: needed > 0 ? retired.slice(0, -needed) : retired,
-        activeStartIndex: Math.max(0, Math.min(boundary.activeStartIndex ?? 0, boundary.messageIndex)),
-        revision: (session.nativeContext.revision ?? 0) + 1,
-        compaction: boundary.compaction ? structuredClone(boundary.compaction) : undefined,
-        acceptedQueueItemIds: structuredClone(boundary.acceptedQueueItemIds ?? []),
-        acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
-        lastTurnUsage: undefined
-      }
+      const nextRevision = (session.nativeContextIfAvailable?.revision ?? 0) + 1
+      session.nativeContext = nativeContextFromTranscript(session.messages, nextRevision)
       // The window the runtime reported was of the history before this.
       this.providerContexts.delete(threadId)
       this.persist(true)

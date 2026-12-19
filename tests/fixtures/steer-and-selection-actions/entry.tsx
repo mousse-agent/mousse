@@ -22,8 +22,7 @@ const messages: ChatMessage[] = [
 
 useAppStore.setState({ activeThreadId: 'thread', profileId: 'profile', threads: [{ id: 'thread', name: 'Fix the build' } as Thread] })
 // The turn's history, so the prompt actions are the real ones (Repeat this included) rather than a bare toolbar.
-const proof = { compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
-const actions = [{ id: 'action-t1', turnId: 't1', conversationBranchId: 'main', state: 'completed', nativeContextStartBoundary: { messageIndex: 0, ...proof }, nativeContextBoundary: { messageIndex: 5, ...proof } }]
+const actions = [{ id: 'action-t1', turnId: 't1', conversationBranchId: 'main', state: 'completed', conversationStartBoundary: { headEntryId: null }, conversationBoundary: { headEntryId: 'a2' } }]
 ;(window as unknown as { mousse: unknown }).mousse = { actions: { list: async () => ({ actions, receipts: [], journalGeneration: 1, activeBranchId: 'main' }) } }
 let setPaneWidth: (width: string) => void = () => {}
 const root = createRoot(document.getElementById('root')!)

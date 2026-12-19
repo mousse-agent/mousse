@@ -390,15 +390,20 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     const { first, c } = await w.queuedBehindTurn()
     const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
     mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
-    // On disk, C's id is saved as accepted (the other process's write); this process's memory never saw it.
+    // On disk, C's steer message is saved as accepted (the other process's write); this process's memory never saw it.
     const load = w.d.store.loadThreadData.bind(w.d.store)
     vi.spyOn(w.d.store, 'loadThreadData').mockImplementation((threadId: string) => {
       const data = load(threadId)
       if (threadId !== w.thread.id) return data
-      const llmContext = data.llmContext ?? { messages: [] }
-      return { ...data, llmContext: { ...llmContext, acceptedSteerItemIds: [...(llmContext.acceptedSteerItemIds ?? []), c.id] } } as typeof data
+      return {
+        ...data,
+        messages: [
+          ...data.messages,
+          { id: 'peer-steer-c', role: 'user', content: 'C', timestamp: new Date().toISOString(), steered: true, steerItemId: c.id, steerAccepted: true, hidden: true }
+        ]
+      }
     })
-    expect(w.d.orch.getOrCreateSession(w.thread.id).nativeContext.acceptedSteerItemIds ?? []).not.toContain(c.id)
+    expect(w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.steerItemId === c.id && m.steerAccepted)).toBe(false)
 
     w.adapter.release('first')
     await first
@@ -408,7 +413,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.adapter.steers).toEqual([])
     expect(w.shownUserMessages()).toEqual(['first', 'A', 'B'])
     // Nothing from disk is copied into this process's memory.
-    expect(w.d.orch.getOrCreateSession(w.thread.id).nativeContext.acceptedSteerItemIds ?? []).not.toContain(c.id)
+    expect(w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.steerItemId === c.id && m.steerAccepted)).toBe(false)
   })
 
   it('a failure while returning leftover steers ends the drain as failed and claims nothing; the next drain runs them', async () => {
@@ -882,7 +887,7 @@ describe('A steer is accepted by its own drain token', () => {
     const shownUserMessages = () => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)
     /** How many times `text` is a user message of the model's context. */
     const inContext = (text: string) => d.orch.getNativeContext(thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message).includes(JSON.stringify(text))).length
-    const acceptedIds = () => d.orch.getNativeContext(thread.id).acceptedSteerItemIds ?? []
+    const acceptedIds = () => d.orch.getOrCreateSession(thread.id).messages.filter((m) => m.steerItemId && m.steerAccepted === true).map((m) => m.steerItemId!)
     const idle = async (label: string): Promise<void> => {
       await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && readDurableQueue(d.store, thread.id).length === 0 && d.engine.getActiveRun(thread.id) === null, label)
       await new Promise((resolve) => setTimeout(resolve, 100))

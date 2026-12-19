@@ -129,8 +129,8 @@ describe('undo and revert through the protocol (SPEC §16.3)', () => {
     const { action } = await new ThreadActionService(directory).runCheckpointedAction({
       ...actionOptions(workspace, `code-${name}`), threadId: thread.id,
       actor: { kind: 'workflow', id: 'run' }, runId: 'run',
-      presentationMessageStart: 0, presentationMessageEnd: 0, nativeContextStartBoundary: undefined,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
+      presentationMessageStart: 0, presentationMessageEnd: 0, conversationStartBoundary: undefined,
+      conversationBoundary: { headEntryId: null }
     }, () => writeFileSync(join(workspace, 'value.txt'), 'agent code\n'))
     return { thread, workspace, action }
   }

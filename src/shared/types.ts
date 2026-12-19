@@ -1053,6 +1053,8 @@ export interface ChatMessage {
    * before it reads the steer hides exactly this copy, never another message with the same words.
    */
   steerItemId?: string
+  /** Set once the provider accepted the steered message; durable proof for restart recovery. */
+  steerAccepted?: true
   /** Durable model-context input that is intentionally omitted from the user-facing transcript. */
   hidden?: boolean
   /** Original presentation visibility while a conversation-undo is active. */
@@ -2260,10 +2262,6 @@ export interface NativeLlmContext {
   activeStartIndex: number
   /** Incremented whenever provider-visible history or its checkpoint changes. */
   revision?: number
-  /** Durable admission evidence for queued turns; must agree with the transcript. */
-  acceptedQueueItemIds?: string[]
-  /** Steer queue IDs whose content has been checkpointed into native history. */
-  acceptedSteerItemIds?: string[]
   compaction?: NativeCompactionCheckpoint
   /**
    * Where the last `/clear` started the context again: the messages before it are kept for the record

@@ -78,7 +78,7 @@ export class CodeRevertService {
       parentActionId: latest?.id,
       presentationMessageStart: latest?.presentationMessageEnd ?? 0,
       presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-      nativeContextBoundary: latest?.nativeContextBoundary ?? target.nativeContextBoundary,
+      conversationBoundary: latest?.conversationBoundary ?? target.conversationBoundary,
       startSha, endSha: end.sha, commits: [], childIntegrations: [],
       changedPaths: await changedPathsAsync(workspacePath, startSha, end.sha), externalEffects: target.externalEffects, reversible: true,
       git: (await describeGitAsync(workspacePath, startSha, end)).record, ...(notice ? { notice } : {}),
