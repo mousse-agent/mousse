@@ -797,4 +797,38 @@ describe('a value sent with a message, read slower than it comes', () => {
     await new Promise((resolve) => setImmediate(resolve))
     expect(credit()).toBeGreaterThan(given)
   })
+
+  it('keeps an inbound connection with no conn.up grant unattached until a valid granted stream matches the peer', async () => {
+    const p = pipe()
+    let known: { node: NodeId; grant: string; endpoint: string } | undefined
+    const attached: Array<{ grant?: string; role?: string; streams: string[] }> = []
+    const helper = new EngineHelper(new AppChannel(p.app), {
+      peers: {
+        byIdentity: (identity, grant) =>
+          known && known.endpoint === identity && (grant === undefined || known.grant === grant) ? known : undefined
+      },
+      attach: async (connection) => {
+        const seen = { grant: connection.grant, role: connection.role, streams: [] as string[] }
+        attached.push(seen)
+        connection.onStream((stream) => seen.streams.push(stream.label))
+      },
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'in' }))
+    // Ungranted or unknown-label streams on an ungranted connection are refused and never attach it.
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 1, label: 'mousse.rpc', class: 'interactive' }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 2, label: 'mousse.unknown', class: 'interactive', grant: 7, role: 'view' }))
+    // Valid granted stream arriving before the peer row is saved waits until claim.
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 3, label: 'mousse.hello', class: 'interactive', grant: 7, role: 'view' }))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(resets(p.written)).toEqual([1, 2])
+    expect(attached).toEqual([])
+    known = { node: 'node' as NodeId, grant: '9', endpoint: 'ab' }
+    helper.claim('ab')
+    expect(attached).toEqual([])
+    known = { node: 'node' as NodeId, grant: '7', endpoint: 'ab' }
+    helper.claim('ab')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(attached).toEqual([{ grant: '7', role: 'view', streams: ['mousse.hello'] }])
+  })
 })

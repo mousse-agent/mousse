@@ -16,7 +16,7 @@ import type { NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineDirectInvite } from '../../src/shared/netEngine/local'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
+import { Fabric, deviceState, eventually, rowFor, type Computer } from './checks/harness'
 
 const FEATURES = ['invite-way', 'route-readiness', 'grant-roles', 'pair-with-ip']
 
@@ -100,6 +100,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
   fabric.network.features = [...FEATURES]
   afterEach(() => {
     fabric.network.holdCommits = false
+    fabric.network.provisionalUnnamed = undefined
   })
   afterAll(() => fabric.close(), 60_000)
 
@@ -167,6 +168,27 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await caller.dispatch('netEngine.join.direct.dismiss', { join }, true)
     expect(joinOf(caller, join)).toBeUndefined()
   })
+
+  // The helper names no grant on a connection that comes up while its grant is provisional; the device's first stream
+  // commits the grant and names it. That connection is the one the device keeps, so it must be served on it.
+  it.each(['commit-first', 'stream-first'] as const)(
+    'serves a first-time device on the connection it came up on before its grant committed (%s)',
+    async (order) => {
+      fabric.network.provisionalUnnamed = order
+      const owner = await computer(fabric, `ip-unnamed-owner-${order}`),
+        caller = await computer(fabric, `ip-unnamed-caller-${order}`)
+      // As a phone does, the caller keeps the connection it paired on and dials no other.
+      caller.fake!.hold('dial')
+      const shown = await invite(owner)
+      await typeIn(caller, shown, shown.code)
+      await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
+      await eventually(() => expect(rowFor(owner, caller)).toMatchObject({ ways: 'in' }))
+      const node = rowFor(owner, caller)!.localId
+      expect(policyOf(owner, node)).toMatchObject(VIEW)
+      // Served on that connection: Connected, never Offline until something restarts.
+      await eventually(() => expect(deviceState(owner, node)).toBe('connected'))
+    }
+  )
 
   it('keeps a known device’s access through a re-pair it cancels, and changes it only when the new grant commits', async () => {
     const owner = await computer(fabric, 'ip-again-owner'),
