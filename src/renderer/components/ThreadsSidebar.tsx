@@ -1196,8 +1196,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const attention = threadAttention(rolledUpActivity[thread.id] ?? listedActivity[thread.id])
       const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
       if (needsInput) waiting.add(thread.id)
-      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput)
-      const atWork = !thread.pinnedAt && (held ? lastWorkingIds.current.has(thread.id) : !needsInput && attention === 'working')
+      // A pin moves the open thread up at once; a row being renamed waits for the rename to end.
+      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput && !thread.pinnedAt)
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : !thread.pinnedAt && !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working, waitingIds: waiting }

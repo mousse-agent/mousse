@@ -157,4 +157,29 @@ describe('Pinned threads in the Threads list', () => {
     // Unpinned work still folds into Working while Group by status is on.
     expect(inWorking().includes('review')).toBe(byStatus)
   })
+
+  it('keeps a row being renamed, and the name typed so far, in Working when it is pinned from elsewhere', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => { working()!.querySelector('[data-thread-id="build"] .threads-sidebar-card-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const input = () => host.querySelector<HTMLInputElement>('.threads-sidebar-rename-input')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input()!, 'Build the nightly')
+      input()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => useAppStore.setState({ threads: useAppStore.getState().threads.map((entry) => (entry.id === 'build' ? { ...entry, pinnedAt: at } : entry)) }))
+    expect(inWorking()).toContain('build')
+    expect(input()?.value).toBe('Build the nightly')
+    // Once the rename ends, the pinned thread goes up to the top.
+    act(() => { input()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(listed()[0]).toBe('build')
+    expect(inWorking()).not.toContain('build')
+  })
+
+  it('moves the open thread up as soon as it is pinned, though it is at work', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    expect(inWorking()).toContain('build')
+    act(() => useAppStore.setState({ threads: useAppStore.getState().threads.map((entry) => (entry.id === 'build' ? { ...entry, pinnedAt: at } : entry)) }))
+    expect(listed()[0]).toBe('build')
+  })
 })
