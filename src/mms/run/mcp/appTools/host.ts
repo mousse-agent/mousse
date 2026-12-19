@@ -1,6 +1,5 @@
 import type { Ref } from '../../../../shared/ref'
 import type { ThreadRefOpening } from '../../../refs/threadRefs'
-import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
@@ -491,7 +490,6 @@ export interface AppToolHost extends DelegationToolsHost {
   }
   /** The run engine of the thread tools (`thread_read`, the queue, fork and merge-back); MCP only. */
   engine?: RunEngine
-  browserRuntime?(): BrowserRuntimePort | undefined
   skills?(): SkillsRegistry | undefined
   /** The profile's Skills settings, read when a model asks for a skill. */
   skillSettings?(): MousseIntegrationsSettings['skills']
@@ -508,6 +506,8 @@ export interface AppToolHost extends DelegationToolsHost {
   /** Continuous daemon PR watching (`watch_pull_request`, `unwatch_pull_request`); read at call time. */
   pullRequestWatch?(): import('../../../git/PullRequestWatchService').PullRequestWatchService | undefined
   web?: WebTools
+  /** The profile's agent browser (`browser_*` tools); read at call time. */
+  browser?(): import('../../../browser/AgentBrowser').AgentBrowser | undefined
   devGui?: DevGuiTools
   /**
    * The host serves `git_status` and `git_diff` (they read through `git/scopedRead`); absent: no git

@@ -265,7 +265,7 @@ describe('the chat of a bot of another computer', () => {
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
   })
 
-  it('with Use bot access there, shows only what works from here: About to read, a side panel with its browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
+  it('with Use bot access there, shows only what works from here: About to read, a view of its remote browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
     expect(button('About Inbox helper')).toBeDefined()
     // Its browser is watched, its terminal opened and its files browsed from here at Use; Agent settings are read only there.

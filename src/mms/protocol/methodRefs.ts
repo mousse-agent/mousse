@@ -72,6 +72,8 @@ const DECLARED = {
   'bots.remote.list': { keys: 'bot', result: { bots: ['bots[].id'] } },
   'bots.remote.file': BOT_KEYS,
   'bots.remote.files': BOT_KEYS,
+  'bots.remote.browserView': BOT_KEYS,
+  'bots.remote.browserControl': BOT_KEYS,
   'bots.remote.webPicture': BOT_KEYS,
   // The bot moves: `previousBotId` is its ref before the move.
   'bots.transfer': { keys: 'bot', result: { bots: ['previousBotId'] } },

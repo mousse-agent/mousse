@@ -134,36 +134,6 @@
     "digest": "a7b1d371766a3165",
     "security": "f6de1278fc74cc34"
   },
-  "browser.view.files": {
-    "version": 3,
-    "digest": "05241b1a48179212",
-    "security": "47802bb364681d96"
-  },
-  "browser.view.get": {
-    "version": 1,
-    "digest": "e65b8538fa7d816f",
-    "security": "60219ce49c8ee245"
-  },
-  "browser.view.hold": {
-    "version": 1,
-    "digest": "c92eb16b0510865c",
-    "security": "bd61f8ed269941e4"
-  },
-  "browser.view.resume": {
-    "version": 1,
-    "digest": "4e196948738dba7a",
-    "security": "bd61f8ed269941e4"
-  },
-  "browser.view.send": {
-    "version": 2,
-    "digest": "ef56c7640a09e8f8",
-    "security": "bd61f8ed269941e4"
-  },
-  "browser.view.tab": {
-    "version": 1,
-    "digest": "c92eb16b0510865c",
-    "security": "bd61f8ed269941e4"
-  },
   "chatReferences.resolve": {
     "version": 1,
     "digest": "55286740fccc87da",

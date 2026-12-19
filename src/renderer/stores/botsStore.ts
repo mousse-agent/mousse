@@ -31,7 +31,6 @@ import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteB
 import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
-import { useBotBrowserStore } from './botBrowserStore'
 import { notSentOnItsWay, sendUntilSettled, settleBotSend } from './botSendRetry'
 
 /**
@@ -1306,9 +1305,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (spokenText !== undefined) throw new Error(MESSAGE_TOO_LONG)
         return
       }
-      // The owner speaks to the bot (an answer to its question, or more work): its browser, if this window holds it, goes
-      // back to it first. Nothing waits for that.
-      useBotBrowserStore.getState().answered(botId)
       const owner = epoch
       // The same words sent again after a failure reuse their request id, so they are not sent twice. Words sent
       // again while the first are still on their way are a second message, with their own id.

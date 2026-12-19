@@ -1,5 +1,10 @@
 import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
+import type {
+  RemoteBotBrowserControl,
+  RemoteBotBrowserControlParams,
+  RemoteBotBrowserViewResult
+} from '../../shared/bots/personal/remoteBrowser'
 import type { BotChatGrantView, BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
@@ -42,6 +47,14 @@ export interface PersonalBotsClient {
    * that folder, '' for the folder itself. Its files open with `remoteFile`. An older service lacks it and rejects.
    */
   remoteFolder(botId: string, path: string): Promise<BotFolderListing>
+  /**
+   * One fresh picture of a remote bot's browser (`bots.remote.browserView`). Never cached or stored.
+   */
+  remoteBrowserView(botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
+  /**
+   * Ephemeral take/release/input on a remote bot's browser (`bots.remote.browserControl`). Never retried.
+   */
+  remoteBrowserControl(params: RemoteBotBrowserControlParams): Promise<RemoteBotBrowserControl>
   /**
    * A picture from the web a message of a bot of another computer shows, by the content hash that message gives: its
    * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
@@ -192,6 +205,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
       botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}), ...(messageId ? { messageId } : {})
     }),
     remoteFolder: (botId, path) => elsewhere('bots.remote.files', { botId, path }),
+    remoteBrowserView: (botId, tabId) => elsewhere('bots.remote.browserView', { botId, ...(tabId !== undefined ? { tabId } : {}) }),
+    remoteBrowserControl: (params) => elsewhere('bots.remote.browserControl', params),
     remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,

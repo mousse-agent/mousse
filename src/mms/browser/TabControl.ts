@@ -1,0 +1,145 @@
+type Control =
+  | { kind: 'idle' }
+  | { kind: 'agent'; runId: string }
+  | { kind: 'human'; connection: AbortSignal; interrupted: string | null }
+  | { kind: 'paused'; interrupted: string }
+  | { kind: 'closed' }
+
+let nextEpoch = 0
+
+/**
+ * One per live tab in MMS. Callers resolve access first and supply the authenticated
+ * connection or run. A queued action carries the epoch of the page it was based on.
+ */
+export class TabControl {
+  private state: Control = { kind: 'idle' }
+  private revision = ++nextEpoch
+  private pending = new AbortController()
+
+  /** `onChange` hears every change of holder or epoch, after pending work was cancelled. */
+  constructor(private readonly onChange?: () => void) {}
+
+  get current() {
+    return { ...this.state, epoch: this.revision }
+  }
+
+  private change(next: Control): void {
+    const previous = this.pending
+    if (this.state.kind === 'human') this.state.connection.removeEventListener('abort', this.disconnected)
+    this.state = next
+    if (next.kind === 'human') next.connection.addEventListener('abort', this.disconnected, { once: true })
+    this.revision = ++nextEpoch
+    this.pending = new AbortController()
+    // Abort listeners can synchronously inspect the new owner.
+    previous.abort()
+    this.onChange?.()
+  }
+
+  private check(epoch: number): void {
+    if (this.state.kind === 'closed') throw new Error('Tab closed')
+    if (epoch !== this.revision) throw new Error('Tab changed. Observe it again.')
+  }
+
+  claim(runId: string): void {
+    const state = this.state
+    if (state.kind === 'agent' && state.runId === runId) return
+    if (state.kind !== 'idle') throw new Error('Tab unavailable to this run')
+    this.change({ kind: 'agent', runId })
+  }
+
+  takeOver(connection: AbortSignal, epoch: number): void {
+    this.check(epoch)
+    connection.throwIfAborted()
+    const state = this.state
+    if (state.kind === 'human' && state.connection === connection) return
+    const interrupted = state.kind === 'agent' ? state.runId
+      : state.kind === 'paused' || state.kind === 'human' ? state.interrupted : null
+    this.change({ kind: 'human', connection, interrupted })
+  }
+
+  handBack(connection: AbortSignal, epoch: number): void {
+    const { interrupted } = this.holder(connection, epoch)
+    this.change(interrupted === null ? { kind: 'idle' } : { kind: 'agent', runId: interrupted })
+  }
+
+  private readonly disconnected = () => {
+    const state = this.state
+    if (state.kind !== 'human') return
+    this.change(state.interrupted === null ? { kind: 'idle' } : { kind: 'paused', interrupted: state.interrupted })
+  }
+
+  endRun(runId: string): void {
+    const state = this.state
+    if (state.kind === 'human' && state.interrupted === runId) this.change({ ...state, interrupted: null })
+    else if ((state.kind === 'agent' && state.runId === runId) || (state.kind === 'paused' && state.interrupted === runId)) {
+      this.change({ kind: 'idle' })
+    }
+  }
+
+  navigated(): void {
+    if (this.state.kind !== 'closed') this.change(this.state)
+  }
+
+  close(): void {
+    if (this.state.kind !== 'closed') this.change({ kind: 'closed' })
+  }
+
+  agentInput(runId: string, epoch: number): AbortSignal {
+    this.check(epoch)
+    if (this.state.kind !== 'agent' || this.state.runId !== runId) throw new Error('Run does not control this tab')
+    return this.pending.signal
+  }
+
+  private holder(connection: AbortSignal, epoch: number) {
+    this.check(epoch)
+    if (this.state.kind !== 'human' || this.state.connection !== connection) throw new Error('Take over this tab first')
+    return this.state
+  }
+
+  humanInput(connection: AbortSignal, epoch: number): AbortSignal {
+    this.holder(connection, epoch)
+    return this.pending.signal
+  }
+}
+
+/** Control exists only for tabs seen on the current profile's live host. */
+export class TabControls {
+  private readonly tabs = new Map<string, { version: number; control: TabControl }>()
+
+  /** `changed` hears each tab's control change, its close included. */
+  constructor(private readonly changed?: (id: string, control: TabControl) => void) {}
+
+  reconcile(live: readonly { id: string; documentVersion: number }[]): void {
+    const versions = new Map(live.map(tab => [tab.id, tab.documentVersion]))
+    for (const [id, entry] of this.tabs) {
+      const version = versions.get(id)
+      if (version === undefined) {
+        this.tabs.delete(id)
+        entry.control.close()
+      } else if (version > entry.version) {
+        entry.version = version
+        entry.control.navigated()
+      }
+    }
+  }
+
+  observe(id: string, version: number): TabControl {
+    let entry = this.tabs.get(id)
+    if (!entry) {
+      const control: TabControl = new TabControl(() => this.changed?.(id, control))
+      entry = { version, control }
+      this.tabs.set(id, entry)
+    }
+    return entry.control
+  }
+
+  /** The control of a tab still on the live host, whatever its document version. */
+  get(id: string): TabControl | undefined {
+    return this.tabs.get(id)?.control
+  }
+
+  matching(id: string, version: number): TabControl | undefined {
+    const entry = this.tabs.get(id)
+    return entry?.version === version ? entry.control : undefined
+  }
+}

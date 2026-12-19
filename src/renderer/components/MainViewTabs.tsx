@@ -7,7 +7,7 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useEffect, type DragEvent } from 'react'
 import { PanelTabStrip, type PanelStripTab } from './PanelTabStrip'
 import type { MainView } from '../../shared/types'
-import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
+import { ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
 import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
@@ -19,12 +19,11 @@ import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
 import { SurfaceChoiceList } from './OpenSurfaceMenu'
-import { useThreadBrowserStore } from '../stores/threadBrowserStore'
-import { closeSharedBrowserPage, openSharedBrowserPage, showSharedBrowserPage, useBrowserHost, useSharedBrowserPages } from './browser/ThreadBrowserView'
 import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
+import { closeNativeTab, selectNativeTab, useBrowserThread, useNativeBrowser } from '../stores/nativeBrowserStore'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -51,18 +50,9 @@ function ThreadViewTabs() {
   const opened = useAppStore((state) => state.openedSurfaceKinds)
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
-  const browsers = useAppStore((state) => state.browserTabs)
   const documentTabs = useAppStore((state) => state.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
-  const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
-  // The thread agent's browser shows over the Browser view's tabs: none of the person's own tabs is the one on screen.
-  const agentView = useThreadBrowserStore((state) => activeThreadId !== null && state.pane === activeThreadId && Boolean(state.views[activeThreadId]))
-  // The thread browser's pages on its host, as tabs of this strip (read from what the chat's preview keeps fresh).
-  const sharedPages = useSharedBrowserPages(activeThreadId)
-  const sharedHost = useBrowserHost(activeThreadId)
-  const sharedBusy = useThreadBrowserStore((state) => state.busy)
-  const sharedNew = useThreadBrowserStore((state) => activeThreadId !== null && Boolean(state.views[activeThreadId]?.tabOperations?.includes('new')))
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
   const openSubagent = useOpenSubagent(activeThreadId)
@@ -73,10 +63,11 @@ function ThreadViewTabs() {
   const profilePanelOwners = useProfilePanelOwners((state) => state.owners)
   const activePanelSession = useExtensionsStore((state) => (activeThreadId ? state.activePanelSessionByOwner[panelOwnerKey('thread', activeThreadId)] : undefined))
   const extensionPanels = activeThreadId ? ownerPanelTabs('thread', activeThreadId, panelSessions, installedExtensions, profilePanelOwners) : []
+  const browserThread = useBrowserThread()
+  const browserState = useNativeBrowser(browserThread)
+  // Until main answered, a Browser view (restored, or kept across a reload) is not taken for a closed one.
+  const browserPending = Boolean(browserThread) && browserState === undefined
   const visibleTerminals = terminals.filter(
-    (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
-  )
-  const visibleBrowsers = browsers.filter(
     (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
   )
   // A terminal runs on its thread's computer, unless it was opened as this computer's; its folder is the one the app
@@ -88,20 +79,19 @@ function ThreadViewTabs() {
   const threadNode = activeThreadId ? threads.find((thread) => thread.id === activeThreadId)?.node : undefined
   const { byNode } = useComputers(Boolean(threadNode) || terminalNodes.some((entry) => entry.node))
   const threadComputer = threadNode ? byNode[threadNode]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
-  const devices = tabDevices({ threadId: activeThreadId, threadComputer, terminals: visibleTerminals, browsers: visibleBrowsers })
+  const devices = tabDevices({ threadId: activeThreadId, threadComputer, terminals: visibleTerminals })
   const { scope, workspace } = useActiveFileWorkspace()
   const dirtyPaths = useFileTabStatus((s) => s.dirtyPaths[scope])
   const items = surfaceTabItems({
     files: workspace?.openPaths,
     opened,
     terminals: visibleTerminals,
-    browsers: visibleBrowsers,
     documents,
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     ...(devices ? { devices } : {}),
     extensionPanels,
-    sharedPages,
+    ...(browserState ? { browsers: browserState.tabs } : {}),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -114,9 +104,9 @@ function ThreadViewTabs() {
   useEffect(() => {
     if (!visibleViews || subagentOnly) return
     const views = visibleViews.split(',')
-    if (views.includes(mainView)) return
+    if (views.includes(mainView) || (mainView === 'browser' && browserPending)) return
     useAppStore.setState({ mainView: views[0] as SurfaceTabItem['view'] })
-  }, [visibleViews, mainView, subagentOnly])
+  }, [visibleViews, mainView, subagentOnly, browserPending])
 
   const select = async (item: SurfaceTabItem) => {
     // The open side chat's tab, shown: back to the list.
@@ -133,11 +123,6 @@ function ThreadViewTabs() {
     if (item.view === 'extensionPanel' && item.resourceId && activeThreadId)
       useExtensionsStore.getState().setActivePanelSession(panelOwnerKey('thread', activeThreadId), item.resourceId)
     store.setMainAreaOpen(true)
-    if (item.sharedPage && activeThreadId) {
-      // The agent's view opens over the panel's tabs on that page; the host shows it only if it follows another.
-      showSharedBrowserPage(activeThreadId, item.sharedPage)
-      return
-    }
     if (item.view === 'files') {
       const files = useFileWorkspaceStore.getState()
       if (item.resourceId) files.activateFile(scope, item.resourceId)
@@ -146,13 +131,11 @@ function ThreadViewTabs() {
     if (item.view === 'terminal' && item.resourceId) {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
     }
-    if (item.view === 'browser' && item.resourceId) {
-      // Any tab, the one last shown too, comes out from under the agent's browser.
-      if (activeThreadId && useThreadBrowserStore.getState().pane === activeThreadId) useThreadBrowserStore.getState().closePane(activeThreadId)
-      store.setActiveBrowserTab(store.activeThreadId, item.resourceId)
-    }
     if (item.view === 'documents' && item.resourceId) {
       store.setActiveDocumentTab(item.resourceId)
+    }
+    if (item.view === 'browser' && item.resourceId && browserThread) {
+      void selectNativeTab(browserThread, item.resourceId).catch(() => {})
     }
   }
 
@@ -184,23 +167,13 @@ function ThreadViewTabs() {
       closePanelIfLast()
       return
     }
-    if (item.sharedPage) {
-      // Close asks the host; the tab leaves once the host lists it gone (Stay keeps it). Never the panel with it.
-      if (activeThreadId) closeSharedBrowserPage(activeThreadId, item.sharedPage)
-      return
-    }
-    if (item.view === 'browser' && item.resourceId) {
-      store.closeBrowserTab(item.resourceId)
-      const remaining = store.browserTabs.filter(
-        (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
-      )
-      if (remaining.length === 0) store.closeSurfaceKind('browser')
-      closePanelIfLast()
-      return
-    }
     if (item.view === 'documents' && item.resourceId) {
       store.closeDocumentTab(item.resourceId)
       closePanelIfLast()
+      return
+    }
+    if (item.view === 'browser' && item.resourceId) {
+      if (browserThread) void closeNativeTab(browserThread, item.resourceId).then(closePanelIfLast, () => {})
       return
     }
     if (item.view === 'subagent') {
@@ -218,11 +191,9 @@ function ThreadViewTabs() {
   const active = (item: SurfaceTabItem) => {
     if (item.view !== mainView) return false
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
-    // A shared page is the one on screen while the agent's view shows it; the window's own tab is while it does not.
-    if (item.sharedPage) return agentView && Boolean(sharedPages.find((page) => page.tabId === item.sharedPage)?.current)
-    if (item.view === 'browser') return !agentView && (item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => !entry.sharedPage && entry.view === 'browser')))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'documents') return item.resourceId === activeDocumentId
+    if (item.view === 'browser') return item.resourceId === browserState?.selectedId
     if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
@@ -239,17 +210,16 @@ function ThreadViewTabs() {
     if (!sessionKey || store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
     useAppStore.setState({ mainView: 'extensionPanel', mainAreaOpen: true })
   }
-  // An open panel's menu row focuses its tab; of several browser tabs, the one last selected.
+  // An open panel's menu row focuses its tab.
   const focusOpen = (view: MainView) => {
-    const tabs = items.filter((item) => item.view === view)
-    const item = tabs.find((entry) => entry.view === 'browser' && entry.resourceId === activeBrowserId) ?? tabs[0]
+    const item = items.find((entry) => entry.view === view)
     if (item) void select(item)
   }
 
   const tabs = items.map((item) => {
     const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
     // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
-    const icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
+    const icon = item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
       : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
     const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
     // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
@@ -261,16 +231,13 @@ function ThreadViewTabs() {
       label: item.label,
       dirty,
       ...(item.detail ? { detail: item.detail } : {}),
-      title: handed ? handed.path : dirty ? `${item.title} (unsaved)` : item.title ?? (item.everyThread ? 'Kept in every thread' : item.label),
+      title: handed ? handed.path : dirty ? `${item.title} (unsaved)` : item.title ?? item.label,
       icon,
       selected: active(item),
       closable: Boolean(item.closable),
-      // Files, documents and shared pages close with Delete; a terminal or the window's own page not by a stray key.
-      closesWithDelete: ((item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId)) || Boolean(item.sharedPage),
-      // A shared page is chosen only while its host offers Show and is not busy with another operation.
-      ...(item.sharedPage && (item.unshowable || sharedBusy) ? { disabled: true } : {}),
-      ...(item.sharedPage ? { manual: true } : {}),
-      className: `${item.back || item.view === 'subagent' ? 'is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}${item.sharedPage ? ' is-shared' : ''}${item.closing ? ' is-closing' : ''}`.trim(),
+      // Files and documents close with Delete; a terminal does not by a stray key.
+      closesWithDelete: (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId),
+      className: item.back || item.view === 'subagent' ? 'is-side-chat' : '',
       ...(file ? {
         extra: <MarkdownFileSpeechControls scope={scope} path={file} />,
         onDragStart: (event: DragEvent<HTMLButtonElement>) => {
@@ -288,27 +255,7 @@ function ThreadViewTabs() {
   return (
     <PanelTabStrip tabs={tabs} label="Main area view" onSelect={(tab) => void select(tab.item)} onClose={(tab) => close(tab.item)}
       {...(subagentOnly ? {} : { menu: (closeMenu: () => void) => <>
-        <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} onFocusOpen={focusOpen} onPick={closeMenu} />
-        {/* A new page of the agent's shared browser, on its host: only where the host offers New, only on this click. */}
-        {sharedNew && activeThreadId && <ul className="surface-menu-list" role="none">
-          <li role="none">
-            <button type="button" role="menuitem" className="surface-menu-row" title={`A page the agent can use too, on ${sharedHost}`}
-              onClick={() => {
-                closeMenu()
-                const threadId = activeThreadId
-                // The Browser view shows once the host lists the new page as a tab of this strip.
-                void openSharedBrowserPage(threadId).then(() => {
-                  const store = useAppStore.getState()
-                  if (store.activeThreadId !== threadId || store.profileId !== profileId) return
-                  store.setMainView('browser')
-                  store.setMainAreaOpen(true)
-                })
-              }}>
-              <span className="surface-menu-row-label"><Globe size={16} strokeWidth={1.8} />Shared page</span>
-              <span className="surface-menu-state">{sharedHost}</span>
-            </button>
-          </li>
-        </ul>}
+        <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} browser={browserThread !== null} onFocusOpen={focusOpen} onPick={closeMenu} />
         {panelChoices.length > 0 && <>
           <p className="surface-menu-heading" role="presentation">Extensions</p>
           <ul className="surface-menu-list" role="none">

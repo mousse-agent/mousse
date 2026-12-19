@@ -5,8 +5,7 @@ import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMetho
 import { registerChatNetworkMethods } from './chats/network/registerMethods'
 import { registerChatResourceMethods } from './chats/resources/registerMethods'
 import { homedir } from 'os'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
+import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsProfileServices } from './MmsProfileServices'
 import type { MmsOptions } from './MmsOptions'
@@ -32,7 +31,6 @@ import { registerAgentDefinitionMethods } from './agentDefinitions/registerMetho
 import { registerPersonalBotMethods } from './bots/registerMethods'
 import { registerBotDeviceMethods } from './bots/deviceMethods'
 import { BotDefinitionError } from './bots/definitions/BotDefinitionStore'
-import { registerBotBrowserMethods } from './bots/browser/registerBotBrowserMethods'
 import { registerAutomationMethods } from './automations/registerMethods'
 import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
@@ -44,20 +42,10 @@ import { registerQuickActionMethods } from './quickActions/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
 import { registerIntegrationMethods, type IntegrationDomainRegistration } from './integrations/registerMethods'
-import { ConnectionCommandRouter } from './protocol/connectionCommands'
-import { registerBrowserMethods, type BrowserDomainRegistration } from './browser/registerBrowserMethods'
-import { registerBrowserViewMethods } from './browser/viewer/registerBrowserViewMethods'
-import type { BrowserRuntimePort } from '../shared/browser/runtime'
-import type { BrowserToolContext } from '../shared/browser/automation'
-import { BrowserAutomationError } from './browser/automation/BrowserSessionManager'
-import { mainBrowserBinding } from './platform/mainBrowserBinding'
-import { createBrowserSetupService, type BrowserSetupService } from './browser/BrowserSetupService'
-import { createManagedBrowserInstaller } from './browser/install'
-import { bundledBrowserWorkerModule } from './browser/workerModulePath'
-import { registerBrowserSetupMethods, type BrowserSetupDomainRegistration } from './browser/registerBrowserSetupMethods'
 import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
 import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
-import { registerNetEngineBrowserProxy, registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
+import { registerBrowserHostMethods } from './browser/registerBrowserHostMethods'
+import { registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
 import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
@@ -65,11 +53,6 @@ export type { MmsOptions } from './MmsOptions'
 
 /** One installation owner and shared provider catalog; profile services acquire no lease. */
 export class MousseMainService extends MmsProfileServices {
-  readonly browserCommandRouter = new ConnectionCommandRouter()
-  readonly browserSetup: BrowserSetupService
-  private browserSetupDomains?: BrowserSetupDomainRegistration
-  private readonly browserProfiles = new Set<MmsProfileServices>()
-  private browserDomains?: BrowserDomainRegistration
   private installationLease: MmsOwnerHandle | null
   private installationStopped = false
   private installationStopOperation?: Promise<void>
@@ -102,11 +85,6 @@ export class MousseMainService extends MmsProfileServices {
       includeExternalCliConfigs: isDefault
     })
     this.installationLease = owner
-    this.browserSetup = createBrowserSetupService({
-      root: join(installationHome, 'browser'),
-      installer: createManagedBrowserInstaller(),
-      activity: { activeManagedSessions: () => [...this.browserProfiles].reduce((sum, services) => sum + services.platform.getManagedBrowserActiveCount(), 0) }
-    })
   }
 
   static async create(options?: MmsOptions): Promise<MousseMainService> {
@@ -154,7 +132,6 @@ export class MousseMainService extends MmsProfileServices {
         installationConfig,
         options: { ...options, homeDir: home },
         configureServices: (profile) => {
-          service!.configureProfileBrowser(profile)
           // A profile's networking switch is said in `endpoints.json`, which `mousse-helper pipe` reads.
           profile.netEngine.onSwitched = () => service!.sshEndpointsChanged()
         },
@@ -263,21 +240,15 @@ export class MousseMainService extends MmsProfileServices {
 
   override stop(options: { timeoutMs?: number } = {}): Promise<void> {
     this.beginShutdown()
-    this.browserSetup.beginShutdown()
     if (this.installationStopped) return Promise.resolve()
     if (this.installationStopOperation) return this.installationStopOperation
     const operation = (async () => {
       this.sshRemoteNow?.close()
-      const results = await Promise.allSettled([this.profileHost?.stopAll(), super.stop(options), this.browserSetup.shutdown(options)])
+      const results = await Promise.allSettled([this.profileHost?.stopAll(), super.stop(options)])
       const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map((result) => result.reason)
       // An unsuccessful drain still owns the installation. Releasing the lease
       // would allow a second daemon to write alongside unfinished personal work.
       if (errors.length) throw new AggregateError(errors, 'Failed to stop installation services')
-      await this.browserCommandRouter.shutdown({ timeoutMs: options.timeoutMs ?? 30_000 })
-      this.browserDomains?.dispose()
-      this.browserDomains = undefined
-      this.browserSetupDomains?.dispose()
-      this.browserSetupDomains = undefined
       for (const unsubscribe of this.domainCleanupSubscriptions.splice(0)) unsubscribe()
       this.integrationDomains?.dispose()
       this.integrationDomains = null
@@ -292,7 +263,6 @@ export class MousseMainService extends MmsProfileServices {
   }
 
   private registerPlatformDomains(): void {
-    this.browserSetupDomains = registerBrowserSetupMethods(this.domains, this.browserSetup)
     const registeredProfiles = new WeakSet<MmsProfileServices>()
     const profile = async (profileId: string): Promise<MmsProfileServices> => {
       const services = await this.getProfileServices(profileId)
@@ -312,7 +282,6 @@ export class MousseMainService extends MmsProfileServices {
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
     registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine)
-    registerNetEngineBrowserProxy(this.domains, async profileId => (await profile(profileId)).netEngine)
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
@@ -330,7 +299,8 @@ export class MousseMainService extends MmsProfileServices {
     })
     this.domainCleanupSubscriptions.push(
       registerSpeechHostMethods(this.domains, async profileId => (await profile(profileId)).speechRelay),
-      registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers)
+      registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers),
+      registerBrowserHostMethods(this.domains, async profileId => (await profile(profileId)).browserHost)
     )
     registerSpaceMethods(this.domains, async profileId => (await profile(profileId)).spaces.local)
     registerSpaceArchiveMethods(this.domains, async profileId => (await profile(profileId)).archives)
@@ -376,11 +346,6 @@ export class MousseMainService extends MmsProfileServices {
         devices: async () => services.botReach?.devices(),
         changed: (botId) => engine.reachChanged(botId)
       }
-    })
-    // Each bot's own browser, as its owner sees it (`bots.browser.*`).
-    registerBotBrowserMethods(this.domains, async (profileId) => {
-      const services = await profile(profileId)
-      return services.personalBots ? services.botBrowsers : null
     })
     // Settings → Computer use: whether Cua Driver is here, and its installer.
     registerComputerUseMethods(this.domains, async (profileId) => {
@@ -468,10 +433,6 @@ export class MousseMainService extends MmsProfileServices {
       (await profile(profileId)).platform.workflowDefinitions)
     registerWorkflowRunMethods(this.domains, async (profileId) =>
       (await profile(profileId)).platform.workflowRuns)
-    this.browserDomains = registerBrowserMethods(this.domains, async (profileId) =>
-      (await profile(profileId)).platform.browser)
-    // A thread agent's browser without a window, as the person sees it from the thread (`browser.view.*`).
-    registerBrowserViewMethods(this.domains, async (profileId) => (await profile(profileId)).platform.browser)
     this.integrationDomains = registerIntegrationMethods(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return {
@@ -484,72 +445,6 @@ export class MousseMainService extends MmsProfileServices {
       this.domains.onConnectionClosed((id) => integrationDomains.disconnect(id)),
       this.domains.onProfileDisposed((id) => integrationDomains.disposeProfile(id))
     )
-  }
-
-  private configureProfileBrowser(services: MmsProfileServices): void {
-    this.browserProfiles.add(services)
-    services.platform.onDispose(() => {
-      if (services.platform.getManagedBrowserActiveCount() > 0) throw new Error('Managed browser work is still draining')
-      this.browserProfiles.delete(services)
-    })
-    // A bot's browser installs the managed browser on its first use.
-    services.botBrowsers.setSetup({ status: () => this.browserSetup.status(), install: () => this.browserSetup.install() })
-    services.platform.configureBrowser({
-      installationBrowserRoot: join(this.getHomeDir(), 'browser'),
-      // The worker that drives managed Chromium ships in this build (`out/browser-worker`).
-      workerModulePath: bundledBrowserWorkerModule(dirname(fileURLToPath(import.meta.url))),
-      admitManagedLaunch: async () => {
-        const admission = this.browserSetup.admitManagedLaunch()
-        try {
-          const status = await this.browserSetup.status()
-          if (status.availability !== 'ready') throw new BrowserAutomationError({ code: 'setup_required', message: status.message })
-          return admission
-        } catch (error) {
-          admission.release()
-          throw error
-        }
-      }
-    })
-    services.platform.setBrowserCommandRouter(this.browserCommandRouter)
-    // Whose a screenshot is: the session's owner, or the subagent that took the session (it keeps what it took there).
-    const screenshotOwner = (context: BrowserToolContext, sessionId: string): { threadId: string; runId?: string } =>
-      services.platform.browser.sessions.lentTo(sessionId)?.threadId === context.execution.threadId
-        ? { threadId: context.execution.threadId, ...(context.execution.runId === undefined ? {} : { runId: context.execution.runId }) }
-        : services.platform.browser.sessions.trustedSessionScope({ profileId: services.profileId, threadId: context.execution.threadId, sessionId })
-    const runtime: BrowserRuntimePort = {
-      capabilities: (context) => context.profileId === services.profileId ? services.platform.browser.runtimeCapabilities(context) : undefined,
-      readScreenshot: async (context, sessionId, artifactId) => {
-        if (!context.vision || context.execution.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshot image delivery requires a vision-capable model in the owning profile' })
-        const owner = screenshotOwner(context, sessionId)
-        if (owner.runId !== context.execution.runId) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshot belongs to another execution' })
-        const artifact = await services.platform.browser.artifacts.read({ profileId: services.profileId, threadId: owner.threadId, runId: owner.runId, sessionId }, artifactId, Math.min(context.policy.maxArtifactBytes, 16 * 1024 * 1024))
-        if (artifact.ref.mediaType !== 'image/png') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser screenshot must be PNG' })
-        return { data: Buffer.from(artifact.bytes).toString('base64'), mimeType: 'image/png' }
-      },
-      screenshotPath: (context, sessionId, artifactId) => {
-        if (context.execution.profileId !== services.profileId) return undefined
-        try {
-          const owner = screenshotOwner(context, sessionId)
-          if (owner.runId !== context.execution.runId) return undefined
-          return services.platform.browser.artifacts.savedPath({ profileId: services.profileId, threadId: owner.threadId, runId: owner.runId, sessionId }, artifactId)
-        } catch { return undefined }
-      },
-      requestAccess: (context, signal) => services.platform.browser.requestAccess(context, signal),
-      resolveTarget: (context) => {
-        if (context.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
-        return services.platform.browser.runtimeTarget(context)
-      },
-      borrowedTarget: (context, name, args) => context.profileId === services.profileId ? services.platform.browser.borrowedTarget(context, name, args) : undefined,
-      dispatch: async (context, name, args) => {
-        const result = await services.platform.browser.dispatch(context, name, args)
-        if (!result.ok) throw new BrowserAutomationError(result.error)
-        return result.value
-      }
-    }
-    services.platform.agentRuns.setBrowserRuntime(runtime)
-    services.platform.workflowAgents.setBrowserRuntime(runtime)
-    services.orchestrator.setBrowserRuntime(runtime)
-    services.orchestrator.setMainAgentBrowserFactory((turn) => mainBrowserBinding(services, turn))
   }
 
   private requireHost(): ProfileHost {

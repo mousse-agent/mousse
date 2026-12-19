@@ -86,12 +86,6 @@ export interface RoutedRow {
    * not durable, so a lost reply is answered by sending the same number again, never by a fresh request.
    */
   sequenced?: true
-  /**
-   * A change kept nowhere and safe to send again as it is, so it stays out of the ledger like a read: a thread browser's
-   * hold (renewed every few seconds and answered with where it is) and its input (each carries its own number, which the
-   * browser applies once), as a bot's browser's are.
-   */
-  live?: true
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
   absolutePath?: true
   /**
@@ -543,9 +537,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
-  // A thread agent's browser without a window (`shared/browser/threadView.ts`): its state as view `viewId` sees it.
-  // Its pictures are not here: they travel on a view stream of their own (`RemoteThreadBrowsers`), held to this row.
-  'browser.view.get': read('thread', ['threadId', 'viewId'], KEYS, { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
   // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
   'pty.list': read('thread', ['threadId'], KEYS, { terminal: true }),
@@ -942,33 +933,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     durable: false,
     required: ['ptyId', 'seq'],
     owned: { ptyId: 'pty' }
-  }),
-  // A thread agent's browser: the device's hold of it, and the numbered input of that hold. Neither is kept in the ledger:
-  // a hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
-  // browser applies once (`WatchedBrowser.send`).
-  'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
-  // A device's tab operation on the thread's browser (`WatchedBrowserTabRequest`): show or close a tab, or open one, under
-  // the hold's rules. Live and never kept, as a hold is: a retry acts on the tabs as they are then, never replayed.
-  // The device lets the agent go on from its ask on the page it holds (`WatchedBrowserResumeParams`): under that hold, for
-  // that ask, now. Live and never kept: a retry finds the ask answered or gone.
-  'browser.view.resume': write('thread', ['threadId', 'viewId', 'holdId', 'requestId'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'requestId'] }),
-  'browser.view.tab': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
-  // Version 2: an input in `inputs` may carry `focus` (typing for one focus generation, refused as `focus-changed` once
-  // it moved on), and each ack carries `focus` (the kind of field that has the keyboard). A caller sends `focus` only
-  // to an owner at version 2 or later.
-  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'], version: 2 }),
-  // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
-  // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
-  // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
-  // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
-  // Version 3: `chooserId`, the picker the person saw when their file dialog opened. An owner before it has not got it,
-  // so a caller refuses to send it there (asked to update) and never sends the files without it.
-  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY, 'chooserId'], KEYS, {
-    via: 'domain',
-    required: ['viewId', 'holdId', ROUTED_FILES_KEY],
-    ...staging([ROUTED_FILES_KEY]),
-    version: 3,
-    since: { [ROUTED_STAGED_KEY]: 2, chooserId: 3 }
   }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,

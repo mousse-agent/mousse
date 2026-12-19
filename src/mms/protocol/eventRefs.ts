@@ -116,10 +116,9 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'bridge.hub.thread': KEYS,
   'mcp.auth-url': 'none',
   'git.operation': KEYS,
-  'bots.browser.frame': BOT_RULE,
-  'browser.view.frame': KEYS,
   'speech.remote.progress': KEYS,
   'extension.panelCommand': KEYS,
   'extension.panelEvent': KEYS,
-  'groups.watch': 'none'
+  'groups.watch': 'none',
+  'browser.host.message': KEYS
 } satisfies Record<ProtocolEventType | ProtocolConnectionEventType, EventRefs>)

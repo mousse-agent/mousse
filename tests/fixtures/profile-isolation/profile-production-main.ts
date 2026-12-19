@@ -1,6 +1,6 @@
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../../../src/mms/protocol/server'
@@ -11,12 +11,11 @@ import { PresentationState } from '../../../src/main/mms/PresentationState'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../../src/mms/settings/SettingsStore'
 import { LineEditStatsStore } from '../../../src/mms/stats/LineEditStatsStore'
-import { BrowserViewManager } from '../../../src/main/browser/BrowserViewManager'
-import { profileBrowserPartition } from '../../../src/main/browser/browserPolicy'
 import { defaultAgentSettings } from '../../../src/shared/agents/defaults'
 
 const output = resolve(process.env.MOUSSE_PROFILE_PRODUCTION_EVIDENCE ?? '.mousse-dev/profile-production-evidence')
-const runtimeRoot = join(output, 'runtime')
+const runtimeRoot = process.env.MOUSSE_PROFILE_PRODUCTION_RUNTIME
+if (!runtimeRoot) throw new Error('Start this fixture with scripts/run-profile-production-isolation-check.mjs')
 const home = join(runtimeRoot, 'home')
 const preload = resolve(process.env.MOUSSE_PROFILE_PRODUCTION_PRELOAD ?? '')
 app.setPath('userData', join(runtimeRoot, 'electron-user-data'))
@@ -35,7 +34,6 @@ async function waitFor<T>(read: () => Promise<T>, accept: (value: T) => boolean,
 }
 
 async function main(): Promise<void> {
-  await rm(runtimeRoot, { recursive: true, force: true })
   await mkdir(home, { recursive: true })
   process.env.MOUSSE_HOME = home
   await app.whenReady()
@@ -64,19 +62,9 @@ async function main(): Promise<void> {
   await bobServices.start()
 
   const windows = new WindowRoles()
-  const browserView = new BrowserViewManager()
   const chromeSettings = new SettingsStore(MousseConfigStore.windowSettings(home))
   const presentation = new PresentationState()
   presentation.setActiveThreadId('same-thread')
-  registerGuiIpc({
-    guiMms: gui,
-    presentation,
-    settings: chromeSettings,
-    lineEditStats: new LineEditStatsStore(home),
-    browserView,
-    repoRoot: runtimeRoot
-  }, windows)
-
   const makeWindow = (): BrowserWindow => new BrowserWindow({
     width: 640,
     height: 480,
@@ -94,6 +82,21 @@ async function main(): Promise<void> {
   const bobWindow = makeWindow()
   windows.register(alice, 'main')
   windows.register(bobWindow, 'pill')
+  registerGuiIpc({
+    guiMms: gui,
+    presentation,
+    pill: {
+      getWindow: () => ({
+        window: bobWindow, resize() {}, focusForTyping() {}, notifyHideRefused() {}, recordingStarted() {},
+        dragStart() {}, dragMove() {}, dragEnd() {}, setShape() {}, setPointerThrough() {}
+      }),
+      async openMousse() { return alice }, async hide() {}, quit() {}
+    },
+    settings: chromeSettings,
+    lineEditStats: new LineEditStatsStore(home),
+    repoRoot: runtimeRoot
+  }, windows)
+
   const errors: string[] = []
   for (const win of [alice, bobWindow]) {
     win.webContents.on('console-message', (event) => {
@@ -111,10 +114,6 @@ async function main(): Promise<void> {
   const checks: string[] = []
   const pass = (name: string): void => { checks.push(name); console.log(`PASS ${name}`) }
 
-  const unboundBrowserRejected = await execute<boolean>(alice, 'window.mousse.browser.getState().then(()=>false,()=>true)')
-  if (!unboundBrowserRejected) throw new Error('Unbound renderer accessed browser storage')
-  pass('unbound browser storage rejected')
-
   const aliceBind = await execute<{ profile: { id: string }; epoch: number; home?: string }>(alice, `window.mousse.profiles.bind(${JSON.stringify(defaultId)})`)
   const bobBind = await execute<{ profile: { id: string }; epoch: number; home?: string }>(bobWindow, `window.mousse.profiles.bind(${JSON.stringify(bob.id)})`)
   if (aliceBind.profile.id !== defaultId || bobBind.profile.id !== bob.id || 'home' in aliceBind || 'home' in bobBind) {
@@ -122,10 +121,12 @@ async function main(): Promise<void> {
   }
   pass('two production preload windows bound without path disclosure')
   const aliceThread = await execute<{ id: string }>(alice, `window.mousse.threads.createAndSelect('Alice fixture')`)
-  const bobThread = await execute<{ id: string }>(bobWindow, `window.mousse.threads.createAndSelect('Bob fixture')`)
+  const bobThread = await execute<{ id: string }>(bobWindow, `window.mousse.threads.create('Bob fixture')`)
+
+  await execute(bobWindow, `window.mousse.pill.setCurrentThread(${JSON.stringify(bobThread.id)})`)
 
   // Exercise startup through the real Electron preload/IPC after subscription.
-  // Concurrent effects must restore once and keep each window's existing choice.
+  // Concurrent effects must restore the main window once and keep its choice.
   const originalSnapshot = gui.snapshotThread.bind(gui)
   let startupSnapshots = 0
   gui.snapshotThread = async (threadId) => {
@@ -139,18 +140,19 @@ async function main(): Promise<void> {
     window.__stopStartup=()=>{selected();view()};
     Promise.all([window.mousse.threads.initialize(),window.mousse.threads.initialize()])
       .then(()=>true)`)
-  await Promise.all([initialize(alice), initialize(bobWindow)])
-  // IPC replies and event callbacks can arrive in different renderer tasks.
-  const [aliceStartup, bobStartup] = await Promise.all([
-    waitFor(() => execute<Array<[string, string]>>(alice, 'window.__startupEvents'), (events) => events.length >= 2, 'Alice startup view'),
-    waitFor(() => execute<Array<[string, string]>>(bobWindow, 'window.__startupEvents'), (events) => events.length >= 2, 'Bob startup view')
-  ])
-  await Promise.all([execute(alice, 'window.__stopStartup();true'), execute(bobWindow, 'window.__stopStartup();true')])
+  // Only the main window restores a selection. The pill must neither hydrate nor receive it.
+  const pillRejected = await execute<boolean>(bobWindow,
+    "window.mousse.threads.initialize().then(() => false, error => String(error).includes('pill has its own thread view'))")
+  if (!pillRejected) throw new Error('The pill accepted main-window initialization')
+  await initialize(alice)
+  const aliceStartup = await waitFor(() => execute<Array<[string, string]>>(alice, 'window.__startupEvents'),
+    (events) => events.length >= 2, 'Alice startup view')
+  await execute(alice, 'window.__stopStartup();true')
   gui.snapshotThread = originalSnapshot
-  if (startupSnapshots !== 2 || JSON.stringify(aliceStartup) !== JSON.stringify([['selected', aliceThread.id], ['view', aliceThread.id]]) || JSON.stringify(bobStartup) !== JSON.stringify([['selected', bobThread.id], ['view', bobThread.id]])) {
-    throw new Error(`Startup hydration duplicated, raced selection, or crossed windows: ${startupSnapshots} / ${JSON.stringify(aliceStartup)} / ${JSON.stringify(bobStartup)}`)
+  if (startupSnapshots !== 1 || JSON.stringify(aliceStartup) !== JSON.stringify([['selected', aliceThread.id], ['view', aliceThread.id]])) {
+    throw new Error(`Startup hydration duplicated or raced selection: ${startupSnapshots} / ${JSON.stringify(aliceStartup)}`)
   }
-  pass('subscribed startup restores once per bound window with selection before view')
+  pass('main window restores once with selection before view and pill rejects main initialization')
 
   const forged = await execute<{ code?: string }>(alice, `window.mousse.platformRequest.request('agentDefinitions.list',{profileId:${JSON.stringify(bob.id)}}).then(()=>({}),error=>error)`)
   if (forged.code !== 'profile_mismatch') throw new Error(`Forged profile was not rejected: ${JSON.stringify(forged)}`)
@@ -188,7 +190,10 @@ async function main(): Promise<void> {
   await execute(alice, `window.mousse.settings.set({appearance:{theme:'dark'}})`)
   await execute(bobWindow, `window.mousse.settings.set({appearance:{theme:'light'}})`)
   const aliceEvents = await waitFor(() => execute<unknown[]>(alice, 'window.__profileEvents'), (events) => events.length >= 5, 'Alice events')
-  const bobEvents = await waitFor(() => execute<unknown[]>(bobWindow, 'window.__profileEvents'), (events) => events.length >= 5, 'Bob events')
+  // The pill follows one thread and never receives PTY output.
+  const bobEvents = await waitFor(() => execute<Array<[string, unknown]>>(bobWindow, 'window.__profileEvents'),
+    events => ['message', 'question', 'turn', 'settings'].every(kind => events.some(([type]) => type === kind)), 'Bob events')
+  if (bobEvents.some(([type]) => type === 'pty')) throw new Error('The pill received PTY data')
   const aliceText = JSON.stringify(aliceEvents)
   const bobText = JSON.stringify(bobEvents)
   if (!aliceText.includes('alice-private') || aliceText.includes('bob-private') || !aliceText.includes('\"theme\":\"dark\"') || aliceText.includes('\"theme\":\"light\"') || !bobText.includes('bob-private') || bobText.includes('alice-private') || !bobText.includes('\"theme\":\"light\"') || bobText.includes('\"theme\":\"dark\"')) {
@@ -198,30 +203,17 @@ async function main(): Promise<void> {
     execute<Record<string, unknown>>(alice, 'window.mousse.turn.getSnapshot()'),
     execute<Record<string, unknown>>(bobWindow, 'window.mousse.turn.getSnapshot()')
   ])
-  if (!(aliceThread.id in aliceTurns) || bobThread.id in aliceTurns || !(bobThread.id in bobTurns) || aliceThread.id in bobTurns) {
+  // Pill events bypass the profile-wide snapshot cache. Verify the followed turn directly.
+  const pillTurns = bobEvents.filter(([type]) => type === 'turn').map(([, turn]) => turn as { threadId: string })
+  if (!pillTurns.some(turn => turn.threadId === bobThread.id) || pillTurns.some(turn => turn.threadId !== bobThread.id)) {
+    throw new Error('Pill received the wrong thread’s turn')
+  }
+  if (!(aliceThread.id in aliceTurns) || bobThread.id in aliceTurns || aliceThread.id in bobTurns) {
     throw new Error('Turn snapshots crossed profile windows')
   }
   pass('transcript questions PTY settings turn events and snapshots stay bound')
 
-  const partitionA = session.fromPartition(profileBrowserPartition(defaultId))
-  const partitionB = session.fromPartition(profileBrowserPartition(bob.id))
-  await partitionA.cookies.set({ url: 'https://profile-fixture.invalid', name: 'private', value: 'alice' })
-  await partitionB.cookies.set({ url: 'https://profile-fixture.invalid', name: 'private', value: 'bob' })
-  const [cookieA, cookieB] = await Promise.all([
-    partitionA.cookies.get({ url: 'https://profile-fixture.invalid', name: 'private' }),
-    partitionB.cookies.get({ url: 'https://profile-fixture.invalid', name: 'private' })
-  ])
-  if (cookieA[0]?.value !== 'alice' || cookieB[0]?.value !== 'bob') throw new Error('Browser partition cookies crossed')
-  await execute(alice, 'window.mousse.browser.clearCookies()')
-  const [clearedA, retainedB] = await Promise.all([
-    partitionA.cookies.get({ url: 'https://profile-fixture.invalid', name: 'private' }),
-    partitionB.cookies.get({ url: 'https://profile-fixture.invalid', name: 'private' })
-  ])
-  if (clearedA.length !== 0 || retainedB[0]?.value !== 'bob') throw new Error('Browser clear crossed its trusted profile partition')
-  pass('production browser IPC and partitions isolate cookies')
-
   await writeFile(join(output, 'result.json'), JSON.stringify({ passed: true, checks, errors, profiles: [defaultId, bob.id] }, null, 2))
-  browserView.destroy()
   alice.destroy()
   bobWindow.destroy()
   await gui.stop()

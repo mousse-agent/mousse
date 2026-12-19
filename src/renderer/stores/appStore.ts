@@ -19,9 +19,7 @@ import type {
   ThreadActivityState,
   ThreadRowPayload,
   TurnState,
-  TurnStateSnapshot,
-  BrowserElementAttachment,
-  BrowserTabState
+  TurnStateSnapshot
 } from '../../shared/types'
 import { parseChatReference, type ChatReference } from '../../shared/chatReferences'
 import { queueEditDraftsForStorage, queueEditDraftsFromStorage, type QueueEditDraft } from '../lib/queuedContent'
@@ -625,9 +623,6 @@ export interface AppState {
   /** The Documents tab last selected in each thread (`'__standalone__'` without one). */
   activeDocumentTabByThread: Record<string, string>
   chatMode: ChatMode
-  browserTabs: BrowserTabState[]
-  browserActiveTabByThread: Record<string, string>
-  browserElementAttachmentsByThread: Record<string, BrowserElementAttachment[]>
   /** Workspace choices for each new-chat draft, isolated by profile. */
   composerWorkspaceDrafts: Record<string, ComposerWorkspace>
   /** The project last picked for a new thread here (none: no project), so New thread opens in it again. */
@@ -802,25 +797,6 @@ export interface AppState {
   setActiveDocumentTab: (tabId: string) => void
   setChatMode: (mode: ChatMode) => void
   activateProfile: (profileId: string) => void
-  /** `local`: this computer's tab in a thread of another computer (`BrowserTabState.local`). */
-  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean; botHolder?: 'bot'; agentOpened?: boolean }) => string
-  /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
-  ensureBrowserTab: (ownerThreadId: string | null) => string
-  /**
-   * A page of tab `openerId` opened `url` as a new tab: right after the opener and the tabs it opened before, with the
-   * opener's thread, session and privacy. `activate`: it takes the opener's place wherever the opener is on screen.
-   * Null when the opener is gone.
-   */
-  openTabBeside: (openerId: string, input: { url: string; activate: boolean }) => string | null
-  /** Closing the tab on screen shows the tab that opened it, if it is still open, else another of the thread's. */
-  closeBrowserTab: (id: string) => void
-  /** Closes the tabs these threads own; tabs kept in every thread stay. */
-  closeThreadBrowserTabs: (threadIds: readonly string[]) => void
-  updateBrowserTab: (id: string, patch: Partial<Omit<BrowserTabState, 'id'>>) => void
-  setActiveBrowserTab: (threadId: string | null, id: string) => void
-  addBrowserElementAttachment: (threadId: string | null, attachment: BrowserElementAttachment) => void
-  removeBrowserElementAttachment: (threadId: string | null, id: string) => void
-  clearBrowserElementAttachments: (threadId: string | null) => void
   setComposerDraft: (threadId: string | null, value: string) => void
   clearComposerDraft: (threadId: string | null) => void
   addComposerReference: (threadId: string | null, reference: ChatReference) => void
@@ -1007,8 +983,8 @@ export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeD
 }
 
 const personalWorkspaceKeys = [
-  'projectTerminalTabs', 'activeProjectTerminalTabByThread', 'browserTabs',
-  'browserActiveTabByThread', 'browserElementAttachmentsByThread', 'mainView',
+  'projectTerminalTabs', 'activeProjectTerminalTabByThread',
+  'mainView',
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
@@ -1101,9 +1077,6 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
   let next = {
     projectTerminalTabs: [],
     activeProjectTerminalTabByThread: {},
-    browserTabs: [],
-    browserActiveTabByThread: {},
-    browserElementAttachmentsByThread: {},
     // The saved tab and workspace are restored as they were: the tab may show a list other than the open workspace's.
     threadsSidebarView: 'projects' as SidebarTab,
     lastThreadListView: 'projects' as ThreadListTab,
@@ -1142,6 +1115,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
         const { panelThreadId, ...saved } = JSON.parse(raw)
         // Saved as off for every profile before grouping by status became the default, so it is not read back.
         delete saved.threadFeedByStatus
+        // Browser elements picked in the old in-app browser: nothing shows or sends them any more.
+        delete saved.browserElementAttachmentsByThread
         const panels = saved.panelByThread as Record<string, SavedThreadPanel> | undefined
         if (typeof panelThreadId === 'string') {
           saved.panelByThread = {
@@ -1183,12 +1158,6 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
   }
   return next
 }
-
-/**
- * Browser tabs opened since the window started. Tabs restored from an earlier session are not in it: their pages
- * load when first shown (BrowserPanel), so restored tabs do not each start a page renderer at launch.
- */
-export const browserTabsOpenedThisSession = new Set<string>()
 
 export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels((set, get) => ({
   profileId: 'default',
@@ -1401,9 +1370,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   documentTabs: [],
   activeDocumentTabByThread: {},
   chatMode: DEFAULT_CHAT_MODE,
-  browserTabs: [],
-  browserActiveTabByThread: {},
-  browserElementAttachmentsByThread: {},
   reviewIgnoreWhitespace: false,
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
   threadsSidebarView: 'projects',
@@ -1697,8 +1663,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       promotedComposerDraft: id,
       composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
       composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
-      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id),
-      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id)
+      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id)
     })
     return show
   },
@@ -2000,169 +1965,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       activeDocumentTabByThread: {}
     }
   }),
-  addBrowserTab: (ownerThreadId, options) => {
-    const id = crypto.randomUUID()
-    browserTabsOpenedThisSession.add(id)
-    const key = ownerThreadId ?? '__standalone__'
-    set((s) => ({
-      browserTabs: [...s.browserTabs, {
-        id,
-        ownerThreadId,
-        url: 'about:blank',
-        title: 'New tab',
-        zoomFactor: 1,
-        deviceToolbarOpen: false,
-        devicePreset: 'responsive',
-        ...(options?.local ? { local: true as const } : {}),
-        ...(options?.bot && ownerThreadId ? { bot: true as const, ...(options.botHolder ? { botHolder: options.botHolder } : {}) } : {}),
-        ...(options?.agentOpened && ownerThreadId ? { agentOpened: true as const } : {})
-      }],
-      browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
-    }))
-    return id
-  },
-  ensureBrowserTab: (ownerThreadId) => {
-    // Atomic check-and-add so React Strict Mode double-effects cannot create two blanks.
-    let ensuredId = ''
-    set((s) => {
-      const existing = s.browserTabs.find(
-        (tab) => tab.ownerThreadId === ownerThreadId || tab.ownerThreadId === null
-      )
-      if (existing) {
-        ensuredId = existing.id
-        const key = ownerThreadId ?? '__standalone__'
-        if (s.browserActiveTabByThread[key] === existing.id) return s
-        return {
-          browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: existing.id }
-        }
-      }
-      const id = crypto.randomUUID()
-      ensuredId = id
-      browserTabsOpenedThisSession.add(id)
-      const key = ownerThreadId ?? '__standalone__'
-      return {
-        browserTabs: [
-          ...s.browserTabs,
-          {
-            id,
-            ownerThreadId,
-            url: 'about:blank',
-            title: 'New tab',
-            zoomFactor: 1,
-            deviceToolbarOpen: false,
-            devicePreset: 'responsive'
-          }
-        ],
-        browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
-      }
-    })
-    return ensuredId
-  },
-  openTabBeside: (openerId, input) => {
-    let openedId: string | null = null
-    set((s) => {
-      const at = s.browserTabs.findIndex((tab) => tab.id === openerId)
-      if (at === -1) return s
-      const opener = s.browserTabs[at]
-      // After the opener and the run of tabs it opened before, as a browser places a link's new tab.
-      let insert = at + 1
-      while (insert < s.browserTabs.length && s.browserTabs[insert].openerTabId === openerId) insert += 1
-      const id = crypto.randomUUID()
-      openedId = id
-      browserTabsOpenedThisSession.add(id)
-      const tab: BrowserTabState = {
-        id,
-        ownerThreadId: opener.ownerThreadId,
-        url: input.url,
-        title: input.url,
-        zoomFactor: 1,
-        deviceToolbarOpen: false,
-        devicePreset: 'responsive',
-        ...(opener.local ? { local: true as const } : {}),
-        // A page the bot drives opened it: the bot has it too.
-        ...(opener.bot ? { bot: true as const, ...(opener.botHolder === 'bot' ? { botHolder: 'bot' as const } : {}) } : {}),
-        openerTabId: openerId
-      }
-      const browserTabs = [...s.browserTabs.slice(0, insert), tab, ...s.browserTabs.slice(insert)]
-      if (!input.activate) return { browserTabs }
-      // Shown wherever its opener is on screen; an opener out of sight (an agent's page) opens it behind.
-      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
-      for (const [key, activeId] of Object.entries(browserActiveTabByThread)) if (activeId === openerId) browserActiveTabByThread[key] = id
-      return { browserTabs, browserActiveTabByThread }
-    })
-    return openedId
-  },
-  closeBrowserTab: (id) =>
-    set((s) => {
-      const closed = s.browserTabs.find((tab) => tab.id === id)
-      const browserTabs = s.browserTabs.filter((tab) => tab.id !== id)
-      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
-      const opener = closed?.openerTabId ? browserTabs.find((tab) => tab.id === closed.openerTabId) : undefined
-      for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
-        if (activeId !== id) continue
-        const owner = key === '__standalone__' ? null : key
-        const shows = (tab: BrowserTabState) => tab.ownerThreadId === owner || tab.ownerThreadId === null
-        browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
-      }
-      return { browserTabs, browserActiveTabByThread }
-    }),
-  closeThreadBrowserTabs: (threadIds) =>
-    set((s) => {
-      const owners = new Set(threadIds)
-      const browserTabs = s.browserTabs.filter((tab) => tab.ownerThreadId === null || !owners.has(tab.ownerThreadId))
-      if (browserTabs.length === s.browserTabs.length) return s
-      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
-      for (const threadId of owners) delete browserActiveTabByThread[threadId]
-      return { browserTabs, browserActiveTabByThread }
-    }),
-  updateBrowserTab: (id, patch) =>
-    set((s) => {
-      const index = s.browserTabs.findIndex((tab) => tab.id === id)
-      if (index === -1) return s
-      const current = s.browserTabs[index]
-      const next = { ...current, ...patch }
-      const unchanged = (Object.keys(patch) as Array<keyof typeof patch>).every(
-        (key) => Object.is(current[key], next[key])
-      )
-      if (unchanged) return s
-      const browserTabs = s.browserTabs.slice()
-      browserTabs[index] = next
-      return { browserTabs }
-    }),
-  setActiveBrowserTab: (threadId, id) =>
-    set((s) => ({
-      browserActiveTabByThread: {
-        ...s.browserActiveTabByThread,
-        [threadId ?? '__standalone__']: id
-      }
-    })),
-  addBrowserElementAttachment: (threadId, attachment) =>
-    set((s) => {
-      const key = threadId ?? '__standalone__'
-      return {
-        browserElementAttachmentsByThread: {
-          ...s.browserElementAttachmentsByThread,
-          [key]: [...(s.browserElementAttachmentsByThread[key] ?? []), attachment]
-        }
-      }
-    }),
-  removeBrowserElementAttachment: (threadId, id) =>
-    set((s) => {
-      const key = threadId ?? '__standalone__'
-      return {
-        browserElementAttachmentsByThread: {
-          ...s.browserElementAttachmentsByThread,
-          [key]: (s.browserElementAttachmentsByThread[key] ?? []).filter((item) => item.id !== id)
-        }
-      }
-    }),
-  clearBrowserElementAttachments: (threadId) =>
-    set((s) => ({
-      browserElementAttachmentsByThread: {
-        ...s.browserElementAttachmentsByThread,
-        [threadId ?? '__standalone__']: []
-      }
-    })),
   setComposerWorkspaceDraft: (threadId, workspace) => set((state) => {
     const key = threadId ?? '__blank__'
     const composerWorkspaceDrafts = { ...state.composerWorkspaceDrafts }
@@ -2275,21 +2077,6 @@ export function deletedThreadIds(previous: AppState, state: AppState): string[] 
 useAppStore.subscribe((state, previous) => {
   const gone = deletedThreadIds(previous, state).filter((id) => id in state.queueEditDrafts || id in state.queueDraftNotices)
   if (gone.length) state.forgetQueueEdits(gone)
-})
-
-/** Threads archived since the last list: they were listed without `archivedAt` and now have it. */
-export function newlyArchivedThreadIds(previous: AppState, state: AppState): string[] {
-  if (state.threads === previous.threads || state.profileId !== previous.profileId) return []
-  const wasOpen = new Set(previous.threads.filter((thread) => !thread.archivedAt).map((thread) => thread.id))
-  return state.threads.filter((thread) => thread.archivedAt && wasOpen.has(thread.id)).map((thread) => thread.id)
-}
-
-// An archived or deleted thread's browser tabs close, so their pages stop using memory.
-useAppStore.subscribe((state, previous) => {
-  const gone = [...deletedThreadIds(previous, state), ...newlyArchivedThreadIds(previous, state)]
-  if (gone.length && state.browserTabs.some((tab) => tab.ownerThreadId !== null && gone.includes(tab.ownerThreadId))) {
-    state.closeThreadBrowserTabs(gone)
-  }
 })
 
 /**

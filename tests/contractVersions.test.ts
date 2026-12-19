@@ -18,8 +18,7 @@ describe('contract versions', () => {
       workflowFormat: 1,
       agentDefinition: 1,
       resourceLifecycle: 1,
-      execution: 1,
-      browserWorker: 1
+      execution: 1
     })
   })
 })

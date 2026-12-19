@@ -1,0 +1,1133 @@
+import {
+  BROWSER_HOST_MAX_TABS,
+  BrowserHostTransportError,
+  parseBrowserHostFocus,
+  type BrowserHostFocus,
+  type BrowserHostRefusedDownloads,
+  type BrowserHostInput,
+  type BrowserHostInputKey,
+  type BrowserHostViewport
+} from '../../shared/browserHostTransport'
+import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { focusKey } from './focusKey'
+import { BaseWindow, BrowserWindow, WebContentsView, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
+
+/**
+ * Who a tab belongs to: one thread of one profile, and only that thread reaches it. `session` says only where its site
+ * data lives; a shared session grants no thread another's tabs.
+ */
+export interface BrowserOwner {
+  profileId: string
+  threadId: string
+  session: BrowserSession
+}
+
+/** The tabs one thread of one profile may reach. */
+export type TabScope = Pick<BrowserOwner, 'profileId' | 'threadId'>
+
+export type TabMount =
+  | { kind: 'hidden' }
+  | { kind: 'panel' | 'pip'; window: BrowserWindow; bounds: Rectangle }
+
+type Tab = {
+  view: WebContentsView
+  mount: TabMount
+  owner: BrowserOwner
+  openerId?: string
+  documentVersion: number
+  /** Someone else controls the tab: a person's own input here is blocked (`setLocked`). */
+  locked: boolean
+  /** The transparent view laid over the tab where it is shown while locked. */
+  shield?: { view: WebContentsView; parent: BrowserWindow }
+  /** When it was last opened, shown, navigated, captured or given input (ms since the epoch). */
+  usedAt: number
+  /** Downloads its page started, every one refused. */
+  downloads?: BrowserHostRefusedDownloads
+  /** Where remote input pressed the left button and has not let go yet (a long press dragging), in 0..1 of the view. */
+  pressed?: { x: number; y: number }
+  /** Where the keyboard was at the last focus read, and how many times it moved in this document (`focus`). */
+  focusRead?: { version: number; at: string; moves: number }
+}
+
+/** What the registry tells its host. Each callback names a tab that is still listed, except `closed`. */
+export interface NativeTabEvents {
+  /**
+   * A page opened a child window (a sign-in, a link to a new tab): the child is a tab of the same owner, in the same
+   * session, until it closes. `background`: the page opened it behind (a Ctrl/Cmd or middle click), not in front.
+   */
+  popup?(openerId: string, id: string, options: { background: boolean }): void
+  /** A page asks for a new tab; false refuses it (the caps on tabs pages open). */
+  mayOpenPage?(openerId: string): boolean
+  /** The tab's address, title, loading or history changed. */
+  changed?(id: string): void
+  /** The tab ended: closed here, or its page closed itself. */
+  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string }): void
+}
+
+/** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
+export const TABS_PER_PROFILE = BROWSER_HOST_MAX_TABS
+
+const guestPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false } as const
+/** A shield's own throwaway session: it loads nothing but a blank page, with scripts off. */
+const SHIELD_PARTITION = 'browser-shield'
+
+const ELECTRON_KEY_CODES: Readonly<Record<BrowserHostInputKey, string>> = {
+  Enter: 'Enter',
+  Backspace: 'Backspace',
+  Tab: 'Tab',
+  Escape: 'Escape',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  Delete: 'Delete'
+}
+
+/**
+ * The nine keys as Chrome's DevTools protocol sends them, for a frame of another site that has the keyboard: Electron's
+ * `sendInputEvent` delivers keys only to the main page, so they never reach such a frame.
+ */
+const DEVTOOLS_KEYS: Readonly<Record<BrowserHostInputKey, { key: string; code: string; windowsVirtualKeyCode: number; text?: string }>> = {
+  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
+  Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
+  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+  Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
+  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
+  Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 }
+}
+
+/** Mousse's own isolated world in a tab's page: the page's scripts never see what runs there, nor it theirs. */
+const FOCUS_WORLD = 1307
+/** How long a focus read may take (a page stuck in a dialog never answers). */
+const FOCUS_READ_MS = 1000
+/**
+ * After a sign-in typing failed, how long until the page it went to is swept once more: typing still in that page's
+ * process (its main thread was busy) lands in that time.
+ */
+const SIGN_IN_SETTLE_MS = 300
+/** How long a hidden tab waits for its page to draw a wheel's scroll. */
+const WHEEL_SETTLE_MS = 1500
+/** Resolves once the page drew two more frames. */
+const AFTER_TWO_FRAMES = 'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'
+/** How long one input through the DevTools protocol may take before it is given up and the protocol let go. */
+const DEVTOOLS_INPUT_MS = 1500
+/** Focus changes counted within one document; the document version counts above them, so generations only rise. */
+const FOCUS_PER_DOCUMENT = 2 ** 20
+/**
+ * Reads only the kind of field that has the keyboard, never its value, name or label, and counts each change of the
+ * focused element or its kind in this document. Open shadow roots and same-origin frames are looked into; a frame of
+ * another origin cannot be, so it reads as a password field, the kind typing treats most carefully.
+ */
+const focusScript = (global: string): string => `(() => {
+  const state = globalThis.${global} || (globalThis.${global} = { element: null, kind: 'none', count: 0, doc: Math.random().toString(36).slice(2) + Date.now().toString(36) });
+  let element = document.activeElement;
+  let kind = 'none';
+  for (let depth = 0; element && depth < 16; depth++) {
+    if (element.shadowRoot && element.shadowRoot.activeElement) { element = element.shadowRoot.activeElement; continue; }
+    const tag = element.tagName;
+    if (tag === 'IFRAME' || tag === 'FRAME') {
+      let inner = null;
+      try { inner = element.contentDocument && element.contentDocument.activeElement; } catch (error) { inner = null; }
+      if (inner && inner !== element.contentDocument.body) { element = inner; continue; }
+      if (!element.contentDocument) kind = 'password';
+      break;
+    }
+    if (tag === 'OBJECT' || tag === 'EMBED') { kind = 'password'; break; }
+    if (tag === 'INPUT') {
+      const type = String(element.type || 'text').toLowerCase();
+      kind = type === 'password' ? 'password'
+        : ['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color', 'hidden'].includes(type) ? 'none' : 'text';
+    } else if (tag === 'TEXTAREA') kind = 'textarea';
+    else if (element.isContentEditable) kind = 'contenteditable';
+    break;
+  }
+  if (element !== state.element || kind !== state.kind) { state.element = element; state.kind = kind; state.count += 1; }
+  return { kind, count: state.count, doc: state.doc };
+})()`
+/** Read in Mousse's own world of the main page. */
+const FOCUS_SCRIPT = focusScript('__mousseFocus')
+/**
+ * Read in a frame of another site that has the keyboard, in that frame's own page (a frame has no world of Mousse's):
+ * moves between its fields count there, which the main page cannot see.
+ */
+const FRAME_FOCUS_SCRIPT = focusScript('__mousseFrameFocus')
+
+/**
+ * Where a saved sign-in password would go: the focused field (through open shadow roots and same-origin frames), whether
+ * it is a password field, and its document's origin, read in Mousse's own world so the page cannot fake them. The field
+ * is kept there for `signInTyped`. A field inside a frame of another origin cannot be read from the page, so it never
+ * qualifies there; a frame of another site with the keyboard runs this in its own page instead (`signInRefusal`).
+ */
+const SIGN_IN_FIELD = `(() => {
+  let element = document.activeElement;
+  for (let depth = 0; element && depth < 16; depth++) {
+    if (element.shadowRoot && element.shadowRoot.activeElement) { element = element.shadowRoot.activeElement; continue; }
+    if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') {
+      let inner = null;
+      try { inner = element.contentDocument && element.contentDocument.activeElement; } catch (error) { inner = null; }
+      if (!inner || inner === element.contentDocument.body) return { password: false, origin: '' };
+      element = inner;
+      continue;
+    }
+    break;
+  }
+  const password = !!element && element.tagName === 'INPUT' && String(element.type).toLowerCase() === 'password';
+  const doc = element && element.ownerDocument;
+  globalThis.__mousseSignInField = password ? { field: element, before: String(element.value).length } : null;
+  globalThis.__mousseSignInSweep = password
+    ? { doc, fields: Array.from(doc.querySelectorAll('input, textarea'), (each) => [each, String(each.value).length]) }
+    : null;
+  return { password, origin: doc ? String(doc.location.origin) : '' };
+})()`
+
+/**
+ * After a sign-in typing failed: every field of the page \`SIGN_IN_FIELD\` checked that grew by at least the password's
+ * \`length\` since that check is emptied (typing still in that page's process lands after the first check). Answers how
+ * many it emptied.
+ */
+const signInSweep = (length: number): string => `((length) => {
+  const kept = globalThis.__mousseSignInSweep;
+  globalThis.__mousseSignInSweep = null;
+  if (!kept) return 0;
+  const before = new Map(kept.fields);
+  let emptied = 0;
+  for (const each of kept.doc.querySelectorAll('input, textarea')) {
+    if (String(each.value).length >= (before.get(each) || 0) + length) { each.value = ''; emptied += 1; }
+  }
+  return emptied;
+})(${length})`
+
+/**
+ * After a saved password of \`length\` characters was typed: whether it landed whole in the field \`SIGN_IN_FIELD\` checked,
+ * which still has the keyboard and is still a password field. If not, any of it in that field is cleared. If so, the
+ * field is watched and cleared if the page turns it into a plain field (a "show password" button), so the password
+ * never shows on the page or in a picture of it.
+ */
+const signInTyped = (length: number, focused = true): string => `((length, focused) => {
+  const kept = globalThis.__mousseSignInField;
+  globalThis.__mousseSignInField = null;
+  if (!kept) return { typed: false };
+  const { field, before } = kept;
+  let element = document.activeElement;
+  for (let depth = 0; element && depth < 16; depth++) {
+    if (element.shadowRoot && element.shadowRoot.activeElement) { element = element.shadowRoot.activeElement; continue; }
+    if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') {
+      let inner = null;
+      try { inner = element.contentDocument && element.contentDocument.activeElement; } catch (error) { inner = null; }
+      if (!inner || inner === element.contentDocument.body) break;
+      element = inner;
+      continue;
+    }
+    break;
+  }
+  const password = String(field.type).toLowerCase() === 'password';
+  const here = focused && element === field;
+  if (!here || !password || !field.isConnected || String(field.value).length !== before + length) {
+    if (!password || String(field.value).length !== before) field.value = '';
+    return { typed: false, here };
+  }
+  const observer = new MutationObserver(() => {
+    if (String(field.type).toLowerCase() === 'password') return;
+    field.value = '';
+    observer.disconnect();
+  });
+  observer.observe(field, { attributes: true, attributeFilter: ['type'] });
+  globalThis.__mousseSignInSweep = null;
+  return { typed: true, here };
+})(${length}, ${focused})`
+
+/** Text that went to the wrong place: the focused field of the frame that has the keyboard is emptied. */
+const CLEAR_FOCUSED = `(() => {
+  let element = document.activeElement;
+  for (let depth = 0; element && element.shadowRoot && element.shadowRoot.activeElement && depth < 16; depth++) element = element.shadowRoot.activeElement;
+  if (!element) return false;
+  if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') { element.value = ''; return true; }
+  if (element.isContentEditable) { document.execCommand('undo'); return true; }
+  return false;
+})()`
+
+/** The frame of another site (another process) that has `page`'s keyboard, or undefined while the page itself has it. */
+function otherSiteFrame(page: WebContents): WebFrameMain | undefined {
+  const frame = page.focusedFrame
+  return frame && frame !== page.mainFrame && frame.processId !== page.mainFrame.processId ? frame : undefined
+}
+
+function countOf(read: unknown): number | undefined {
+  const count = (read as { count?: unknown } | null | undefined)?.count
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined
+}
+
+function sameFrame(a: WebFrameMain | null | undefined, b: WebFrameMain): boolean {
+  return !!a && a.processId === b.processId && a.routingId === b.routingId
+}
+
+const hostOf = (origin: string): string => {
+  try {
+    return new URL(origin).host || 'another page'
+  } catch {
+    return 'another page'
+  }
+}
+
+function viewportPoint(view: WebContentsView, x: number, y: number): { x: number; y: number } {
+  const { width, height } = view.getBounds()
+  if (width < 1 || height < 1) throw new BrowserHostTransportError('host_error', 'Browser tab has no viewport')
+  return {
+    x: Math.min(width - 1, Math.max(0, Math.floor(x * width))),
+    y: Math.min(height - 1, Math.max(0, Math.floor(y * height)))
+  }
+}
+
+function isWebPage(url: string): boolean {
+  return url === 'about:blank' || isWebUrl(url)
+}
+
+/** Whether a tab's owner is the thread `scope` names. The session plays no part. */
+export function inScope(owner: BrowserOwner, scope: TabScope): boolean {
+  return owner.profileId === scope.profileId && owner.threadId === scope.threadId
+}
+
+/** Site permissions a tab's page gets without asking: none but writing to the clipboard. */
+const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write'])
+const guardedSessions = new WeakSet<Session>()
+/** Who hears of a download a tab's page started, by the page that started it. */
+const downloadListeners = new WeakMap<WebContents, (name: string) => void>()
+
+/**
+ * Electron grants every permission by default and shows its own pickers and Save dialogs: a tab's session asks no one,
+ * grants none of the others, picks no device, and saves no download (each is refused, and its tab told).
+ */
+function guardSession(session: Session): void {
+  if (guardedSessions.has(session)) return
+  guardedSessions.add(session)
+  session.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)))
+  session.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission))
+  session.setDevicePermissionHandler(() => false)
+  session.setBluetoothPairingHandler((_details, callback) => callback({ confirmed: false }))
+  session.on('select-hid-device', (event, _details, callback) => {
+    event.preventDefault()
+    callback(null)
+  })
+  session.on('select-serial-port', (event, _ports, _contents, callback) => {
+    event.preventDefault()
+    callback('')
+  })
+  session.on('select-usb-device', (event, _details, callback) => {
+    event.preventDefault()
+    callback()
+  })
+  session.on('will-download', (event, item, contents) => {
+    event.preventDefault()
+    const name = item.getFilename()
+    item.cancel()
+    if (contents) downloadListeners.get(contents)?.(name)
+  })
+}
+
+/**
+ * The session partition of a bot's browser (shared by its threads) or a thread's own, in one profile. Its sign-ins and
+ * site data live there; erasing it (`clearStorageData`, `clearCache`) is how a deleted bot or thread leaves nothing.
+ */
+export function browserPartition(profileId: string, session: BrowserSession, threadId: string): string {
+  const id = session.kind === 'bot' ? session.botId : threadId
+  const key = JSON.stringify([profileId, session.kind, id])
+  return 'persist:browser-' + createHash('sha256').update(key).digest('hex')
+}
+
+function partition(owner: BrowserOwner): string {
+  return browserPartition(owner.profileId, owner.session, owner.threadId)
+}
+
+function copyOwner(owner: BrowserOwner): BrowserOwner {
+  const session: BrowserSession = owner.session.kind === 'bot' ? { kind: 'bot', botId: owner.session.botId } : { kind: 'thread' }
+  return { profileId: owner.profileId, threadId: owner.threadId, session }
+}
+
+/** Window lifetime belongs to the shell. Only closing a tab ends its document. */
+export class NativeTabs {
+  private readonly tabs = new Map<string, Tab>()
+  private readonly host = new BaseWindow({ show: false, width: 1024, height: 768, useContentSize: true })
+  private readonly captures = new Map<Tab, AbortController>()
+  private readonly inputs = new Map<Tab, AbortController>()
+  private readonly hiddenSurfaces = new Set<Tab>()
+  private readonly surfaces = new WeakSet<BrowserWindow>()
+
+  constructor(private readonly events: NativeTabEvents = {}) {}
+
+  open(owner: BrowserOwner): string {
+    if (this.countIn(owner.profileId) >= TABS_PER_PROFILE) throw new BrowserHostTransportError('busy', 'Too many browser tabs are open')
+    const view = new WebContentsView({
+      webPreferences: { ...guestPreferences, partition: partition(owner) }
+    })
+    guardSession(view.webContents.session)
+    return this.register(view, copyOwner(owner))
+  }
+
+  private register(view: WebContentsView, owner: BrowserOwner, openerId?: string): string {
+    const id = randomUUID()
+    const page = view.webContents
+    const changed = () => {
+      if (this.tabs.has(id)) this.events.changed?.(id)
+    }
+    const bumpDocument = () => {
+      const tab = this.tabs.get(id)
+      if (tab) tab.documentVersion += 1
+    }
+    page.on('did-start-loading', changed)
+    page.on('did-stop-loading', changed)
+    page.on('did-start-navigation', (details) => {
+      if (details.isMainFrame) bumpDocument()
+    })
+    page.on('did-navigate', () => {
+      bumpDocument()
+      changed()
+    })
+    page.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+      if (!isMainFrame) return
+      bumpDocument()
+      changed()
+    })
+    page.on('page-title-updated', changed)
+    // No device picker is ever shown for a tab: Web Bluetooth's chooser is refused like the session's others.
+    page.on('select-bluetooth-device', (event, _devices, callback) => {
+      event.preventDefault()
+      callback('')
+    })
+    downloadListeners.set(page, (name) => {
+      const tab = this.tabs.get(id)
+      if (!tab) return
+      tab.downloads = { count: (tab.downloads?.count ?? 0) + 1, last: Array.from(name || 'download').slice(0, 255).join('') }
+      changed()
+    })
+    // A backstop for the shield: while the tab is locked its page never takes a person's keys, even when it kept focus.
+    // Synthetic input reaches here too, so this holds only while the page has the window's focus, which the shield takes.
+    // However the page gets the keyboard while locked (its own script, a window switch), the shield takes it back.
+    page.on('focus', () => {
+      const tab = this.tabs.get(id)
+      if (tab?.locked && tab.shield) setImmediate(() => {
+        if (tab.locked && tab.shield && !tab.shield.view.webContents.isDestroyed()) tab.shield.view.webContents.focus()
+      })
+    })
+    page.on('before-input-event', (event) => {
+      const tab = this.tabs.get(id)
+      if (!tab?.locked || !page.isFocused()) return
+      event.preventDefault()
+      tab.shield?.view.webContents.focus()
+    })
+    page.on('will-navigate', event => {
+      if (!isWebPage(event.url)) event.preventDefault()
+    })
+    page.on('will-redirect', event => {
+      if (event.isMainFrame && !isWebPage(event.url)) event.preventDefault()
+    })
+    page.setWindowOpenHandler(({ url, disposition }) => {
+      if (openerId || !isWebPage(url)) return { action: 'deny' }
+      if (this.countIn(owner.profileId) >= TABS_PER_PROFILE || this.events.mayOpenPage?.(id) === false) return { action: 'deny' }
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          webPreferences: { ...guestPreferences, session: page.session }
+        },
+        createWindow: options => {
+          // Adopt Electron's child so its opener, form submission and session survive.
+          const child = new WebContentsView(options)
+          const childId = this.register(child, owner, id)
+          this.events.popup?.(id, childId, { background: disposition === 'background-tab' })
+          return child.webContents
+        }
+      }
+    })
+    page.once('destroyed', () => this.forget(id))
+    this.host.contentView.addChildView(view)
+    view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
+    this.tabs.set(id, { view, mount: { kind: 'hidden' }, owner, documentVersion: 1, locked: false, usedAt: Date.now(), ...(openerId ? { openerId } : {}) })
+    return id
+  }
+
+  private forget(id: string): void {
+    const tab = this.tabs.get(id)
+    if (!tab) return
+    this.tabs.delete(id)
+    // A closed page leaves no dead view on the panel it was shown in.
+    const parent = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
+    if (!parent.isDestroyed()) parent.contentView.removeChildView(tab.view)
+    tab.locked = false
+    this.syncShield(tab)
+    for (const [childId, child] of this.tabs) {
+      if (child.openerId === id) this.close(childId)
+    }
+    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}) })
+  }
+
+  private tab(id: string): Tab {
+    const tab = this.tabs.get(id)
+    if (!tab) throw new Error('Tab closed')
+    return tab
+  }
+
+  contents(id: string) {
+    return this.tab(id).view.webContents
+  }
+
+  /** Monotonic per-tab document version; advances on main-frame navigation so stale input can be rejected. */
+  documentVersion(id: string): number {
+    return this.tab(id).documentVersion
+  }
+
+  /** The page's size in CSS pixels: the view's bounds, which a frame shows whole. */
+  viewport(id: string): BrowserHostViewport | undefined {
+    const { width, height } = this.tab(id).view.getBounds()
+    return width >= 1 && height >= 1 ? { width, height } : undefined
+  }
+
+  /**
+   * Where the keyboard is in `id`'s page now: the kind of field and its generation, which rises with each focus change
+   * and each new document. Undefined when the page could not be read in time.
+   */
+  async focus(id: string): Promise<BrowserHostFocus | undefined> {
+    const tab = this.tab(id)
+    const version = tab.documentVersion
+    const page = tab.view.webContents
+    if (page.isDestroyed()) return undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
+    try {
+      const other = otherSiteFrame(page)
+      const [read, inFrame] = await Promise.all([
+        Promise.race([page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: FOCUS_SCRIPT }]), timeout]),
+        other ? Promise.race([other.executeJavaScript(FRAME_FOCUS_SCRIPT), timeout]) : undefined
+      ]) as [unknown, unknown]
+      // A new document while it was read: what it read is of the one before.
+      if (this.tabs.get(id) !== tab || tab.documentVersion !== version) return undefined
+      const count = countOf(read)
+      if (count === undefined) return undefined
+      const { kind } = read as { kind?: unknown }
+      let at = focusKey(count)
+      if (other) {
+        // Unreadable, the frame's keyboard cannot be followed: no generation, so typing fenced on one is refused.
+        const frameCount = countOf(inFrame)
+        // Its document's own token: a new document in the same frame (a card form's next step) starts its count again.
+        const frameDoc = (inFrame as { doc?: unknown } | null)?.doc
+        if (frameCount === undefined || typeof frameDoc !== 'string' || !sameFrame(page.focusedFrame, other)) return undefined
+        at = focusKey(count, { processId: other.processId, routingId: other.routingId, doc: frameDoc, count: frameCount })
+      }
+      // Each move of the keyboard, in the page or inside the frame of another site that has it, raises the generation.
+      const last = tab.focusRead
+      if (last?.version !== version) tab.focusRead = { version, at, moves: 1 }
+      else if (last.at !== at) tab.focusRead = { version, at, moves: last.moves + 1 }
+      const moves = tab.focusRead!.moves
+      return parseBrowserHostFocus({ kind, generation: version * FOCUS_PER_DOCUMENT + Math.min(moves, FOCUS_PER_DOCUMENT - 1) }) ?? undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Empties the focused field of whichever frame has the keyboard (the main page or a frame of another site). */
+  private async clearFocused(page: WebContents): Promise<void> {
+    const frame = page.focusedFrame
+    // A frame of another site runs it in its own page (a frame has no world of Mousse's); the main page in Mousse's.
+    const cleared = frame && frame !== page.mainFrame ? await frame.executeJavaScript(CLEAR_FOCUSED).catch(() => false) : false
+    if (!cleared) await page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: CLEAR_FOCUSED }]).catch(() => false)
+  }
+
+  /**
+   * A hidden tab after a wheel: stays on its wake surface until the page drew two frames (the scroll is applied and its
+   * scroll events ran before a frame's callbacks), with captures making it draw meanwhile. Bounded, and cut short when
+   * the input is cancelled; a scroll otherwise goes back to the unpainted host before it is applied.
+   */
+  private async drawnTwice(page: WebContents, signal: AbortSignal): Promise<void> {
+    let drawn = false
+    const twice = page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: AFTER_TWO_FRAMES }])
+      .then(() => { drawn = true }, () => { drawn = true })
+    const deadline = Date.now() + WHEEL_SETTLE_MS
+    while (!drawn && !signal.aborted && !page.isDestroyed() && Date.now() < deadline) {
+      await Promise.race([
+        page.capturePage(undefined, { stayHidden: true, stayAwake: true }).catch(() => undefined),
+        twice,
+        delay(100)
+      ])
+    }
+  }
+
+  /**
+   * Types into a frame of another site that has the keyboard, through Chrome's DevTools protocol, which delivers to the
+   * focused frame: Electron's `insertText` crashes the page then, and its `sendInputEvent` reaches only the main page.
+   * Bounded: cancelled (`signal`) or past `DEVTOOLS_INPUT_MS`, the protocol is let go, which ends what it still had to
+   * deliver, and this throws. It is always let go before this settles.
+   */
+  private async devtoolsInput(
+    page: WebContents,
+    signal: AbortSignal,
+    send: (command: (method: string, params: object) => Promise<unknown>) => Promise<void>
+  ): Promise<void> {
+    const devtools = page.debugger
+    // Only Mousse's own attach shows here (a person's developer tools do not); one input at a time holds it per tab.
+    if (devtools.isAttached()) throw new BrowserHostTransportError('busy', 'An earlier input into this tab is still finishing. Try again.')
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(DEVTOOLS_INPUT_MS)])
+    const letGo = () => { if (!page.isDestroyed() && devtools.isAttached()) devtools.detach() }
+    let stopped: (() => void) | undefined
+    const given = new Promise<never>((_, reject) => {
+      stopped = () => {
+        letGo()
+        reject(signal.aborted
+          ? new BrowserHostTransportError('cancelled', 'Input cancelled')
+          : new BrowserHostTransportError('host_error', 'The input did not finish in time'))
+      }
+      stop.addEventListener('abort', stopped, { once: true })
+    })
+    given.catch(() => undefined)
+    try {
+      stop.throwIfAborted()
+      devtools.attach('1.3')
+      await Promise.race([send((method, params) => devtools.sendCommand(method, params)), given])
+    } finally {
+      if (stopped) stop.removeEventListener('abort', stopped)
+      letGo()
+    }
+  }
+
+  /**
+   * Why a saved password for `origin` may not go into the page's focused field now, or undefined when it may. In a frame
+   * of another site (`other`) the field is read in that frame's page, and its origin is the one Electron knows it by.
+   */
+  private async signInRefusal(page: WebContents, origin: string, other?: WebFrameMain): Promise<string | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const read = await Promise.race([
+        other ? other.executeJavaScript(SIGN_IN_FIELD) : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: SIGN_IN_FIELD }]),
+        new Promise((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
+      ]) as { password?: unknown; origin?: unknown } | undefined
+      if (!read) return 'The focused field could not be checked, so the password was not typed.'
+      if (read.password !== true) return 'A saved password goes only into a password field: click the page\'s password box, then type it.'
+      const fieldOrigin = other ? other.origin : read.origin
+      if (fieldOrigin !== origin || read.origin !== origin) return `This password is saved for signing in at ${hostOf(origin)}; the focused field is on ${hostOf(String(fieldOrigin ?? ''))}. It is typed only on its own site.`
+      return undefined
+    } catch {
+      return 'The focused field could not be checked, so the password was not typed.'
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Lets go of the left button remote input pressed in `id` and never released (control of the tab changed hands mid
+   * long-press), where it went down. Only ever a release, never a press; nothing when no button is down. An input still
+   * in flight there is waited out briefly.
+   */
+  async letGo(id: string): Promise<void> {
+    for (let tries = 0; tries < 10; tries++) {
+      const tab = this.tabs.get(id)
+      const at = tab?.pressed
+      if (!tab || !at) return
+      try {
+        await this.input(id, tab.documentVersion, { kind: 'pointer', type: 'up', ...at })
+        return
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code !== 'busy' && (error as { code?: unknown } | null)?.code !== 'stale_document') {
+          if (this.tabs.get(id) === tab) tab.pressed = undefined
+          return
+        }
+      }
+      await delay(50)
+    }
+  }
+
+  /** Whether remote input holds the left button down in `id` (checks). */
+  isPressed(id: string): boolean {
+    return this.tabs.get(id)?.pressed !== undefined
+  }
+
+  /** When the tab was last opened, shown, navigated, captured or given input; undefined once it closed. */
+  usedAt(id: string): number | undefined {
+    return this.tabs.get(id)?.usedAt
+  }
+
+  /** The downloads the tab's page started, all refused; undefined while it started none. */
+  downloads(id: string): BrowserHostRefusedDownloads | undefined {
+    const downloads = this.tabs.get(id)?.downloads
+    return downloads && { ...downloads }
+  }
+
+  /** Every live tab's id with its owner. */
+  /** Every tab, with the tab that opened it when a page did. */
+  owners(): Array<{ id: string; owner: BrowserOwner; openerId?: string }> {
+    return [...this.tabs].map(([id, tab]) => ({ id, owner: copyOwner(tab.owner), ...(tab.openerId ? { openerId: tab.openerId } : {}) }))
+  }
+
+  private countIn(profileId: string): number {
+    let count = 0
+    for (const tab of this.tabs.values()) if (tab.owner.profileId === profileId) count++
+    return count
+  }
+
+  ownerOf(id: string): BrowserOwner | undefined {
+    const owner = this.tabs.get(id)?.owner
+    return owner && copyOwner(owner)
+  }
+
+  /** Current mount state of a live tab ('hidden', 'panel', or 'pip'). */
+  mountOf(id: string): TabMount | undefined {
+    const mount = this.tabs.get(id)?.mount
+    return mount ? (mount.kind === 'hidden' ? { kind: 'hidden' } : { kind: mount.kind, window: mount.window, bounds: { ...mount.bounds } }) : undefined
+  }
+
+  /** The thread's live tabs in the order they opened, sign-in children included. */
+  list(scope: TabScope): NativeBrowserTab[] {
+    const tabs: NativeBrowserTab[] = []
+    for (const [id, tab] of this.tabs) if (inScope(tab.owner, scope)) tabs.push(this.info(id))
+    return tabs
+  }
+
+  /** The threads of `profileId` with live tabs. */
+  threadsWithTabs(profileId: string): string[] {
+    const threads = new Set<string>()
+    for (const { owner } of this.tabs.values()) if (owner.profileId === profileId) threads.add(owner.threadId)
+    return [...threads]
+  }
+
+  info(id: string): NativeBrowserTab {
+    const { view, openerId } = this.tab(id)
+    const page = view.webContents
+    const url = page.getURL()
+    return {
+      id,
+      url: url === 'about:blank' ? '' : url,
+      title: page.getTitle(),
+      loading: page.isLoading(),
+      canGoBack: page.navigationHistory.canGoBack(),
+      canGoForward: page.navigationHistory.canGoForward(),
+      ...(openerId ? { openerId } : {})
+    }
+  }
+
+  /** Loads a web page as the tab's document. Anything but http(s) is refused. */
+  navigate(id: string, url: string): void {
+    if (!isWebUrl(url)) throw new Error('Only web addresses open in the browser')
+    // A failed or replaced load shows on the page and in `changed`; it is not the caller's error.
+    const tab = this.tab(id)
+    tab.usedAt = Date.now()
+    tab.view.webContents.loadURL(url).catch(() => {})
+  }
+
+  go(id: string, action: NativeBrowserHistoryAction): void {
+    const page = this.tab(id).view.webContents
+    if (action === 'reload') page.reload()
+    else if (action === 'back' && page.navigationHistory.canGoBack()) page.navigationHistory.goBack()
+    else if (action === 'forward' && page.navigationHistory.canGoForward()) page.navigationHistory.goForward()
+  }
+
+  mount(id: string, next: TabMount): void {
+    const tab = this.tab(id)
+    if (next.kind !== 'hidden') tab.usedAt = Date.now()
+    const destination = next.kind === 'hidden' ? this.host : next.window
+    if (destination.isDestroyed()) throw new Error('Browser surface closed')
+    if (next.kind !== 'hidden') {
+      this.observeSurface(next.window)
+      for (const [otherId, other] of this.tabs) {
+        if (otherId !== id && other.mount.kind !== 'hidden' && other.mount.window === destination) {
+          this.mount(otherId, { kind: 'hidden' })
+        }
+      }
+    }
+    const previous = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
+    if (previous !== destination) {
+      this.captures.get(tab)?.abort()
+      this.inputs.get(tab)?.abort()
+      destination.contentView.addChildView(tab.view)
+    }
+    if (next.kind !== 'hidden') tab.view.setBounds(next.bounds)
+    tab.mount = next
+    this.syncShield(tab)
+  }
+
+  /**
+   * Blocks (`true`) or lets through a person's own mouse and keys on the tab wherever it is shown, while the agent or a
+   * person elsewhere controls it. Typed input (`input`) still reaches the page. The page keeps painting under a
+   * transparent view; nothing runs in the page.
+   */
+  setLocked(id: string, locked: boolean): void {
+    const tab = this.tabs.get(id)
+    if (!tab || tab.locked === locked) return
+    tab.locked = locked
+    this.syncShield(tab)
+  }
+
+  isLocked(id: string): boolean {
+    return this.tabs.get(id)?.locked === true
+  }
+
+  /** The shield over a locked tab's surface, for checks. */
+  shieldOf(id: string): WebContentsView | undefined {
+    return this.tabs.get(id)?.shield?.view
+  }
+
+  /**
+   * Lays a transparent blank view over a locked tab where it is shown, topmost, at its bounds, and gives it the keyboard
+   * when the page had it; removes it otherwise. A view over another catches the window's mouse there; typed input goes
+   * to the page's own contents and is unaffected.
+   */
+  private syncShield(tab: Tab): void {
+    const mount = tab.mount
+    const parent = tab.locked && mount.kind !== 'hidden' && !mount.window.isDestroyed() ? mount.window : undefined
+    const shield = tab.shield
+    if (shield && shield.parent !== parent && !shield.parent.isDestroyed()) shield.parent.contentView.removeChildView(shield.view)
+    if (!parent || mount.kind === 'hidden') {
+      if (shield) {
+        tab.shield = undefined
+        if (!shield.view.webContents.isDestroyed()) shield.view.webContents.close()
+      }
+      return
+    }
+    let next = shield
+    if (!next) {
+      const view = new WebContentsView({ webPreferences: { ...guestPreferences, javascript: false, partition: SHIELD_PARTITION } })
+      view.setBackgroundColor('#00000000')
+      const contents = view.webContents
+      contents.on('will-navigate', (event) => event.preventDefault())
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      contents.once('did-finish-load', () => {
+        if (tab.shield?.view === view && !tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()) contents.focus()
+      })
+      // A blank page: a view with no document neither paints nor takes the keyboard.
+      contents.loadURL('about:blank').catch(() => {})
+      next = { view, parent }
+      tab.shield = next
+    }
+    next.parent = parent
+    parent.contentView.addChildView(next.view)
+    next.view.setBounds(mount.bounds)
+    if (!tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()) next.view.webContents.focus()
+  }
+
+  async capture(id: string, caller?: AbortSignal): Promise<NativeImage> {
+    caller?.throwIfAborted()
+    const tab = this.tab(id)
+    if (this.captures.has(tab) || this.hiddenSurfaces.has(tab)) {
+      throw new BrowserHostTransportError('busy', 'Capture in progress')
+    }
+    const controller = new AbortController()
+    this.captures.set(tab, controller)
+    tab.usedAt = Date.now()
+    try {
+      return await this.captureFrame(tab, controller, caller)
+    } finally {
+      this.captures.delete(tab)
+    }
+  }
+
+  /**
+   * Dispatches one narrow typed input directly to `id` without focusing its window or touching any other tab.
+   * Rejects immediately if the tab closed, moved, navigated, or its document version no longer matches. Text with
+   * `focus` is typed only while the keyboard is still at that generation (`focus_changed` otherwise, nothing typed).
+   */
+  async input(id: string, expectedVersion: number, input: BrowserHostInput, caller?: AbortSignal, focus?: number, signIn?: string): Promise<number> {
+    if (caller?.aborted) throw new BrowserHostTransportError('cancelled', 'Input cancelled')
+    const tab = this.tabs.get(id)
+    if (!tab) throw new BrowserHostTransportError('host_error', 'Tab closed')
+    if (tab.documentVersion !== expectedVersion) {
+      throw new BrowserHostTransportError('stale_document', 'Document changed. Capture a fresh frame.')
+    }
+    if (this.inputs.has(tab)) {
+      throw new BrowserHostTransportError('busy', 'Input is already in flight for this tab')
+    }
+
+    const controller = new AbortController()
+    this.inputs.set(tab, controller)
+    tab.usedAt = Date.now()
+    const page = tab.view.webContents
+    const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
+    const cancel = () => controller.abort()
+    const navigating = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) cancel() }
+    page.once('destroyed', cancel)
+    page.on('did-start-navigation', navigating)
+
+    const staleOrAborted = (): BrowserHostTransportError => {
+      if (caller?.aborted) return new BrowserHostTransportError('cancelled', 'Input cancelled')
+      if (this.tabs.get(id) !== tab || page.isDestroyed()) return new BrowserHostTransportError('host_error', 'Tab closed')
+      if (tab.documentVersion !== expectedVersion) {
+        return new BrowserHostTransportError('stale_document', 'Document changed. Capture a fresh frame.')
+      }
+      return new BrowserHostTransportError('cancelled', 'Input cancelled')
+    }
+
+    const assertFresh = (): void => {
+      if (signal.aborted || this.tabs.get(id) !== tab || page.isDestroyed() || tab.documentVersion !== expectedVersion) {
+        throw staleOrAborted()
+      }
+    }
+
+    const aborted = new Promise<never>((_, reject) => {
+      if (signal.aborted) reject(staleOrAborted())
+      else signal.addEventListener('abort', () => reject(staleOrAborted()), { once: true })
+    })
+    aborted.catch(() => undefined)
+
+    const dispatch = async (): Promise<void> => {
+      switch (input.kind) {
+        case 'click': {
+          const point = viewportPoint(tab.view, input.x, input.y)
+          assertFresh()
+          page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
+          page.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+          page.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+          tab.pressed = undefined
+          return
+        }
+        case 'key': {
+          const keyCode = ELECTRON_KEY_CODES[input.key]
+          assertFresh()
+          if (otherSiteFrame(page)) {
+            const { text, ...key } = DEVTOOLS_KEYS[input.key]
+            // A navigation the key itself starts (Enter on a form) is no failure: it landed. Only the caller cancels it.
+            await this.devtoolsInput(page, caller ?? new AbortController().signal, async (send) => {
+              await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...key, ...(text ? { text } : {}) })
+              await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+            })
+            return
+          }
+          page.sendInputEvent({ type: 'keyDown', keyCode })
+          if (input.key === 'Enter') page.sendInputEvent({ type: 'char', keyCode })
+          page.sendInputEvent({ type: 'keyUp', keyCode })
+          return
+        }
+        case 'text': {
+          assertFresh()
+          if (focus !== undefined) {
+            const now = await Promise.race([this.focus(id), aborted])
+            assertFresh()
+            if (now?.generation !== focus) throw new BrowserHostTransportError('focus_changed', 'The focused field changed')
+          }
+          const other = otherSiteFrame(page)
+          if (signIn !== undefined) {
+            const refusal = await Promise.race([this.signInRefusal(page, signIn, other), aborted])
+            assertFresh()
+            if (refusal) throw new BrowserHostTransportError('sign_in_refused', refusal)
+          }
+          // Electron's `insertText` crashes the renderer while a frame of another site (another process) has the
+          // keyboard: such a frame is typed into through the DevTools protocol instead.
+          // Through the protocol the typing is bounded on its own, and the hidden tab's wake surface stays until it ends.
+          const typeInFrame = (): Promise<void> =>
+            this.devtoolsInput(page, signal, async (send) => { await send('Input.insertText', { text: input.text }) })
+          if (signIn === undefined) {
+            if (other) await typeInFrame().catch((error) => { throw signal.aborted ? staleOrAborted() : error })
+            else await Promise.race([page.insertText(input.text), aborted])
+            return
+          }
+          // The check and the typing are two steps: the keyboard could move between them. Whatever the password reached
+          // other than the field checked is emptied, and the typing fails. Bounded, and checked even when cancelled: the
+          // typing never settles while a frame of another site has the keyboard of a hidden tab. Through the protocol,
+          // typing that did not finish in time counts as failed, and is checked only once the protocol was let go.
+          // Letting go does not take back typing that already reached the page's process: the check runs as a script
+          // in that same page, which its main thread runs after input it already has, and once more after a settle.
+          const finished = other
+            ? await typeInFrame().then(() => true, () => false)
+            : await Promise.race([page.insertText(input.text).then(() => true, () => false), aborted.then(() => false, () => false), delay(FOCUS_READ_MS, false)])
+          if (page.isDestroyed()) throw staleOrAborted()
+          // In a frame of another site, Electron says whether that frame still has the keyboard; the frame's own page
+          // says which of its fields does.
+          const typed = await (other
+            ? other.executeJavaScript(signInTyped(input.text.length, finished && sameFrame(page.focusedFrame, other)))
+            : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: signInTyped(input.text.length) }]))
+            .catch(() => undefined) as { typed?: unknown; here?: unknown } | undefined
+          if (typed?.typed === true) return
+          if (typed?.here !== true) await this.clearFocused(page)
+          await delay(SIGN_IN_SETTLE_MS)
+          if (!page.isDestroyed()) {
+            const sweep = signInSweep(input.text.length)
+            await (other ? other.executeJavaScript(sweep) : page.executeJavaScriptInIsolatedWorld(FOCUS_WORLD, [{ code: sweep }])).catch(() => 0)
+            if (typed?.here !== true) await this.clearFocused(page)
+          }
+          throw new BrowserHostTransportError('sign_in_refused', 'The password did not go into the password field checked, so it was cleared. Click the password box and type it again.')
+        }
+        case 'pointer': {
+          const point = viewportPoint(tab.view, input.x, input.y)
+          assertFresh()
+          if (input.type === 'down') {
+            page.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+            tab.pressed = { x: input.x, y: input.y }
+          } else if (input.type === 'up') {
+            page.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+            tab.pressed = undefined
+          } else page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y, modifiers: ['leftbuttondown'] })
+          return
+        }
+        case 'wheel': {
+          const point = viewportPoint(tab.view, input.x, input.y)
+          assertFresh()
+          page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
+          page.sendInputEvent({
+            type: 'mouseWheel',
+            x: point.x,
+            y: point.y,
+            deltaX: -input.deltaX,
+            deltaY: -input.deltaY,
+            hasPreciseScrollingDeltas: true,
+            canScroll: true
+          })
+          if (tab.mount.kind === 'hidden') await this.drawnTwice(page, signal)
+          return
+        }
+      }
+    }
+
+    try {
+      if (tab.mount.kind !== 'hidden') {
+        await dispatch()
+        return tab.documentVersion
+      }
+      if (this.captures.has(tab) || this.hiddenSurfaces.has(tab)) {
+        throw new BrowserHostTransportError('busy', 'Capture in progress')
+      }
+      // Hidden views on an unshown host need an active compositor frame before accepting input,
+      // without focusing any window or stealing desktop focus from visible tabs.
+      const { width, height } = tab.view.getBounds()
+      const surface = new BaseWindow({ show: false, width, height, useContentSize: true })
+      const wakeTimeout = setTimeout(cancel, 2500)
+      this.hiddenSurfaces.add(tab)
+      try {
+        surface.contentView.addChildView(tab.view)
+        page.setBackgroundThrottling(false)
+        page.invalidate()
+        for (;;) {
+          assertFresh()
+          try {
+            const frame = await Promise.race([
+              page.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+              aborted
+            ])
+            if (!frame.isEmpty()) break
+          } catch (error) {
+            if (!(error instanceof Error) || !/display surface|UnknownVizError/.test(error.message)) throw error
+          }
+          await delay(20, undefined, { signal })
+        }
+        await dispatch()
+      } finally {
+        clearTimeout(wakeTimeout)
+        this.hiddenSurfaces.delete(tab)
+        if (!page.isDestroyed()) page.setBackgroundThrottling(true)
+        if (!surface.isDestroyed()) {
+          // A tab closed meanwhile stays gone: only one still listed goes back on the host.
+          if (!this.host.isDestroyed() && surface.contentView.children.includes(tab.view) && !page.isDestroyed() && this.tabs.get(id) === tab) {
+            this.host.contentView.addChildView(tab.view)
+          }
+          surface.destroy()
+        }
+      }
+      return tab.documentVersion
+    } finally {
+      page.off('destroyed', cancel)
+      page.off('did-start-navigation', navigating)
+      if (this.inputs.get(tab) === controller) this.inputs.delete(tab)
+    }
+  }
+
+  private async captureFrame(tab: Tab, controller: AbortController, caller?: AbortSignal): Promise<NativeImage> {
+    const { view, mount } = tab
+    const startVersion = tab.documentVersion
+    const page = view.webContents
+    const { width, height } = view.getBounds()
+    // On Wayland the second capture on an unmapped window can stall indefinitely.
+    // Give a hidden capture its own compositor without moving any other tab.
+    const surface = mount.kind === 'hidden' ? new BaseWindow({ show: false, width, height, useContentSize: true }) : undefined
+    const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
+    const cancel = () => controller.abort()
+    const navigating = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) cancel() }
+    const timeout = setTimeout(cancel, 3000)
+    page.once('destroyed', cancel)
+    page.on('did-start-navigation', navigating)
+    try {
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('Frame no longer available')), { once: true })
+      })
+      if (surface) {
+        surface.contentView.addChildView(view)
+        page.setBackgroundThrottling(false)
+        page.invalidate()
+      }
+      for (;;) {
+        try {
+          const frame = await Promise.race([page.capturePage(undefined, { stayHidden: true, stayAwake: true }), cancelled])
+          if (!frame.isEmpty()) {
+            if (tab.documentVersion !== startVersion) throw new Error('Frame no longer available')
+            return frame
+          }
+        } catch (error) {
+          if (!(error instanceof Error) || !/display surface|UnknownVizError/.test(error.message)) throw error
+        }
+        await delay(20, undefined, { signal })
+      }
+    } finally {
+      clearTimeout(timeout)
+      if (surface && !page.isDestroyed()) page.setBackgroundThrottling(true)
+      page.off('destroyed', cancel)
+      page.off('did-start-navigation', navigating)
+      if (surface && !surface.isDestroyed()) {
+        // A tab closed meanwhile stays gone: only one still listed goes back on the host.
+        if (!this.host.isDestroyed() && surface.contentView.children.includes(view) && !page.isDestroyed() && this.listed(tab)) {
+          this.host.contentView.addChildView(view)
+        }
+        surface.destroy()
+      }
+    }
+  }
+
+  private listed(tab: Tab): boolean {
+    for (const entry of this.tabs.values()) if (entry === tab) return true
+    return false
+  }
+
+  private observeSurface(window: BrowserWindow): void {
+    if (this.surfaces.has(window)) return
+    this.surfaces.add(window)
+    const release = () => this.release(window)
+    window.on('hide', release)
+    window.once('closed', release)
+    window.webContents.on('did-start-navigation', details => {
+      if (details.isMainFrame && !details.isSameDocument) release()
+    })
+  }
+
+  release(window: BrowserWindow): void {
+    for (const [id, { mount }] of this.tabs) {
+      if (mount.kind !== 'hidden' && mount.window === window) this.mount(id, { kind: 'hidden' })
+    }
+  }
+
+  close(id: string): void {
+    const tab = this.tabs.get(id)
+    if (!tab) return
+    this.captures.get(tab)?.abort()
+    this.inputs.get(tab)?.abort()
+    this.forget(id)
+    tab.view.webContents.close({ waitForBeforeUnload: false })
+  }
+
+  /** Closes every tab whose owner `matches`; answers how many closed. */
+  closeWhere(matches: (owner: BrowserOwner) => boolean): number {
+    let closed = 0
+    for (const [id, { owner }] of [...this.tabs]) {
+      if (!this.tabs.has(id) || !matches(copyOwner(owner))) continue
+      this.close(id)
+      closed++
+    }
+    return closed
+  }
+
+  /** Closes the tabs of one thread; other threads' tabs stay, those sharing its session too. */
+  closeThread(scope: TabScope): void {
+    for (const [id, { owner }] of [...this.tabs]) if (inScope(owner, scope)) this.close(id)
+  }
+
+  dispose(): void {
+    for (const id of this.tabs.keys()) this.close(id)
+    this.host.destroy()
+  }
+}

@@ -8,7 +8,7 @@ import { OrchestratorChat } from './components/OrchestratorChat'
 import { MainViewTabs } from './components/MainViewTabs'
 
 import { MainViewPanel } from './components/MainViewPanel'
-import { BrowserPanelDock } from './components/BrowserDock'
+import { NativeBrowserPip } from './components/NativeBrowserPip'
 import { KeepMounted } from './components/KeepMounted'
 
 import { ThreadsSidebar } from './components/ThreadsSidebar'
@@ -87,7 +87,7 @@ export function conversationRow(sidebar: HTMLElement | null) {
   const main = sidebar?.parentElement?.querySelector<HTMLElement>(':scope > .main-area')
   if (!sidebar || !main) return null
   const { right, width: mainWidth } = main.getBoundingClientRect()
-  // In Chats, a bot's browser panel sits beside the chats pane while this aside is hidden: measure the pane on screen.
+  // In Chats, a bot's panel sits beside the chats pane while this aside is hidden: measure the pane on screen.
   const asideWidth = sidebar.getBoundingClientRect().width
   const chats = asideWidth > 0 ? null : sidebar.parentElement?.querySelector<HTMLElement>(':scope > .keep-mounted-pane:not([hidden])')
   const width = (chats ? chats.getBoundingClientRect().width : asideWidth) + mainWidth
@@ -539,7 +539,7 @@ export default function App() {
         setTurnSnapshot(snapshot)
       })),
       window.mousse.app.onNavigateMainView((view) => {
-        if (view === 'terminal' || view === 'browser' || view === 'files' || view === 'git' || view === 'pullRequest') {
+        if (view === 'browser' || view === 'terminal' || view === 'files' || view === 'git' || view === 'pullRequest') {
           openSurface(view)
           return
         }
@@ -799,7 +799,7 @@ export default function App() {
 
         {/* The conversation pane is hidden here, so a failed workspace load shows in this pane's place. */}
         {layoutMode === 'chats' && !profileReady && <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />}
-        {/* A bot's browser full screen takes the chat's place: the chat stays mounted behind it. */}
+        {/* A bot's panel full screen takes the chat's place: the chat stays mounted behind it. */}
         {layoutMode === 'chats' && profileReady && <KeepMounted active={!usageOpen && !botThread && !botFullScreen} className="keep-mounted-pane">
           {bootstrapError
             ? <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />
@@ -821,7 +821,7 @@ export default function App() {
           />
         )}
 
-        {/* Keep terminal PTYs and browser guests mounted when the pane is collapsed. */}
+        {/* Keep terminal PTYs mounted when the pane is collapsed. */}
         <KeepMounted as="main" data-mousse="panel" active={panelShown} preserveLayout className={`main-area${panelClosing ? ' is-closing' : ''}${botFullScreen ? ' is-fullscreen' : ''}`}
           // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
           style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
@@ -829,9 +829,6 @@ export default function App() {
           {profileReady && <MainViewTabs botTarget={botTarget?.botId ?? null} />}
           {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} botTarget={botTarget?.botId ?? null} />}
         </KeepMounted>
-        {/* The one Browser panel: never moved or unmounted, it is laid over the place that shows it (the Browser tab
-            above, a bot's side panel), and keeps every page running while none does. */}
-        {profileReady && <BrowserPanelDock />}
         </>}
         </div>
 
@@ -848,6 +845,15 @@ export default function App() {
 
       {/* A `mousse://pair` link that opened Mousse: the profile that joins, then Enter link. */}
       {profileReady && <PairLinkHost />}
+      {profileReady && (
+        <NativeBrowserPip
+          panelOpen={panelOpen}
+          panelClosing={panelClosing}
+          blocked={overlayOpen || usageOpen || extensionsOpen || (automationsOpen && !inboxThread)}
+          threadAvailable={layoutMode === 'projects' || botThread !== null}
+          botTarget={botTarget}
+        />
+      )}
       <ToastHost />
       <RemoteUpdateToast />
       <WhatsNewModal />

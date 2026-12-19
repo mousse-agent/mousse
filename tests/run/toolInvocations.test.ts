@@ -13,7 +13,7 @@ const NOW = '2026-10-12T00:00:00.000Z'
 describe('isIdempotentTool', () => {
   it('classifies the SPEC §12.6 lists', () => {
     for (const name of ['read_file', 'list_dir', 'ls', 'git_status', 'git_diff', 'web_search',
-      'web_fetch', 'browser_observe', 'browser_find', 'browser_extract', 'browser_screenshot',
+      'web_fetch', 'browser_observe',
       'task_list', 'list_subagents', 'list_delegations'])
       expect(isIdempotentTool(name), name).toBe(true)
     for (const name of ['bash', 'run_command', 'write_file', 'edit_file', 'browser_act',

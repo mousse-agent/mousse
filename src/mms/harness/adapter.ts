@@ -5,7 +5,6 @@ import type { SkillsRegistrySnapshot } from '../../shared/integrations'
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import type { ToolCall } from '../../shared/transcript'
 import type { AgentToolAccess } from '../agents/WorkspaceAccessPolicy'
-import type { BrowserExecutionBinding } from '../orchestrator/browser'
 import type { DelegationToolHost } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from './turnEvents'
 import type { ChildPreflight, ChildPreflightContext, SubagentRefusal } from '../run/policy/featureGates'
@@ -426,8 +425,6 @@ export interface ToolHost {
     commit(id: string): void
     failed(id: string): void
   }
-  /** Per-turn trusted browser binding. */
-  browser?: BrowserExecutionBinding
   /** Whether the turn's run is still its thread's active run; an app tool call after that is refused. */
   runActive?: () => boolean
   /**

@@ -9,6 +9,8 @@ import type { ProtocolResponse } from './types'
 
 /** Local reads that are neither routed reads nor shared by the client, but only return state. */
 const LOCAL_READ_METHODS = ['health', 'meetings.audio.read', 'meetings.get', 'meetings.list'] as const
+/** Ephemeral remote browser calls: neither pictures nor control results are ever cached or replayed. */
+const EPHEMERAL_METHODS = ['bots.remote.browserView', 'bots.remote.browserControl'] as const
 
 /**
  * Methods whose answer is not kept for a repeated id. Everything else is kept, so a new method that
@@ -19,7 +21,8 @@ export const NON_REPLAYED_METHODS: ReadonlySet<string> = new Set([
     .filter(([, row]) => row.capability === 'read')
     .map(([method]) => method),
   ...SHARED_READ_METHODS,
-  ...LOCAL_READ_METHODS
+  ...LOCAL_READ_METHODS,
+  ...EPHEMERAL_METHODS
 ])
 
 /** The largest answer kept whole; a larger one is not kept, and its id answers `alreadyCompleted`. */

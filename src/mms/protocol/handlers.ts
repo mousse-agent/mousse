@@ -6,6 +6,7 @@ import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '
 import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
+import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
 import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
@@ -2604,6 +2605,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
   } else if (
     method !== 'threads.focus' &&
     method !== 'bots.focus' &&
+    method !== 'bots.remote.browserView' &&
+    method !== 'bots.remote.browserControl' &&
     isObject(params) &&
     !((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
   ) {
@@ -2721,6 +2724,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!isBotFolderRef(path)) throw new DomainRpcError('invalid_params', 'path is a place inside the bot’s files folder.')
       if (!ctx.mms.botRouter?.folder) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return ctx.mms.botRouter.folder(ctx, botId, path)
+    }
+    case 'bots.remote.browserView': {
+      if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+        throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId'])
+      const botId = asString(p.botId, 'botId', 256)
+      if (p.tabId !== undefined && !isRemoteBrowserTabId(p.tabId))
+        throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
+      if (!ctx.mms.botRouter?.browserView)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.browserView(ctx, botId, p.tabId)
+    }
+    case 'bots.remote.browserControl': {
+      if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+        throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId', 'epoch', 'documentVersion', 'op', 'input'])
+      const botId = asString(p.botId, 'botId', 256)
+      const action = parseRemoteBrowserControlAction(p)
+      if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
+      if (!ctx.mms.botRouter?.browserControl)
+        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.browserControl(ctx, { botId, ...action })
     }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.
@@ -3071,6 +3098,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(told ? { deleting: true } : {}) })
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // A Mousse window on this computer is also told which of this computer's bots the thread belongs to (its home,
+      // run or context thread, from the bot's own record), so its browser opens in that bot's session. A bot gone for
+      // good owns nothing.
+      if (ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) {
+        const botId = ctx.mms.personalBots?.liveBotOfThread(threadId)
+        if (botId) return { thread, ownerBot: { botId } }
+      }
       return { thread }
     }
     case 'threads.create': return createThread(ctx, params)

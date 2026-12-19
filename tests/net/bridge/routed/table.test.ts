@@ -157,10 +157,9 @@ describe('the routed method table', () => {
       if (row.target === 'folder')
         expect(row.keys).toEqual(expect.arrayContaining(['threadId', 'projectId']))
       if (row.target === 'project') expect(row.keys).toContain('projectId')
-      // Everything that changes something goes through the ledger, except numbered terminal input and a thread browser's
-      // hold and input (`live`); reads keep nothing on disk.
-      expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced && !row.live)
-      if (row.live) expect(method.startsWith('browser.view.'), label('live')).toBe(true)
+      // Everything that changes something goes through the ledger, except numbered terminal input; reads keep nothing
+      // on disk.
+      expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced)
       // Only the terminal rows need the terminal switch.
       expect(Boolean(row.terminal), label('terminal')).toBe(method.startsWith('pty.'))
     }
@@ -231,7 +230,6 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
-      'browser.view.files',
       'files.save',
       'files.write',
       'orchestrator.answerQuestions',

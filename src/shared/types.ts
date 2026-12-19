@@ -2748,51 +2748,6 @@ export interface EditorInfo {
   iconDataUrl?: string
 }
 
-export interface BrowserElementAttachment {
-  id: string
-  url: string
-  tagName: string
-  selector: string
-  text: string
-  ariaLabel?: string
-  role?: string
-  outerHTML?: string
-}
-
-export interface BrowserTabState {
-  id: string
-  /** null means the tab is pinned and visible from every chat thread. */
-  ownerThreadId: string | null
-  url: string
-  title: string
-  zoomFactor: number
-  deviceToolbarOpen: boolean
-  devicePreset: string
-  /**
-   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
-   * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
-   */
-  local?: true
-  /**
-   * A tab of a bot's own browser: `ownerThreadId` is the bot's home thread, and the page loads in the bot's partition
-   * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
-   */
-  bot?: true
-  /**
-   * Who has a bot's tab (`bot` set). `bot`: the bot drives it (it opened it, used it, or its owner shared it with the
-   * bot). `user`: its owner took it back, and the bot's runs leave it alone until it is shared again. Unset: the owner
-   * opened it and the bot has not used it; asked to browse, the bot may use it, as every tab of their shared list.
-   */
-  botHolder?: 'bot' | 'user'
-  /**
-   * The window opened it because its thread's agent (or its bot) asked for a tab: the only tabs an agent may close. Kept
-   * with the tab, so a reload of the window or the app still lets that agent close it.
-   */
-  agentOpened?: true
-  /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
-  openerTabId?: string
-}
-
 export interface BrowserState {
   url: string
   canGoBack: boolean

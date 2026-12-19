@@ -1,0 +1,235 @@
+/* The native browser panel: one toolbar row, then the viewport main lays the page over. No borders of its own. */
+
+.native-browser {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.native-browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  flex-shrink: 0;
+}
+
+.native-browser-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.native-browser-btn:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.native-browser-btn:disabled {
+  opacity: 0.4;
+}
+
+.native-browser-btn.is-loading svg {
+  animation: native-browser-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .native-browser-btn.is-loading svg {
+    animation: none;
+  }
+}
+
+@keyframes native-browser-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A soft filled field, as the settings search: no border; focus deepens the fill. */
+.native-browser-address {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin-left: 4px;
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+}
+
+.native-browser-address:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.native-browser-address.is-invalid {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.native-browser-address-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--ui-faint);
+  pointer-events: none;
+}
+
+.native-browser-address input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px 0 30px;
+  border: 0;
+  border-radius: inherit;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.native-browser-viewport {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Floating picture-in-picture shell when the panel is collapsed. Main mounts the same native view over its viewport. */
+.native-browser-pip {
+  position: fixed;
+  top: calc(var(--theme-titlebar-height, var(--titlebar-height)) + 12px);
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: min(320px, calc(100vw - 32px));
+  height: min(232px, calc(100vh - var(--theme-titlebar-height, var(--titlebar-height)) - 28px));
+  overflow: hidden;
+  border-radius: var(--ui-card-radius);
+  background: var(--ui-raised);
+  box-shadow: var(--ui-raised-shadow);
+  border: 1px solid var(--ui-line-strong);
+}
+
+.native-browser-pip-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  flex-shrink: 0;
+  background: var(--ui-raised);
+  border-bottom: 1px solid var(--ui-line);
+}
+
+.native-browser-pip-icon {
+  flex-shrink: 0;
+  color: var(--ui-faint);
+}
+
+.native-browser-pip-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.native-browser-pip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.native-browser-pip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.native-browser-pip-btn:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.native-browser-pip-btn:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.native-browser-pip-viewport {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Who controls the tab, and the one action on it: a quiet status word, then a neutral text button. */
+.native-browser-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  min-width: 0;
+}
+
+.native-browser-control-status {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.native-browser-control-btn,
+.native-browser-pip-control {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.native-browser-pip-control {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+
+.native-browser-pip-actions .native-browser-control-status {
+  display: none;
+}
+
+.native-browser-control-btn:hover:not(:disabled),
+.native-browser-pip-control:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.native-browser-control-btn:focus-visible,
+.native-browser-pip-control:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.native-browser-control-btn:disabled,
+.native-browser-pip-control:disabled {
+  opacity: 0.5;
+}

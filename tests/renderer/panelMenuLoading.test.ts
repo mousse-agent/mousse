@@ -6,6 +6,8 @@ import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { ProfileSwitcher } from '../../src/renderer/components/profiles/ProfileSwitcher'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useComputersStore } from '../../src/renderer/lib/computers'
+import { openNativeTab, useNativeBrowserStore } from '../../src/renderer/stores/nativeBrowserStore'
+import type { NativeBrowserApi, NativeBrowserState } from '../../src/shared/nativeBrowser'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -41,7 +43,7 @@ describe('the "+" panel menu in a thread of another computer', () => {
     useAppStore.setState({
       activeThreadId: threadId,
       threads: [{ id: threadId, ...(threadId === REMOTE ? { node: NODE } : {}), projectId: null, name: 'T', startedAt: '2026-12-01T00:00:00.000Z' }] as never,
-      openedSurfaceKinds: ['git'], projectTerminalTabs: [], browserTabs: [], mainView: 'git', mainAreaOpen: true, documentTabs: []
+      openedSurfaceKinds: ['git'], projectTerminalTabs: [], mainView: 'git', mainAreaOpen: true, documentTabs: []
     })
     act(() => root.render(createElement(MainViewTabs)))
     act(() => host.querySelector<HTMLButtonElement>('.main-view-tab-add')!.click())
@@ -50,15 +52,93 @@ describe('the "+" panel menu in a thread of another computer', () => {
 
   it.each([
     ['Local terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE, local: true }],
-    ['New terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE }],
-    ['Local browser', 'browserTabs', { ownerThreadId: REMOTE, local: true }],
-    ['New browser tab', 'browserTabs', { ownerThreadId: REMOTE }]
+    ['New terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE }]
   ] as const)('"%s" adds a tab of the thread that runs where it says', (label, list, expected) => {
     openMenu(REMOTE)
     act(() => row(label).click())
     const tabs = useAppStore.getState()[list] as Array<{ local?: true }>
     expect(tabs).toEqual([expect.objectContaining(expected)])
     if (!('local' in expected)) expect(tabs[0]).not.toHaveProperty('local')
+  })
+
+  it('offers no browser: another computer\'s thread has none here', () => {
+    openMenu(REMOTE)
+    expect(rows().map((item) => text(item.querySelector('.surface-menu-row-label')))).not.toContain('New browser tab')
+  })
+})
+
+describe('the native browser tabs of a thread of this computer', () => {
+  const THREAD = 'thread-local'
+  // Main's side, as far as the strip sees it: tabs live there, the window mirrors what main answers.
+  let state: NativeBrowserState
+  let calls: string[]
+  beforeEach(() => {
+    state = { profileId: useAppStore.getState().profileId, threadId: THREAD, tabs: [], selectedId: null }
+    calls = []
+    const tab = (id: string) => ({ id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false })
+    const api: NativeBrowserApi = {
+      state: async () => state,
+      open: async () => {
+        const id = `tab-${state.tabs.length + 1}`
+        calls.push(`open ${id}`)
+        state = { ...state, tabs: [...state.tabs, tab(id)], selectedId: id }
+        return state
+      },
+      select: async (_thread, id) => { calls.push(`select ${id}`); state = { ...state, selectedId: id }; return state },
+      close: async (_thread, id) => {
+        calls.push(`close ${id}`)
+        const tabs = state.tabs.filter((entry) => entry.id !== id)
+        state = { ...state, tabs, selectedId: tabs[0]?.id ?? null }
+        return state
+      },
+      navigate: async () => {},
+      history: async () => {},
+      place: async () => {},
+      onState: () => () => {}
+    }
+    ;(window as unknown as { mousse: unknown }).mousse = { nativeBrowser: api }
+    useNativeBrowserStore.setState({ profileId: null, byThread: {} })
+    useAppStore.setState({
+      activeThreadId: THREAD,
+      threads: [{ id: THREAD, projectId: null, name: 'T', startedAt: '2026-12-01T00:00:00.000Z' }] as never,
+      openedSurfaceKinds: ['git'], projectTerminalTabs: [], mainView: 'git', mainAreaOpen: true, documentTabs: []
+    })
+  })
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  it('drops a late answer from the previous profile even for the same thread id', async () => {
+    const opening = openNativeTab(THREAD)
+    useAppStore.setState({ profileId: 'other-profile' })
+    expect(await opening).toBeUndefined()
+    expect(useNativeBrowserStore.getState().byThread).toEqual({})
+    useAppStore.setState({ profileId: state.profileId })
+  })
+
+  const stripTabs = () => [...host.querySelectorAll<HTMLElement>('.main-view-tab')]
+  const label = (tab: HTMLElement) => text(tab.querySelector('.main-view-tab-label'))
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+  it('opens each "New browser tab" in main, selects the strip tab main selected, and closes it there', async () => {
+    act(() => root.render(createElement(MainViewTabs)))
+    for (let i = 0; i < 2; i++) {
+      act(() => host.querySelector<HTMLButtonElement>('.main-view-tab-add')!.click())
+      const add = [...document.querySelectorAll<HTMLButtonElement>('.surface-menu-popover [role="menuitem"]')].find((item) => text(item.querySelector('.surface-menu-row-label')) === 'New browser tab')!
+      act(() => add.click())
+      await settle()
+    }
+    expect(calls).toEqual(['open tab-1', 'open tab-2'])
+    expect(useAppStore.getState().mainView).toBe('browser')
+    expect(stripTabs().map((tab) => [label(tab), tab.classList.contains('active')])).toEqual([
+      ['New tab', false], ['New tab', true], ['Changes', false]
+    ])
+    await act(async () => stripTabs()[0].querySelector<HTMLButtonElement>('.main-view-tab-select')!.click())
+    await settle()
+    expect(calls.at(-1)).toBe('select tab-1')
+    expect(stripTabs()[0].classList.contains('active')).toBe(true)
+    await act(async () => stripTabs()[0].querySelector<HTMLButtonElement>('.main-view-tab-close')!.click())
+    await settle()
+    expect(calls.at(-1)).toBe('close tab-1')
+    expect(stripTabs().map(label)).toEqual(['New tab', 'Changes'])
   })
 })
 

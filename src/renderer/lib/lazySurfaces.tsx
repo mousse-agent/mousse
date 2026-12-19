@@ -41,18 +41,17 @@ export const NewBotDialogHost = lazyNamed(() => import('../components/bots/NewBo
 
 export const FilesPanel = lazyNamed(() => import('../components/FilesPanel'), 'FilesPanel')
 export const ProjectTerminalPanel = lazyNamed(() => import('../components/ProjectTerminalPanel'), 'ProjectTerminalPanel')
-export const BrowserPanel = lazyNamed(() => import('../components/BrowserPanel'), 'BrowserPanel')
 export const ChangesPanel = lazyNamed(() => import('../components/changes/ChangesPanel'), 'ChangesPanel')
 export const PullRequestPanel = lazyNamed(() => import('../components/PullRequestPanel'), 'PullRequestPanel')
 export const DocumentPanel = lazyNamed(() => import('../components/DocumentPanel'), 'DocumentPanel')
 export const SideChatsPanel = lazyNamed(() => import('../components/sideChats/SideChatsPanel'), 'SideChatsPanel')
 export const SubagentSidePanel = lazyNamed(() => import('../components/sideChats/SubagentSidePanel'), 'SubagentSidePanel')
 
-/** The panel area's tabs that stay mounted once mounted (their editors, PTYs and browser guests live there). */
-export type KeptPanel = 'files' | 'terminal' | 'browser'
+/** The panel area's tabs that stay mounted once mounted (their editors and PTYs live there). */
+export type KeptPanel = 'files' | 'terminal'
 
 /** Which kept panels have mounted. A panel mounts the first time it is needed (opened, restored, or requested). */
-export const useKeptPanels = create<Record<KeptPanel, boolean>>(() => ({ files: false, terminal: false, browser: false }))
+export const useKeptPanels = create<Record<KeptPanel, boolean>>(() => ({ files: false, terminal: false }))
 
 export function mountKeptPanel(panel: KeptPanel): void {
   if (!useKeptPanels.getState()[panel]) useKeptPanels.setState({ [panel]: true })
@@ -87,7 +86,6 @@ export function preloadSurface(view: string): void {
   switch (view) {
     case 'files': warmChunk(FilesPanel.preload); return
     case 'terminal': warmChunk(ProjectTerminalPanel.preload); return
-    case 'browser': warmChunk(BrowserPanel.preload); return
     case 'git': warmChunk(ChangesPanel.preload); return
     case 'pullRequest': warmChunk(PullRequestPanel.preload); return
     case 'sideChats': warmChunk(SideChatsPanel.preload); return

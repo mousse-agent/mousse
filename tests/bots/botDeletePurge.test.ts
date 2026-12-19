@@ -43,7 +43,13 @@ describe('delete', () => {
     // An activation still working ends with the delete (its queued run never starts).
     const working = await f.bots.activate({ botId, input: 'Again', clientRequestId: 'q1' })
     expect(working.status).toBe('running')
+    const home = f.store.registry(botId)!.homeThreadId!
+    expect(f.bots.liveBotOfThread(home)).toBe(botId)
+    expect(f.bots.liveBotOfThread(runThread)).toBe(botId)
+    expect(f.bots.liveBotOfThread('independent')).toBeUndefined()
     const { purgeAt } = await f.bots.service.delete(botId)
+    expect(f.bots.liveBotOfThread(home)).toBeUndefined()
+    expect(f.bots.liveBotOfThread(runThread)).toBeUndefined()
     expect(Date.parse(purgeAt)).toBe(f.clock.now + 30 * DAY)
     expect(f.archived.sort()).toEqual([`thread:bot:${botId}`, runThread, working.threadId].sort())
     expect(f.trashed).toEqual([])
@@ -123,3 +129,28 @@ describe('scratch', () => {
     expect(existsSync(f.bots.filesFolder(botId))).toBe(true)
   })
 })
+
+describe("the bot's browser", () => {
+  it('closes its tabs on delete and erases its sign-ins and site data at the purge, nothing of another bot', async () => {
+    f.close()
+    const calls: string[] = []
+    f = botFixture({ browser: { closeBot: async (botId) => { calls.push(`close ${botId}`) }, forgetBot: async (botId) => { calls.push(`erase ${botId}`) } } })
+    const { botId } = await workedBot()
+    const other = await workedBot('Watch flight prices to Lisbon.')
+    await f.bots.service.delete(botId)
+    expect(calls).toEqual([`close ${botId}`])
+    expect(await f.bots.sweepDeleted(f.clock.now + 30 * DAY + 1)).toEqual([botId])
+    expect(calls).toEqual([`close ${botId}`, `erase ${botId}`])
+    expect(calls.some((call) => call.endsWith(other.botId))).toBe(false)
+  })
+
+  it('leaves an erase waiting from the delete in place when the bot is imported back: it runs before its browser opens', async () => {
+    f.close()
+    const calls: string[] = []
+    f = botFixture({ browser: { closeBot: async (botId) => { calls.push(`close ${botId}`) }, forgetBot: async (botId) => { calls.push(`erase ${botId}`) } } })
+    const { botId } = await workedBot()
+    f.bots.notifyBotImported(botId)
+    expect(calls).toEqual([])
+  })
+})
+

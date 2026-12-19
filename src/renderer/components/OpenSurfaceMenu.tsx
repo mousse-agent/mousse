@@ -6,6 +6,7 @@ import { Bot, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesS
 import { SURFACE_CHOICES, openSurface, type SurfaceChoice } from '../lib/surfaces'
 import { preloadSurface } from '../lib/lazySurfaces'
 import { useAppStore } from '../stores/appStore'
+import { useBrowserThread } from '../stores/nativeBrowserStore'
 
 const ICONS = {
   browser: Globe,
@@ -24,44 +25,52 @@ export function surfaceMenuLabel(choice: SurfaceChoice): string {
   return choice.id === 'terminal' ? 'New terminal' : choice.label
 }
 
+/** The choices a thread has: Browser only where the thread may have its own browser here (`threadHasBrowser`). */
+function choicesFor(browser: boolean): SurfaceChoice[] {
+  return browser ? SURFACE_CHOICES : SURFACE_CHOICES.filter((choice) => choice.id !== 'browser')
+}
+
 /**
  * The panels a user can add. As the "+" menu (`menu`) the rows are menu items, panels that are
  * already open say "Open" and focus their tab, except Browser and Terminal which add tabs.
  * No shortcut hints show, since shortcuts only work while the empty picker is on screen.
  *
- * In a thread of another computer (`threadComputer` names it) a terminal runs there and a browser tab reaches its
- * localhost, and each row says so; "Local terminal" and "Local browser" beside them stay on this computer.
+ * In a thread of another computer (`threadComputer` names it) a terminal runs there and the row
+ * says so; "Local terminal" beside it stays on this computer.
  */
 export function SurfaceChoiceList({
   menu = false,
   openViews,
   threadComputer,
+  browser = false,
   onFocusOpen,
   onPick
 }: {
   menu?: boolean
   openViews?: ReadonlySet<MainView>
   threadComputer?: string
+  /** The thread may have a browser here. */
+  browser?: boolean
   onFocusOpen?: (view: MainView) => void
   onPick?: () => void
 }) {
   const remote = menu && threadComputer !== undefined
   return (
     <ul className="surface-menu-list" role={menu ? 'none' : undefined}>
-      {SURFACE_CHOICES.map((choice) => (
+      {choicesFor(browser).map((choice) => (
         <Fragment key={choice.id}>
           <li role={menu ? 'none' : undefined}>
             {menu
               ? <SurfaceMenuItem
                 choice={choice}
                 open={choice.id !== 'terminal' && choice.id !== 'browser' && !!openViews?.has(choice.id)}
-                where={remote && (choice.id === 'terminal' || choice.id === 'browser') ? threadComputer : undefined}
+                where={remote && choice.id === 'terminal' ? threadComputer : undefined}
                 onFocusOpen={onFocusOpen}
                 onPick={onPick}
               />
               : <SurfacePickerRow choice={choice} />}
           </li>
-          {remote && (choice.id === 'terminal' || choice.id === 'browser') && (
+          {remote && choice.id === 'terminal' && (
             <li role="none">
               <SurfaceMenuItem choice={choice} open={false} local onPick={onPick} />
             </li>
@@ -100,23 +109,18 @@ function SurfaceMenuItem({
       onFocus={() => preloadSurface(choice.id)}
       onClick={() => {
         if (open && onFocusOpen) onFocusOpen(choice.id)
-        else openSurface(choice.id, choice.id === 'terminal' || choice.id === 'browser', local ? { local: true } : {})
+        else openSurface(choice.id, choice.id === 'terminal', local ? { local: true } : {})
         onPick?.()
       }}
     >
       <span className="surface-menu-row-label">
         <Icon size={16} strokeWidth={1.8} />
-        {local ? localMenuLabel(choice) : surfaceMenuLabel(choice)}
+        {local ? 'Local terminal' : surfaceMenuLabel(choice)}
       </span>
       {open && <span className="surface-menu-state">Open</span>}
       {where && <span className="surface-menu-state">{where}</span>}
     </button>
   )
-}
-
-/** This computer's tab in a thread of another computer. */
-function localMenuLabel(choice: SurfaceChoice): string {
-  return choice.id === 'browser' ? 'Local browser' : 'Local terminal'
 }
 
 function SurfacePickerRow({ choice }: { choice: SurfaceChoice }) {
@@ -160,11 +164,12 @@ export function PanelPicker({ children }: { children: ReactNode }) {
  * palette lists the same commands everywhere through palette-only handlers (`useAppCommands`).
  */
 export function OpenSurfacePicker({ children }: { children?: ReactNode } = {}) {
-  useCommands(SURFACE_CHOICES.map((choice) => ({ id: choice.commandId, run: () => openSurface(choice.id) })))
+  const choices = choicesFor(useBrowserThread() !== null)
+  useCommands(choices.map((choice) => ({ id: choice.commandId, run: () => openSurface(choice.id) })))
 
   return (
     <PanelPicker>
-      {SURFACE_CHOICES.map((choice) => <li key={choice.id}><SurfacePickerRow choice={choice} /></li>)}
+      {choices.map((choice) => <li key={choice.id}><SurfacePickerRow choice={choice} /></li>)}
       {children}
     </PanelPicker>
   )

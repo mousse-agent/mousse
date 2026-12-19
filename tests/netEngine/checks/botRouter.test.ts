@@ -289,6 +289,62 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
+  it('carries a browser frame between two daemons and never resends a click after losing its reply', async () => {
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
+    const host = owner.mms.browserHost
+    const threadId = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId!
+    const tabId = 'live-tab'
+    const documentVersion = 2
+    const data = png(120_000, 7).toString('base64')
+    const list = vi.spyOn(host, 'listTabs').mockResolvedValue([{
+      id: tabId, threadId, documentVersion, title: 'Local page', url: 'https://example.test/private',
+      loading: false, canGoBack: false, canGoForward: false
+    }])
+    const capture = vi.spyOn(host, 'captureFrame').mockResolvedValue({
+      tabId, threadId, documentVersion, data, width: 400, height: 300, mimeType: 'image/png'
+    })
+    const input = vi.spyOn(host, 'sendInput').mockResolvedValue({ tabId, threadId, documentVersion })
+    const view = () => viewer.dispatch('bots.remote.browserView', { botId: q })
+    const target = { botId: q, tabId, documentVersion }
+    try {
+      const initial = await view()
+      expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
+      expect(initial.frame.data === data).toBe(true)
+      expect(initial.frame.control).toBeUndefined()
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+      const { frame } = await view()
+      const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
+      expect(held.held).toBe(true)
+      const from = fabric.crossed.length
+      let dropped = false
+      fabric.decide = row => {
+        if (row.from !== owner.endpoint || row.method !== 'bots.browser.control' || row.header.t !== 'result') return
+        fabric.decide = undefined
+        dropped = true
+        viewer.kill()
+        return 'drop'
+      }
+      const reply = refused(viewer.dispatch('bots.remote.browserControl', {
+        ...target, op: 'input', epoch: held.epoch, input: { kind: 'click', x: 0.25, y: 0.5 }
+      }))
+      await vi.waitFor(() => expect(dropped).toBe(true), { timeout: 10_000 })
+      await fabric.restartHelper(viewer)
+      await fabric.connect(viewer, ownerOnViewer)
+      expect(await reply).toMatchObject({ code: 'computer_offline' })
+      await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
+      expect((await view()).frame.control.held).toBe(false)
+      expect(sent(from).filter(method => method === 'bots.browser.control')).toHaveLength(1)
+      expect(input).toHaveBeenCalledTimes(1)
+    } finally {
+      fabric.decide = undefined
+      input.mockRestore()
+      capture.mockRestore()
+      list.mockRestore()
+      host.controls.reconcile([])
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+    }
+  }, 60_000)
+
   it('sends a write once when its reply is lost: asked for again by the same request id', async () => {
     const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
     try {

@@ -10,7 +10,7 @@ Analysis of the Mousse Electron app (`src/main/**`, `src/preload/**`, `src/rende
 
 ## Executive summary
 
-The largest wins are in the **renderer chat path** (virtualization, memoization, throttled context metering), **PTY IPC batching**, **KeepMounted scope reduction**, and **deferring non-critical main-process startup work** before first paint. Memory risks concentrate in **unbounded scrollback buffers**, **xterm instances that outlive agents**, and **always-mounted heavy panels** (browser webview, terminals).
+The largest wins are in the **renderer chat path** (virtualization, memoization, throttled context metering), **PTY IPC batching**, **KeepMounted scope reduction**, and **deferring non-critical main-process startup work** before first paint. Memory risks concentrate in **unbounded scrollback buffers**, **xterm instances that outlive agents**, and **always-mounted heavy panels** (terminals; the browser webview named in §1.6 and §4.4 is gone).
 
 ---
 
@@ -75,6 +75,7 @@ The largest wins are in the **renderer chat path** (virtualization, memoization,
 
 | | |
 |---|---|
+| **Status** | **Partly done.** The browser part no longer applies: `BrowserPanel` and its `<webview>` are gone. A browser tab is now a native view that Electron main holds (§4.4); `NativeBrowserPanel` is mounted only while the Browser view is open and only says where to show the tab; the page leaves the window while the panel is hidden, still live in main. The other panels are still kept mounted. |
 | **Symptom** | High baseline memory; switching tabs does not reduce CPU (git status refresh, webview process, terminals still live). |
 | **Root cause** | `MainViewPanel` wraps Agents, Browser, Terminal, Files, Git, Documents in `KeepMounted` (`src/renderer/components/MainViewPanel.tsx:14–33`). `KeepMounted` only sets `hidden` (`src/renderer/components/KeepMounted.tsx:10–15`) — React trees stay mounted, effects keep running. `BrowserPanel` hosts a persistent `<webview partition="persist:mousse-browser">` (`src/renderer/components/BrowserPanel.tsx:184–190`). |
 | **Fix** | Mount on first visit; unmount after idle timeout (e.g. 5 min) or when switching away from heavy views. Keep KeepMounted only for fast-toggle views (Agents ↔ Terminal). Lazy-load `BrowserPanel` / `GitPanel` / `FilesPanel` via `React.lazy`. |
@@ -300,6 +301,7 @@ The largest wins are in the **renderer chat path** (virtualization, memoization,
 
 | | |
 |---|---|
+| **Status** | **Done** (native browser, `docs/plans/native-browser.md`). There is one browser stack. The `<webview>`, `BrowserViewManager`, the separate browser worker process and its managed Chrome are gone. Each tab is one `WebContentsView` held by Electron main (`src/main/browser/NativeTabs.ts`), hidden until the panel or its picture-in-picture shows it, which mount that same view, so nothing is captured or streamed for this computer's own window. Pictures for agents and other devices are captured on demand, one capture in flight per tab (a second is refused as busy), and a remote viewer asks for the next picture only after it has shown the last. Agent tabs are capped at 8 per thread and 12 per bot; past the cap, the agent tab used least recently closes, never one a person holds or one on screen. Tabs pages open have the same caps (past them a page's new tab is refused), and one profile holds at most 256 tabs, the most the service lists in one answer. |
 | **Symptom** | Extra Chromium subprocess; duplicate browser abstractions. |
 | **Root cause** | Renderer uses `<webview>` (`BrowserPanel.tsx:184–190`). Main also maintains `BrowserViewManager` with `WebContentsView` (`src/main/browser/BrowserViewManager.ts`) initialized in IPC (`registerIpc.ts:158`) but not used by current renderer. |
 | **Fix** | Pick one embedding strategy. If keeping webview, destroy on panel unmount. If migrating to WebContentsView, remove webview tag to avoid two browser stacks. |
@@ -467,7 +469,7 @@ const mem = await process.getProcessMemoryInfo()
 // private, residentSet, shared
 ```
 
-Renderer: **Memory** tab → heap snapshot before/after spawning 5 agents and switching threads 10×. Watch **Detached DOM tree** (xterm wrappers) and **JSArrayBuffer** (webview).
+Renderer: **Memory** tab → heap snapshot before/after spawning 5 agents and switching threads 10×. Watch **Detached DOM tree** (xterm wrappers) and **JSArrayBuffer**. Browser tabs live in Electron main, not the renderer: measure them with `process.getProcessMemoryInfo()` and the main process's RSS.
 
 Process Explorer: track `Mousse.exe` + `Mousse Helper (Renderer)` RSS over 30 min active coding session.
 

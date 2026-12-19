@@ -1,0 +1,776 @@
+import { imageTypeOfBase64, isCanonicalBase64 } from './inlineImageData'
+import { isWebUrl, type BrowserSession, type NativeBrowserTab } from './nativeBrowser'
+
+/**
+ * Local-only MMS <-> Electron main browser host transport contract.
+ *
+ * Uses the existing authenticated local MMS socket/pipe:
+ * - MMS pushes typed requests and cancellations to the bound local GUI main connection
+ *   over a non-replayed `connection_event` (`BROWSER_HOST_CONNECTION_EVENT`).
+ * - Electron main attaches, detaches, and sends typed responses via local profile-scoped
+ *   domain RPCs (`BROWSER_HOST_METHODS`), guarded by an opt-in GUI-only capability
+ *   (`BROWSER_HOST_CAPABILITY`) never requested by renderer window sessions or exposed
+ *   over Bridge/Net.
+ */
+
+export const BROWSER_HOST_CAPABILITY = 'browser.host.v1'
+export const BROWSER_HOST_CONNECTION_EVENT = 'browser.host.message' as const
+
+export const BROWSER_HOST_METHODS = [
+  'browser.host.attach',
+  'browser.host.detach',
+  'browser.host.respond',
+  'browser.host.control'
+] as const
+export type BrowserHostMethod = (typeof BROWSER_HOST_METHODS)[number]
+
+/** Maximum concurrent in-flight host requests per profile (matches connection_event pending cap). */
+export const BROWSER_HOST_MAX_PENDING_REQUESTS = 8
+/** Default timeout for a single browser host request before cancelling it. */
+export const BROWSER_HOST_DEFAULT_TIMEOUT_MS = 15_000
+/** Maximum live tabs returned in one listTabs snapshot. */
+export const BROWSER_HOST_MAX_TABS = 256
+/** Maximum serialized UTF-8 byte length of non-frame `browser.host.respond` payloads. */
+export const BROWSER_HOST_MAX_RESPONSE_BYTES = 256 * 1024
+/** Maximum raw encoded bytes of one captured remote frame (fits inside DomainHandlerRegistry 512 KiB limit as base64). */
+export const BROWSER_HOST_MAX_FRAME_BYTES = 320 * 1024
+/** Maximum base64 characters for `BROWSER_HOST_MAX_FRAME_BYTES`. */
+export const BROWSER_HOST_MAX_FRAME_BASE64_CHARS = Math.ceil(BROWSER_HOST_MAX_FRAME_BYTES / 3) * 4
+/** Maximum serialized UTF-8 byte length of a `captureFrame` `browser.host.respond` payload. */
+export const BROWSER_HOST_MAX_FRAME_RESPONSE_BYTES = 460 * 1024
+/** Maximum pixel edge of a captured frame. */
+export const BROWSER_HOST_MAX_FRAME_EDGE = 8192
+/** Bounded deduplication window of processed request IDs per host session on the client. */
+export const BROWSER_HOST_MAX_SEEN_REQUEST_IDS = 512
+export const BROWSER_HOST_MAX_URL_LENGTH = 8192
+export const BROWSER_HOST_MAX_TITLE_LENGTH = 1024
+export const BROWSER_HOST_MAX_ERROR_MESSAGE_LENGTH = 1000
+export const BROWSER_HOST_MAX_INPUT_TEXT_LENGTH = 1024
+export const BROWSER_HOST_MAX_WHEEL_DELTA = 10_000
+
+export const BROWSER_HOST_INPUT_KEYS = [
+  'Enter',
+  'Backspace',
+  'Tab',
+  'Escape',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Delete'
+] as const
+export type BrowserHostInputKey = (typeof BROWSER_HOST_INPUT_KEYS)[number]
+
+/** Narrow typed input actions accepted by the local Electron browser host. */
+export type BrowserHostInput =
+  | { kind: 'click'; x: number; y: number }
+  | { kind: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
+  | { kind: 'text'; text: string }
+  | { kind: 'key'; key: BrowserHostInputKey }
+  /** The left button pressed, moved while held, or released at a point: a press held and dragged selects text. */
+  | { kind: 'pointer'; type: 'down' | 'move' | 'up'; x: number; y: number }
+
+/** A live native tab reported by Electron main for the bound profile. */
+export interface BrowserHostLiveTab extends NativeBrowserTab {
+  documentVersion: number
+  threadId: string
+}
+
+export type BrowserHostFrameMimeType = 'image/jpeg' | 'image/png'
+
+/** What kind of field has the keyboard in a tab's page: only its kind, never its value, name or label. */
+export const BROWSER_HOST_FOCUS_KINDS = ['text', 'password', 'textarea', 'contenteditable', 'none'] as const
+export type BrowserHostFocusKind = (typeof BROWSER_HOST_FOCUS_KINDS)[number]
+
+/**
+ * The field that has the keyboard in a tab. `generation` rises with every focus change and every new document, so text
+ * typed for one generation is refused (`focus_changed`) once it has moved on.
+ */
+export interface BrowserHostFocus {
+  kind: BrowserHostFocusKind
+  generation: number
+}
+
+/** The page's size in CSS pixels that a frame shows whole. */
+export interface BrowserHostViewport {
+  width: number
+  height: number
+}
+
+/** One fresh captured frame of a live tab, tagged with its document version for stale input rejection. */
+export interface BrowserHostFrame {
+  tabId: string
+  threadId: string
+  documentVersion: number
+  mimeType: BrowserHostFrameMimeType
+  /** Canonical base64 of the encoded image bytes. */
+  data: string
+  width: number
+  height: number
+  /** The page's size in CSS pixels it shows, when main knows it. */
+  viewport?: BrowserHostViewport
+  /** Where the keyboard was as it was taken, when main could read it. */
+  focus?: BrowserHostFocus
+  /** Downloads the page started, all refused (a tab never saves one): how many so far, and the last one's file name. */
+  downloads?: BrowserHostRefusedDownloads
+}
+
+export interface BrowserHostRefusedDownloads {
+  count: number
+  last: string
+}
+
+export type BrowserHostListTabsParams = Record<string, never>
+
+export interface BrowserHostOpenTabParams {
+  threadId: string
+  session: BrowserSession
+  url?: string
+}
+
+export interface BrowserHostCaptureFrameParams {
+  threadId: string
+  tabId: string
+}
+
+export interface BrowserHostSendInputParams {
+  threadId: string
+  tabId: string
+  documentVersion: number
+  input: BrowserHostInput
+  /** For `text` only: the focus generation it was typed for. Main refuses it whole (`focus_changed`) once that moved on. */
+  focus?: number
+  /**
+   * For `text` only: the text is a saved sign-in password for this origin. Main types it only into the focused password
+   * field of a page on exactly this origin (`sign_in_refused` otherwise, nothing typed), clears that field if the page
+   * later shows it as plain text, and never reports it back.
+   */
+  signIn?: string
+}
+
+export interface BrowserHostSendInputResult {
+  tabId: string
+  threadId: string
+  documentVersion: number
+  /** Where the keyboard is after the input, when main could read it. */
+  focus?: BrowserHostFocus
+}
+
+export interface BrowserHostCloseTabParams {
+  threadId: string
+  tabId: string
+}
+
+/** A bot's browser session (shared by its threads) or a thread's own, by what names its partition. */
+export type BrowserHostForgottenSession = { kind: 'bot'; botId: string } | { kind: 'thread'; threadId: string }
+
+export interface BrowserHostForgetSessionParams {
+  session: BrowserHostForgottenSession
+  /** Also erase its site data (cookies, storage, cache): the bot or thread is gone for good. Otherwise its tabs close only. */
+  erase: boolean
+}
+
+export interface BrowserHostRequestMap {
+  listTabs: {
+    params: BrowserHostListTabsParams
+    result: { tabs: BrowserHostLiveTab[] }
+  }
+  openTab: {
+    params: BrowserHostOpenTabParams
+    result: { tab: BrowserHostLiveTab }
+  }
+  captureFrame: {
+    params: BrowserHostCaptureFrameParams
+    result: { frame: BrowserHostFrame }
+  }
+  sendInput: {
+    params: BrowserHostSendInputParams
+    result: { input: BrowserHostSendInputResult }
+  }
+  closeTab: {
+    params: BrowserHostCloseTabParams
+    result: { closed: { tabId: string } }
+  }
+  forgetSession: {
+    params: BrowserHostForgetSessionParams
+    result: { forgotten: { tabs: number } }
+  }
+}
+
+export type BrowserHostOp = keyof BrowserHostRequestMap
+export type BrowserHostResult = BrowserHostRequestMap[BrowserHostOp]['result']
+
+export const BROWSER_HOST_ERROR_CODES = [
+  'no_host',
+  'host_disconnected',
+  'unauthorized_thread',
+  'stale_document',
+  /** Text sent for a focus generation that moved on: none of it was typed. */
+  'focus_changed',
+  /** A saved password whose field is not the focused password field of its own site: nothing was typed. */
+  'sign_in_refused',
+  'invalid_request',
+  'busy',
+  'cancelled',
+  'timeout',
+  'host_error'
+] as const
+export type BrowserHostErrorCode = (typeof BROWSER_HOST_ERROR_CODES)[number]
+
+export interface BrowserHostErrorPayload {
+  code: BrowserHostErrorCode
+  message: string
+}
+
+export type BrowserHostRequestMessage = {
+  [Op in BrowserHostOp]: {
+    kind: 'request'
+    hostSessionId: string
+    requestId: string
+    op: Op
+    params: BrowserHostRequestMap[Op]['params']
+  }
+}[BrowserHostOp]
+
+/**
+ * Who controls a live tab, as main is told: nobody (`idle`), an agent's run, a person (`person`; `lease` names the
+ * desktop surface of this host session that holds it, absent for a person on another device), `paused` after the
+ * person who interrupted a run left, or `closed`. Never names a run or a remote connection.
+ */
+export type BrowserTabHolder = 'idle' | 'agent' | 'person' | 'paused' | 'closed'
+
+export interface BrowserHostTabControl {
+  tabId: string
+  epoch: number
+  holder: BrowserTabHolder
+  lease?: string
+}
+
+/** Messages pushed from MMS -> Electron main over `connection_event`. Never sequenced or replayed. */
+export type BrowserHostDownstreamMessage =
+  | BrowserHostRequestMessage
+  | { kind: 'target'; hostSessionId: string; threadId: string; tabId: string | null; homeThreadId?: string }
+  | ({ kind: 'control'; hostSessionId: string } & BrowserHostTabControl)
+  | {
+      kind: 'cancel'
+      hostSessionId: string
+      requestId: string
+      reason?: string
+    }
+
+export interface BrowserHostAttachResult {
+  hostSessionId: string
+  profileId: string
+  profileEpoch: number
+}
+
+export interface BrowserHostDetachParams {
+  hostSessionId?: string
+}
+
+/**
+ * A person at a desktop surface of this host takes a tab over or hands it back (`browser.host.control`), or the surface
+ * went away (`end`: its window page closed, reloaded or changed profile), which leaves a run it interrupted paused.
+ * `lease` names the surface for this host session; `epoch` is the control epoch the person's surface last showed.
+ * `open` comes before the surface opens a tab of `threadId`: an erase still waiting for its browser session runs first,
+ * and a failed one refuses the open.
+ */
+export type BrowserHostControlParams =
+  | { hostSessionId: string; lease: string; op: 'take' | 'release'; threadId: string; tabId: string; epoch: number; documentVersion: number }
+  | { hostSessionId: string; lease: string; op: 'open'; threadId: string }
+  | { hostSessionId: string; lease: string; op: 'end' }
+
+export interface BrowserHostControlResult {
+  control?: BrowserHostTabControl
+}
+
+export type BrowserHostRespondParams =
+  | {
+      hostSessionId: string
+      requestId: string
+      ok: true
+      result: BrowserHostResult
+    }
+  | {
+      hostSessionId: string
+      requestId: string
+      ok: false
+      error: BrowserHostErrorPayload
+    }
+
+/** Typed failure for browser host transport requests on both MMS and main sides. */
+export class BrowserHostTransportError extends Error {
+  constructor(
+    readonly code: BrowserHostErrorCode,
+    message: string
+  ) {
+    super(message)
+    this.name = 'BrowserHostTransportError'
+  }
+}
+
+const HOST_SESSION_ID_RE = /^bh_[A-Za-z0-9_-]{8,64}$/
+const LEASE_RE = /^bl_[A-Za-z0-9_-]{8,64}$/
+const HOLDERS: ReadonlySet<string> = new Set<BrowserTabHolder>(['idle', 'agent', 'person', 'paused', 'closed'])
+const REQUEST_ID_RE = /^br_[A-Za-z0-9_-]{8,64}$/
+const ERROR_CODE_SET: ReadonlySet<string> = new Set(BROWSER_HOST_ERROR_CODES)
+const INPUT_KEY_SET: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) return false
+  }
+  return true
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) return false
+  }
+  return true
+}
+
+function isPositiveInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= max
+}
+
+function isUnitCoord(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+function isWheelDelta(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    Math.abs(value) <= BROWSER_HOST_MAX_WHEEL_DELTA
+  )
+}
+
+export function isValidDocumentVersion(value: unknown): value is number {
+  return isPositiveInt(value)
+}
+
+export function parseBrowserHostInput(value: unknown): BrowserHostInput | null {
+  if (!isPlainRecord(value)) return null
+  switch (value.kind) {
+    case 'click':
+      if (!hasOnlyKeys(value, ['kind', 'x', 'y']) || !isUnitCoord(value.x) || !isUnitCoord(value.y)) return null
+      return { kind: 'click', x: value.x, y: value.y }
+    case 'wheel':
+      if (
+        !hasOnlyKeys(value, ['kind', 'x', 'y', 'deltaX', 'deltaY']) ||
+        !isUnitCoord(value.x) ||
+        !isUnitCoord(value.y) ||
+        !isWheelDelta(value.deltaX) ||
+        !isWheelDelta(value.deltaY)
+      ) {
+        return null
+      }
+      return { kind: 'wheel', x: value.x, y: value.y, deltaX: value.deltaX, deltaY: value.deltaY }
+    case 'text':
+      if (
+        !hasOnlyKeys(value, ['kind', 'text']) ||
+        typeof value.text !== 'string' ||
+        value.text.length === 0 ||
+        value.text.length > BROWSER_HOST_MAX_INPUT_TEXT_LENGTH
+      ) {
+        return null
+      }
+      return { kind: 'text', text: value.text }
+    case 'key':
+      if (!hasOnlyKeys(value, ['kind', 'key']) || typeof value.key !== 'string' || !INPUT_KEY_SET.has(value.key)) {
+        return null
+      }
+      return { kind: 'key', key: value.key as BrowserHostInputKey }
+    case 'pointer':
+      if (!hasOnlyKeys(value, ['kind', 'type', 'x', 'y']) || (value.type !== 'down' && value.type !== 'move' && value.type !== 'up') ||
+        !isUnitCoord(value.x) || !isUnitCoord(value.y)) {
+        return null
+      }
+      return { kind: 'pointer', type: value.type, x: value.x, y: value.y }
+    default:
+      return null
+  }
+}
+
+const FOCUS_KIND_SET: ReadonlySet<string> = new Set(BROWSER_HOST_FOCUS_KINDS)
+
+/** A sign-in page's origin as a saved password names it: http(s), with no path, user name or trailing slash. */
+export function isSignInOrigin(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > BROWSER_HOST_MAX_URL_LENGTH) return false
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value
+  } catch {
+    return false
+  }
+}
+
+/** A focus generation: a whole number from 0. */
+export function isValidFocusGeneration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+export function parseBrowserHostFocus(value: unknown): BrowserHostFocus | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['kind', 'generation'])) return null
+  if (typeof value.kind !== 'string' || !FOCUS_KIND_SET.has(value.kind) || !isValidFocusGeneration(value.generation)) return null
+  return { kind: value.kind as BrowserHostFocusKind, generation: value.generation }
+}
+
+function parseDownloads(value: unknown): BrowserHostRefusedDownloads | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['count', 'last'])) return null
+  if (!isPositiveInt(value.count) || typeof value.last !== 'string' || value.last.length > 255) return null
+  return { count: value.count, last: value.last }
+}
+
+function parseForgottenSession(value: unknown): BrowserHostForgottenSession | null {
+  if (!isPlainRecord(value)) return null
+  if (value.kind === 'bot' && hasOnlyKeys(value, ['kind', 'botId']) && isValidLocalThreadId(value.botId)) return { kind: 'bot', botId: value.botId }
+  if (value.kind === 'thread' && hasOnlyKeys(value, ['kind', 'threadId']) && isValidLocalThreadId(value.threadId)) return { kind: 'thread', threadId: value.threadId }
+  return null
+}
+
+function parseViewport(value: unknown): BrowserHostViewport | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['width', 'height'])) return null
+  if (!isPositiveInt(value.width, BROWSER_HOST_MAX_FRAME_EDGE) || !isPositiveInt(value.height, BROWSER_HOST_MAX_FRAME_EDGE)) return null
+  return { width: value.width, height: value.height }
+}
+
+export function isValidHostSessionId(value: unknown): value is string {
+  return typeof value === 'string' && HOST_SESSION_ID_RE.test(value)
+}
+
+/** A desktop surface's control lease (`bl_...`), minted by main per window page. */
+export function isValidBrowserLease(value: unknown): value is string {
+  return typeof value === 'string' && LEASE_RE.test(value)
+}
+
+export function parseBrowserHostTabControl(value: unknown): BrowserHostTabControl | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['kind', 'hostSessionId', 'tabId', 'epoch', 'holder', 'lease'])) return null
+  if (!isValidBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || typeof value.holder !== 'string' || !HOLDERS.has(value.holder)) return null
+  if (value.lease !== undefined && (value.holder !== 'person' || !isValidBrowserLease(value.lease))) return null
+  return { tabId: value.tabId, epoch: value.epoch, holder: value.holder as BrowserTabHolder, ...(value.lease !== undefined ? { lease: value.lease } : {}) }
+}
+
+/** `browser.host.control` params from main, checked field by field. */
+export function parseBrowserHostControlParams(value: unknown): BrowserHostControlParams | null {
+  if (!isPlainRecord(value) || !isValidHostSessionId(value.hostSessionId) || !isValidBrowserLease(value.lease)) return null
+  if (value.op === 'end') {
+    if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op'])) return null
+    return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'end' }
+  }
+  if (value.op === 'open') {
+    if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId']) || !isValidLocalThreadId(value.threadId)) return null
+    return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'open', threadId: value.threadId }
+  }
+  if (value.op !== 'take' && value.op !== 'release') return null
+  if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op', 'threadId', 'tabId', 'epoch', 'documentVersion'])) return null
+  if (!isValidLocalThreadId(value.threadId) || !isValidBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || !isValidDocumentVersion(value.documentVersion)) return null
+  return { hostSessionId: value.hostSessionId, lease: value.lease, op: value.op, threadId: value.threadId, tabId: value.tabId, epoch: value.epoch, documentVersion: value.documentVersion }
+}
+
+export function isValidBrowserHostRequestId(value: unknown): value is string {
+  return typeof value === 'string' && REQUEST_ID_RE.test(value)
+}
+
+export function isValidLocalThreadId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 && !value.includes(':')
+}
+
+export function isValidBrowserTabId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64
+}
+
+export function isValidBrowserHostErrorCode(value: unknown): value is BrowserHostErrorCode {
+  return typeof value === 'string' && ERROR_CODE_SET.has(value)
+}
+
+export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | null {
+  if (!isPlainRecord(value)) return null
+  if (
+    !hasOnlyKeys(value, [
+      'id',
+      'url',
+      'title',
+      'loading',
+      'canGoBack',
+      'canGoForward',
+      'documentVersion',
+      'openerId',
+      'threadId'
+    ])
+  ) {
+    return null
+  }
+  if (!isPositiveInt(value.documentVersion) || !isValidBrowserTabId(value.id)) return null
+  if (
+    typeof value.url !== 'string' ||
+    value.url.length > BROWSER_HOST_MAX_URL_LENGTH ||
+    (value.url !== '' && !isWebUrl(value.url))
+  ) {
+    return null
+  }
+  if (typeof value.title !== 'string' || value.title.length > BROWSER_HOST_MAX_TITLE_LENGTH) return null
+  if (
+    typeof value.loading !== 'boolean' ||
+    typeof value.canGoBack !== 'boolean' ||
+    typeof value.canGoForward !== 'boolean'
+  ) {
+    return null
+  }
+  if (value.openerId !== undefined && !isValidBrowserTabId(value.openerId)) return null
+  if (!isValidLocalThreadId(value.threadId)) return null
+  return {
+    id: value.id,
+    url: value.url,
+    title: value.title,
+    loading: value.loading,
+    canGoBack: value.canGoBack,
+    canGoForward: value.canGoForward,
+    ...(value.openerId !== undefined ? { openerId: value.openerId } : {}),
+    documentVersion: value.documentVersion,
+    threadId: value.threadId
+  }
+}
+
+export function parseBrowserHostFrame(value: unknown): BrowserHostFrame | null {
+  if (!isPlainRecord(value)) return null
+  if (!hasOnlyKeys(value, ['tabId', 'threadId', 'documentVersion', 'mimeType', 'data', 'width', 'height', 'viewport', 'focus', 'downloads'])) {
+    return null
+  }
+  const downloads = value.downloads === undefined ? undefined : parseDownloads(value.downloads)
+  if (downloads === null) return null
+  const viewport = value.viewport === undefined ? undefined : parseViewport(value.viewport)
+  const focus = value.focus === undefined ? undefined : parseBrowserHostFocus(value.focus)
+  if (viewport === null || focus === null) return null
+  if (!isValidBrowserTabId(value.tabId) || !isValidLocalThreadId(value.threadId)) return null
+  if (!isPositiveInt(value.documentVersion)) return null
+  if (value.mimeType !== 'image/jpeg' && value.mimeType !== 'image/png') return null
+  if (!isPositiveInt(value.width, BROWSER_HOST_MAX_FRAME_EDGE) || !isPositiveInt(value.height, BROWSER_HOST_MAX_FRAME_EDGE)) {
+    return null
+  }
+  if (
+    typeof value.data !== 'string' ||
+    value.data.length === 0 ||
+    value.data.length > BROWSER_HOST_MAX_FRAME_BASE64_CHARS ||
+    !isCanonicalBase64(value.data)
+  ) {
+    return null
+  }
+  const padding = value.data.endsWith('==') ? 2 : value.data.endsWith('=') ? 1 : 0
+  const bytes = (value.data.length / 4) * 3 - padding
+  if (bytes < 1 || bytes > BROWSER_HOST_MAX_FRAME_BYTES) return null
+  if (imageTypeOfBase64(value.data) !== value.mimeType) return null
+  return {
+    tabId: value.tabId,
+    threadId: value.threadId,
+    documentVersion: value.documentVersion,
+    mimeType: value.mimeType,
+    data: value.data,
+    width: value.width,
+    height: value.height,
+    ...(viewport ? { viewport } : {}),
+    ...(focus ? { focus } : {}),
+    ...(downloads ? { downloads } : {})
+  }
+}
+
+type OpParsers = {
+  [Op in BrowserHostOp]: {
+    parseParams: (raw: unknown) => BrowserHostRequestMap[Op]['params'] | null
+    resultKey: keyof BrowserHostRequestMap[Op]['result']
+    maxResponseBytes: number
+    parseResult: (raw: unknown) => BrowserHostRequestMap[Op]['result'] | null
+  }
+}
+
+const OP_PARSERS: OpParsers = {
+  listTabs: {
+    parseParams: (raw) => (isPlainRecord(raw) && Object.keys(raw).length === 0 ? {} : null),
+    resultKey: 'tabs',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['tabs']) || !Array.isArray(raw.tabs) || raw.tabs.length > BROWSER_HOST_MAX_TABS) {
+        return null
+      }
+      const tabs: BrowserHostLiveTab[] = []
+      for (const item of raw.tabs) {
+        const parsed = parseBrowserHostLiveTab(item)
+        if (!parsed) return null
+        tabs.push(parsed)
+      }
+      return { tabs }
+    }
+  },
+  openTab: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'session', 'url'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isPlainRecord(raw.session)) return null
+      let session: BrowserSession
+      if (raw.session.kind === 'thread' && hasOnlyKeys(raw.session, ['kind'])) session = { kind: 'thread' }
+      else if (raw.session.kind === 'bot' && hasOnlyKeys(raw.session, ['kind', 'botId']) && isValidLocalThreadId(raw.session.botId)) {
+        session = { kind: 'bot', botId: raw.session.botId }
+      } else return null
+      if (raw.url !== undefined && (typeof raw.url !== 'string' || raw.url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(raw.url))) {
+        return null
+      }
+      return { threadId: raw.threadId, session, ...(raw.url !== undefined ? { url: raw.url } : {}) }
+    },
+    resultKey: 'tab',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['tab'])) return null
+      const tab = parseBrowserHostLiveTab(raw.tab)
+      return tab ? { tab } : null
+    }
+  },
+  captureFrame: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId)) return null
+      return { threadId: raw.threadId, tabId: raw.tabId }
+    },
+    resultKey: 'frame',
+    maxResponseBytes: BROWSER_HOST_MAX_FRAME_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['frame'])) return null
+      const frame = parseBrowserHostFrame(raw.frame)
+      return frame ? { frame } : null
+    }
+  },
+  sendInput: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId', 'documentVersion', 'input', 'focus', 'signIn'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId) || !isPositiveInt(raw.documentVersion)) {
+        return null
+      }
+      const input = parseBrowserHostInput(raw.input)
+      if (!input) return null
+      // A focus check goes with text alone.
+      if (raw.focus !== undefined && (input.kind !== 'text' || !isValidFocusGeneration(raw.focus))) return null
+      if (raw.signIn !== undefined && (input.kind !== 'text' || !isSignInOrigin(raw.signIn))) return null
+      return { threadId: raw.threadId, tabId: raw.tabId, documentVersion: raw.documentVersion, input,
+        ...(raw.focus !== undefined ? { focus: raw.focus } : {}), ...(raw.signIn !== undefined ? { signIn: raw.signIn } : {}) }
+    },
+    resultKey: 'input',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['input']) || !isPlainRecord(raw.input)) return null
+      const input = raw.input
+      if (
+        !hasOnlyKeys(input, ['tabId', 'threadId', 'documentVersion', 'focus']) ||
+        !isValidBrowserTabId(input.tabId) ||
+        !isValidLocalThreadId(input.threadId) ||
+        !isPositiveInt(input.documentVersion)
+      ) {
+        return null
+      }
+      const focus = input.focus === undefined ? undefined : parseBrowserHostFocus(input.focus)
+      if (focus === null) return null
+      return {
+        input: {
+          tabId: input.tabId,
+          threadId: input.threadId,
+          documentVersion: input.documentVersion,
+          ...(focus ? { focus } : {})
+        }
+      }
+    }
+  },
+  closeTab: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['threadId', 'tabId'])) return null
+      if (!isValidLocalThreadId(raw.threadId) || !isValidBrowserTabId(raw.tabId)) return null
+      return { threadId: raw.threadId, tabId: raw.tabId }
+    },
+    resultKey: 'closed',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['closed']) || !isPlainRecord(raw.closed)) return null
+      if (!hasOnlyKeys(raw.closed, ['tabId']) || !isValidBrowserTabId(raw.closed.tabId)) return null
+      return { closed: { tabId: raw.closed.tabId } }
+    }
+  },
+  forgetSession: {
+    parseParams: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['session', 'erase']) || typeof raw.erase !== 'boolean') return null
+      const session = parseForgottenSession(raw.session)
+      return session ? { session, erase: raw.erase } : null
+    },
+    resultKey: 'forgotten',
+    maxResponseBytes: BROWSER_HOST_MAX_RESPONSE_BYTES,
+    parseResult: (raw) => {
+      if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['forgotten']) || !isPlainRecord(raw.forgotten)) return null
+      const tabs = raw.forgotten.tabs
+      if (!hasOnlyKeys(raw.forgotten, ['tabs']) || typeof tabs !== 'number' || !Number.isSafeInteger(tabs) || tabs < 0) return null
+      return { forgotten: { tabs } }
+    }
+  }
+}
+
+export function parseBrowserHostResult(
+  value: unknown
+): { op: BrowserHostOp; maxResponseBytes: number; result: BrowserHostResult } | null {
+  if (!isPlainRecord(value)) return null
+  const keys = Object.keys(value)
+  if (keys.length !== 1) return null
+  const key = keys[0]
+  for (const op of Object.keys(OP_PARSERS) as BrowserHostOp[]) {
+    const spec = OP_PARSERS[op]
+    if (spec.resultKey !== key) continue
+    const result = spec.parseResult(value)
+    return result ? { op, maxResponseBytes: spec.maxResponseBytes, result } : null
+  }
+  return null
+}
+
+export function parseBrowserHostDownstreamMessage(value: unknown): BrowserHostDownstreamMessage | null {
+  if (!isPlainRecord(value)) return null
+  if (value.kind === 'target') {
+    if (!hasOnlyKeys(value, ['kind', 'hostSessionId', 'threadId', 'tabId', 'homeThreadId']) ||
+      !isValidHostSessionId(value.hostSessionId) || !isValidLocalThreadId(value.threadId) ||
+      (value.tabId !== null && !isValidBrowserTabId(value.tabId)) ||
+      (value.homeThreadId !== undefined && !isValidLocalThreadId(value.homeThreadId))) return null
+    return { kind: 'target', hostSessionId: value.hostSessionId, threadId: value.threadId, tabId: value.tabId,
+      ...(value.homeThreadId ? { homeThreadId: value.homeThreadId } : {}) }
+  }
+  if (value.kind === 'control') {
+    if (!isValidHostSessionId(value.hostSessionId)) return null
+    const control = parseBrowserHostTabControl(value)
+    return control ? { kind: 'control', hostSessionId: value.hostSessionId, ...control } : null
+  }
+  if (!isValidHostSessionId(value.hostSessionId) || !isValidBrowserHostRequestId(value.requestId)) {
+    return null
+  }
+  if (value.kind === 'cancel') {
+    if (!hasOnlyKeys(value, ['kind', 'hostSessionId', 'requestId', 'reason'])) return null
+    if (value.reason !== undefined && (typeof value.reason !== 'string' || value.reason.length > 256)) {
+      return null
+    }
+    return {
+      kind: 'cancel',
+      hostSessionId: value.hostSessionId,
+      requestId: value.requestId,
+      ...(value.reason !== undefined ? { reason: value.reason } : {})
+    }
+  }
+  if (value.kind === 'request') {
+    if (!hasOnlyKeys(value, ['kind', 'hostSessionId', 'requestId', 'op', 'params'])) return null
+    if (typeof value.op !== 'string' || !Object.prototype.hasOwnProperty.call(OP_PARSERS, value.op)) return null
+    const op = value.op as BrowserHostOp
+    const params = OP_PARSERS[op].parseParams(value.params)
+    if (!params) return null
+    return {
+      kind: 'request',
+      hostSessionId: value.hostSessionId,
+      requestId: value.requestId,
+      op,
+      params
+    } as BrowserHostRequestMessage
+  }
+  return null
+}
