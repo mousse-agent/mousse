@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   ttsSelection: true as unknown,
   readAloudActiveKey: null as string | null,
   holdLocalEngine: vi.fn(),
+  synthesizeWithLocalModel: vi.fn(),
+  synthesizeWithProvider: vi.fn(),
   sttPicker: vi.fn(),
   ttsPicker: vi.fn()
 }))
@@ -34,7 +36,7 @@ vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
   useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
-vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
+vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine, synthesizeWithLocalModel: mocks.synthesizeWithLocalModel }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
   currentSpeechPreferences: () => ({ reduceNoise: true, ...mocks.preferences }),
   voiceFor: () => 'warm-voice'
@@ -124,7 +126,7 @@ beforeEach(() => {
   mocks.preferences = {}
   mocks.readAloudActiveKey = null
   claimMicrophone.mockResolvedValue({ token: 7 })
-  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation } } })
+  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation }, readAloud: { synthesizeWithProvider: mocks.synthesizeWithProvider } } })
   vi.stubGlobal('Worker', VadWorker)
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream, _rate, onSamples) => {
@@ -160,8 +162,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function start(interruptByVoice = false): Promise<VoiceSession> {
-  session = new VoiceSession({ target: chat.target, settings: { interruptByVoice }, onChange: vi.fn() })
+async function start(): Promise<VoiceSession> {
+  session = new VoiceSession({ target: chat.target, onChange: vi.fn() })
   await expect(session.start()).resolves.toBe(true)
   return session
 }
@@ -260,4 +262,50 @@ it('keeps the claim until a device that opens after End has stopped', async () =
   expect(mic.stop).toHaveBeenCalledOnce()
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
   expect(mocks.capturePcm).not.toHaveBeenCalled()
+})
+
+it.each([
+  { heard: 'Wait, one more thing.', stops: true },
+  { heard: '', stops: false }
+])('pauses a reply for speech over it with nothing to turn on, then stops it only for real words ($heard)', async ({ heard, stops }) => {
+  mocks.transcribeLocalSamples.mockResolvedValue(heard)
+  await start()
+  chat.reply('Here is the answer, and it goes on for a while.')
+  audio.onPlaying?.()
+  await afterFlush()
+  // The microphone stays open over the reply: echo cancellation keeps the reply's own voice out.
+  expect(track.enabled).toBe(true)
+  frames(12, 0.9)
+  expect(pauseAudio).toHaveBeenCalledWith(true)
+  frames(25, 0)
+  if (stops) {
+    await vi.waitFor(() => expect(abortAudio).toHaveBeenCalled())
+  } else {
+    await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
+    expect(abortAudio).not.toHaveBeenCalled()
+  }
+})
+
+it('voices the first cues ahead only with a voice on this computer, and stops the moment a reply needs the voice', async () => {
+  const signals: AbortSignal[] = []
+  mocks.synthesizeWithLocalModel.mockImplementation((_model, _text, { signal }: { signal: AbortSignal }) => {
+    signals.push(signal)
+    return new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+  })
+  mocks.ttsSelection = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts' }
+  await start()
+  session!.end()
+  // A provider voice is paid per request: nothing is voiced ahead.
+  expect(mocks.synthesizeWithProvider).not.toHaveBeenCalled()
+  expect(mocks.synthesizeWithLocalModel).not.toHaveBeenCalled()
+
+  mocks.ttsSelection = { source: 'local', modelId: 'kokoro-82m' }
+  await start()
+  await vi.waitFor(() => expect(mocks.synthesizeWithLocalModel).toHaveBeenCalledOnce())
+  expect(signals[0]!.aborted).toBe(false)
+  chat.reply('The answer.')
+  expect(signals[0]!.aborted).toBe(true)
+  await afterFlush()
+  // The second warm cue never starts once the reply has the voice.
+  expect(mocks.synthesizeWithLocalModel).toHaveBeenCalledOnce()
 })

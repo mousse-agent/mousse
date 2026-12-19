@@ -321,20 +321,6 @@ export function PillSettings({
           }
         />
         <SettingsRow
-          title="Interrupt by voice"
-          anchor="pill-voice-interrupt"
-          htmlFor="pill-voice-interrupt"
-          description="Talking while a reply is spoken stops it."
-          control={
-            <Switch
-              id="pill-voice-interrupt"
-              label="Interrupt by voice"
-              checked={pill.voice?.interruptByVoice ?? DEFAULT_PILL_SETTINGS.voice.interruptByVoice}
-              onChange={(interruptByVoice) => save({ voice: { interruptByVoice } })}
-            />
-          }
-        />
-        <SettingsRow
           title="Say when a reply is slow"
           anchor="pill-voice-processing-cues"
           htmlFor="pill-voice-processing-cues"
