@@ -14,20 +14,36 @@
  *        `.mousse-dev/dev.json` `{ "useGlobalHome": true }` makes it this checkout's default)
  */
 
-import { spawn, spawnSync } from 'child_process'
-import { linuxGuiLaunchArgs, linuxGuiLaunchEnv } from './linux-gui-launch.mjs'
-import { existsSync, readFileSync } from 'fs'
-import { join, resolve, dirname } from 'path'
-import { fileURLToPath } from 'url'
-import { buildCli } from './build-cli.mjs'
-import { ensureElectron } from './ensure-electron.mjs'
-import { ensureNodePtyHelperExecutable } from './ensure-native-executables.mjs'
-import { ensureNodePty } from './ensure-node-pty.mjs'
-import { probeMmsActiveTurn } from './mms-dev-probe.mjs'
-import electronPath from 'electron'
-import { developmentDaemonInvocation, developmentEnv } from './development-runtime.mjs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ensureDeps } from './ensure-deps.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+try {
+  ensureDeps(root)
+} catch (err) {
+  console.error(`[dev] ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+}
+
+const [
+  { linuxGuiLaunchArgs, linuxGuiLaunchEnv },
+  { buildCli },
+  { ensureNodePty },
+  { probeMmsActiveTurn },
+  { default: electronPath },
+  { developmentDaemonInvocation, developmentEnv }
+] = await Promise.all([
+  import('./linux-gui-launch.mjs'),
+  import('./build-cli.mjs'),
+  import('./ensure-node-pty.mjs'),
+  import('./mms-dev-probe.mjs'),
+  import('electron'),
+  import('./development-runtime.mjs')
+])
+
 const nodeCmd = process.execPath
 const cliEntry = resolve(root, 'out/cli/index.js')
 const electronViteEntry = resolve(root, 'node_modules/electron-vite/bin/electron-vite.js')
@@ -359,7 +375,7 @@ async function restartDaemon() {
 
 function startElectron() {
   if (!existsSync(electronViteEntry)) {
-    throw new Error('electron-vite not found — run npm install')
+    throw new Error('electron-vite not found — run npm ci')
   }
   log('starting electron-vite dev…')
   const electronArgs = linuxGuiLaunchArgs(['dev', '--watch'])
@@ -426,9 +442,7 @@ if (runtime.sharedGlobalHome) {
   )
 }
 try {
-  ensureElectron()
-  ensureNodePty()
-  ensureNodePtyHelperExecutable()
+  ensureNodePty(root)
 } catch (err) {
   logErr(err instanceof Error ? err.message : String(err))
   process.exit(1)

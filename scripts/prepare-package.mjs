@@ -1,45 +1,63 @@
-import { lstat, readdir, realpath, rm, statfs } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { lstat, rm, statfs } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { ensureDeps } from './ensure-deps.mjs'
 
-const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const viteCache = resolve(projectRoot, 'node_modules', '.vite')
-const tempRoot = await realpath(tmpdir())
-const staleBefore = Date.now() - 24 * 60 * 60 * 1_000
-const prefix = 'mousse-browser-eval-'
-let removed = 0
+const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-for (const entry of await readdir(tempRoot, { withFileTypes: true })) {
-  if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
-  const candidate = resolve(tempRoot, entry.name)
-  if (dirname(candidate) !== tempRoot) throw new Error(`Refusing unsafe temp path: ${candidate}`)
-  const info = await lstat(candidate)
-  if (info.isSymbolicLink() || info.mtimeMs >= staleBefore) continue
-  await rm(candidate, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
-  removed += 1
+export async function clearViteCache(projectRoot) {
+  const nodeModules = resolve(projectRoot, 'node_modules')
+  const viteCache = resolve(nodeModules, '.vite')
+  if (dirname(viteCache) !== nodeModules || viteCache !== join(nodeModules, '.vite')) {
+    throw new Error(`Refusing unsafe Vite cache path: ${viteCache}`)
+  }
+  let stat
+  try {
+    stat = await lstat(viteCache)
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return false
+    throw error
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Refusing to remove linked Vite cache: ${viteCache}`)
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Refusing to remove non-directory Vite cache: ${viteCache}`)
+  }
+  await rm(viteCache, { recursive: true, force: true })
+  return true
 }
 
-if (viteCache !== resolve(projectRoot, 'node_modules/.vite')) {
-  throw new Error(`Refusing unsafe Vite cache path: ${viteCache}`)
-}
-await rm(viteCache, { recursive: true, force: true })
+export async function preparePackage(projectRoot = defaultRoot, options = {}) {
+  const root = resolve(projectRoot)
+  ensureDeps(root, options)
 
-const filesystem = await statfs(projectRoot)
-const freeBytes = Number(filesystem.bavail) * Number(filesystem.bsize)
-// Current x64 packaging peaks around 1.1 GiB (unpacked app + NSIS archive and
-// compiler mmap). Leave additional headroom for filesystem and bundle changes.
-const minimumBytes = 1.25 * 1024 ** 3
-const formatGiB = (bytes) => (bytes / 1024 ** 3).toFixed(2)
+  const cleared = await clearViteCache(root)
 
-console.log(`[prepare-package] Removed ${removed} stale browser evaluation director${removed === 1 ? 'y' : 'ies'}.`)
-console.log('[prepare-package] Cleared the reproducible Vite dependency cache.')
-console.log(`[prepare-package] ${formatGiB(freeBytes)} GiB free on the packaging drive.`)
+  const filesystem = await statfs(root)
+  const freeBytes = Number(filesystem.bavail) * Number(filesystem.bsize)
+  // Current x64 packaging peaks around 1.1 GiB (unpacked app + NSIS archive and
+  // compiler mmap). Leave additional headroom for filesystem and bundle changes.
+  const minimumBytes = options.minimumBytes ?? 1.25 * 1024 ** 3
+  const formatGiB = (bytes) => (bytes / 1024 ** 3).toFixed(2)
 
-if (freeBytes < minimumBytes) {
-  throw new Error(
-    `Windows packaging needs at least ${formatGiB(minimumBytes)} GiB free; ` +
-    `only ${formatGiB(freeBytes)} GiB is available. NSIS otherwise fails with ` +
-    `'Internal compiler error #12345: error creating mmap'.`
+  console.log(
+    cleared
+      ? '[prepare-package] Cleared the reproducible Vite dependency cache.'
+      : '[prepare-package] No Vite dependency cache to clear.'
   )
+  console.log(`[prepare-package] ${formatGiB(freeBytes)} GiB free on the packaging drive.`)
+
+  if (freeBytes < minimumBytes) {
+    throw new Error(
+      `Windows packaging needs at least ${formatGiB(minimumBytes)} GiB free; ` +
+        `only ${formatGiB(freeBytes)} GiB is available. NSIS otherwise fails with ` +
+        `'Internal compiler error #12345: error creating mmap'.`
+    )
+  }
+  return { cleared, freeBytes }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await preparePackage(defaultRoot)
 }

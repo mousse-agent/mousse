@@ -4,16 +4,16 @@
  * with `posix_spawnp failed`. Restore the executable bit after install and
  * before development/distribution builds.
  */
-import { chmodSync, existsSync, readdirSync } from 'fs'
-import { dirname, join, resolve } from 'path'
-import { fileURLToPath } from 'url'
+import { chmodSync, existsSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-export function ensureNodePtyHelperExecutable() {
+function unixNodePtyHelperPaths(projectRoot = root) {
   if (process.platform === 'win32') return []
 
-  const nodePty = join(root, 'node_modules', 'node-pty')
+  const nodePty = join(projectRoot, 'node_modules', 'node-pty')
   const prebuilds = join(nodePty, 'prebuilds')
   if (!existsSync(nodePty)) return []
 
@@ -22,19 +22,33 @@ export function ensureNodePtyHelperExecutable() {
   // different from the machine running it.
   const helpers = []
   const sourceHelper = join(nodePty, 'build', 'Release', 'spawn-helper')
-  if (existsSync(sourceHelper)) {
-    chmodSync(sourceHelper, 0o755)
-    helpers.push(sourceHelper)
-  }
+  if (existsSync(sourceHelper)) helpers.push(sourceHelper)
   if (!existsSync(prebuilds)) return helpers
 
   for (const target of readdirSync(prebuilds, { withFileTypes: true })) {
     if (!target.isDirectory() || target.name.startsWith('win32-')) continue
     const helper = join(prebuilds, target.name, 'spawn-helper')
     if (!existsSync(helper)) continue
-    chmodSync(helper, 0o755)
     helpers.push(helper)
   }
+  return helpers
+}
+
+export function unixNodePtyHelpersMissingExec(projectRoot = root) {
+  const missing = []
+  for (const helper of unixNodePtyHelperPaths(projectRoot)) {
+    try {
+      if ((statSync(helper).mode & 0o111) !== 0o111) missing.push(helper)
+    } catch {
+      missing.push(helper)
+    }
+  }
+  return missing
+}
+
+export function ensureNodePtyHelperExecutable(projectRoot = root) {
+  const helpers = unixNodePtyHelperPaths(projectRoot)
+  for (const helper of helpers) chmodSync(helper, 0o755)
   return helpers
 }
 
