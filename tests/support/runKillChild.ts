@@ -45,8 +45,7 @@ type Scenario = 'starting' | 'accepted' | 'streaming' | 'tool' | 'uncertain' | '
 const [mode, home, scenario] = process.argv.slice(2) as ['first' | 'restart', string, Scenario | undefined]
 const twoDrains = scenario === 'steer-two-drains' || scenario === 'steer-two-drains-ack'
 process.env.MOUSSE_HOME = home
-process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 const marker = (name: string): string => join(home, name)
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {
@@ -133,7 +132,6 @@ class KillAdapter implements ProviderAdapter {
 
 const daemon = (pid: number, adapter: KillAdapter) => {
   const d = phase6Daemon(home, [adapter], { pid, orchestratorBoot: true })
-  d.store.setSqliteStoreEnabled(true)
   const save = (threadId: string | null): void => {
     if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
     d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: d.orch.getNativeContext(threadId) }))
@@ -263,9 +261,7 @@ async function restart(): Promise<void> {
   const adapter = new KillAdapter()
   const d = daemon(2, adapter)
   const { id } = JSON.parse(readFileSync(marker('thread.json'), 'utf-8')) as { id: string }
-  // As the profile does after boot: questions of the dead process are gone, then the reconciler and the startup queue
-  // recovery (`scheduleStartupQueueRecovery`, which reads each thread in the read worker) run.
-  d.questions.markInterruptedByDaemonRestart()
+  // Run reconciliation and then the profile's startup queue recovery, with fresh question callbacks.
   const repairs = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
   d.orch.scheduleStartupQueueRecovery()
   let held: { queue: number; sent: string[]; pending: number } | null = null

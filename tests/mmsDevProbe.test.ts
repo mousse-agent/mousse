@@ -1,31 +1,35 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
-import { DAEMON_PROTOCOL_VERSION, probeMmsActiveTurn } from '../scripts/mms-dev-probe.mjs'
+import { probeMmsActiveTurn } from '../scripts/mms-dev-probe.mjs'
+import { acquireMmsOwnerLease } from '../src/mms/ownership/MmsOwnerLease'
+import { MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
+import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import { encodeFrame, FrameDecoder } from '../src/mms/protocol/framing'
 
 describe('MMS dev restart probe against a daemon with several profiles', () => {
   /** A daemon that refuses personal methods until the connection is bound, like one with two profiles. */
-  async function withProfilesDaemon(activeIn: Record<string, string | undefined>, run: (home: string, requests: string[]) => Promise<void>) {
+  async function withProfilesDaemon(activeIn: Record<string, string | undefined>, run: (home: string) => Promise<void>, serverVersion = MMS_PROTOCOL_VERSION) {
     const home = mkdtempSync(join(tmpdir(), 'mousse-dev-probe-profiles-'))
     const endpoint = resolveLocalEndpoint(home).path
-    const requests: string[] = []
+    const lease = acquireMmsOwnerLease(home, { kind: 'test', endpoint })
     const server = createServer((socket) => {
       const decoder = new FrameDecoder()
       let bound: string | undefined
       socket.on('data', (chunk) => {
         decoder.push(chunk)
-        for (const frame of decoder.shiftAll() as Array<{ kind: string; id?: string; method?: string; params?: { profile?: string; threadId?: string }; requestedCapabilities?: string[] }>) {
+        for (const frame of decoder.shiftAll() as Array<{ kind: string; id?: string; method?: string; params?: { profile?: string; threadId?: string }; requestedCapabilities?: string[]; protocolVersion?: number }>) {
           if (frame.kind === 'hello') {
-            const capabilities = frame.requestedCapabilities?.includes('profiles-v1') ? ['profiles-v1'] : []
-            socket.write(encodeFrame({ kind: 'hello_ok', protocolVersion: DAEMON_PROTOCOL_VERSION, instanceId: 'profiles-daemon', capabilities, globalSequence: 0 }))
+            const capabilities = frame.requestedCapabilities?.includes(PROFILES_V1_CAPABILITY) ? [PROFILES_V1_CAPABILITY] : []
+            socket.write(encodeFrame(frame.protocolVersion === serverVersion
+              ? { kind: 'hello_ok', protocolVersion: serverVersion, instanceId: 'profiles-daemon', capabilities, globalSequence: 0 }
+              : { kind: 'hello_err', code: 'protocol_version', message: `Unsupported protocol version ${frame.protocolVersion}; server is ${serverVersion}` }))
             continue
           }
           if (frame.kind !== 'req') continue
-          requests.push(bound ? `${bound}:${frame.method}` : frame.method!)
           const reply = (result: unknown) => socket.write(encodeFrame({ kind: 'res', id: frame.id, ok: true, result }))
           if (frame.method === 'profiles.list') {
             reply({ defaultProfileId: 'p1', profiles: [{ id: 'p1', status: 'active' }, { id: 'p2', status: 'active' }, { id: 'p3', status: 'archived' }] })
@@ -45,10 +49,10 @@ describe('MMS dev restart probe against a daemon with several profiles', () => {
     })
     await new Promise<void>((resolve) => server.listen(endpoint, resolve))
     try {
-      writeFileSync(join(home, 'mms.owner.json'), JSON.stringify({ token: 'fixture-token', endpoint, protocolVersion: 1 }))
-      await run(home, requests)
+      await run(home)
     } finally {
       await new Promise((resolve) => server.close(resolve))
+      lease.release()
       rmSync(home, { recursive: true, force: true })
     }
   }
@@ -58,41 +62,16 @@ describe('MMS dev restart probe against a daemon with several profiles', () => {
       expect(await probeMmsActiveTurn(home)).toEqual({ active: true, threadId: 'p2-thread' })
     })
   })
-})
 
-describe('MMS dev restart probe against a daemon from before a protocol bump', () => {
-  it('speaks the version the running daemon names, so the rebuilt one can replace it', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-dev-probe-old-'))
-    const endpoint = resolveLocalEndpoint(home).path
-    const hellos: number[] = []
-    // The daemon still running is one protocol version behind this checkout.
-    const older = DAEMON_PROTOCOL_VERSION - 1
-    const server = createServer((socket) => {
-      const decoder = new FrameDecoder()
-      socket.on('data', (chunk) => {
-        decoder.push(chunk)
-        for (const frame of decoder.shiftAll() as Array<{ kind: string; id?: string; method?: string; protocolVersion?: number }>) {
-          if (frame.kind === 'hello') {
-            hellos.push(frame.protocolVersion!)
-            socket.write(encodeFrame(frame.protocolVersion === older
-              ? { kind: 'hello_ok', protocolVersion: older, instanceId: 'old-daemon', capabilities: [], globalSequence: 0 }
-              : { kind: 'hello_err', code: 'protocol_version', message: `Unsupported protocol version ${frame.protocolVersion}; server is ${older}` }))
-          } else if (frame.kind === 'req') {
-            socket.write(encodeFrame({ kind: 'res', id: frame.id, ok: true, result: frame.method === 'threads.list' ? { threads: [{ id: 't1' }] } : { active: false } }))
-          }
-        }
-      })
-      socket.on('error', () => {})
-    })
-    await new Promise<void>((resolve) => server.listen(endpoint, resolve))
-    try {
-      // The lease carries its own version, which is not the daemon protocol's.
-      writeFileSync(join(home, 'mms.owner.json'), JSON.stringify({ token: 'fixture-token', endpoint, protocolVersion: 1 }))
+  it('reports that the daemon is idle after checking every active profile', async () => {
+    await withProfilesDaemon({ p3: 'p3-thread' }, async (home) => {
       expect(await probeMmsActiveTurn(home)).toEqual({ active: false })
-      expect(hellos).toEqual([DAEMON_PROTOCOL_VERSION, older])
-    } finally {
-      await new Promise((resolve) => server.close(resolve))
-      rmSync(home, { recursive: true, force: true })
-    }
+    })
+  })
+
+  it('refuses to declare the daemon idle when the protocol version differs', async () => {
+    await withProfilesDaemon({}, async (home) => {
+      await expect(probeMmsActiveTurn(home)).rejects.toMatchObject({ code: 'protocol_version' })
+    }, MMS_PROTOCOL_VERSION - 1)
   })
 })

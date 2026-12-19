@@ -56,7 +56,7 @@ const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(a
 
 async function open(cached: ProviderUsage | undefined, bot = summary('pip', { name: 'Pip' })) {
   fake = fakeBots()
-  fake.client.model = vi.fn(async () => ({ model: SONNET, models: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], providers: offer, slots: shownRows })) as never
+  fake.client.model = vi.fn(async () => ({ computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], providers: offer, slots: shownRows })) as never
   pushed = []
   watchUsage = vi.fn(async () => ({ watched: true }))
   installPreload(fake, { providers: {
@@ -128,7 +128,7 @@ it('keeps the rows of the newest read of a bot\'s models when an older one answe
   fake.client.model = vi.fn(() => new Promise((resolve) => answers.push(resolve))) as never
   const older = useBotsStore.getState().loadModelInfo('n_laptop:b_pip')
   const newer = useBotsStore.getState().loadModelInfo('n_laptop:b_pip')
-  const info = (talk: string) => ({ model: talk, models: [], computer: 'this_computer', computers: [], providers: laptopOffer, slots: { ...rows, talk: { instanceId: 'claude', model: talk } } })
+  const info = (talk: string) => ({ computer: 'this_computer', computers: [], providers: laptopOffer, slots: { ...rows, talk: { instanceId: 'claude', model: talk } } })
   await act(async () => { answers[1]!(info(OPUS)); await newer })
   await act(async () => { answers[0]!(info(SONNET)); await older })
   expect((useBotsStore.getState().modelInfo['n_laptop:b_pip'] as { slots: typeof rows }).slots.talk.model).toBe(OPUS)

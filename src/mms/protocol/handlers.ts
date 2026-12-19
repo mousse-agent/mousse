@@ -56,7 +56,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { parsePullRequestReference, relinked, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestWatchMode, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
@@ -347,21 +347,14 @@ function usableProjectModel(ctx: HandlerContext, model: ModelOverride, projectId
 
 /**
  * A model a caller names (`threads.setModel`, `threads.create`), as it is stored. Unknown or disabled instances are
- * rejected before anything is stored, and so are hidden models and instances the project turned off. A level packed
- * into the model (an older client) is moved into its own field.
+ * rejected before anything is stored, and so are hidden models and instances the project turned off.
  */
 function namedModel(ctx: HandlerContext, model: unknown, projectId: string | undefined): ModelOverride {
   if (!isObject(model)) throw new DomainRpcError('invalid_params', 'model must be an object')
-  // `instanceId` is the selection (SPEC §13.8); the current GUI still sends `llmProvider`.
-  const instanceId = asOptionalString(model.instanceId, 256)
-  // A supplied provider name is validated even when the instance decides the stored value.
-  const llmProvider = instanceId
-    ? (model.llmProvider === undefined ? undefined : asString(model.llmProvider, 'model.llmProvider', 256))
-    : asString(model.llmProvider, 'model.llmProvider', 256)
+  const instanceId = asInstanceId(model.instanceId, 'model.instanceId')
   const modelId = asString(model.model, 'model.model', 512)
   const effort = asOptionalString(model.effort, 64)
-  if ((!instanceId && !llmProvider) || !modelId) throw new DomainRpcError('invalid_params', 'Model provider and id are required')
-  const override = ctx.mms.providerInstances.overrideFor({ instanceId, llmProvider, model: modelId, ...(effort ? { effort } : {}) })
+  const override = ctx.mms.providerInstances.overrideFor({ instanceId, model: modelId, ...(effort ? { effort } : {}) })
   ctx.mms.harness?.resolveStored(override, { purpose: 'composer', scope: projectId ? { kind: 'project', projectId } : { kind: 'device' } })
   return override
 }
@@ -431,11 +424,10 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, 
   let expectedModel: ModelOverride | undefined
   if (raw.model !== undefined && raw.model !== null) {
     if (!isObject(raw.model)) throw new DomainRpcError('invalid_params', 'expect.model must be an object')
-    const instanceId = asOptionalString(raw.model.instanceId, 256)
-    const llmProvider = asOptionalString(raw.model.llmProvider, 256) ?? ''
+    const instanceId = asInstanceId(raw.model.instanceId, 'expect.model.instanceId')
     const model = asString(raw.model.model, 'expect.model.model', 512)
     const effort = asOptionalString(raw.model.effort, 64)
-    expectedModel = storedSelection(ctx, { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}) })
+    expectedModel = storedSelection(ctx, { instanceId, llmProvider: '', model, ...(effort ? { effort } : {}) })
   }
   // Read from disk each time, the admission's check included: another process may have changed the thread since this
   // daemon cached it.
@@ -478,7 +470,7 @@ function storedSelection(ctx: HandlerContext, model: ModelOverride): ModelOverri
   try {
     return ctx.mms.providerInstances.overrideFor(model)
   } catch {
-    return ctx.mms.providerInstances.migrate(model)
+    return ctx.mms.providerInstances.normalize(model)
   }
 }
 
@@ -1053,7 +1045,7 @@ async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, ide
  */
 async function replyOf(ctx: HandlerContext, threadId: string, messageId: string): Promise<ChatMessage | undefined> {
   if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-  const message = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+  const message = !ctx.mms.orchestrator.hasSession(threadId)
     ? await ctx.mms.threads.readMessage(threadId, messageId)
     : ctx.mms.orchestrator.getMessages(threadId).find((item) => item.id === messageId)
   return message?.role === 'assistant' ? message : undefined
@@ -1263,11 +1255,10 @@ async function readPullRequestDetailByIdentity(
  * Writes a thread's link. The same pull request keeps its watch; a different one ends the old watch (with its line), since
  * a watch belongs to the pull request it began on and must not resume later with an old cutoff and a backlog.
  */
-function writeThreadLink(ctx: HandlerContext, threadId: string, next: ThreadPullRequestLink, keepWatch: boolean, info: Pick<GitPullRequestInfo, 'title' | 'state' | 'isDraft'>): Thread {
+function writeThreadLink(ctx: HandlerContext, threadId: string, next: ThreadPullRequestLink, info: Pick<GitPullRequestInfo, 'title' | 'state' | 'isDraft'>): Thread {
   const previous = ctx.mms.threads.getThread(threadId)?.pullRequest
-  const thread = ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: keepWatch ? relinked(previous, next) : next }, { pullRequestInfo: info })
-  if (previous && !sameLinkedPullRequest(previous, next)) ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
-  return thread
+  if (!sameLinkedPullRequest(previous, next)) ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
+  return ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: next }, { pullRequestInfo: info })
 }
 
 /**
@@ -1279,7 +1270,7 @@ async function linkOriginThread(ctx: HandlerContext, threadId: string | null, ro
   if (!threadId) return
   try {
     const identity = await ctx.mms.gitService.codeHost.repositoryIdentity(root)
-    writeThreadLink(ctx, threadId, threadPullRequestLink(identity, pullRequest), true, pullRequest)
+    writeThreadLink(ctx, threadId, threadPullRequestLink(identity, pullRequest), pullRequest)
     ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
   } catch {
     // Left unlinked; see above.
@@ -1438,7 +1429,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
     prepareThread: (thread) => {
-      const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+      const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
       let prepared = lastUsed ? ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: lastUsed }) : thread
       // A thread another computer starts says so, as one made with `threads.create` does.
       const sentFrom = sentFromOf(ctx)
@@ -2275,7 +2266,7 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
   'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
-  'thread.fork', 'thread.mergeBack', 'threads.delete', 'agents.spawn', 'tasks.create',
+  'thread.fork', 'thread.mergeBack', 'threads.delete', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
 ])
@@ -2460,7 +2451,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
   // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
   // either: then the thread has no model of its own, and the composer offers the first ready one.
-  const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
   const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
   if (model && !botAnswer?.model) {
     thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
@@ -2974,7 +2965,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         let actionChange: ProjectQuickActionChange | undefined
         if (isObject(raw)) {
           if (raw.op === 'remove' && isQuickActionId(raw.id)) actionChange = { op: raw.op, id: raw.id }
-          if (raw.op === 'save' || raw.op === 'edit' || raw.op === 'import') {
+          if (raw.op === 'save' || raw.op === 'edit') {
             const action = readProjectQuickAction(raw.action)
             if (action) actionChange = { op: raw.op, action }
           }
@@ -3207,20 +3198,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.mms.orchestrator.dismissArchiveKept(threadId)
       return { thread: ctx.mms.threads.getThread(threadId) }
     }
-    // `threads.settle` is the legacy name, still called by a phone or a computer that runs an older Mousse.
-    case 'threads.archive':
-    case 'threads.settle': {
+    case 'threads.archive': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      const archived = method === 'threads.archive'
-        ? asOptionalBoolean(p.archived, 'archived') === true
-        : asOptionalBoolean(p.settled, 'settled') === true
-      const force = method === 'threads.archive' && asOptionalBoolean(p.force, 'force') === true
+      rejectUnknownKeys(p, ['threadId', 'archived', 'force'])
+      const archived = asOptionalBoolean(p.archived, 'archived') === true
+      const force = asOptionalBoolean(p.force, 'force') === true
       // Archiving a thread (the sidebar's Archive) is a Stop: what it still runs ends with it (`archiveThread`, which a
       // bot's `thread_archive` uses too). So the person's Archive is refused, naming what it would stop
-      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The legacy name, from a caller
-      // that could not offer that, archives as it always did. The check and the archive have no wait between them.
-      if (archived && !force && method === 'threads.archive' && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
+      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The check and the archive have
+      // no wait between them.
+      if (archived && !force && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
         const blockers = ctx.mms.orchestrator.archiveBlockers(threadId)
         // A refusal's details keep only the fields a window shows (`safeErrorDetails`).
         if (blockers.length)
@@ -3349,14 +3337,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Opening a thread that is not loaded reads one page from its database in the read worker; the whole thread
       // is loaded only when something needs it (a turn, a queue drain). A page showing work still running loads the
       // session after all: loading it settles work a previous daemon left running.
-      const page = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) && withTranscript
+      const page = !ctx.mms.orchestrator.hasSession(threadId) && withTranscript
         ? await ctx.mms.threads.readMessagePage(threadId, {
           limit: newest ?? Number.MAX_SAFE_INTEGER,
           maxBytes: newest ? ROUTED_SNAPSHOT_MESSAGE_BYTES : Number.MAX_SAFE_INTEGER,
           images: true
         })
         : undefined
-      const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) &&
+      const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) &&
         (!withTranscript || (page !== undefined && !page.messages.some(isOpenActivityRow)))
       if (pageOnly) {
         // Masked as a loaded thread's messages are: a value registered as a secret after a message was saved too.
@@ -3405,7 +3393,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       const cursor = before ?? after
       let page: { messages: ChatMessage[]; earlier?: unknown; later?: unknown } | undefined
-      const fromDatabase = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const fromDatabase = !ctx.mms.orchestrator.hasSession(threadId)
       if (fromDatabase) {
         // An index range in the read worker; the thread is not loaded.
         page = await ctx.mms.threads.readMessagePage(threadId, { before, after, limit, maxBytes: ROUTED_MESSAGES_PAGE_BYTES })
@@ -3435,7 +3423,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const seq = asBoundedInt(p.seq, 'seq', { min: 0, max: Number.MAX_SAFE_INTEGER })
       const epoch = asOptionalBoundedInt(p.epoch, 'epoch', { min: 0, max: Number.MAX_SAFE_INTEGER })
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      if (!ctx.mms.threads.usesThreadDb(threadId)) return { reset: true, messages: [], removed: [] }
       const changes = await ctx.mms.threads.readMessageChanges(threadId, seq, epoch)
       ctx.mms.orchestrator.maskThreadMessages(threadId, changes.messages)
       return { ...changes, messages: changes.messages.map(withoutImageBytes) }
@@ -3449,7 +3436,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const queueItemId = asOptionalString(p.queueItemId, 256)
       if ((messageId === undefined) === (queueItemId === undefined)) throw new DomainRpcError('invalid_params', 'Name a messageId or a queueItemId.')
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const owner = messageId !== undefined
         ? unloaded
           ? await ctx.mms.threads.readMessage(threadId, messageId)
@@ -3490,7 +3477,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // thread deleted or cleared meanwhile hands nothing over.
       if (webImageAddress(src)) {
         const shown = async () => {
-          const now = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+          const now = !ctx.mms.orchestrator.hasSession(threadId)
             ? await ctx.mms.threads.readMessage(threadId, messageId)
             : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
           const address = now?.role === 'assistant' && ctx.mms.threads.getThread(threadId)
@@ -3512,7 +3499,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         await shown()
         return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
       }
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const reply = unloaded
         ? await ctx.mms.threads.readMessage(threadId, messageId)
         : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
@@ -4326,13 +4313,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       return { agents: ctx.mms.threadRuntimes.listAgents(threadId), threadId }
     }
-    case 'agents.spawn': {
-      const p = isObject(params) ? params : {}
-      const threadId = asString(p.threadId, 'threadId', 256)
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      // SPEC §14.5: one delegation path. Children are started by a turn's `delegate_task`.
-      throw new DomainRpcError('deprecated', 'agents.spawn is retired; delegate from a turn with thread_create and kind "subagent".', { threadId })
-    }
     case 'agents.stop': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -5064,8 +5044,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('meeting_recording', STOP_MEETING_RECORDING_MESSAGE)
       // A default model chosen here carries its name, for the CLI and devices that have no listing of it.
       const chosen = partial.provider
-      if (chosen?.model && !chosen.name && ctx.mms.harness)
-        partial.provider = { ...chosen, name: ctx.mms.harness.modelName(chosen.instanceId || (chosen.llmProvider ?? ''), chosen.model) }
+      if (chosen?.model && !chosen.name && ctx.mms.harness) {
+        const instanceId = chosen.instanceId ?? ctx.mms.settings.get().provider.instanceId
+        if (instanceId) partial.provider = { ...chosen, name: ctx.mms.harness.modelName(instanceId, chosen.model) }
+      }
       const settings = ctx.mms.settings.set(partial)
       // Computer use's switch or chosen driver changed: a Not now on a setup card no longer stands, and open cards update.
       const access = partial.agentAccess as Record<string, unknown> | undefined
@@ -6776,7 +6758,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('pull_request_link_changed', "The thread's pull request link changed while it was being read; try again", { threadId, number })
       }
       // The same pull request keeps its watch; another one starts unwatched (a watch belongs to the pull request it began on).
-      const thread = writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), true, detail)
+      const thread = writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), detail)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -6844,9 +6826,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const thread = ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: undefined })
       // A watch cannot outlive the link it watches through; it ends with its line.
       ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
+      const thread = ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: undefined })
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -6865,11 +6847,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // No link to this pull request yet: link it first, from the host's full read, as `pullRequests.link` does.
         await ensureWorkspaceMaterialized(ctx, threadId)
         const detail = await readPullRequestDetail(ctx, pullRequestFolder(ctx, { threadId }), number, true)
-        writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), false, detail)
+        writeThreadLink(ctx, threadId, threadPullRequestLinkFromDetail(detail), detail)
       }
       let status
       try {
-        status = ctx.mms.pullRequestWatch.setMode(threadId, mode as PullRequestWatchMode)
+        status = ctx.mms.pullRequestWatch.setMode(threadId, mode)
       } catch (error) {
         if (error instanceof PullRequestWatchError) throw new DomainRpcError(error.code, error.message, { threadId })
         throw error
@@ -6894,9 +6876,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const local = connectionIsLocal(ctx.connection)
       const see = otherComputersSee(ctx.mms.threads)
-      // Another device hears of a blocked legacy trash entry only for a thread it may see; one that names no thread is
-      // about the trash itself.
-      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash().filter((entry) => local || !entry.threadId || see(entry.threadId))
       const store = ctx.mms.threads.lifecycleStore
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
@@ -6915,7 +6894,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return {
           lifecycles: lifecycles.map(lifecycleForReply),
           taskNames,
-          migrationDiagnostics,
           trashPolicy: ctx.mms.lifecycle.cleanup.policy(),
           trashSweepStatus: ctx.mms.lifecycle.cleanup.sweepStatus()
         }
@@ -6924,14 +6902,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A thread another device may not see answers as one that isn't here.
       const hidden = !local && !see(threadId)
       if (hidden || !store.get(threadId)) {
-        if (migrationDiagnostics.some((entry) => !entry.threadId || entry.threadId === threadId)) {
-          return { lifecycle: null, inventory: null, migrationDiagnostics }
-        }
         if (hidden) throw new Error(`Thread not found: ${threadId}`)
         ctx.mms.threads.getThreadDir(threadId)
       }
       const lifecycle = store.require(threadId)
-      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle), migrationDiagnostics }
+      return { lifecycle: lifecycleForReply(lifecycle), inventory: await buildResourceInventory(store, lifecycle) }
     }
     case 'storage.policy': {
       const cleanup = ctx.mms.lifecycle.cleanup
@@ -6944,19 +6919,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'storage.configure': {
       const p = isObject(params) ? params : {}
-      const raw = isObject(p.policy) ? p.policy : {}
-      const worktrees = isObject(raw.worktrees) ? raw.worktrees : {}
-      const browser = isObject(raw.browser) ? raw.browser : {}
-      const days = (value: unknown, name: string): number | null => value === null ? null : asBoundedInt(value, name, { min: 1, max: 3650 })
-      const policy = ctx.mms.storagePolicy.configure({
-        schemaVersion: 1,
-        worktrees: {
-          removeWithDeletedThreads: asBoolean(worktrees.removeWithDeletedThreads, 'removeWithDeletedThreads'),
-          inactiveDays: days(worktrees.inactiveDays, 'inactiveDays'),
-          removeMerged: asBoolean(worktrees.removeMerged, 'removeMerged')
-        },
-        browser: { captureDays: days(browser.captureDays, 'captureDays') }
-      }, ctx.connection?.clientType === 'gui')
+      const policy = ctx.mms.storagePolicy.configure(p.policy, ctx.connection?.clientType === 'gui')
       return { policy }
     }
     // Settings → Storage → Worktree folder: where new worktrees go. Existing worktrees stay where they are.
@@ -6992,24 +6955,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { report: ctx.mms.storageCleanup.lastReport() }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
-    case 'storage.exportThreadJson': {
-      // Before going back to a build without thread.db: each thread's data is written back as its JSON files.
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Exporting threads is only available on this computer.')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId'])
-      const threadId = asOptionalString(p.threadId, 256)
-      const ids = threadId ? [threadId] : ctx.mms.threads.listAllThreads().map((thread) => thread.id)
-      if (threadId && !ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const results: Array<{ threadId: string; exported: boolean; error?: string }> = []
-      for (const id of ids) {
-        try {
-          results.push({ threadId: id, exported: ctx.mms.threads.exportThreadToJson(id).exported })
-        } catch (error) {
-          results.push({ threadId: id, exported: false, error: error instanceof Error ? error.message : String(error) })
-        }
-      }
-      return { results }
-    }
     case 'storage.usage': {
       const p = isObject(params) ? params : {}
       const usage = await ctx.mms.storageUsage.measure({ refresh: asOptionalBoolean(p.refresh, 'refresh') === true })

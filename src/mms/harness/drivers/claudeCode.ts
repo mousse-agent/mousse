@@ -41,7 +41,6 @@ import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { runHarness } from '../spawn'
 import { InstanceVault } from '../vault'
-import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
 import { claudeFacts } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
 import { managedSettingsPaths } from '../vendors/claude/accountSubject'
@@ -314,7 +313,6 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     relay: { approvals: 'runtime' },
     // Claude Code passes MCP image content to the model, and every Claude model reads images.
     mcpImageResults: true,
-    mirrorsVendorFile: true,
     // Mousse's PostToolUse hook masks secret values in tool results before Claude Code keeps them.
     masksToolResults: true,
     // Claude Code's documented switches (names checked in the 2.1.291 binary's text): usage
@@ -642,9 +640,6 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
         models: () => service.models(),
         movedModel: claudeFamilyAlias,
         modelsRefreshedAt: () => service.modelsRefreshedAt(),
-        // The built-in instance mirrors its launch settings and sign-out to its settings.json for an
-        // older Mousse; an added one only its sign-out (its launch settings were always in config).
-        vendorMirror: service.vendorMirror(shared ? ALL_MIRROR_FIELDS : SIGN_OUT_MIRROR_FIELDS),
         ...(shared ? { validateLaunch: (patch: CliProviderConfigPatch) => service.validateLaunch(patch) } : {}),
         auth: async ({ force }) => readAuth(service, await service.status({ force }), signInCommand, (Boolean(privateHome) || inAppOnDefaultHome) && ptyRuns(), !privateHome),
         // Read from the home and the variables Claude Code reads; `claude auth status` is the turn's own check.

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
-import { groupClientInstalled } from '../../../src/mms/groups/pipe'
+import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
 import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS } from '../../../src/shared/groups'
 
 // Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
@@ -52,6 +52,25 @@ function provision(home: string) {
 }
 
 describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
+  it('keeps invitation and join actions off hosted-only profiles until desktop supports them', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'spaces-hosted-'))
+    const groups = new GroupService('hosted', root, vi.fn())
+    try {
+      const issuer = createECDH('prime256v1')
+      issuer.generateKeys()
+      expect(provisionHostedProfile(root, [issuer.getPublicKey('hex')])).toBe(true)
+      expect(await groups.listed()).toContain('groups.join.preview')
+      const caps = await groups.capabilities()
+      expect(caps.filter((op) => op.startsWith('groups.join') || op === 'groups.invite')).toEqual([])
+      await expect(groups.call('groups.join.preview', { locator: 'L' })).rejects.toMatchObject({ code: 'unsupported' })
+      expect(caps).toContain('groups.open')
+      expect(await groups.listed()).toContain('groups.pass.supply')
+    } finally {
+      await groups.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 20000)
+
   it('negotiates hello version 2 and advertises every Group operation', async () => {
     provision(home)
     const groups = new GroupService('smoke', home, vi.fn())

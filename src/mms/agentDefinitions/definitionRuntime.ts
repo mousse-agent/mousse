@@ -1,5 +1,5 @@
 import type { AssistantMessage, Message } from '../../shared/transcript'
-import { countLimited, effectiveAgentLimits } from '../../shared/agents/defaults'
+import { countLimited } from '../../shared/agents/defaults'
 import { AgentDefinitionError, type AgentDefinitionIssue } from '../../shared/agents/errors'
 import { definitionAuthorityDigest, type DefinitionAuthority } from './definitionGate'
 import type {
@@ -271,7 +271,7 @@ export function definitionCheckIssues(
   input: { threadId: string; definition: { id: string; revision: string }; settings: AgentDefinitionSettings; grants: EffectiveAgentGrants }
 ): AgentDefinitionIssue[] {
   const { settings } = input
-  const limits = effectiveAgentLimits(settings.limits)
+  const limits = settings.limits
   const budget: AgentExecutionBudget = {
     maxTurns: limits.maxTurns,
     maxToolCalls: limits.maxToolCalls,
@@ -284,7 +284,7 @@ export function definitionCheckIssues(
   if (settings.fallbacks.enabled) settings.fallbacks.models.forEach((ref, index) => refs.push({ ref, at: `/settings/fallbacks/models/${index}`, primary: false }))
   const issues: AgentDefinitionIssue[] = []
   for (const { ref, at, primary } of refs) {
-    if (!ref.providerId || !ref.modelId) continue
+    if (!ref.instanceId || !ref.modelId) continue
     const refusal = port.checkDefinitionTurn({ threadId: input.threadId, origin: 'definition', definition: input.definition, ref, grants: input.grants, budget, features: definitionFeatures(settings) })
     if (!refusal || !isPolicyRefusal(refusal)) continue
     const model = { providerId: ref.providerId, modelId: ref.modelId, ...(ref.instanceId ? { instanceId: ref.instanceId } : {}) }
@@ -349,7 +349,7 @@ function runtimeRetried(error: unknown): boolean {
   return category !== undefined && RUNTIME_RETRIED.has(category)
 }
 
-/** Whether the failure allows another try (the same candidate, or the next): `canFallbackOrRetry`'s rules. */
+/** Whether the failure allows retrying the same candidate or trying the next. */
 function mayTryAgain(error: unknown, policy: AgentRuntimePolicy['fallbacks'], sameCandidate: boolean): boolean {
   const category = failureCategory(error)
   if (!category) return false
@@ -441,7 +441,7 @@ export function createDefinitionRuntime(port: DefinitionTurnPort): AgentRuntimeP
         if (refusal && isPolicyRefusal(refusal)) {
           // A primary that cannot hold the definition fails the run: there is no silent move to a fallback.
           if (index === 0) throw refusalError(refusal, input.budget, ref)
-          trace.push(`Skipped fallback ${ref.instanceId ?? ref.providerId}/${ref.modelId}: ${refusal.message}`)
+          trace.push(`Skipped fallback ${ref.instanceId}/${ref.modelId}: ${refusal.message}`)
           index += 1
           continue
         }
@@ -451,7 +451,7 @@ export function createDefinitionRuntime(port: DefinitionTurnPort): AgentRuntimeP
           const unavailable = new Error(refusal.message)
           lastError = refusalError(refusal, input.budget, ref)
           if (index + 1 < candidates.length && mayTryAgain(unavailable, fallbackPolicy, false)) {
-            trace.push(`Moved from ${ref.instanceId ?? ref.providerId}/${ref.modelId}: ${refusal.message}`)
+            trace.push(`Moved from ${ref.instanceId}/${ref.modelId}: ${refusal.message}`)
             index += 1
             continue
           }
@@ -506,7 +506,7 @@ export function createDefinitionRuntime(port: DefinitionTurnPort): AgentRuntimeP
             }
             const next = index + 1 < candidates.length && mayTryAgain(error, fallbackPolicy, false)
             if (!next) throw error
-            trace.push(`Moved from ${ref.instanceId ?? ref.providerId}/${ref.modelId} after: ${errorText(error)}`)
+            trace.push(`Moved from ${ref.instanceId}/${ref.modelId} after: ${errorText(error)}`)
             moveReason = error
             await waitBackoff(fallbackPolicy.backoffMs, input.signal)
             break

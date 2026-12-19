@@ -11,7 +11,8 @@ import { describe, expect, it, afterEach, beforeEach } from 'vitest'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
 
 async function waitFor(cond: () => boolean, timeoutMs: number, label: string): Promise<void> {

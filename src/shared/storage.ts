@@ -4,7 +4,6 @@ import type { TrashRetentionPolicy } from './resourceLifecycle'
 export interface StoragePolicy {
   schemaVersion: 1
   worktrees: {
-    removeWithDeletedThreads: boolean
     inactiveDays: number | null
     removeMerged: boolean
   }
@@ -16,32 +15,27 @@ export interface StoragePolicy {
 export const STORAGE_POLICY_MAX_DAYS = 3650
 
 /**
- * What a profile gets until it saves a policy: remove the worktrees of deleted threads (what deleting a
- * thread already does), remove worktrees inactive for 30 days or already merged, and delete browser
- * captures after 30 days. Every rule keeps unpublished work, and a profile that already saved a policy
- * keeps what it saved. The Storage page shows each of these and can turn each off.
+ * A new profile removes worktrees inactive for 30 days or already merged and deletes browser captures after
+ * 30 days. Each rule keeps unpublished work and can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: true },
+  worktrees: { inactiveDays: 30, removeMerged: true },
   browser: { captureDays: 30 }
 }
 
 /**
- * What an installation that was already in use gets when the recommended rules arrive: the behaviour it
- * had before (only the worktrees of deleted threads are removed). It is saved explicitly, so the later
- * recommended rules are the person's choice and nothing starts deleting on its own.
+ * Existing profiles without a saved policy start with the optional cleanup rules off until the person enables them.
  */
 export const STORAGE_POLICY_EXISTING_INSTALL: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { removeWithDeletedThreads: true, inactiveDays: null, removeMerged: false },
+  worktrees: { inactiveDays: null, removeMerged: false },
   browser: { captureDays: null }
 }
 
 /** True when any cleanup rule, including automatic trash emptying, would act on a run. */
 export function storagePolicyHasRule(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
   return trash.automaticPurge
-    || policy.worktrees.removeWithDeletedThreads
     || policy.worktrees.inactiveDays !== null
     || policy.worktrees.removeMerged
     || policy.browser.captureDays !== null

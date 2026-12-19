@@ -61,11 +61,11 @@ import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
 import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
-import { BackgroundNotice, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
+import { BackgroundNotice, NoteNoticeGroup, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
-import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
+import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta, settleNoticeOutcome, type ShownSettleItem } from "../../adapters/settleNotice";
 import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
@@ -2926,7 +2926,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
   // What this thread's monitors and background commands reported, and the provider's own background tasks that
   // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs).
   const notice = readSubagentNotice(msg);
-  if ((notice && isMonitorOnlyNotice(notice)) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
+  if ((notice && (isMonitorOnlyNotice(notice) || isNoteOnlyNotice(notice))) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
   if (
     notice || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
     metadata.contextHandoff != null || metadata.contextCleared || metadata.scheduledRun != null
@@ -3303,6 +3303,12 @@ const TurnRow = memo(function TurnRow({
             const items = readSubagentNotice(message);
             return items?.every((item) => item.event === "wake") ? { id: message.id, items } : null;
           });
+          const noteNotices = segments.map((segment) => {
+            if (segment.kind !== "message") return null;
+            const message = answerMsgs[segment.msgIndex]!;
+            const items = readSubagentNotice(message);
+            return items && isNoteOnlyNotice(items) ? { id: message.id, items } : null;
+          });
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
             if (segment.kind === "cards") {
               // A card still starting is not drawn: the progress line says "Starting subagent…".
@@ -3461,6 +3467,12 @@ const TurnRow = memo(function TurnRow({
             const group = run.map((index) => wakeNotices[index]!);
             if (group.length === 1 && group[0]!.items.length === 1) continue;
             rows[run[0]!]!.node = <WakeNoticeGroup key={group[0]!.id} notices={group} />;
+            for (const index of run.slice(1)) rows[index]!.node = null;
+          }
+          for (const run of wakeNoticeRuns(noteNotices.map(Boolean), hiddenRows)) {
+            const group = run.map((index) => noteNotices[index]!);
+            if (group.length === 1 && group[0]!.items.length === 1) continue;
+            rows[run[0]!]!.node = <NoteNoticeGroup key={`notes-${group[0]!.id}`} notices={group} />;
             for (const index of run.slice(1)) rows[index]!.node = null;
           }
           // Notices with nothing in view between them draw as one block, so their rows keep the notice's own tight

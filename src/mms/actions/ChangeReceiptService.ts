@@ -21,8 +21,14 @@ function canonical(value: unknown): string {
   return JSON.stringify(normalize(value))
 }
 
-/** One immutable receipt authority for chat, agents and workflows: the task journal. */
-const isPublish = (type: string): boolean => type === 'publish' || type === 'change-publish'
+const RECEIPT_OPERATION_TYPE: Record<ChangeReceipt['kind'], string> = {
+  checkpoint: 'action-checkpoint',
+  integration: 'child-integration',
+  undo: 'undo',
+  redo: 'redo',
+  revert: 'code-revert',
+  publish: 'publish'
+}
 
 export class ChangeReceiptService {
   private readonly journal: ThreadJournal
@@ -67,7 +73,7 @@ export class ChangeReceiptService {
       createdAt: new Date().toISOString()
     }
     // Persist receipt before updating the cached workspace head. Recovery can rebuild the cache.
-    this.journal.append({ operationId: input.operationId, operationType: `change-${input.kind}`, state: 'git_applied', details: { receipt } })
+    this.journal.append({ operationId: input.operationId, operationType: RECEIPT_OPERATION_TYPE[input.kind], state: 'git_applied', details: { receipt } })
     await this.refreshWorkspace(workspacePath, receipt, pin)
     return receipt
   }
@@ -113,7 +119,7 @@ export class ChangeReceiptService {
   assertNoPendingOperation(): void {
     // A publish waiting to be settled concerns the primary checkout only; it never holds up the thread's own work.
     const pending = this.journal.unsettled().find((entry) =>
-      ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && !isPublish(entry.operationType) && !settlesItself(entry.operationType))
+      ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && entry.operationType !== 'publish' && !settlesItself(entry.operationType))
     if (pending) throw new Error(`Workspace recovery required for operation ${pending.operationId} (${pending.operationType}).`)
   }
 }

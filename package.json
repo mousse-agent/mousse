@@ -12,33 +12,32 @@
     "mousse-cli": "./out/cli/index.js"
   },
   "scripts": {
-    "postinstall": "node scripts/ensure-electron.mjs && node scripts/ensure-native-executables.mjs",
+    "postinstall": "node scripts/ensure-deps.mjs --postinstall",
     "start": "node scripts/start.mjs",
     "dev": "node scripts/dev.mjs",
-    "dev:electron": "node scripts/dev.mjs",
-    "dev:gui": "node scripts/ensure-electron.mjs && node scripts/ensure-native-executables.mjs && node scripts/gui-launch.mjs dev",
+    "dev:gui": "node scripts/ensure-deps.mjs && node scripts/gui-launch.mjs dev",
     "dev:mms": "node scripts/dev-mms.mjs",
-    "build": "node scripts/ensure-electron.mjs && node scripts/ensure-native-executables.mjs && node scripts/build-net-native-reader.mjs && electron-vite build && node scripts/build-cli.mjs",
+    "build": "node scripts/ensure-deps.mjs && node scripts/build-net-native-reader.mjs && electron-vite build && node scripts/build-cli.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "codex:pin": "node scripts/codex-pin.mjs",
     "build:browser-worker": "node scripts/build-browser-worker.mjs",
     "build:pi-runtime": "node scripts/build-pi-runtime.mjs",
     "check:pi-runtime": "node scripts/check-pi-runtime-install.mjs",
     "rebuild-native": "node scripts/rebuild-native.mjs",
-    "preview": "node scripts/ensure-electron.mjs && node scripts/ensure-native-executables.mjs && node scripts/gui-launch.mjs preview",
+    "preview": "node scripts/ensure-deps.mjs && node scripts/gui-launch.mjs preview",
     "clean:build-output": "node scripts/clean-build-output.mjs",
     "prepare:package": "node scripts/prepare-package.mjs",
     "disk:report": "node scripts/disk-report.mjs",
-    "dist": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-spaces-client.mjs --require && electron-builder --publish never && electron-builder --config electron-builder.cli.yml --publish never",
-    "dist:win": "npm run typecheck && npm run dist:win:prep && electron-builder --win --publish never",
-    "dist:win:cli": "npm run typecheck && npm run dist:win:cli:prep && electron-builder --win --config electron-builder.cli.yml --publish never",
+    "dist": "node scripts/ensure-deps.mjs && npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-spaces-client.mjs --require && electron-builder --publish never && electron-builder --config electron-builder.cli.yml --publish never",
+    "dist:win": "node scripts/ensure-deps.mjs && npm run typecheck && npm run dist:win:prep && electron-builder --win --publish never",
+    "dist:win:cli": "node scripts/ensure-deps.mjs && npm run typecheck && npm run dist:win:cli:prep && electron-builder --win --config electron-builder.cli.yml --publish never",
     "dist:win:prep": "npm run dist:win:cli:prep && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require",
-    "dist:win:cli:prep": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-spaces-client.mjs --require",
-    "dist:linux": "npm run typecheck && npm run dist:linux:package",
-    "dist:linux:package": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-spaces-client.mjs --require && node scripts/build-sandbox-helpers.mjs --require && electron-builder --linux AppImage --publish never && electron-builder --linux AppImage --config electron-builder.cli.yml --publish never",
-    "dist:mac": "npm run typecheck && npm run dist:mac:package --",
+    "dist:win:cli:prep": "node scripts/ensure-deps.mjs && npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-spaces-client.mjs --require",
+    "dist:linux": "node scripts/ensure-deps.mjs && npm run typecheck && npm run dist:linux:package",
+    "dist:linux:package": "node scripts/ensure-deps.mjs && npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-spaces-client.mjs --require && node scripts/build-sandbox-helpers.mjs --require && electron-builder --linux AppImage --publish never && electron-builder --linux AppImage --config electron-builder.cli.yml --publish never",
+    "dist:mac": "node scripts/ensure-deps.mjs && npm run typecheck && npm run dist:mac:package --",
     "dist:mac:package": "npm run dist:mac:prep && node scripts/package-mac.mjs",
-    "dist:mac:prep": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-spaces-client.mjs --require",
+    "dist:mac:prep": "node scripts/ensure-deps.mjs && npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-spaces-client.mjs --require",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint .",
     "format:net": "prettier --write \"src/mms/net/**/*.{ts,tsx,mjs}\" \"src/mms/spaces/**/*.{ts,tsx,mjs}\" \"src/mms/bridge/**/*.{ts,tsx,mjs}\" \"src/mms/bots/space/**/*.{ts,tsx,mjs}\" \"src/shared/net/**/*.{ts,tsx,mjs}\" \"src/shared/bridge/**/*.{ts,tsx,mjs}\" \"src/shared/bots/space/**/*.{ts,tsx,mjs}\" \"src/shared/spaces/**/*.{ts,tsx,mjs}\" \"tests/net/**/*.{ts,tsx,mjs}\" \"scripts/net/**/*.{ts,tsx,mjs}\" \"scripts/net-qa/**/*.{ts,tsx,mjs}\" \"scripts/net-spikes/**/*.{ts,tsx,mjs}\" src/cli/commands/net.ts src/cli/commands/bridge.ts src/cli/commands/spaces.ts src/cli/commands/bots.ts src/cli/commands/spaceArchive.ts src/cli/electronDaemonLifetime.ts src/mms/protocol/connectionEventWriter.ts",
@@ -178,7 +177,10 @@
     "undici": "8.10.2"
   },
   "build": {
-    "afterPack": "scripts/after-pack.mjs",
+    "extends": [
+      "build/electron-builder.app-files.yml",
+      "build/electron-builder.common.yml"
+    ],
     "publish": {
       "provider": "github",
       "owner": "mousse-agent",
@@ -189,72 +191,8 @@
     "copyright": "Copyright © 2026 RYSPA",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "release",
-      "buildResources": "resources"
+      "output": "release"
     },
-    "compression": "normal",
-    "files": [
-      "out/**/*",
-      "package.json",
-      "!**/*.map",
-      "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**",
-      "!**/node_modules/@base-ui/**",
-      "!**/node_modules/@pierre/**",
-      "!**/node_modules/@shikijs/**",
-      "!**/node_modules/@streamdown/**",
-      "!**/node_modules/@xyflow/**",
-      "!**/node_modules/clsx/**",
-      "!**/node_modules/framer-motion/**",
-      "!**/node_modules/lucide-react/**",
-      "!**/node_modules/monaco-editor/**",
-      "!**/node_modules/@monaco-editor/**",
-      "!**/node_modules/react/**",
-      "!**/node_modules/react-dom/**",
-      "!**/node_modules/react-markdown/**",
-      "!**/node_modules/rehype-highlight/**",
-      "!**/node_modules/remark-gfm/**",
-      "!**/node_modules/shiki/**",
-      "!**/node_modules/streamdown/**",
-      "!**/node_modules/tailwind-merge/**",
-      "!**/node_modules/zustand/**",
-      "!**/node_modules/@xterm/**",
-      "!**/node_modules/node-pty/src/**",
-      "!**/node_modules/node-pty/deps/**",
-      "!**/node_modules/node-pty/scripts/**",
-      "!**/node_modules/node-pty/prebuilds/win32-arm64/**",
-      "!**/node_modules/node-pty/**/*.{map,ts,md}",
-      "!**/node_modules/node-pty/**/*.test.js",
-      "!**/node_modules/cpu-features/**",
-      "!**/node_modules/buildcheck/**",
-      "!**/node_modules/nan/**",
-      "!**/node_modules/ssh2/lib/protocol/crypto/build/**",
-      "!**/node_modules/ssh2/lib/protocol/crypto/src/**",
-      "!**/node_modules/ssh2/lib/protocol/crypto/binding.gyp"
-    ],
-    "asarUnpack": [
-      "out/net-native/**",
-      "node_modules/@koromix/**",
-      "out/browser-worker/**",
-      "out/pi-runtime/**",
-      "node_modules/node-pty/build/Release/**",
-      "node_modules/node-pty/prebuilds/darwin-*/**",
-      "node_modules/node-pty/prebuilds/win32-x64/**",
-      "node_modules/node-pty/prebuilds/linux-x64/**",
-      "node_modules/node-pty/third_party/**",
-      "node_modules/@node-datachannel/**",
-      "node_modules/@koromix/koffi-win32-*/**",
-      "node_modules/@cursor/sdk-*/**",
-      "node_modules/sharp/**",
-      "node_modules/@img/**",
-      "out/main/cursorHost.js",
-      "out/main/threadDbWorker.js",
-      "out/cli/threadDbWorker.js",
-      "out/main/usageHistoryWorker.js",
-      "out/cli/usageHistoryWorker.js",
-      "out/main/lanFrontWorker.cjs",
-      "out/cli/lanFrontWorker.cjs"
-    ],
-    "npmRebuild": false,
     "extraResources": [
       {
         "from": "resources/icon.ico",
@@ -287,18 +225,6 @@
           "target": "nsis"
         }
       ],
-      "icon": "resources/icon.ico",
-      "signExecutable": false,
-      "extraResources": [
-        {
-          "from": "native/sshd-helper/target/release/sshd.exe",
-          "to": "editor-ssh/sshd.exe"
-        },
-        {
-          "from": "native/bot-runner/target/release/mousse-bot-run.exe",
-          "to": "bot-runner/mousse-bot-run.exe"
-        }
-      ],
       "extraFiles": [
         {
           "from": "resources/cli/mousse-cli.cmd",
@@ -316,15 +242,8 @@
           "target": "AppImage"
         }
       ],
-      "category": "Development",
       "icon": "resources/icon.png",
       "executableName": "mousse",
-      "extraResources": [
-        {
-          "from": "native/sandbox-helpers/target/package",
-          "to": "sandbox-helpers"
-        }
-      ],
       "extraFiles": [
         {
           "from": "resources/cli/mousse-cli.cmd",
@@ -342,7 +261,6 @@
         "zip"
       ],
       "artifactName": "Mousse-${version}-${arch}-mac.${ext}",
-      "category": "public.app-category.developer-tools",
       "minimumSystemVersion": "13.0",
       "icon": "resources/icon.png",
       "hardenedRuntime": true,

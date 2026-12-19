@@ -94,40 +94,13 @@ describe('computers.ts', () => {
     expect(computers.pairingOf(computer(1))).toBe(b.localId)
   })
 
-  it('records the row’s local id and endpoint as aliases at its first proof, and they outlive the row', () => {
-    const dir = profile()
-    const peers = new EnginePeerStore(database(dir))
-    const computers = new EngineComputers(peers)
-    const a = peers.add(row('a'.repeat(64)))
-    computers.pin(a.localId, computer(1))
-    peers.prune(a.localId)
-    peers.sweep()
-    expect(peers.get(a.localId)).toBeUndefined()
-    const reopened = new EngineComputers(new EnginePeerStore(database(dir)))
-    expect(reopened.aliasOf(a.localId)).toBe(computer(1))
-    expect(reopened.aliasOf('a'.repeat(64))).toBe(computer(1))
-  })
-
-  it('keeps the first answer for an old id', () => {
-    const peers = new EnginePeerStore(database(profile()))
-    const computers = new EngineComputers(peers)
-    const a = peers.add(row('a'.repeat(64)))
-    computers.pin(a.localId, computer(1))
-    peers.prune(a.localId)
-    // A new pairing from the same endpoint, proven by another computer, does not rewrite the endpoint's alias.
-    const b = peers.add(row('a'.repeat(64)))
-    expect(computers.pin(b.localId, computer(2))).toBe('pinned')
-    expect(computers.aliasOf('a'.repeat(64))).toBe(computer(1))
-    expect(computers.aliasOf(b.localId)).toBe(computer(2))
-  })
-
   it('does not pin a row that is no longer serving', () => {
     const peers = new EnginePeerStore(database(profile()))
     const computers = new EngineComputers(peers)
     const a = peers.add(row('a'.repeat(64)))
     peers.prune(a.localId)
     expect(computers.pin(a.localId as NodeId, computer(1))).toBe('not_serving')
-    expect(computers.aliasOf(a.localId)).toBeUndefined()
+    expect(computers.computerOf(a.localId)).toBeUndefined()
   })
 })
 

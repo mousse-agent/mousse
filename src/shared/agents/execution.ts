@@ -298,9 +298,6 @@ export interface AgentRuntimePort {
   run(input: AgentRuntimeInput): Promise<AgentRuntimeResult>
 }
 
-/** @deprecated The in-process loop's name for `AgentRuntimePort`; it goes with that loop. */
-export type NativeAgentRuntimePort = AgentRuntimePort
-
 export interface AgentExecutionBindings {
   runtime?: AgentRuntimePort
   now?: () => number

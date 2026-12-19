@@ -31,7 +31,7 @@ const FINISHED = new Set(['completed', 'failed', 'cancelled'])
  * ACP registry agent to download, and the older launch settings to take back. The rest (name, telemetry, sign-in
  * method, prompt cache, a model API's provider) never picks a program.
  */
-const PROGRAM_SETTINGS = ['binaryPath', 'args', 'env', 'source', 'useOlderSettings'] as const
+const PROGRAM_SETTINGS = ['binaryPath', 'args', 'env', 'source'] as const
 /**
  * Settings whose one value hands the entry to the program the user has on the PATH there instead of the copy Mousse
  * installs itself: the user's own home, and Codex's "use my Codex CLI". Their other value (a home of Mousse's, Codex

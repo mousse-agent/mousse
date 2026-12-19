@@ -18,16 +18,16 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const catalog = (): LlmProviderOption[] => [
-  { id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }, { id: 'haiku', label: 'Haiku 5' }] }
+  { id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }, { id: 'sonnet', label: 'Sonnet 5' }, { id: 'haiku', label: 'Haiku 5' }] }
 ]
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'accept_edits' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)
 
 const now = new Date().toISOString()
-const withModel = (model: string): Thread => ({ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { llmProvider: 'claude-subscription', model } }) as unknown as Thread
+const withModel = (model: string): Thread => ({ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model } }) as unknown as Thread
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
 const deferred = <T,>(): Deferred<T> => {
@@ -45,7 +45,7 @@ let optionsReads: Array<Deferred<unknown> | undefined>
 let setModel: ReturnType<typeof vi.fn>
 
 /** `window.mousse` for the composer: settings (each read can be held), the model catalogue, `threads.setModel`; any other call stays pending. */
-function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } = {}): void {
+function stubBridge({ freshSnapshots, models = catalog() }: { freshSnapshots?: InstanceSnapshot[]; models?: LlmProviderOption[] } = {}): void {
   const pending = () => new Promise(() => undefined)
   const section = (overrides: Record<string, unknown>): unknown =>
     new Proxy(overrides, {
@@ -59,9 +59,9 @@ function stubBridge({ freshSnapshots }: { freshSnapshots?: InstanceSnapshot[] } 
     settings: section({
       get: () => {
         const held = settingsReads.shift()
-        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { llmProvider: '', model: '' } } : settings())
+        return held ? held.promise : Promise.resolve(freshSnapshots ? { ...settings(), provider: { instanceId: '', llmProvider: '', model: '' } } : settings())
       },
-      getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : catalog(), agentTypes: [] }),
+      getOptions: () => optionsReads.shift()?.promise ?? Promise.resolve({ themes: [], accentColors: [], llmProviders: freshSnapshots ? [] : models, agentTypes: [] }),
       onChanged: (listener: (value: MousseSettings) => void) => {
         settingsListeners.push(listener)
         return () => { settingsListeners = settingsListeners.filter((entry) => entry !== listener) }
@@ -121,6 +121,23 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+it('saves a literal local model tag unchanged when the base model is also listed', async () => {
+  const instance = { instanceId: 'pi:local-ollama', llmProvider: 'local-ollama' }
+  const thread = { ...withModel('phi3'), modelOverride: { ...instance, model: 'phi3' } }
+  const modelOverride = { ...instance, model: 'phi3:medium' }
+  stubBridge({ models: [{
+    ...instance, id: 'local-ollama', label: 'Ollama',
+    models: [{ id: 'phi3', label: 'Phi 3' }, { id: 'phi3:medium', label: 'Phi 3 Medium' }]
+  }] })
+  setModel.mockResolvedValue({ ...thread, modelOverride })
+  await renderComposer([thread])
+
+  await pick('Phi 3 Medium')
+
+  expect(setModel).toHaveBeenCalledExactlyOnceWith(thread.id, modelOverride)
+  expect(shownModel()).toBe('Model: Phi 3 Medium')
 })
 
 describe('the model picker keeps the model that was picked', () => {
@@ -305,7 +322,7 @@ describe('opening another thread shows that thread\'s model', () => {
     await open('node-attic:thread-r')
     expect(shownModel()).toBe('Model: Sonnet')
 
-    await act(async () => { options.resolve({ providers: catalog(), defaultModel: { llmProvider: 'claude-subscription', model: 'opus' } }) })
+    await act(async () => { options.resolve({ providers: catalog(), defaultModel: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } }) })
     await settle()
     expect(shownModel()).toBe('Model: Sonnet 5')
 

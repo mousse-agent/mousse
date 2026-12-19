@@ -280,7 +280,7 @@ describe('the Side chats panel of a thread on another computer', () => {
   it('forks the thread there, and holds an open side chat in view before reading it, on that computer\'s models', async () => {
     // That computer's models; this computer has none of them.
     platformRequest.mockImplementation((method) => method === 'bridge.hub.composerOptions'
-      ? Promise.resolve({ providers: [{ id: 'studio-pi', label: 'Pi on Studio', models: [{ id: 'big', label: 'Big Model' }] }], defaultModel: null })
+      ? Promise.resolve({ providers: [{ id: 'studio-pi', instanceId: 'pi:studio-pi', label: 'Pi on Studio', models: [{ id: 'big', label: 'Big Model' }] }], defaultModel: null })
       : never())
     useAppStore.setState({ activeThreadId: PARENT, threads: [there(PARENT, 'Fix the build')] })
     useAppStore.getState().openSurfaceKind('sideChats')
@@ -297,7 +297,7 @@ describe('the Side chats panel of a thread on another computer', () => {
     expect(newSideChat).toHaveBeenCalledWith(PARENT)
     // It opens once that computer's list carries it.
     await act(async () => useAppStore.setState((state) => ({
-      threads: [...state.threads, there(SIDE, 'New chat', sideOf(PARENT), { modelOverride: { llmProvider: 'studio-pi', model: 'big' } })]
+      threads: [...state.threads, there(SIDE, 'New chat', sideOf(PARENT), { modelOverride: { instanceId: 'pi:studio-pi', llmProvider: 'studio-pi', model: 'big' } })]
     })))
     expect(host.querySelector('[data-side-chat]')).not.toBeNull()
     expect(focus).toHaveBeenCalledWith(SIDE, true)

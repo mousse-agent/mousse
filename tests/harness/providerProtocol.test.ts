@@ -100,12 +100,10 @@ describe('harness provider protocol', () => {
     expect(setModelPrefs).not.toHaveBeenCalled()
   })
 
-  it('"Use the older settings" reaches the gateway alone; any other value is refused', async () => {
+  it('refuses the obsolete older-settings patch before calling the gateway', async () => {
     const configure = vi.fn()
     const ctx = context({ configure } as unknown as Partial<HarnessInstances>)
-    await dispatchMethod(ctx, 'providers.instances.configure', { instanceId: 'claude', patch: { useOlderSettings: true, args: ['--ignored'] } })
-    expect(configure).toHaveBeenCalledWith('claude', { useOlderSettings: true })
-    await expect(dispatchMethod(ctx, 'providers.instances.configure', { instanceId: 'claude', patch: { useOlderSettings: false } })).rejects.toThrow()
-    expect(configure).toHaveBeenCalledTimes(1)
+    await expect(dispatchMethod(ctx, 'providers.instances.configure', { instanceId: 'claude', patch: { useOlderSettings: true } })).rejects.toThrow()
+    expect(configure).not.toHaveBeenCalled()
   })
 })

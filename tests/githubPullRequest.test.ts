@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { classifyGhFailure } from '../src/mms/git/ghRunner'
+import { classifyGhFailure, createGitHubCli, type ExecutableRunner } from '../src/mms/git/ghRunner'
 import { classifyPullRequestFailure, GitHubCodeHost, LINE_COMMENT_JQ, parsePullRequestList, parsePushUrls, parseRemotes, parseRemoteUrl, remoteForIdentity, summarizeCheckRollup } from '../src/mms/git/GitHubCodeHost'
-import { createGhFallbackRunner, type ExecutableRunner } from '../src/mms/git/GitHubService'
 import { parsePullRequestReference, pullRequestIdentityKey, pullRequestReferenceMismatch } from '../src/shared/pullRequests'
 import { FakeGh, ghFailure, stamp } from './fakeGh'
 
@@ -245,10 +244,23 @@ describe('GitHubCodeHost.viewerLogin', () => {
   })
 })
 
-describe('createGhFallbackRunner', () => {
+describe('GitHub CLI discovery', () => {
+  it('finds a new installation when the previously found executable disappears', async () => {
+    const withCli = createGitHubCli('darwin')
+    let installed = '/opt/homebrew/bin/gh'
+    const run = async (executable: string): Promise<string> => {
+      if (executable === installed) return executable
+      throw Object.assign(new Error('executable missing'), { code: 'ENOENT' })
+    }
+
+    await expect(withCli(run)).resolves.toBe('/opt/homebrew/bin/gh')
+    installed = '/usr/local/bin/gh'
+    await expect(withCli(run)).resolves.toBe('/usr/local/bin/gh')
+  })
+
   it('does not retry when gh runs but fails', async () => {
     const base = vi.fn<ExecutableRunner>(async () => { throw failure('not logged in') })
-    await expect(createGhFallbackRunner(base, 'darwin')('gh', [])).rejects.toThrow('exit 1')
+    await expect(createGitHubCli('darwin')((gh) => base(gh, []))).rejects.toThrow('exit 1')
     expect(base).toHaveBeenCalledTimes(1)
   })
 })

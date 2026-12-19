@@ -21,7 +21,7 @@ describe('orchestrator provider failure after a completed tool checkpoint', () =
     const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
     await main.start()
     try {
-      main.settings.set({ provider: { llmProvider: 'openai', model: 'fixture-model' },
+      main.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture-model' },
         integrations: { ...main.settings.get().integrations, skills: { ...main.settings.get().integrations.skills, enabled: false } } })
       // The runtime runs its own tool loop and checkpoints its native transcript after each append; its
       // provider connection then drops before the model answers the tool result.

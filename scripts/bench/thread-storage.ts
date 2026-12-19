@@ -1,8 +1,7 @@
 /**
  * Measures thread storage on a large generated thread: time per save, time to open, memory and size on disk.
  *
- *   node --expose-gc <bundled script>                              # JSON files
- *   MOUSSE_SQLITE_THREAD_STORE=1 node --expose-gc <bundled script> # thread.db
+ *   node --expose-gc <bundled script>
  *
  * Bundle it first: npx esbuild scripts/bench/thread-storage.ts --bundle --platform=node --format=esm --packages=external
  * --outfile=<dir>/bench.mjs. Set MOUSSE_THREAD_DB_WORKER to out/cli/threadDbWorker.js to measure with the real worker.
@@ -87,11 +86,6 @@ function median(values: number[]): number {
   return sorted[Math.floor(sorted.length / 2)]
 }
 
-type MaybePaged = ThreadDataStore & {
-  readMessagePage?: (id: string, page: { limit: number; maxBytes: number; images?: boolean }) => Promise<{ messages: ChatMessage[] } | undefined>
-  closeThreadStorage?: () => void
-}
-
 function percentile(values: number[], p: number): number {
   const sorted = [...values].sort((a, b) => a - b)
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]
@@ -101,7 +95,7 @@ interface WritePhase { threadId: string; firstSave: number; streaming: number[];
 
 /** Writes the thread and times saves; everything it held is out of scope once it returns. */
 function writePhase(home: string): WritePhase {
-  const store = new ThreadDataStore(new ProjectManager(home), home) as MaybePaged
+  const store = new ThreadDataStore(new ProjectManager(home), home)
   const thread = store.createThread('Bench', undefined, undefined, { started: true })
   const messages = generate()
   const [, firstSave] = time(() => store.mutateThreadData(thread.id, () => ({ messages })))
@@ -120,7 +114,7 @@ function writePhase(home: string): WritePhase {
     } as unknown as ChatMessage)
     toolSaves.push(time(() => store.mutateThreadData(thread.id, () => ({ messages })))[1])
   }
-  store.closeThreadStorage?.()
+  store.closeThreadStorage()
   return { threadId: thread.id, firstSave, streaming, toolSaves, bytes: folderBytes(join(home, 'thread-data', 'standalone')) }
 }
 
@@ -134,35 +128,28 @@ async function main(): Promise<void> {
     gc?.()
     gc?.()
     const heapBefore = process.memoryUsage().heapUsed
-    const reopened = new ThreadDataStore(new ProjectManager(home), home) as MaybePaged
-    let openPage = 'n/a'
-    let heapAfterPage = 'n/a'
-    if (reopened.readMessagePage && process.env.MOUSSE_SQLITE_THREAD_STORE === '1') {
-      // What opening a thread costs now: its newest 200 messages, read in the read worker.
-      const [, ms] = await timeAsync(() => reopened.readMessagePage!(written.threadId, { limit: 200, maxBytes: 16 * 1024 * 1024, images: true }))
-      openPage = `${ms.toFixed(1)} ms`
-      gc?.()
-      gc?.()
-      heapAfterPage = mb(process.memoryUsage().heapUsed - heapBefore)
-    }
-    const [loaded, openAll] = await timeAsync(async () => {
-      const warm = (reopened as { loadThreadDataAsync?: (id: string) => Promise<ReturnType<ThreadDataStore['loadThreadData']>> }).loadThreadDataAsync
-      return warm ? warm.call(reopened, written.threadId) : reopened.loadThreadData(written.threadId)
-    })
+    const reopened = new ThreadDataStore(new ProjectManager(home), home)
+    const [, openPage] = await timeAsync(() =>
+      reopened.readMessagePage(written.threadId, { limit: 200, maxBytes: 16 * 1024 * 1024, images: true })
+    )
+    gc?.()
+    gc?.()
+    const heapAfterPage = process.memoryUsage().heapUsed
+    const [loaded, openAll] = await timeAsync(() => reopened.loadThreadDataAsync(written.threadId))
     gc?.()
     gc?.()
     const heapAfter = process.memoryUsage().heapUsed
-    reopened.closeThreadStorage?.()
+    reopened.closeThreadStorage()
     console.log(JSON.stringify({
-      store: process.env.MOUSSE_SQLITE_THREAD_STORE === '1' ? 'sqlite' : 'json',
+      store: 'sqlite',
       messages: loaded.messages.length,
       firstSaveMs: +written.firstSave.toFixed(1),
       streamingSaveMedianMs: +median(written.streaming).toFixed(2),
       streamingSaveP99Ms: +percentile(written.streaming, 0.99).toFixed(2),
       toolResultSaveMedianMs: +median(written.toolSaves).toFixed(2),
       toolResultSaveP99Ms: +percentile(written.toolSaves, 0.99).toFixed(2),
-      openNewestPage: openPage,
-      heapHeldAfterNewestPage: heapAfterPage,
+      openNewestPage: `${openPage.toFixed(1)} ms`,
+      heapHeldAfterNewestPage: mb(heapAfterPage - heapBefore),
       openWholeThreadMs: +openAll.toFixed(1),
       heapHeldAfterOpen: mb(heapAfter - heapBefore),
       sizeOnDisk: mb(written.bytes)

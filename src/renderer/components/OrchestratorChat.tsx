@@ -38,7 +38,7 @@ import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, 
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
-import { isThreadActivityActive, isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../shared/types'
+import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
 import { deletedThreadIds, useAppStore, withoutLandedCopies, type AppState } from '../stores/appStore'
 import { useCommand } from '../commands/commandRegistry'
@@ -90,7 +90,6 @@ import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
-import { ThreadMoveBanner } from './providers/MoveProviderDialog'
 import { mousseToUIMessages, chatStatusFromTurn, reuseUIMessages } from '../chat/adapters/mousseToUI'
 import { useTurnSenders } from '../hooks/useTurnSenders'
 import { usePermissionRequests } from '../hooks/usePermissionRequests'
@@ -129,7 +128,7 @@ import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
@@ -150,7 +149,7 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
+import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
@@ -159,7 +158,8 @@ import { extractChatReferences, type ChatReference } from '../../shared/chatRefe
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
 import { threadRefusal } from '../lib/threadReference'
 import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
-import { pickedSelection, pickerModelId } from '../../shared/modelSelection'
+import type { ModelOverride } from '../../shared/providerInstances'
+import { pickedSelection, type ModelPick } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
 import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
 import { SecretRequestActionsContext, useSecretRequestsElsewhere, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
@@ -222,8 +222,8 @@ function releaseComposerMediaUrls(media: ComposerMediaDraft): void {
 }
 
 /** One picker selection as a comparable string. */
-function selectionKey(selection: { instanceId?: string; llmProvider: string; pickerId: string }): string {
-  return `${selection.instanceId ?? ''}\u0000${selection.llmProvider}\u0000${selection.pickerId}`
+function selectionKey({ instanceId, llmProvider, model, effort }: ModelPick & { instanceId?: string; llmProvider: string }): string {
+  return JSON.stringify([instanceId, llmProvider, model, effort])
 }
 
 /**
@@ -322,13 +322,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const usePane = <T,>(select: (state: AppState) => T): T => useStore(pane, select)
   countRender('OrchestratorChat')
   const messages = usePane((s) => s.messages)
-  const loading = usePane((s) => s.loading)
   const transcriptPending = usePane((s) => s.transcriptPending)
   // A thread whose transcript could not be read says so (ThreadOpeningView) rather than looking like a new thread.
   const mainOpenFailed = useOpenFailedShown()
   const openFailed = !sidePanel && mainOpenFailed
   // A thread still loading shows the composer's connecting dots, as while the app connects to its service.
-  const setLoading = usePane((s) => s.setLoading)
   const chatMode = usePane((s) => s.chatMode)
   const activeThreadId = usePane((s) => s.activeThreadId)
   const profileId = usePane((s) => s.profileId)
@@ -533,22 +531,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }),
     [profileId, mentionThreadId, mentionProjectId]
   )
-  /**
-   * The selection a picker entry stores: its instance and the provider name that instance reports. Found by its
-   * instance first: another computer lists two accounts of one provider under one picker id.
-   */
-  const selectionFor = (pickerId: string, instanceId?: string): { instanceId?: string; llmProvider: string } => {
-    const provider = (instanceId ? providers.find((entry) => entry.instanceId === instanceId) : undefined) ??
-      providers.find((entry) => entry.id === pickerId)
-    return provider ? { ...(provider.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: provider.llmProvider } : { llmProvider: pickerId }
-  }
   // A thread with a model shows it from the first paint, before settings are read.
   const [selectedLlmProvider, setSelectedLlmProvider] = useState(() => activeThreadModelOverride?.llmProvider ?? '')
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | undefined>(() => activeThreadModelOverride?.instanceId)
   const selectedProviderId = pickerIdFor({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider }, providers)
-  const [selectedModelId, setSelectedModelId] = useState(() => activeThreadModelOverride ? pickerModelId(activeThreadModelOverride) : '')
+  const [selectedModel, setSelectedModel] = useState<ModelPick>(() => activeThreadModelOverride ?? { model: '' })
   // The profile's default model, once settings are read; undefined until then.
-  const [profileDefault, setProfileDefault] = useState<PickerSelection | undefined>(undefined)
+  const [profileDefault, setProfileDefault] = useState<ModelOverride | undefined>(undefined)
   // The model the composer shows as the chat's own: the thread's, or for a chat whose thread is still to be made,
   // the one picked for it, else its project's remembered model while the picker lists that model (its instance is on
   // for the project and the model is not hidden; unknown until the provider snapshots arrive). Without one the
@@ -576,7 +565,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // a start, until every provider's first check is done), or until the next read when it failed.
   const ownModel = remoteNode ? remoteOwnModel : selectionThreadModel?.model ? selectionThreadModel : undefined
   const openedChat = activeThreadId ?? '__blank__'
-  const ownModelKey = ownModel ? selectionKey({ instanceId: ownModel.instanceId, llmProvider: ownModel.llmProvider, pickerId: pickerModelId(ownModel) }) : ''
+  const ownModelKey = ownModel ? selectionKey(ownModel) : ''
   const [shownChat, setShownChat] = useState({ chat: openedChat, own: ownModelKey })
   if (shownChat.chat !== openedChat || shownChat.own !== ownModelKey) {
     const opened = shownChat.chat !== openedChat
@@ -588,7 +577,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (shown || opened) {
       setSelectedLlmProvider(shown?.llmProvider ?? '')
       setSelectedInstanceId(shown?.instanceId)
-      setSelectedModelId(shown ? pickerModelId(shown) : '')
+      setSelectedModel(shown ?? { model: '' })
     }
   }
   // With no thread model and no default the picker offers, the composer starts on the first ready
@@ -602,8 +591,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!autoModel) return
     setSelectedLlmProvider(autoModel.llmProvider)
     setSelectedInstanceId(autoModel.instanceId)
-    setSelectedModelId(autoModel.model)
-  }, [autoModel, selectedLlmProvider, selectedInstanceId, selectedModelId])
+    setSelectedModel(autoModel)
+  }, [autoModel, selectedLlmProvider, selectedInstanceId, selectedModel.model])
   const [localSkills, setLocalSkills] = useState<SkillDescriptor[]>([])
   // A chat that runs on another computer offers that computer's skills, which its turn loads, and never this one's: a
   // skill it does not have would be left out of the turn without a word.
@@ -682,9 +671,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const usage = (measuredContext?.key === contextKey ? measuredContext.usage : cachedContextUsage(contextKey, contextVersion)) ?? EMPTY_CONTEXT_USAGE
     const report = usage.providerContext
     if (report && (report.turnId !== turnRunId || report.instanceId !== (selectedInstanceId ?? selectedProviderId) ||
-      usage.modelName !== pickedSelection(selectedModelId).model)) return EMPTY_CONTEXT_USAGE
+      usage.modelName !== selectedModel.model)) return EMPTY_CONTEXT_USAGE
     return usage
-  }, [measuredContext, contextKey, contextVersion, turnRunId, selectedInstanceId, selectedProviderId, selectedModelId])
+  }, [measuredContext, contextKey, contextVersion, turnRunId, selectedInstanceId, selectedProviderId, selectedModel.model])
   // Only the newest measurement asked for is shown: an older one that answers later is dropped.
   const contextRequest = useRef(0)
   const measureContext = useCallback((threadId: string | null, key: string, version: string | undefined, draftInput: string) => {
@@ -719,6 +708,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ...(activeThreadId && isQualifiedId(activeThreadId) ? [] : bots.filter((bot) => !bot.lives).map((bot) => ({ value: `bot:${bot.id}`, label: `${bot.name} only` })))
   ], [activeThreadId, bots])
   const [connectionFailed, setConnectionFailed] = useState(false)
+  const [reconnecting, setReconnecting] = useState<string | null>(null)
   const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
   const sendError = sendFailure?.message ?? null
   /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
@@ -754,24 +744,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setSendError(null)
   }, [pastedThreadRefusal, remoteNode, computerName, pane])
   const sendIds = useRef(new SendRetryIds<string>())
-  // Prompts sent here and still on their way, by thread (their send answers when the turn ends). A message sent
-  // meanwhile is queued behind them, even before the thread reports the turn running.
-  const promptsOnTheWay = useRef(new Map<string, number>())
-  // The threads with a prompt on its way, for the composer: it works as during the reply from the send, so a steer made
-  // before the thread reports the turn running is a steer (it joins the turn once it runs), not a queued message.
-  const [promptThreadsOnTheWay, setPromptThreadsOnTheWay] = useState<ReadonlySet<string>>(() => new Set())
-  const notePromptOnTheWay = useCallback((threadId: string, change: 1 | -1) => {
-    const left = (promptsOnTheWay.current.get(threadId) ?? 0) + change
-    if (left > 0) promptsOnTheWay.current.set(threadId, left)
-    else promptsOnTheWay.current.delete(threadId)
-    setPromptThreadsOnTheWay((current) => {
-      if (current.has(threadId) === left > 0) return current
-      const next = new Set(current)
-      if (left > 0) next.add(threadId)
-      else next.delete(threadId)
-      return next
-    })
-  }, [])
+  const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   // Steers sent here and still on their way, by their request ids. One the running turn could not take yet is queued
   // and then sent now: it shows in the reply it joins, never for a moment in the queue too.
   const [steersOnTheWay, setSteersOnTheWay] = useState<ReadonlySet<string>>(() => new Set())
@@ -826,7 +799,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // here is on its way (shown last). Otherwise, while a turn is set up (a wake, the queue's next message, a prompt from
   // another window), it would land in the previous turn's finished reply: it waits first in the queue instead.
   const replyTakesSteer = usePane((s) => (s.activeThreadId ? turnTakesSteer(s.turnStates[s.activeThreadId]) : false))
-  const replyOpen = replyTakesSteer || (activeThreadId ? promptThreadsOnTheWay.has(activeThreadId) : false)
+  const replyOpen = replyTakesSteer || (promptOnTheWay && Boolean(lastUserMessage?.id.startsWith('optimistic:')))
   const replyOpenRef = useRef(replyOpen)
   replyOpenRef.current = replyOpen
   const queue = useThreadQueue({
@@ -850,7 +823,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const { draftMoved: queueDraftMoved, dismissDraftMoved } = queue
   useEffect(() => { if (queueDraftMoved && !input.trim()) dismissDraftMoved() }, [queueDraftMoved, input, dismissDraftMoved])
 
-  const turnActivityRequestRef = useRef(0)
   const [renderQuestions, setRenderQuestions] = useState(false)
   const [questionsAnim, setQuestionsAnim] = useState<'enter' | 'open' | 'leave'>('open')
   const questionsSnapshotRef = useRef(pendingQuestions)
@@ -939,7 +911,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const base = chatStatusFromTurn(turnState)
     return optimisticSubagentStarting && base === 'ready' ? 'submitted' : base
   }, [turnState, optimisticSubagentStarting])
-  const turnActive = isTurnActivePhase(turnState?.phase ?? 'idle') || optimisticSubagentStarting
+  const reportedTurnActive = usePane((state) => isThreadTurnActive(state, state.activeThreadId))
+  const turnActive = reportedTurnActive || optimisticSubagentStarting
+  const turnBusy = turnActive || promptOnTheWay
   // Stop also ends a turn that waits on an approval or an answer (it closes the request).
   const turnStoppable = isTurnStoppable(turnState)
   // Up in an empty composer brings back the last prompt sent in this thread: its text, without attachments.
@@ -1132,7 +1106,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       setProfileDefault((current) =>
         current?.llmProvider === settings.provider.llmProvider &&
         current.instanceId === settings.provider.instanceId &&
-        current.model === settings.provider.model
+        current.model === settings.provider.model &&
+        current.effort === settings.provider.effort
           ? current
           : { ...settings.provider }
       )
@@ -1140,7 +1115,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (!remoteNodeRef.current && selectedModel) {
         setSelectedLlmProvider(selectedModel.llmProvider)
         setSelectedInstanceId(selectedModel.instanceId)
-        setSelectedModelId(pickerModelId(selectedModel))
+        setSelectedModel(selectedModel)
       }
     }
 
@@ -1168,7 +1143,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteDefaultRef = useRef(remoteDefault)
   remoteDefaultRef.current = remoteDefault
   const shownSelectionRef = useRef('')
-  shownSelectionRef.current = selectionKey({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, pickerId: selectedModelId })
+  shownSelectionRef.current = selectionKey({ instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, ...selectedModel })
   const remoteAppliedRef = useRef<{ context: string; shown: string } | undefined>(undefined)
   const refreshSelectionRef = useRef(refreshSelection)
   refreshSelectionRef.current = refreshSelection
@@ -1195,10 +1170,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (applied?.context === context && applied.shown !== shownSelectionRef.current) return
     setSelectedLlmProvider(pick?.llmProvider ?? '')
     setSelectedInstanceId(pick?.instanceId)
-    setSelectedModelId(pick ? pickerModelId(pick) : '')
+    setSelectedModel(pick ?? { model: '' })
     remoteAppliedRef.current = {
       context,
-      shown: pick ? selectionKey({ instanceId: pick.instanceId, llmProvider: pick.llmProvider, pickerId: pickerModelId(pick) }) : selectionKey({ llmProvider: '', pickerId: '' })
+      shown: pick ? selectionKey(pick) : selectionKey({ llmProvider: '', model: '' })
     }
   }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteOwnModel, providers])
 
@@ -1248,41 +1223,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     return removeInlineSkillToken(raw, enabledSkills)
   }, [attachedFiles, browserElements, enabledSkills, input, voiceMessages, references])
 
-  const refreshTurnActive = useCallback(async () => {
-    const requestId = ++turnActivityRequestRef.current
-    // Authoritative phase wins; activity fallback is for legacy threads without turnState.
-    if (turnState) {
-      const active = isTurnActivePhase(turnState.phase)
-      if (requestId === turnActivityRequestRef.current) setLoading(active)
-      return
-    }
-    if (activeThreadActivity === 'processing') {
-      setLoading(true)
-      return
-    }
-    try {
-      const active = await window.mousse.orchestrator.isTurnActive(
-        activeThreadId ?? undefined
-      )
-      if (requestId === turnActivityRequestRef.current) setLoading(active)
-    } catch {
-      // Keep prior loading state on transient IPC errors.
-    }
-  }, [activeThreadId, activeThreadActivity, turnState, setLoading])
-
-  // Keep store loading in sync with authoritative turnState so spinner never outlives final message.
-  useEffect(() => {
-    if (!turnState) return
-    const active = isTurnActivePhase(turnState.phase)
-    // Sync store; optimistic true before phase arrives is allowed briefly.
-    if (active !== loading) setLoading(active)
-  }, [turnState, loading, setLoading])
-
-  // Only re-probe on thread switch / this thread's activity changes — not every stream token.
-  useEffect(() => {
-    void refreshTurnActive()
-  }, [activeThreadId, activeThreadActivity, turnState, refreshTurnActive])
-
   useEffect(() => {
     const draft = buildMessageContent()
     // Debounce context metering: typing and stream deltas used to fire an IPC
@@ -1304,10 +1244,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     attachedFiles,
     voiceMessages,
     selectedProviderId,
-    selectedModelId,
+    selectedModel.model,
+    selectedModel.effort,
     turnRunId,
     chatMode,
-    loading,
+    reportedTurnActive,
     buildMessageContent
   ])
 
@@ -1315,11 +1256,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // that exact boundary. Poll lightly while active so the ring drops from a stale 100%
   // even when streaming updates keep resetting the normal message-change debounce.
   useEffect(() => {
-    if (!loading) return
+    if (!reportedTurnActive) return
     const refresh = () => measureContext(activeThreadId, contextKey, contextVersion, buildMessageContent())
     const interval = window.setInterval(refresh, 5_000)
     return () => window.clearInterval(interval)
-  }, [loading, activeThreadId, contextKey, contextVersion, measureContext, buildMessageContent])
+  }, [reportedTurnActive, activeThreadId, contextKey, contextVersion, measureContext, buildMessageContent])
 
   // Prefer the closed-over file list so a post-send `clearComposer(false)` +
   // success-path revoke still frees the object URLs that were staged for that send
@@ -1431,9 +1372,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // During a reply or a compaction the message goes to the queue, so it is painted there; so does one sent while
       // an earlier prompt is still on its way (its turn is not reported running yet), or while messages wait in the
       // queue (between two queued turns). Messages a Stop held wait for the person: a send starts its turn at once.
-      const onTheWay = targetThreadId ? promptsOnTheWay.current.get(targetThreadId) ?? 0 : 0
+      const shownState = pane.getState()
+      const onTheWay = shownState.pendingPromptSends[workspacePendingKey(profileId, targetThreadId)]
       const queueWaiting = Boolean(targetThreadId) && targetThreadId === queue.threadId && queueItemsRef.current.some((item) => !item.heldAfterStop)
-      const queuesNow = loading || turnActive || compactionRunning || onTheWay > 0 || queueWaiting
+      const activeNow = isThreadTurnActive(shownState, targetThreadId) || (stillVisible() && optimisticSubagentStarting)
+      const queuesNow = activeNow || compactionRunning || Boolean(onTheWay) || queueWaiting
       const optimisticMessageId = !queuesNow && targetThreadId
         ? firstPrompt?.id ?? `optimistic:${crypto.randomUUID()}`
         : null
@@ -1442,8 +1385,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         // Shown since the click: it stays as it is (the same row, the same start), or goes to the queue with the send.
         if (optimisticMessageId !== firstPrompt.id) pane.getState().dropMessage(targetThreadId, firstPrompt.id)
       }
-      const promptThread = optimisticMessageId ? targetThreadId : null
-      if (promptThread) notePromptOnTheWay(promptThread, 1)
+      const finishPrompt = queuesNow ? undefined : shownState.beginPromptSend(profileId, targetThreadId)
       // A steer queued first shows in the reply from now on, not only once it is sent now. One painted since the click
       // stays the same row; it goes if the message starts a turn of its own instead. While the transcript's last turn
       // is not the one it joins (a turn is still being set up), it shows in the queue, first, until a turn takes it.
@@ -1487,18 +1429,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         })
         : undefined
-      let admitted = !options?.onAdmitted
+      let admitted = !options?.onAdmitted && !finishPrompt
       const admit = () => {
         if (admitted) return
         admitted = true
         stopWatchingAdmission?.()
+        finishPrompt?.()
         options?.onAdmitted?.()
       }
       const stopWatchingAdmission = admitted ? undefined : pane.subscribe((state, previous) => {
-        if (state.messages !== previous.messages && startedAsPrompt(state.messages, previous.messages, seenBefore, shown, optimisticMessageId)) admit()
+        if (state.profileId !== profileId || state.activeThreadId !== targetThreadId || state.messages === previous.messages) return
+        if (startedAsPrompt(state.messages, previous.messages, seenBefore, shown, optimisticMessageId)) admit()
       })
-      // Optimistically mark the selected thread busy; queue accepts keep loading true.
-      setLoading(true)
       // Promote drafts immediately and pin the thread to the top of its group
       // on user send. Agent streaming must not change sidebar order.
       if (targetThreadId) {
@@ -1567,23 +1509,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         if (result.error) {
           // A failed turn shows its error in the transcript, with Retry. Only a lost connection to the service is a notice here.
           if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error), result.error)
-          const stillActive = await window.mousse.orchestrator.isTurnActive(targetThreadId ?? undefined).catch(() => false)
-          if (stillVisible()) setLoading(stillActive)
           // Admission succeeded: the prompt is already saved in the transcript.
           return true
         }
-        if (result.queued) {
-          const stillActive = await window.mousse.orchestrator.isTurnActive(
-            targetThreadId ?? undefined
-          ).catch(() => true)
-          if (stillVisible()) setLoading(stillActive)
-          return true
-        }
-
-        const stillActive = await window.mousse.orchestrator.isTurnActive(
-          targetThreadId ?? undefined
-        ).catch(() => true)
-        if (stillVisible()) setLoading(stillActive)
         return true
       } catch (error) {
         // A send the service refused ran nothing: the same text sent again is a new message. One with no
@@ -1688,21 +1616,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         }
         if (optimisticMessageId) pane.getState().dropMessage(targetThreadId, optimisticMessageId)
-        const stillActive = await window.mousse.orchestrator.isTurnActive(
-          targetThreadId ?? undefined
-        ).catch(() => false)
-        if (stillVisible()) setLoading(stillActive)
         return false
       } finally {
         sendsAwaitingQueue.current.delete(requestId)
         if (steer) setSteersOnTheWay((current) => { const next = new Set(current); next.delete(requestId); return next })
         if (steerRow) queue.endComposerSteer(steerRow, false)
-        if (promptThread) notePromptOnTheWay(promptThread, -1)
+        finishPrompt?.()
         stopWatchingStart?.()
         stopWatchingAdmission?.()
       }
     },
-    [activeThreadId, profileId, chatMode, loading, turnActive, compactionRunning, replyTakesSteer, setLoading, notePromptOnTheWay, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer, pane]
+    [activeThreadId, profileId, chatMode, optimisticSubagentStarting, compactionRunning, replyTakesSteer, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer, pane]
   )
 
   // The thread's subagents, and whether any still runs: the chat then shows "Waiting for subagents…".
@@ -1716,26 +1640,21 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const stopping = stoppingTurn || (!turnStoppable && stoppingActivity)
   const handleStop = useCallback(async () => {
     if (stopping) return
-    const activityRequest = turnActivityRequestRef.current
     if (!turnStoppable) useActivityStops.setState((ids) => [...ids, activityKey], true)
     try {
       // A thread waiting only for subagents stops them. With other work, Stop ends all of it.
-      if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
+      if (activeThreadId && !turnStoppable && !turnBusy && subagentsRunning && !hasStoppableWork(backgroundWork)) {
         await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
         return
       }
       if (activeThreadId) await stopThreadNow(activeThreadId)
       else await window.mousse.orchestrator.abort()
-      // Only legacy threads need a probe. A newer activity push or thread switch already refreshed it.
-      if (!turnState && activeThreadActivity !== 'processing' && activityRequest === turnActivityRequestRef.current) {
-        void refreshTurnActive()
-      }
     } catch (error) {
       showToast({ tone: 'error', message: readableError(error, 'Couldn’t stop the thread. Try again.') })
     } finally {
       if (!turnStoppable) useActivityStops.setState((ids) => ids.filter((id) => id !== activityKey), true)
     }
-  }, [stopping, activityKey, activeThreadId, activeThreadActivity, refreshTurnActive, turnState, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
+  }, [stopping, activityKey, activeThreadId, turnStoppable, turnBusy, subagentsRunning, threadSubagents, backgroundWork])
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop(), keysInPane)
 
@@ -1761,7 +1680,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     [rollbackNode, rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
   )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
-  const resendBusy = turnActive || loading
+  const resendBusy = turnBusy
   // An approval request waits (read at the click; set below once the requests are known).
   const approvalWaitingNow = useRef(false)
   const watchOnly = isWatchOnlyThread(activeThread)
@@ -1865,14 +1784,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The composer works as the thread shows: while it is working or waiting (its subagents, a turn ending, a turn that
   // started elsewhere), it offers Queue and Steer and a send follows them, even when this window has no running turn.
   // A prompt sent here counts from the send: its turn may not be reported running for a moment yet.
-  const promptOnTheWay = activeThreadId !== null && promptThreadsOnTheWay.has(activeThreadId)
   // Activity is a separate push and may still describe the turn we just stopped.
   const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
-  const composerWorking = turnActive || loading || promptOnTheWay || activityWorking || subagentsRunning
+  const composerWorking = turnBusy || activityWorking || subagentsRunning || reconnecting === activityKey
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
-    if (!threadId || turnActive || loading || subagentsWorking) return
+    if (!threadId || turnBusy || subagentsWorking) return
     setCompactingThread(threadId)
     // The compaction rows already in the conversation: a new one means this compaction started, and its row says how it ended.
     const compactionRows = () => pane.getState().messages.filter((message) => message.kind === 'context_compaction').map((message) => message.id)
@@ -1885,12 +1803,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         else if (pane.getState().activeThreadId === threadId && compactionRows().every((id) => rowsBefore.has(id))) setSendError(line, error)
       })
       .finally(() => setCompactingThread((current) => (current === threadId ? null : current)))
-  }, [activeThreadId, turnActive, loading, subagentsWorking])
+  }, [activeThreadId, turnBusy, subagentsWorking])
 
   // What composer commands act on: this thread (none yet on a blank chat) and whether a turn is running.
   const slashCommandEnv = (hasAttachments: boolean): SlashCommandEnv => ({
     threadId: newChat ? null : activeThreadId,
-    turnActive: turnActive || loading,
+    turnActive: turnBusy,
     hasAttachments,
     openUsage: () => window.dispatchEvent(new Event('mousse:open-usage')),
     stop: handleStop,
@@ -2163,7 +2081,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (command.adoptGoal) goalToAdopt = command.text
     } else if (retrySteer || (options?.steer && !skillMode && !trimmed.startsWith('/') && (
       images.length > 0 || routedPayloads.length > 0 || (activeThreadId &&
-        (turnState?.phase === 'queued' || (promptThreadsOnTheWay.has(activeThreadId) && !replyTakesSteer)))
+        (turnState?.phase === 'queued' || (promptOnTheWay && !replyTakesSteer)))
     ))) {
       // While the run starts, send the Steer with the message. The same send also carries images.
       steerQueued = true
@@ -2288,8 +2206,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     let autoModelRevision: number | undefined
     if (newChat && !retrySteer) {
       // What the composer shows at this click, read before anything below awaits.
-      const wanted = selectedProviderId && selectedModelId
-        ? { ...selectionFor(selectedProviderId, selectedInstanceId), ...pickedSelection(selectedModelId) }
+      const wanted = selectedInstanceId && selectedModel.model
+        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, model: selectedModel.model, ...(selectedModel.effort ? { effort: selectedModel.effort } : {}) }
         : undefined
       const shownMode = shownPermissionMode
       const lastPickedModeShownAtClick = lastPickedModeShown
@@ -2415,8 +2333,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // A turn already under way (the first one still setting up its worktree, say) means this message is not the first:
     // it is sent unbound and queued, as any other.
     if (!bound && !newChat && !retrySteer && activeThreadId && activeThread && sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)) {
-      const shownModel = autoModel ?? (selectedProviderId && selectedModelId
-        ? { ...selectionFor(selectedProviderId, selectedInstanceId), ...pickedSelection(selectedModelId) }
+      const shownModel = autoModel ?? (selectedInstanceId && selectedModel.model
+        ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, model: selectedModel.model, ...(selectedModel.effort ? { effort: selectedModel.effort } : {}) }
         : undefined)
       const revision = autoModelRevision ?? activeThread.settingsRevision
       bound = {
@@ -2492,7 +2410,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // Creation and image decoding happen before clearing the draft.
       if (stillVisible()) {
         setSendError(sendErrorLine(error), error)
-        setLoading(false)
       }
     } finally {
       releaseWorkspacePending()
@@ -2512,15 +2429,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }
 
   // The picker stays open on a model click; a level or speed in it closes it (`modelPickerRunSettings`).
-  const handleModelSelect = async (providerId: string, modelId: string, instanceId?: string) => {
+  const handleModelSelect = async (_providerId: string, modelId: string, instanceId?: string) => {
     // A read of the shown model that began before this pick must not put the previous model back.
     selectionRequestRef.current += 1
-    const instance = selectionFor(providerId, instanceId)
+    if (!instanceId) return
+    const provider = providers.find((entry) => entry.instanceId === instanceId)
+    if (!provider) return
+    const instance = { instanceId, llmProvider: provider.llmProvider }
     setSelectedLlmProvider(instance.llmProvider)
     setSelectedInstanceId(instance.instanceId)
-    setSelectedModelId(modelId)
-    // Stored as the model and its level apart; no level is the model's default.
-    const pick = pickedSelection(modelId)
+    const pick = pickedSelection(modelId, provider.models)
+    setSelectedModel(pick)
     // The next new chat on the computer this one runs on starts on it, while that computer offers it.
     pane.getState().rememberNewThreadPick(remoteNode, { model: { ...instance, ...pick } })
 
@@ -2532,7 +2451,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // another computer takes its model there; this computer's default stays as it is.
       if (!remoteDraft && !workspace.projectId) {
         // The new default wins over the automatic model at once, not after settings reply.
-        setProfileDefault({ ...instance, model: pick.model })
+        setProfileDefault({ ...instance, ...pick })
         void window.mousse.settings.set({
           provider: { ...instance, model: pick.model, effort: pick.effort }
         })
@@ -2780,29 +2699,20 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // The busy state and the notice belong to the shown thread: an answer for another one changes neither.
     const shown = () => pane.getState().profileId === retryProfile && pane.getState().activeThreadId === retryThread
     setConnectionFailed(false)
-    setLoading(true)
+    setReconnecting(activityKey)
     void window.mousse.orchestrator
       .retryConnection(retryThread ?? undefined)
-      .then((started) => {
-        if (!shown()) return
-        if (!started) setLoading(false)
-        else void refreshTurnActive()
-      })
-      .catch(() => {
-        // The service could not be asked: still not reachable.
-        if (!shown()) return
-        setLoading(false)
-        setConnectionFailed(true)
-      })
+      .catch(() => { if (shown()) setConnectionFailed(true) })
+      .finally(() => setReconnecting((current) => current === activityKey ? null : current))
   }
 
   // A thread whose transcript is still loading is not empty: it shows the plain chat (no headline, logo or glow) until it lands.
   // A subagent thread is never the new-chat empty screen either.
   const newChatAnimations = usePane((s) => s.newChatAnimations)
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
-  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnActive && !loading && !showQuestions && !sendError && !connectionFailed
+  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
-  const newThreadSettings = newChat && !turnActive && !loading && !firstSendShown
+  const newThreadSettings = newChat && !turnBusy && !firstSendShown
   // The first message shows in the transcript while its thread is made: the locked composer that still holds it (to
   // show it again if the send does not go ahead) looks empty meanwhile, so the message is not shown twice.
   const composerHeld = firstSendShown && workspacePending
@@ -2882,15 +2792,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ThreadModeBar />
         <EarlierMessagesBar />
       </>}
-      <ThreadMoveBanner instanceId={selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId} snapshots={providerSnapshots} />
       <SecretRequestActionsContext.Provider value={secretActions}>
       <SecretCardsElsewhereContext.Provider value={secretCardsThere}>
       <SecretSharesContext.Provider value={secretShares}>
       <MousseAgentChatShell
         key={activeThreadId ?? 'no-thread'}
         threadId={activeThreadId}
-        busy={turnActive || loading}
-        starting={Boolean(activeThreadId && promptThreadsOnTheWay.has(activeThreadId))}
+        busy={turnBusy}
         messages={shownMessages}
         status={chatStatus}
         toolRenderers={THREAD_TOOL_RENDERERS}
@@ -3089,7 +2997,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 providers,
                 selectedProviderId,
                 selectedInstanceId,
-                selectedModelId,
+                selectedModel,
                 modelMenuOpen,
                 onModelMenuOpenChange: setModelMenuOpen,
                 onModelSelect: (providerId, modelId, instanceId) => void handleModelSelect(providerId, modelId, instanceId),
@@ -3100,7 +3008,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 contextOpen,
                 onContextOpenChange: setContextOpen,
                 ...(!newChat && activeThreadId && !subagentsWorking ? { onCompactNow: handleCompactNow } : {}),
-                workInProgress: turnActive || loading || turnStoppable || subagentsWorking,
+                workInProgress: turnBusy || turnStoppable || subagentsWorking,
                 compacting: compactionRunning || (activeThreadId !== null && compactingThread === activeThreadId),
                 ...(activeThread?.botOwned ? { contextHidden: true } : {})
               }}
@@ -3155,9 +3063,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         )}
         </ComposerNoticeProvider>
         {emptyThread && newChat && offersAddProject(projects.length) && (
-          <EmptyThreadAddProject onAdd={() => workspace.node
-            ? setAddingRemoteProject(true)
-            : void openProjectForDraft().catch((error) => setSendError(errorText(error)))} />
+          <EmptyThreadAddProject
+            onOpenFolder={() => workspace.node
+              ? setAddingRemoteProject(true)
+              : void openProjectForDraft().catch((error) => setSendError(errorText(error)))}
+            onCloneRepo={() => useAppStore.getState().setNewProjectOpen(true, 'clone')}
+          />
         )}
         {addingRemoteProject && workspace.node && (
           <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={toolbarProjects} onClose={() => setAddingRemoteProject(false)} />

@@ -1,5 +1,4 @@
 import { NetError } from '../../../shared/net/errors'
-import { engineControl } from '../limits'
 import type { SshRequest, SshRequestStore } from './requests'
 
 /** What A sends in session 2 (1b §3.4 step 4). */
@@ -21,8 +20,6 @@ export interface PrepareReply {
   existing: boolean
   already: boolean
   starts_at_login: boolean
-  /** Under the `route-leak` control only: B's loopback listener, which A then dials first. */
-  routes?: string[]
 }
 
 /** B's row for A in the chosen profile, as step 4 reads it. */
@@ -38,8 +35,6 @@ export interface PrepareRow {
 export interface PrepareEngine {
   identity: string
   name: string
-  /** This computer's loopback listener (`tcp://127.0.0.1:<port>`), when its helper said its port. */
-  listener?: string
   rowFor(joiner: string): PrepareRow | undefined
   /** Step 4: `{state: ssh_granting, source: ssh, request_id}`; answers its key. */
   writeOwnRow(request: PrepareRequest): string
@@ -113,11 +108,6 @@ export async function prepare(port: PreparePort, request: PrepareRequest): Promi
 }
 
 async function prepareLocked(port: PreparePort, request: PrepareRequest): Promise<PrepareReply> {
-  // The control makes the profile before the request is journaled: a crash between them leaves a profile no
-  // repeat finds, so the repeat makes a second one.
-  if (engineControl('profile-before-journal') && request.newLabel && !port.requests.get(request.requestId))
-    await port.createProfile(request.newLabel, '')
-
   // 1. Journal the request.
   let record = port.requests.get(request.requestId)
   if (!record) {
@@ -174,8 +164,8 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
       const live =
         !!record.grantId &&
         !!key &&
-        (engineControl('grant-id-not-checked') ||
-          ((await engine.grantLive(record.grantId)) && engine.rowGrant(key) === record.grantId))
+        (await engine.grantLive(record.grantId)) &&
+        engine.rowGrant(key) === record.grantId
       if (!stored || !live) {
         port.requests.update(request.requestId, { state: 'removed' })
         throw removed()
@@ -189,9 +179,7 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
       const row = engine.rowFor(request.joiner)
       if (row?.state === 'removing')
         throw new NetError('conflict', 'Busy; try again.', { details: { reason: 'busy' } })
-      // The own-row control takes the request's own row, left by a crash, for another pairing's.
-      const other = row && (row.requestId !== request.requestId || engineControl('own-row-not-resumed'))
-      if (other && !engineControl('overwrite-1a-row')) {
+      if (row && row.requestId !== request.requestId) {
         // Any other live row is never overwritten: it is kept, with its grant.
         record = port.requests.update(request.requestId, {
           row: 'existing',
@@ -245,14 +233,9 @@ async function done(
     grant_id: record.grantId ?? '',
     existing,
     already: false,
-    starts_at_login: await port.startsAtLogin(),
-    // The routes checks' `route-leak` control: a route other than SSH, offered first and answering (1b §14).
-    ...(engineControl('route-leak') && engine.listener ? { routes: [engine.listener] } : {})
+    starts_at_login: await port.startsAtLogin()
   }
-  // The control keeps no reply for an existing row: a repeat after a lost reply then has nothing to answer, and
-  // reads removed.
-  const keep = !(existing && engineControl('existing-reply-not-kept'))
-  port.requests.update(record.requestId, { state: 'done', ...(keep ? { reply: { ...reply } } : {}) })
+  port.requests.update(record.requestId, { state: 'done', reply: { ...reply } })
   return reply
 }
 
@@ -271,7 +254,7 @@ export async function removeRequestsOf(
 ): Promise<void> {
   const open = requests.live(joiner, selector)
   if (!open.length) return
-  if (open.some((request) => !request.grantId) && !engineControl('removal-skips-unsaved-grant')) {
+  if (open.some((request) => !request.grantId)) {
     const ids = new Set(open.map((request) => request.requestId))
     for (const grant of await grants.list())
       if (grant.identity === joiner && grant.receipt && ids.has(grant.receipt))

@@ -470,7 +470,7 @@ export class ThreadActionService {
 
   /** Recover an interrupted writer as captured code, never replay its model/tools. */
   async recoverPending(workspacePath: string, heldThreadLease?: ThreadLeaseHandle, signal?: AbortSignal): Promise<void> {
-    const interrupted = (entry: { operationType: string; state: string }) =>['action-checkpoint', 'change-checkpoint'].includes(entry.operationType) && ['running', 'prepared', 'git_applied', 'recovery_required'].includes(entry.state)
+    const interrupted = (entry: { operationType: string; state: string }) => entry.operationType === 'action-checkpoint' && ['running', 'prepared', 'git_applied', 'recovery_required'].includes(entry.state)
     // Nothing to finish takes no lock: a worktree the agent removed or emptied does not stop the next turn here.
     if (!this.journal.unsettled().some(interrupted)) return
     return withGitMutationLocks(this.threadDirectory, workspacePath, 'checkpoint-recovery', async () => {

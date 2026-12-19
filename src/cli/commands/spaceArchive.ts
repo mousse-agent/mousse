@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import type { ParsedArgs } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { writeOutput } from '../output'
 import { NetError } from '../../shared/net'
 import type { SpaceArchiveMethod, SpaceArchiveParams } from '../../shared/spaces/archive'
@@ -85,10 +86,7 @@ export async function runSpaceArchiveCommand(args: ParsedArgs): Promise<void> {
       homeDir: args.globals.homeDir || undefined,
       requestTimeoutMs: 120000
     })
-    const profile =
-      args.globals.profile ??
-      (await client.request<{ defaultProfileId: string }>('profiles.status')).defaultProfileId
-    await client.request('profiles.bind', { profile })
+    await bindDaemonProfile(client, args.globals.profile)
     process.exitCode = await executeSpaceArchiveCommand(request, client, (value, text) =>
       writeOutput(args.globals.mode, value, () => text)
     )

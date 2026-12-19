@@ -59,11 +59,10 @@
 
 
 /* ---------- Dialogs ---------- */
-.integration-modal-backdrop { --int-fg: var(--text-primary, #eff0f6); --int-muted: var(--text-secondary, #9298a5); --int-border: var(--border, #ffffff16); --int-bg: var(--bg-primary, #12141a); --int-panel: var(--bg-secondary, #1a1d24); --int-accent: var(--accent, #b5c9fa); --int-ok: var(--success, #7dcea0); --int-danger: var(--danger, #e07a8a); }
-.integration-modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 16px; }
-/* On the modal surface (modal-surface.css), with ui/Modal's header (styles/app.css). */
-.integration-modal { width: min(620px, 100%); max-height: min(90vh, 820px); overflow: auto; color: var(--int-fg); font-size: 13px; }
-.integration-modal.wide { width: min(1100px, 100%); }
+.modal-overlay.integration-modal { z-index: 100; --int-fg: var(--text-primary); --int-muted: var(--text-secondary); --int-border: var(--border); --int-ok: var(--success); --int-danger: var(--danger); }
+.integration-modal > .modal { width: 620px; max-height: min(90vh, 820px); font-size: 13px; }
+.integration-modal.wide > .modal { width: 1100px; }
+.integration-modal > .modal > .modal-body { padding: 0; }
 /* Content shares the header's 16px inset; fields sit 12px apart, a label 4px above its control. */
 .integration-form { padding: var(--space-12, 12px) var(--space-16, 16px) var(--space-16, 16px); display: grid; gap: var(--space-12, 12px); }
 .integration-field { display: grid; gap: var(--space-4, 4px); align-content: start; }
@@ -132,6 +131,6 @@ html[data-theme='high-contrast'] .integration-option[aria-checked='true'] { box-
   .integration-form-grid, .integrations-choice, .integration-upload-options { grid-template-columns: 1fr; }
   .integration-modal .integration-editor__body { height: auto; grid-template-columns: 1fr; grid-template-rows: minmax(360px, 50vh) auto; }
   .integration-editor__body aside { border-left: 0; border-top: 1px solid var(--int-border); }
-  .integration-modal-backdrop { padding: 8px; }
+  .modal-overlay.integration-modal { padding: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { .integration-modal *, .integration-modal *::before, .integration-modal *::after { animation: none !important; transition: none !important; } }

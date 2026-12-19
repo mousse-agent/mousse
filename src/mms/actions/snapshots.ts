@@ -2402,3 +2402,22 @@ export async function plannedExactAsync(cwd: string, ours: string, plannedExactT
   const from = await exactTreeOfAsync(cwd, ours)
   return from ? { from, to: plannedExactTree } : undefined
 }
+
+/** Recover a restore from its receipt or planned file state, without replaying any writes. */
+export async function recoverRestoreSnapshot(
+  cwd: string,
+  plan: { ours: string; expectedTree: string; expectedExactTree?: string },
+  snapshot: SnapshotInput,
+  receipt?: { beforeSha: string; afterSha: string }
+): Promise<{ startSha: string; end: Snapshot } | undefined> {
+  if (receipt) return { startSha: receipt.beforeSha, end: await recordedSnapshotAsync(cwd, receipt.afterSha) }
+  const { ours, expectedTree, expectedExactTree } = plan
+  const exact = await plannedExactAsync(cwd, ours, expectedExactTree)
+  const outcome = moveOutcome(await moveProgressAsync(cwd, await treeOfAsync(cwd, ours), expectedTree, exact))
+  if (outcome === 'not-applied') return undefined
+  if (outcome === 'partial')
+    throw new Error('Recovery found files that match neither the state before nor the state after the restore. Resolve the differences by hand.')
+  // Recover the planned snapshot even if the workspace now has unrelated edits.
+  const end = await snapshotOfTreeAsync(cwd, expectedTree, snapshot, exact?.to, await plannedExactGapsAsync(cwd, ours, expectedTree))
+  return { startSha: ours, end }
+}

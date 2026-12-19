@@ -69,7 +69,7 @@ describe('scheduled jobs run as turns', () => {
   /** A scheduler over a real daemon, wired the way a profile wires it. */
   const boot = (adapters: ScriptedAdapter[], options: { pid?: number; start?: boolean; recover?: boolean; drivers?: HarnessDriver[] } = {}): World => {
     const daemon = phase6Daemon(fx.home, adapters, { pid: options.pid, ...(options.drivers ? { drivers: options.drivers } : {}) })
-    const config = MousseConfigStore.load(fx.home)
+    const config = MousseConfigStore.loadProfile(fx.home)
     const jobs = new ScheduledJobStore(config)
     jobs.setRunProbe(daemon.orch.scheduledRunProbe())
     const service = new ScheduledJobService({ runIsolated: (prompt, ingress) => daemon.orch.runIsolatedScheduledJob(prompt, ingress) }, jobs, daemon.store, daemon.projects)
@@ -444,11 +444,17 @@ describe('scheduled jobs run as turns', () => {
       return sent.runId
     }
 
+    const holdNextStart = ({ engine }: World) => {
+      const enqueue = engine.outbox.enqueue.bind(engine.outbox)
+      return vi.spyOn(engine.outbox, 'enqueue').mockImplementationOnce((input) =>
+        enqueue({ ...input, availableAt: new Date(Date.now() + 3_600_000).toISOString() }))
+    }
+
     it('runs an admitted occurrence exactly once after the restart when its turn.start was already written', async () => {
       const first = boot([piAdapter(() => 'unused')], { start: false })
       const { job, claimed } = jobOn(first)
-      // The worker is gone before it claims the turn.start; the daemon then dies.
-      await first.worker.stop()
+      // The daemon dies after the turn.start is written but before the worker claims it.
+      holdNextStart(first)
       void startByHand(first, claimed).catch(() => undefined)
       await waitFor(() => first.engine.store.listNonTerminalRuns().some((run) => first.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start')), 'the turn.start effect')
       const runId = first.jobs.getJob(job.id)!.runClaim!.runId!
@@ -475,7 +481,7 @@ describe('scheduled jobs run as turns', () => {
     it('keeps the mode of the job for an occurrence that was admitted but not started when the daemon died', async () => {
       const first = boot([piAdapter(() => 'unused')], { start: false })
       const { job, claimed } = jobOn(first, { permissionMode: 'ask', permissionCeiling: 'full' })
-      await first.worker.stop()
+      holdNextStart(first)
       void startByHand(first, claimed).catch(() => undefined)
       await waitFor(() => first.engine.store.listNonTerminalRuns().some((run) => first.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start')), 'the turn.start effect')
       const runId = first.jobs.getJob(job.id)!.runClaim!.runId!
@@ -807,7 +813,7 @@ describe('scheduled jobs run as turns', () => {
   describe('jobs an agent created run no wider than the agent that made them', () => {
     const mode = (w: World, runId: string | undefined) => w.engine.bindingForRun(runId!)?.policy.permissionMode
 
-    it('holds the queued run of a busy thread to the ceiling too, through the no-effects path as well', async () => {
+    it('holds queued and immediate scheduled turns to the creator’s ceiling', async () => {
       const release = gate()
       const pi = piAdapter(async (input) => {
         if (input.prompt.includes('hold')) await release.promise
@@ -829,7 +835,6 @@ describe('scheduled jobs run as turns', () => {
       expect(mode(w, record.runId)).toBe('accept_edits')
       expect(mode(w, busy.runId)).toBe('full')
 
-      w.orch.attachEffectWorker(null)
       const direct = addJob(w, { name: 'Direct', threadId: thread.id, projectId: project.id, permissionCeiling: 'ask', createdBy: creator })
       await runNow(w, direct)
       expect(mode(w, (await finished(w, direct.id)).runId)).toBe('ask')

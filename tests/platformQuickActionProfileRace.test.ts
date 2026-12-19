@@ -5,7 +5,7 @@ import { useAppStore } from '../src/renderer/stores/appStore'
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  useAppStore.setState({ profileId: 'default', activeThreadId: null, loading: false, threads: [] })
+  useAppStore.setState({ profileId: 'default', activeThreadId: null, pendingPromptSends: {}, threads: [] })
 })
 
 describe('profile-owned quick action execution', () => {
@@ -14,7 +14,6 @@ describe('profile-owned quick action execution', () => {
     let resolveThread!: (thread: { id: string }) => void
     const createAndSelect = vi.fn(() => new Promise<{ id: string }>((resolve) => { resolveThread = resolve }))
     const sendToThread = vi.fn()
-    const isTurnActive = vi.fn()
     vi.stubGlobal('window', {
       localStorage: {
         getItem: (key: string) => storage.get(key) ?? null,
@@ -22,7 +21,7 @@ describe('profile-owned quick action execution', () => {
       },
       mousse: {
         threads: { createAndSelect },
-        orchestrator: { sendToThread, isTurnActive }
+        orchestrator: { sendToThread }
       }
     })
     useAppStore.getState().activateProfile('alice')
@@ -40,7 +39,6 @@ describe('profile-owned quick action execution', () => {
 
     await expect(running).rejects.toThrow('Profile changed')
     expect(sendToThread).not.toHaveBeenCalled()
-    expect(isTurnActive).not.toHaveBeenCalled()
-    expect(useAppStore.getState()).toMatchObject({ profileId: 'bob', activeThreadId: null, loading: false })
+    expect(useAppStore.getState()).toMatchObject({ profileId: 'bob', activeThreadId: null, pendingPromptSends: {} })
   })
 })

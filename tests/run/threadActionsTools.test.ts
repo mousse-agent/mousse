@@ -84,8 +84,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
 
   const ACTING: Array<[string, Record<string, unknown>]> = [
     ['thread_send', { threadId: 'target', content: 'hello' }],
-    ['thread_steer', { threadId: 'target', runId: 'any', text: 'more' }],
-    ['thread_interrupt', { threadId: 'target', runId: 'any' }]
+    ['thread_send', { intent: 'note', threadId: 'target', runId: 'any', content: 'more' }],
+    ['thread_stop', { threadId: 'target', runId: 'any' }]
   ]
 
   describe('private threads (issue #672)', () => {
@@ -152,11 +152,11 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       })
       // A note that joins a run keeps the key the old thread_steer used, so a steer retried across the rename, under
       // either name, is the request it was and joins the run once.
-      await call('thread_steer', { threadId: 'target', runId: runs.target, text: 'also this' }, { toolCallId: 'mcp:steer-1' })
+      await call('thread_send', { intent: 'note', threadId: 'target', runId: runs.target, content: 'also this' }, { toolCallId: 'mcp:steer-1' })
       expect(host.steerRun).toHaveBeenLastCalledWith('target', runs.target, 'also this', expect.objectContaining({ clientRequestId: 'thread_steer:caller:mcp:steer-1' }))
       await call('thread_send', { threadId: 'target', runId: runs.target, content: 'also this', intent: 'note' }, { toolCallId: 'mcp:steer-1' })
       expect(host.steerRun).toHaveBeenLastCalledWith('target', runs.target, 'also this', expect.objectContaining({ clientRequestId: 'thread_steer:caller:mcp:steer-1' }))
-      await call('thread_interrupt', { threadId: 'target', runId: runs.target }, { toolCallId: 'mcp:stop-1' })
+      await call('thread_stop', { threadId: 'target', runId: runs.target }, { toolCallId: 'mcp:stop-1' })
       expect(host.stopRun).toHaveBeenLastCalledWith('target', runs.target, expect.objectContaining({ clientRequestId: 'thread_interrupt:caller:mcp:stop-1' }))
     })
   })
@@ -192,10 +192,10 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect((await call('thread_send', { threadId: 'target', content: 'x' })).isError).toBeFalsy()
       expect(host.sendToThread).toHaveBeenCalledTimes(1)
       host.sendToThread.mockClear()
-      const steer = await denied(call('thread_steer', { threadId: 'target', runId: 'any', text: 'x' }))
+      const steer = await denied(call('thread_send', { intent: 'note', threadId: 'target', runId: 'any', content: 'x' }))
       expect(steer!.details).toMatchObject({ conflict: 'thread_archived' })
       // A Stop removes work: an archived thread that still has a live or paused run may be stopped.
-      expect((await call('thread_interrupt', { threadId: 'target', runId: 'any' })).isError).toBeUndefined()
+      expect((await call('thread_stop', { threadId: 'target', runId: 'any' })).isError).toBeUndefined()
       expect(host.stopRun).toHaveBeenCalledTimes(1)
       threads.delete('target')
       expect((await denied(call('thread_send', { threadId: 'target', content: 'x' })))!.code).toBe('mousse_scope_denied')
@@ -230,23 +230,22 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
     it('a steer that came after the run finished its answer says it runs as the next turn, to the caller and in the thread', async () => {
       const { call, result, answers, host, targetRun } = await world()
       answers.steer = async () => ({ status: 'accepted', runId: targetRun.runId, sequence: 12, replayed: false, followUp: true })
-      expect(await result(call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'x' }))).toMatchObject({ runId: targetRun.runId, followUp: true, delivery: 'queued' })
+      expect(await result(call('thread_send', { intent: 'note', threadId: 'target', runId: targetRun.runId, content: 'x' }))).toMatchObject({ runId: targetRun.runId, followUp: true, delivery: 'queued' })
       expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.anything(), expect.stringMatching(/runs after run .* had just finished/))
       // A steer the turn takes is a note presented to it.
       answers.steer = async () => ({ status: 'accepted', runId: targetRun.runId, sequence: 13, replayed: false })
-      const joined = await result(call('thread_steer', { threadId: 'target', runId: targetRun.runId, text: 'y' }))
+      const joined = await result(call('thread_send', { intent: 'note', threadId: 'target', runId: targetRun.runId, content: 'y' }))
       expect(joined).not.toHaveProperty('followUp')
       expect(joined).toMatchObject({ intent: 'note', delivery: 'presented' })
       expect(host.showAgentAction).toHaveBeenLastCalledWith({ threadId: 'target' }, expect.anything(), `steered run ${targetRun.runId}`)
     })
 
-    it('a queue_enqueue retried as thread_send to the same thread, by id or by address, queues under one key and sends nothing', async () => {
+    it('a queued thread_send uses the same key on retry by thread ID or address', async () => {
       const { call, host, queueCommands } = await world()
       const message = { content: 'next', expectedRevision: 'rev-0' }
-      await call('queue_enqueue', { threadId: 'target', ...message }, { toolCallId: 'mcp:queue-1' })
-      await call('thread_send', { thread: 'target', ...message }, { toolCallId: 'mcp:queue-1' })
       await call('thread_send', { threadId: 'target', ...message }, { toolCallId: 'mcp:queue-1' })
-      expect(queueCommands.map((entry) => [entry.threadId, entry.command.op, entry.options.clientRequestId])).toEqual(Array(3).fill(['target', 'enqueue', 'queue_enqueue:caller:mcp:queue-1']))
+      await call('thread_send', { thread: 'target', ...message }, { toolCallId: 'mcp:queue-1' })
+      expect(queueCommands.map((entry) => [entry.threadId, entry.command.op, entry.options.clientRequestId])).toEqual(Array(2).fill(['target', 'enqueue', 'queue_enqueue:caller:mcp:queue-1']))
       expect(host.sendToThread).not.toHaveBeenCalled()
       expect(host.steerRun).not.toHaveBeenCalled()
     })
@@ -296,8 +295,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const own = await fx.delegate(callerRun.runId, 'call-own')
       for (const id of [foreign.childThreadId, own.childThreadId]) threads.set(id, thread(id))
       for (const [name, args] of [
-        ['thread_steer', { threadId: foreign.childThreadId, runId: foreign.childRunId, text: 'x' }],
-        ['thread_interrupt', { threadId: foreign.childThreadId, runId: foreign.childRunId }]
+        ['thread_send', { intent: 'note', threadId: foreign.childThreadId, runId: foreign.childRunId, content: 'x' }],
+        ['thread_stop', { threadId: foreign.childThreadId, runId: foreign.childRunId }]
       ] as const) {
         const error = await denied(call(name, { ...args }))
         expect(error, name).toMatchObject({ code: 'mousse_scope_denied' })
@@ -308,8 +307,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       // Its own subagent is the caller's to stop or steer, once its run has started.
       fx.engine.markStarting(own.childRunId)
       fx.engine.markRunning(own.childRunId)
-      expect((await call('thread_interrupt', { threadId: own.childThreadId, runId: own.childRunId })).isError).toBeUndefined()
-      expect((await call('thread_steer', { threadId: own.childThreadId, runId: own.childRunId, text: 'x' })).isError).toBeUndefined()
+      expect((await call('thread_stop', { threadId: own.childThreadId, runId: own.childRunId })).isError).toBeUndefined()
+      expect((await call('thread_send', { intent: 'note', threadId: own.childThreadId, runId: own.childRunId, content: 'x' })).isError).toBeUndefined()
       expect(runs.caller).toBe(callerRun.runId)
     })
 
@@ -318,36 +317,30 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const own = await fx.delegate(callerRun.runId, 'call-own')
       threads.set(own.childThreadId, thread(own.childThreadId))
       // Not started yet: nothing to steer, as before.
-      expect(await denied(call('thread_steer', { threadId: own.childThreadId, runId: own.childRunId, text: 'x' }))).toMatchObject({ details: { conflict: 'steer_target_not_ready' } })
+      expect(await denied(call('thread_send', { intent: 'note', threadId: own.childThreadId, runId: own.childRunId, content: 'x' }))).toMatchObject({ details: { conflict: 'steer_target_not_ready' } })
       const pending = () => fx.engine.inbox.listPending(own.childThreadId).filter((row) => row.kind === 'agent_note')
-      const stale = () => [
-        call('thread_steer', { threadId: own.childThreadId, runId: own.childRunId, text: 'Also check the tests' }),
-        call('thread_send', { threadId: own.childThreadId, runId: own.childRunId, content: 'Also check the tests', intent: 'note' })
-      ]
+      const stale = () => call('thread_send', { threadId: own.childThreadId, runId: own.childRunId, content: 'Also check the tests', intent: 'note' })
       // The run ended: the thread is idle, and a note would start a turn there.
       fx.finish(own.childRunId)
-      for (const sent of stale()) expect(await denied(sent)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_not_active', expectedRunId: own.childRunId } })
+      expect(await denied(stale())).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_not_active', expectedRunId: own.childRunId } })
       // Another run started since: it is named, and it is not joined.
       const later = await fx.runningRun(own.childThreadId)
-      for (const sent of stale()) expect(await denied(sent)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_not_active', expectedRunId: own.childRunId, activeRunId: later.runId } })
+      expect(await denied(stale())).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_not_active', expectedRunId: own.childRunId, activeRunId: later.runId } })
       expect(pending()).toEqual([])
       expect(host.steerRun).not.toHaveBeenCalled()
       // The active run takes it.
-      expect((await call('thread_steer', { threadId: own.childThreadId, runId: later.runId, text: 'Also check the tests' })).isError).toBeUndefined()
+      expect((await call('thread_send', { intent: 'note', threadId: own.childThreadId, runId: later.runId, content: 'Also check the tests' })).isError).toBeUndefined()
     })
 
-    it('a steer to its own subagent that an older build accepted is replayed on retry, under either name, and posts nothing', async () => {
+    it('a retry of a recorded steer replays the receipt without posting a second note', async () => {
       const { call, result, fx, threads, host, callerRun } = await world()
       const own = await fx.delegate(callerRun.runId, 'call-own')
       threads.set(own.childThreadId, thread(own.childThreadId))
       fx.finish(own.childRunId)
       // What the old thread_steer left: a steer receipt under its own key.
       fx.engine.store.putReceipt({ clientRequestId: 'thread_steer:caller:mcp:steer-old', threadId: own.childThreadId, commandKind: 'steer', status: 'accepted', result: { runId: own.childRunId, sequence: 5 }, createdAt: new Date(0).toISOString() })
-      for (const [name, args] of [
-        ['thread_steer', { threadId: own.childThreadId, runId: own.childRunId, text: 'Also check the tests' }],
-        ['thread_send', { threadId: own.childThreadId, runId: own.childRunId, content: 'Also check the tests', intent: 'note' }]
-      ] as const)
-        expect(await result(call(name, { ...args }, { toolCallId: 'mcp:steer-old' })), name).toMatchObject({ intent: 'note', delivery: 'presented', runId: own.childRunId, sequence: 5, replayed: true })
+      const args = { threadId: own.childThreadId, runId: own.childRunId, content: 'Also check the tests', intent: 'note' }
+      expect(await result(call('thread_send', args, { toolCallId: 'mcp:steer-old' }))).toMatchObject({ intent: 'note', delivery: 'presented', runId: own.childRunId, sequence: 5, replayed: true })
       expect(fx.engine.inbox.listPending(own.childThreadId)).toEqual([])
       expect(host.steerRun).not.toHaveBeenCalled()
     })
@@ -358,8 +351,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const { call, denied, host } = await world({ botRole: (id: string) => (id === 'target' ? 'activation' : undefined) })
       for (const [name, args] of [
         ['thread_send', { threadId: 'target', content: 'x' }],
-        ['thread_steer', { threadId: 'target', runId: 'any', text: 'x' }],
-        ['thread_interrupt', { threadId: 'target', runId: 'any' }]
+        ['thread_send', { intent: 'note', threadId: 'target', runId: 'any', content: 'x' }],
+        ['thread_stop', { threadId: 'target', runId: 'any' }]
       ] as const) {
         const error = await denied(call(name, { ...args }))
         expect(error, name).toMatchObject({ code: 'mousse_scope_denied' })
@@ -399,8 +392,8 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       turns.register(appTurn({ threadId: 'caller', runId: callerRun.runId, bot: { check: (what: { tool: string }) => ({ ok: false, wall: wall(what.tool) }), skills: new Set(), appTools: new Set() } as never }))
       for (const [name, args] of [
         ['thread_send', { threadId: 'target', content: 'x' }],
-        ['thread_steer', { threadId: 'target', runId: 'any', text: 'x' }],
-        ['thread_interrupt', { threadId: 'target', runId: 'any' }]
+        ['thread_send', { intent: 'note', threadId: 'target', runId: 'any', content: 'x' }],
+        ['thread_stop', { threadId: 'target', runId: 'any' }]
       ] as const) {
         const outcome = await registry.call(name, { ...args }, request({ threadId: 'caller', runId: callerRun.runId }))
         expect(outcome.isError, name).toBe(true)
@@ -488,9 +481,9 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       expect(fx.engine.delegations.get(child.delegationId)!.status).toBe('result_available')
       expect(fx.engine.inbox.listPending('caller')).toHaveLength(1)
       // task_status from a helper asks the thread owner not to acknowledge; the thread's own call still does.
-      await registry.call('task_status', { subagent: child.childThreadId }, byHelper())
+      await registry.call('thread_wait', { subagent: child.childThreadId }, byHelper())
       expect(delegation.taskStatus).toHaveBeenLastCalledWith({ subagent: child.childThreadId }, { acknowledge: false })
-      await registry.call('task_status', { subagent: child.childThreadId }, request({ threadId: 'caller', runId: runs.caller }))
+      await registry.call('thread_wait', { subagent: child.childThreadId }, request({ threadId: 'caller', runId: runs.caller }))
       expect(delegation.taskStatus).toHaveBeenLastCalledWith({ subagent: child.childThreadId })
     })
 

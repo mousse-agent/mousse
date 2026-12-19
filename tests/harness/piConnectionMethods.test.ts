@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { describe, expect, it } from 'vitest'
-import { piRetiredOf } from '../../src/mms/harness/drivers/pi'
 import { piCredentialSubject, piRpcProfileOptions, type PiProfileAuth } from '../../src/mms/harness/drivers/pi/profile'
 import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
 import { PI_OAUTH_PROVIDERS } from '../../src/mms/harness/pi/oauthBroker'
@@ -99,7 +98,7 @@ describe('Pi connection methods', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-pi-methods-'))
     const auth = new ProviderAuthService(join(dir, 'auth.json'))
     try {
-      const offered = auth.getLoginOptions('oauth').map((option) => option.id).filter((id) => !piRetiredOf(id))
+      const offered = auth.getLoginOptions('oauth').map((option) => option.id)
       expect(offered).toContain('meta')
       for (const id of offered) expect(PI_OAUTH_PROVIDERS, id).toContain(id)
     } finally {

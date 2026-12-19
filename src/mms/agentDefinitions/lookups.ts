@@ -14,7 +14,7 @@ export class StaticAgentModelLookup implements AgentModelLookup {
 
   resolve(ref: AgentModelRef): AgentModelCapabilityProfile | null {
     const match = this.models.find(
-      (entry) => entry.ref.providerId === ref.providerId && entry.ref.modelId === ref.modelId
+      (entry) => entry.ref.instanceId === ref.instanceId && entry.ref.modelId === ref.modelId
     )
     if (!match) return null
     return {

@@ -1,7 +1,6 @@
 import type {
   AgentExecutionBudget,
-  AgentRuntimeAttemptUsage,
-  AgentRuntimeFallbackPolicy
+  AgentRuntimeAttemptUsage
 } from '../../shared/agents/execution'
 import { countLimited, NO_COUNT_LIMIT } from '../../shared/agents/defaults'
 import { AppError } from '../../shared/errors'
@@ -80,24 +79,6 @@ export function classifyProviderFailure(error: unknown): AgentFallbackRetryCateg
     return 'unavailable'
   }
   return undefined
-}
-
-export function canFallbackOrRetry(input: {
-  error: unknown
-  signal?: AbortSignal
-  dispatched: boolean
-  policy: AgentRuntimeFallbackPolicy
-  sameModel: boolean
-}): boolean {
-  if (input.dispatched) return false
-  if (isAbortError(input.error, input.signal)) return false
-  const category = classifyProviderFailure(input.error)
-  if (!category) return false
-  const retryOn = input.policy.retryOn
-  if (retryOn.length > 0) return retryOn.includes(category)
-  if (category === 'content_filter') return false
-  if (input.sameModel) return input.policy.retryCount > 0
-  return input.policy.enabled
 }
 
 export function orderedFallbackModels(

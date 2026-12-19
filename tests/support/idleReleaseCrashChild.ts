@@ -18,8 +18,7 @@ import { claudeAdapter, phase6Daemon } from '../run/phase6Fixture'
 
 const [mode, home, variant] = process.argv.slice(2) as ['first' | 'restart', string, 'before' | 'after' | undefined]
 process.env.MOUSSE_HOME = home
-process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {
   const start = Date.now()
@@ -37,7 +36,6 @@ const daemon = (pid: number) => {
     return `reply to ${input.prompt}`
   })
   const d = phase6Daemon(home, [adapter], { pid })
-  d.store.setSqliteStoreEnabled(true)
   d.orch.setPersistCallback((threadId) => {
     if (!threadId || !d.store.getThread(threadId) || !d.orch.hasSession(threadId)) return
     d.store.mutateThreadData(threadId, () => ({ messages: d.orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: d.orch.getNativeContext(threadId) }))

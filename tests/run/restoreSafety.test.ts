@@ -138,7 +138,7 @@ describe('undo and revert through the protocol (SPEC §16.3)', () => {
 
   it('refuses workspace_shared while another thread\'s live turn runs in the worktree', async () => {
     const { thread, workspace } = await threadWithAction('shared')
-    mms.orchestrator.setThreadModelOverride(thread.id, { llmProvider: 'openai', model: 'gpt-4o' })
+    mms.orchestrator.setThreadModelOverride(thread.id, { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-4o' })
     vi.spyOn(mms.orchestrator, 'liveWorkspaceClaims').mockReturnValue([{ threadId: 'reader', path: workspace, kind: 'live_cwd' }])
     await expect(client.request('actions.undoLatest', { threadId: thread.id })).rejects.toMatchObject({ code: 'workspace_shared' })
     expect(f.read(workspace)).toBe('agent code\n')

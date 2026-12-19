@@ -89,10 +89,8 @@ export interface BotFixture {
    * (`reconcileOnBoot`, a new daemon epoch) and then the bot engine (`reconcileOnStartup`), as `MmsProfileServices` does.
    * `crashed`: the last process never shut down (its daemon epoch has no end, and its runs are cut off by the boot);
    * otherwise it shut down cleanly first. `down`: how long Mousse was down (the clock moves on by it before the boot).
-   * `whileDown`: runs while both databases are closed (an older build's files, say), given the paths of the run database
-   * and `bots.db`.
    */
-  restart(options?: { crashed?: boolean; down?: number; whileDown?: (paths: { runDb: string; botsDb: string }) => void }): Promise<void>
+  restart(options?: { crashed?: boolean; down?: number }): Promise<void>
   close(): void
 }
 
@@ -226,11 +224,10 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
       if (fixture.oneShot.fail) throw new Error('model failed')
       return fixture.oneShot.answer ?? 'Inbox Helper'
     },
-    scheduleLabel: (when) => (when.kind === 'cron' && when.expr === '0 9 * * 1-5' ? 'every weekday · 09:00' : when.kind === 'interval' ? `every ${when.minutes} minutes` : when.expr),
     providerLabel: (instanceId) => (instanceId.startsWith('claude') ? 'Claude' : 'OpenAI')
   }
   // The one scheduler: bots' schedules are jobs in the shared store, handed to the engine's run lane.
-  const jobStore = new ScheduledJobStore(MousseConfigStore.load(join(base, 'mousse-home')))
+  const jobStore = new ScheduledJobStore(MousseConfigStore.loadProfile(join(base, 'mousse-home')))
   const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('bot tests run no agent jobs') } }, jobStore)
   scheduler.setClock(() => new Date(clock.now))
   const book = new BotScheduleBook({ jobs: scheduler, label: (when) => host.scheduleLabel!(when), now: () => new Date(clock.now) })
@@ -267,10 +264,8 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
         runs.markTerminal(run.runId, run.status === 'queued' ? 'cancelled' : 'interrupted', run.status === 'queued' ? { error: 'daemon_restart' } : { interruptedBy: 'daemon_restart' })
       runs.shutdown()
     }
-    const paths = { runDb: runDb.path, botsDb: store.db.path }
     store.close()
     runDb.close()
-    restart.whileDown?.(paths)
     clock.now += restart.down ?? 0
     pid += 1
     runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })

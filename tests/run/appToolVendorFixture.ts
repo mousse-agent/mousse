@@ -116,7 +116,7 @@ export async function vendorDaemon(adapters: ProviderAdapter[]) {
   await server.start()
   orch.setMcpAttachment(server)
   const thread = store.createThread('App tools')
-  orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+  orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
   let sends = 0
   const send = (content: string, mode: ChatMode = 'agent', threadId = thread.id) =>
     orch.send({ content, mode }, false, { threadId, clientRequestId: `send-${++sends}` })

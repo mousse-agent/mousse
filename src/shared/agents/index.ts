@@ -124,6 +124,5 @@ export type {
   AgentExecutionStatus,
   AgentRuntimeInput,
   AgentRuntimeResult,
-  AgentRuntimePort,
-  NativeAgentRuntimePort
+  AgentRuntimePort
 } from './execution'

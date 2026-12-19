@@ -20,7 +20,7 @@ import {
   type WorkflowNode,
   type WorkflowRetryPolicy
 } from '../../../shared/workflows'
-import { boundedJsonSchemaSubsetValidator } from '../schema/boundedJsonSchema'
+import { workflowJsonSchemaValidator } from '../schema/boundedJsonSchema'
 
 export interface ParsedManifest {
   manifest: WorkflowManifest
@@ -82,12 +82,12 @@ export function parseWorkflowManifest(source: unknown): ParsedManifest {
         ? source.instructionsFile
         : (diagnostics.push(diagnostic('INVALID_MANIFEST', 'instructionsFile must be a string')), undefined)
 
-  const inputSchemaResult = boundedJsonSchemaSubsetValidator.validateDocument(
+  const inputSchemaResult = workflowJsonSchemaValidator.validateDocument(
     source.inputSchema ?? { type: 'object', additionalProperties: false },
     '/inputSchema'
   )
   diagnostics.push(...inputSchemaResult.diagnostics)
-  const outputSchemaResult = boundedJsonSchemaSubsetValidator.validateDocument(
+  const outputSchemaResult = workflowJsonSchemaValidator.validateDocument(
     source.outputSchema ?? { type: 'object', additionalProperties: false },
     '/outputSchema'
   )

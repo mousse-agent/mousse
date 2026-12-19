@@ -453,7 +453,7 @@ describe.skipIf(process.platform !== 'win32')('Windows Git job ownership', () =>
       const observed = [...descendants, ...byLabel('helper'), ...byLabel('root')]
       expect(observed.every(alive)).toBe(true)
       if (mode === 'graceful shutdown') {
-        requestDaemonShutdown(daemon.home, daemon.owner!.token, 'test-windows-git-shutdown', { shared: true })
+        requestDaemonShutdown(daemon.home, daemon.owner!.token, 'test-windows-git-shutdown')
         await until(() => daemon!.done, Boolean, 12_000, daemon.output)
         expect(daemon.child.exitCode, daemon.output).toBe(0)
       } else {

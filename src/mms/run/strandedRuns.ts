@@ -18,7 +18,7 @@ export interface StrandedQueuedRun {
  * stranded: it waits on the message queue, or its send has not recorded the effect yet.
  *
  * Left to their owners: a queue item's send (`queueItemId`, re-drained by the message queue's own
- * recovery) and payloads of another kind (`wake`, `integration`: boot recovery settles those).
+ * recovery) and wake payloads (boot recovery settles those).
  */
 export function strandedQueuedRuns(
   store: RunStore,

@@ -305,18 +305,17 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     })
   })
 
-  it('cancels a queued integration run whose turn.start died, and leaves queued runs of other sources alone', async () => {
+  it('cancels a queued provider continuation whose turn.start died, and leaves queued runs of other sources alone', async () => {
     const first = daemon(10)
-    const integration = await first.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'req-int', source: 'integration' })
+    const continuation = await first.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'req-next', source: 'provider-continuation' })
     const gui = await first.engine.dispatch({ kind: 'send', threadId: 'p2', clientRequestId: 'req-gui', source: 'gui' })
-    if (integration.status !== 'accepted' || gui.status !== 'accepted') throw new Error('send rejected')
-    first.engine.outbox.enqueue({ threadId: 'p', runId: integration.runId, kind: 'turn.start', payload: { runId: integration.runId, threadId: 'p', input: 'integrate' } })
+    if (continuation.status !== 'accepted' || gui.status !== 'accepted') throw new Error('send rejected')
+    first.engine.outbox.enqueue({ threadId: 'p', runId: continuation.runId, kind: 'turn.start', payload: { runId: continuation.runId, threadId: 'p', kind: 'continuation' } })
     // Crash.
 
     const second = daemon(20)
-    expect(second.store.getRun(integration.runId)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } })
+    expect(second.store.getRun(continuation.runId)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } })
     expect(second.store.getRun(gui.runId)!.status).toBe('queued')
-    // Not a delegated child: the parent may request the integration again, so nothing is published as a failure.
     expect(second.boot.orphanedChildren).toEqual([])
   })
 
@@ -485,7 +484,7 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       const run = await running(first.engine, 't', 'req-1')
       ask(first.engine, 'r-1', 't', run.runId)
       // Settled with its delivery effect (the executor never ran), then the daemon crashed.
-      const settled = first.engine.approvals.settle('r-1', { permission: 'allow' }, { kind: 'user', via: 'gui' }, { enqueueDelivery: true })
+      const settled = first.engine.approvals.settle('r-1', { permission: 'allow' }, { kind: 'user', via: 'gui' })
       expect(settled).toMatchObject({ ok: true, decision: 'allow' })
       expect(first.engine.outbox.listForThread('t').map((effect) => effect.kind)).toEqual(['request.respond'])
 

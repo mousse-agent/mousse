@@ -41,7 +41,7 @@ let host: HTMLElement
 let home: string
 let service: SettingsStore
 
-const saved = () => new SettingsStore(MousseConfigStore.load(home)).get()
+const saved = () => new SettingsStore(MousseConfigStore.loadProfile(home)).get()
 const navItems = () => [...host.querySelectorAll<HTMLButtonElement>('.settings-nav-item')]
 const navItem = (label: string) => navItems().find((item) => item.textContent === label)!
 const control = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
@@ -58,7 +58,7 @@ const pick = async (label: string, option: string) => {
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'mousse-guardrails-'))
-  service = new SettingsStore(MousseConfigStore.load(home))
+  service = new SettingsStore(MousseConfigStore.loadProfile(home))
   let changed: Array<(settings: MousseSettings) => void> = []
   const settings = {
     get: async () => service.get(),

@@ -383,6 +383,8 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-quote > .bot-quote-mark { flex-shrink: 0; color: var(--quote-mark); }
 .bot-quote > strong { flex-shrink: 0; font-weight: 600; color: var(--text-primary); }
 .bot-quote > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A photo the quoted message carries: its icon, then "photo" or "N photos", in place of its file name. */
+.bot-quote-photo { display: inline-block; margin-right: 4px; vertical-align: -2px; }
 /* The header, the quote and the reply sit the same 7px apart (.chat-message-meta's margin). */
 .bot-reply-quote { max-width: min(100%, 520px); margin-bottom: 7px; text-align: left; }
 .bot-you > .bot-reply-quote { margin-bottom: 3px; }
@@ -672,7 +674,9 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 .bot-new-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .bot-new-runs-on-computer { color: var(--text-primary); }
-.bot-dialog .chat-dialog-heading { margin-bottom: 14px; }
+.chat-dialog.bot-look-dialog > .modal { width: 560px; }
+.chat-dialog.bot-memory-dialog > .modal { width: 520px; }
+.chat-dialog.new-bot-dialog > .modal { width: 600px; }
 .chat-dialog .bot-new-name::placeholder, .chat-dialog .bot-new-text::placeholder { color: var(--text-secondary); }
 .bot-new-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
 .bot-new-foot .chat-primary-button { margin-left: auto; padding: 9px 16px; display: inline-flex; align-items: center; gap: 6px; }

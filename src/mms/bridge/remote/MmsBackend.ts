@@ -17,7 +17,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
-import { normalizeContextSettings } from '../../../shared/settings'
+import { lastUsedChatModel, normalizeContextSettings } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
@@ -37,7 +37,6 @@ import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities
 import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
-import { withLegacySettledAt, withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
 import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, SubagentWorkspaceBinding, Thread, ThreadStartedFrom } from '../../../shared/types'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
@@ -201,11 +200,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async execute(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     const result = await this.executeFor(method, params, caller)
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
-    // A device that runs an older Mousse reads a thread's archive time only as `settledAt`.
     const reach = this.services.botReach
     // A mutation's result can be replayed from the ledger after a bot's Reach changes.
     const omitAnsweredAs = !reach || !caller || BRIDGE_REMOTE_METHODS[method].mutating
-    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs))
+    const shown = withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs)
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**
@@ -362,7 +360,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         globalSequence: this.revision,
         ...(person ? { connection: { id: `device:${person.node}`, capabilities: new Set<string>(), clientType: 'bridge' as const } } : {}),
         emitEvent: (type, data) => {
-          if (type === 'threads.updated') this.services.events.broadcast('threads:updated', data)
+          if (type === 'threads.updated') this.services.events.emit({ channel: 'threads:updated', data })
         }
       },
       method,
@@ -412,7 +410,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       { touch: false }
     )
     const thread = agent?.subagent && agent.hidden ? this.services.threads.setThreadHidden(updated.id, true) : updated
-    this.services.events.broadcast('threads:updated', { threads: this.services.threads.listAllThreads() })
+    this.services.events.emit({ channel: 'threads:updated', data: { threads: this.services.threads.listAllThreads() } })
     if (prepare === true && !started) this.prepareFor(caller.node, thread.id)
     return { ...result, thread }
   }
@@ -502,7 +500,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (rawLink !== undefined && !link) return { ok: false, error: 'Invalid checkout link.' }
     try {
       const project = s.projects.openProject(folder.real, checkoutLinkWithinPermission(link, caller ? this.deviceLimit?.(caller.node) ?? 'ask' : undefined))
-      s.events.broadcast('projects:updated', s.projects.listProjects())
+      s.events.emit({ channel: 'projects:updated', data: s.projects.listProjects() })
       return { ok: true, project }
     } catch (error) {
       if (error instanceof DomainRpcError) return { ok: false, error: error.message }
@@ -515,7 +513,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (!folder.ok) return folder
     const s = this.services
     const project = s.projects.setProjectPath(projectId, folder.real)
-    s.events.broadcast('projects:updated', s.projects.listProjects())
+      s.events.emit({ channel: 'projects:updated', data: s.projects.listProjects() })
     return { ok: true, project }
   }
   /**
@@ -570,7 +568,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       case 'composer.options':
         return this.composerOptions(params.threadId as string | undefined, params.projectId as string | undefined, caller)
       case 'threads.setModel': {
-        const model = params.model as { instanceId?: string; llmProvider?: string; model: string; effort?: string }
+        const model = params.model as { instanceId: string; model: string; effort?: string }
         try {
           // Unknown or disabled instances are refused before anything is stored.
           const override = s.providerInstances.overrideFor(model)
@@ -581,7 +579,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
             scope: projectId ? { kind: 'project', projectId } : { kind: 'device' }
           })
           const modelOverride = s.orchestrator.setThreadModelOverride(threadId, override)
-          s.events.broadcast('threads:updated', { threads: s.threads.listAllThreads() })
+          s.events.emit({ channel: 'threads:updated', data: { threads: s.threads.listAllThreads() } })
           return { ok: true, modelOverride: modelOverride ?? null }
         } catch (error) {
           return failure(error)
@@ -674,18 +672,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       // In the scope `threads.setModel` and a first send check a pick in, so the picker offers what they take.
       s.harness?.llmProviders(project ? { kind: 'project', projectId: project } : { kind: 'device' })
     ])
-    const provider = settings.provider
     return {
       providers: providers ?? [],
-      defaultModel: provider?.model
-        ? {
-            ...(provider.instanceId ? { instanceId: provider.instanceId } : {}),
-            llmProvider: provider.llmProvider,
-            model: provider.model,
-            ...(provider.effort ? { effort: provider.effort } : {}),
-            ...(provider.name ? { name: provider.name } : {})
-          }
-        : null,
+      defaultModel: lastUsedChatModel(settings) ?? null,
       modes: REMOTE_CHAT_MODES,
       // What a turn written from here runs in: this computer's default mode, and the most it lets the asking device
       // have. A window shows the stricter of the two for a thread that has no mode of its own.
@@ -735,29 +724,27 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async warm(threadId: string, options: { newestOnly?: boolean } = {}): Promise<void> {
     const s = this.services
     if (!this.remoteThread(threadId) || s.orchestrator.hasSession(threadId)) return
-    if (s.threads.usesThreadDb(threadId)) {
-      const { maxBytes: budget, limit } = snapshotLimits(options)
-      // Counted before the read: a save by this process after it means the page may miss what was saved.
-      const saves = s.threads.threadDbSaveCount(threadId)
-      // An index range of the newest rows: the older ones are not read.
-      const page = await s.threads.readMessagePage(threadId, {
-        limit,
-        maxBytes: budget,
-        images: true,
-        imageBudget: REMOTE_MESSAGE_IMAGES_MAX_CHARS
-      })
-      // A page showing work still running loads the thread after all: loading it settles work a previous daemon
-      // left running.
-      if (page && !page.messages.some(isOpenActivityRow)) {
-        const key = `${budget}:${threadId}`
-        this.pages.delete(key)
-        this.pages.set(key, { page, saves, readAt: Date.now() })
-        for (const stale of this.pages.keys()) {
-          if (this.pages.size <= WARM_PAGES_MAX) break
-          this.pages.delete(stale)
-        }
-        return
+    const { maxBytes: budget, limit } = snapshotLimits(options)
+    // Counted before the read: a save by this process after it means the page may miss what was saved.
+    const saves = s.threads.threadDbSaveCount(threadId)
+    // An index range of the newest rows: the older ones are not read.
+    const page = await s.threads.readMessagePage(threadId, {
+      limit,
+      maxBytes: budget,
+      images: true,
+      imageBudget: REMOTE_MESSAGE_IMAGES_MAX_CHARS
+    })
+    // A page showing work still running loads the thread after all: loading it settles work a previous daemon
+    // left running.
+    if (page && !page.messages.some(isOpenActivityRow)) {
+      const key = `${budget}:${threadId}`
+      this.pages.delete(key)
+      this.pages.set(key, { page, saves, readAt: Date.now() })
+      for (const stale of this.pages.keys()) {
+        if (this.pages.size <= WARM_PAGES_MAX) break
+        this.pages.delete(stale)
       }
+      return
     }
     await s.threads.warmThread(threadId)
   }
@@ -790,7 +777,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async messagesBefore(threadId: string, before: string, limit: number): Promise<unknown> {
     if (!this.remoteThread(threadId)) throw new NetError('stream_unknown', 'Thread not found.')
     const s = this.services
-    const fromDatabase = !s.orchestrator.hasSession(threadId) && s.threads.usesThreadDb(threadId)
+    const fromDatabase = !s.orchestrator.hasSession(threadId)
     let page: { messages: ChatMessage[]; earlier?: EarlierMessages } | undefined = fromDatabase
       ? await s.threads.readMessagePage(threadId, { before, limit, maxBytes: PHONE_MESSAGES_PAGE_BYTES, images: true })
       : undefined
@@ -818,7 +805,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       found = this.remoteThread(threadId)
     // A thread a bot started names that bot to a reader that reaches it; with no reader (a stream any device may read),
     // only when every device does.
-    const thread = found && withLegacySettledAt(withHiddenBots(found, s.botReach?.hiddenFor(options.reader), !s.botReach || !options.reader))
+    const thread = found && withHiddenBots(found, s.botReach?.hiddenFor(options.reader), !s.botReach || !options.reader)
     if (!thread) throw new NetError('stream_unknown', 'Thread not found.')
     const pause = s.orchestrator.getTurnState(threadId).pause
     const limits = snapshotLimits(options)

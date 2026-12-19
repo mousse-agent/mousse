@@ -31,7 +31,7 @@ import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 const BADGE: PendingUserQuestions['questions'] = [{ id: 'colour', prompt: 'Which colour for the badge?', options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }] }]
 const USER = { kind: 'user' as const, via: 'gui' as const }
 

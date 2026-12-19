@@ -209,7 +209,7 @@ export class AgentChatService {
       conversation: { id, kind: input.kind, name, threadId: thread.id, projectId: input.projectId, participants,
         createdAt: at, updatedAt: at, messages: [] } }
     this.store.write(record)
-    this.options.services.events.broadcast('threads:updated', this.options.services.threads.listAllThreads())
+    this.options.services.events.emit({ channel: 'threads:updated', data: this.options.services.threads.listAllThreads() })
     this.changed()
     return this.get(id)
   }

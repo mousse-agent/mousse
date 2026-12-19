@@ -44,8 +44,8 @@ export interface SpaceProfileOptions {
     | 'connectChannel'
     | 'connectDomainSession'
     | 'publish'
-    | 'assertFeature'
-    | 'featureEnabled'
+    | 'assertEnabled'
+    | 'v1On'
   > & {
     quiesceSpaceStreams?(
       space: SpaceId,
@@ -562,7 +562,7 @@ export class SpaceProfileService {
   }
   canStartSpaceWork(space: SpaceId): boolean {
     return (
-      this.options.net.featureEnabled('netSpaces') &&
+      this.options.net.v1On() &&
       !this.stopped &&
       !this.archiveFences.has(space) &&
       this.host.options.archiveAccess?.(space, 'write') !== false &&

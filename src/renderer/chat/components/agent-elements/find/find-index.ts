@@ -3,7 +3,7 @@ import { readSubagentNotice } from "../../../adapters/subagentNotice";
 import { readSettleNoticeMeta } from "../../../adapters/settleNotice";
 import { isTextPart } from "../utils/assistant-blocks";
 import { markdownToSearchBlocks, plainTextToSearchBlocks } from "./search-text";
-import { splitSentMessage } from "../../../../lib/composerQuotes";
+import { splitSentQuotes } from "../../../../lib/composerQuotes";
 import { hasLiveText, liveTextOver } from "../../../../stores/liveTextStore";
 
 /** A turn as the list groups it, with the key its row is mounted under. */
@@ -286,7 +286,7 @@ function readParts(message: UIMessage, math: boolean): SearchablePart[] {
       .map((part) => part.text)
       .join("");
     // The bubble draws the prompt as Markdown, each quote it replied to as a pill: find reads what it shows.
-    const blocks = splitSentMessage(text).flatMap((segment) =>
+    const blocks = splitSentQuotes(text).flatMap((segment) =>
       segment.kind === "quote" ? plainTextToSearchBlocks(segment.text) : markdownToSearchBlocks(segment.text, { math, person: true }));
     return blocks.length > 0 ? [{ partIndex: 0, blocks }] : [];
   }

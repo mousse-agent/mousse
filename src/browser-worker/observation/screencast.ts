@@ -190,8 +190,6 @@ interface Watcher {
   /** When it last asked. */
   seenAt: number
   waiting?: Waiting
-  /** A legacy reader (`frame`): it takes the latest when it asks and never waits. */
-  legacy?: boolean
   /** New to this tab: its first answer carries the tab's state and picture whatever it passed. */
   fresh: boolean
 }
@@ -358,12 +356,11 @@ export class ViewerCaptures {
   }
 
   /**
-   * The latest picture of a tab for a reader that asks each time (`frame`, the older view), starting
-   * the tab's capture when needed. Undefined until there is one: the caller takes it then (`keep`).
+   * The latest picture for a one-shot read, starting the tab's capture if needed.
+   * Until it paints, the caller can supply a picture with `keep`.
    */
   async latest(info: ViewerTabInfo, maxWidth: number): Promise<{ picture?: ViewerPicture; viewport: { width: number; height: number } }> {
-    const watcher = this.watcher(`legacy:${info.cdpSessionId}`, info)
-    watcher.legacy = true
+    const watcher = this.watcher(`frame:${info.cdpSessionId}`, info)
     watcher.maxWidth = maxWidth
     watcher.seenAt = this.now()
     const capture = watcher.capture
@@ -885,8 +882,7 @@ export class ViewerCaptures {
 
   /**
    * A watcher took the latest picture: Chromium may paint again. A new picture, taken for the first
-   * time, means a still page gets its sharp picture soon; a reader asking again for the same one
-   * (an older view, every 40 ms) does not put that off.
+   * time, means a still page gets its sharp picture soon, even if a reader asks for the same one again.
    */
   private handed(capture: TabCapture): void {
     const held = capture.held.splice(0)

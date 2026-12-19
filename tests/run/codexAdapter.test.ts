@@ -1,3 +1,4 @@
+import { approvalWorker } from '../support/approvalWorker'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -741,14 +742,15 @@ describe('CodexAdapter', () => {
           const run = engine.getActiveRun(threadId)
           return run ? { runId: run.runId, instanceId: 'codex', provider: 'codex', origin: 'interactive', permissionMode: mode, approvals: 'ask', startedByPerson: true } : null
         },
-        effectDelivery: () => false,
         continuationDue: () => undefined
       })
       const sent = await engine.dispatch({ kind: 'send', threadId: 'thread-1', clientRequestId: 'codex-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)
-      return { engine, close: () => db.close() }
+      const worker = approvalWorker(engine, questions)
+      worker.start()
+      return { engine, close: async () => { await worker.stop(); db.close() } }
     }
 
     it('answers the exact command again without asking, and still asks for another command, folder or file change', async () => {
@@ -771,7 +773,7 @@ describe('CodexAdapter', () => {
         expect(asked[0]!.questions[0]!.options.map((option) => option.id)).toEqual(['allow', 'allow_always', 'reject'])
         expect(engine.approvals.listRules('thread-1')).toEqual([expect.objectContaining({ permissionKey: 'codex:command', grantedUnder: 'ask' })])
       } finally {
-        close()
+        await close()
       }
     })
 
@@ -809,7 +811,7 @@ describe('CodexAdapter', () => {
         ])
         expect(engine.approvals.listRules('thread-1')).toHaveLength(1)
       } finally {
-        close()
+        await close()
       }
     })
 
@@ -836,7 +838,7 @@ describe('CodexAdapter', () => {
         expect(asked.map((request) => request.questions[0]!.options.map((option) => option.id).join())).toEqual(['allow,allow_always,reject', 'allow,reject'])
         expect(engine.approvals.listRules('thread-1')).toHaveLength(1)
       } finally {
-        close()
+        await close()
       }
     })
 
@@ -856,7 +858,7 @@ describe('CodexAdapter', () => {
         expect(asked.map((request) => request.questions[0]!.options.map((option) => option.id))).toEqual([['allow', 'reject'], ['allow', 'reject']])
         expect(engine.approvals.listRules('thread-1')).toEqual([])
       } finally {
-        close()
+        await close()
       }
     })
   })

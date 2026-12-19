@@ -172,7 +172,7 @@ describe('a turn in the thread\'s own worktree', () => {
     }
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Own start', project.id, undefined, placement === 'project-folder' ? { worktreeEnabled: false } : {})
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     if (placement === 'shared') d.orch.getOrCreateSession(thread.id).sharedWorkspace = { path: projectDir, parentThreadId: 'parent', access: 'write' }
     if (placement === 'primary') d.orch.getOrCreateSession(thread.id).primaryCheckout = { path: projectDir }
     const threadDir = d.store.getThreadDir(thread.id)

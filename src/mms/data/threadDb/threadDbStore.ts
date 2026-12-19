@@ -485,12 +485,12 @@ export class ThreadDbStore {
    * Writes what differs between `change` and the stored thread, in one transaction, and returns once it is on disk.
    * Throws if it could not be saved; memory then still describes what is on disk.
    */
-  save(dir: string, change: ThreadDataChange, info?: Record<string, string>): SaveStats {
+  save(dir: string, change: ThreadDataChange): SaveStats {
     for (let attempt = 0; ; attempt++) {
       const entry = this.fresh(dir)
       const plan = this.plan(entry, change)
       const collectDue = Date.now() - (this.collectedAt.get(dir) ?? 0) > COLLECT_INTERVAL_MS
-      if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length && !info) {
+      if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length) {
         // Nothing to write; unused blobs are still collected when that is due.
         if (collectDue) {
           this.client.callSync('collectBlobs', dir)
@@ -499,7 +499,6 @@ export class ThreadDbStore {
         this.registerObjects(entry, plan, [])
         return (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
       }
-      if (info) plan.request.info = info
       // Blobs no row needs any more are collected at least hourly, also when no blob-bearing row changed now
       // (an attachment removed while its blob was still too new to collect).
       if (collectDue) plan.request.collectBlobs = true

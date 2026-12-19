@@ -186,7 +186,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       read: () => text('thread_read', { threadId }),
       send: () => text('thread_send', { threadId, content: 'Please check this.' }),
       wait: () => text('thread_wait', { threadId, timeoutMs: 1 }),
-      stop: () => text('thread_interrupt', { threadId, runId: 'run-x' }),
+      stop: () => text('thread_stop', { threadId, runId: 'run-x' }),
       archive: () => text('thread_archive', { threadId }),
       terminal: () => text('terminal_read', { threadId })
     }
@@ -207,7 +207,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(vi.mocked(host.stopRun!).mock.calls.length).toBe(ok.stop ? 1 : 0)
     expect(vi.mocked(host.setThreadArchived!).mock.calls.length).toBe(ok.archive ? 1 : 0)
     // Hiding reaches what archiving does (the service then holds it to threads the bot started).
-    expect((await text('thread_hide', { threadId })).error, `hide ${threadId}`).toBe(!ok.archive)
+    expect((await text('thread_update', { hidden: true, threadId })).error, `hide ${threadId}`).toBe(!ok.archive)
     expect(vi.mocked(host.setThreadHidden!).mock.calls.length).toBe(ok.archive ? 1 : 0)
   })
 
@@ -229,7 +229,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const open = vi.fn(() => ({ jobId: 'job_1' }))
     const { text, host } = await world({ threads: 'all', wakes: { add }, jobs: { open } })
     vi.mocked(host.createThread!).mockResolvedValueOnce({ threadId: 'new-1', projectId: 'p1', title: 'Fix login', workspace: 'new_worktree', runsIn: 'worktree', model: null, permissionMode: 'full', replayed: false, firstMessage: { sent: true, runId: 'run-y', sequence: 1, queued: false, replayed: false } })
-    const made = JSON.parse((await text('thread_create', { projectId: 'p1', title: 'Fix login', firstMessage: 'Fix the login redirect.', notify: true })).text)
+    const made = JSON.parse((await text('thread_create', { kind: 'thread', projectId: 'p1', title: 'Fix login', message: 'Fix the login redirect.', notify: true })).text)
     expect(made.job).toEqual({ jobId: 'job_1', next: BOT_JOB_NEXT })
     expect(made.notify).toBeUndefined()
     expect(open).toHaveBeenLastCalledWith('b1', 'act-1', { threadId: 'new-1', title: 'Fix login', project: 'Web app', sent: 'Fix the login redirect.' })
@@ -326,7 +326,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(Object.keys((listed.inputSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(['kind', 'title', 'brief', 'projectId']))
     // Each kind's own calls fit it: a thread (kind named or not) and work on a model from model_list.
     const fits = new Ajv({ strict: false }).compile(listed.inputSchema)
-    for (const args of [{ kind: 'thread', projectId: 'p1', title: 'Quick check', firstMessage: 'Check.', model: 'opus' }, { projectId: 'p1', title: 'Quick check' }, { kind: 'subagent', title: 'Reader', brief: 'Read the logs', model: { instanceId: 'claude', model: 'opus' } }])
+    for (const args of [{ kind: 'thread', projectId: 'p1', title: 'Quick check', message: 'Check.', model: 'opus' }, { kind: 'thread', projectId: 'p1', title: 'Quick check' }, { kind: 'subagent', title: 'Reader', brief: 'Read the logs', model: { instanceId: 'claude', model: 'opus' } }])
       expect(fits(args), JSON.stringify(fits.errors)).toBe(true)
     // This chat turn's grant holds no work_start: the bot's own tool refuses it, in the form it is listed, and nothing falls back to a subagent.
     const refused = await text('thread_create', { kind: 'subagent', title: 'Reader', brief: 'Read the logs' })
@@ -334,15 +334,14 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(refused.text).toMatch(/thread_create with kind "subagent"/)
     expect(host.createThread).not.toHaveBeenCalled()
     // Its kind thread keeps hidden (#2003): a bot\'s thread is its own.
-    expect(JSON.parse((await text('thread_create', { kind: 'thread', projectId: 'p1', title: 'Quick check', firstMessage: 'Check.', hidden: true })).text)).toMatchObject({ threadId: 'new-1' })
+    expect(JSON.parse((await text('thread_create', { kind: 'thread', projectId: 'p1', title: 'Quick check', message: 'Check.', hidden: true })).text)).toMatchObject({ threadId: 'new-1' })
     expect(host.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ hidden: true }), expect.anything())
   })
 
   // Where a local thread starts, as the tool reads the call before it asks the host: a project by its ID or null for No
-  // project, never a guess; a worktree only in a project. A call that names no kind (an older caller) still works.
+  // project, never a guess; a worktree only in a project.
   const places: Array<[string, Record<string, unknown>, { projectId: string | null } | RegExp]> = [
     ['a project by its ID, kind thread', { kind: 'thread', projectId: 'p1' }, { projectId: 'p1' }],
-    ['a project by its ID, no kind (an older call)', { projectId: 'p1' }, { projectId: 'p1' }],
     ['No project', { kind: 'thread', projectId: null }, { projectId: null }],
     ['no projectId', { kind: 'thread' }, /Give projectId: a project's ID from thread_list.*or null to start the thread in No project/],
     ['an empty projectId', { kind: 'thread', projectId: ' ' }, /Give projectId/],
@@ -350,32 +349,16 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     ['No project with a worktree', { kind: 'thread', projectId: null, workspace: 'new_worktree' }, /new_worktree" needs a project/]
   ]
 
-  it("a bot's work_stop, or thread_stop with a runId, runs only through the bot port: without it, refused, and no run stops; an agent has no work_stop", async () => {
+  it("uses the bot port to stop a bot's work", async () => {
     const { text, host } = await world({ threads: 'all', port: false })
-    for (const [name, args] of [['work_stop', { runId: 'w1' }], ['work_stop', { workId: 'w1' }], ['thread_stop', { runId: 'w1' }]] as const) {
-      const refused = await text(name, args)
-      expect(refused, name).toEqual({ error: true, text: 'Only a bot can use this.' })
-    }
-    // Naming an ordinary thread, by id or address, with its run: the bot's own tool takes no thread, and the thread's
-    // Stop never runs in its place.
-    for (const args of [{ threadId: 'mine', runId: 'run-mine' }, { thread: 'mine', runId: 'run-mine' }]) {
-      const refused = await text('work_stop', args)
-      expect(refused, JSON.stringify(args)).toEqual({ error: true, text: "work_stop is your own work's tool and takes no thread. To reach a thread, call thread_stop." })
-    }
+    expect(await text('thread_stop', { runId: 'w1' })).toEqual({ error: true, text: 'Only a bot can use this.' })
     expect(host.stopRun).not.toHaveBeenCalled()
-    // An agent's thread: the bot's old name is no tool of its own.
-    const mine = await fx!.runningRun('mine')
-    const { registry: agents, turns, request } = appToolRegistry(fx!.engine, fakeAppToolHost({ threadMeta: (id) => thread(id) }).host, {})
-    turns.register(appTurn({ threadId: 'mine', runId: mine.runId }))
-    const agent = await agents.call('work_stop', { runId: 'w1' }, request({ threadId: 'mine', runId: mine.runId }))
-    expect(refusalOf(agent)).toMatchObject({ code: 'unknown_tool', message: "work_stop is a personal bot's tool; you have no tool by that name." })
-    expect(agents.resolveCall('work_stop', { runId: 'w1' }, { threadId: 'mine', runId: mine.runId })).toMatchObject({ refused: { isError: true } })
   })
 
   it('a chat turn no person started reads threads but never starts, messages or stops one', async () => {
     const { text, host } = await world({ threads: 'read' })
     expect((await text('thread_list', {})).error).toBe(false)
-    for (const [name, args] of [['thread_create', { projectId: 'p1', title: 'X', firstMessage: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }], ['thread_interrupt', { threadId: 'mine', runId: 'r1' }], ['thread_archive', { threadId: 'mine' }], ['thread_hide', { threadId: 'mine' }]] as const)
+    for (const [name, args] of [['thread_create', { kind: 'thread', projectId: 'p1', title: 'X', message: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }], ['thread_stop', { threadId: 'mine', runId: 'r1' }], ['thread_archive', { threadId: 'mine' }], ['thread_update', { threadId: 'mine', hidden: true }]] as const)
       expect(await text(name, args), name).toEqual({ error: true, text: BOT_THREADS_NOT_OWNER_TEXT })
     expect(host.createThread).not.toHaveBeenCalled()
     expect(host.sendToThread).not.toHaveBeenCalled()
@@ -397,7 +380,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect((await listed({})).models).toBeUndefined()
     expect((await listed({ status: 'idle' })).models).toBeUndefined()
     off = true
-    for (const [name, args] of [['thread_list', {}], ['thread_read', { threadId: 'mine' }], ['thread_create', { projectId: 'p1', title: 'X', firstMessage: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }]] as const) {
+    for (const [name, args] of [['thread_list', {}], ['thread_read', { threadId: 'mine' }], ['thread_create', { kind: 'thread', projectId: 'p1', title: 'X', message: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }]] as const) {
       const refused = await text(name, args)
       expect(refused.error, name).toBe(true)
       expect(refused.text, name).toBe(SWITCHED_OFF_TEXT)
@@ -465,7 +448,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   it('through use_tool, every refusal is the one a direct call gets, and nothing runs', async () => {
     const { text, host } = await world({ threads: 'read', catalogue: 'use_tool' })
-    for (const [name, args] of [['thread_send', { threadId: 'mine', content: 'Hi' }], ['thread_steer', { threadId: 'mine', runId: 'r1', content: 'Hi' }], ['thread_hide', { threadId: 'mine' }]] as const) {
+    for (const [name, args] of [['thread_send', { threadId: 'mine', content: 'Hi' }], ['thread_send', { threadId: 'mine', runId: 'r1', intent: 'note', content: 'Hi' }], ['thread_update', { threadId: 'mine', hidden: true }]] as const) {
       expect(await text(name, args), name).toEqual({ error: true, text: BOT_THREADS_NOT_OWNER_TEXT })
       expect(await text('use_tool', { tool: name, arguments: args }), name).toEqual({ error: true, text: BOT_THREADS_NOT_OWNER_TEXT })
     }
@@ -483,7 +466,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   it('through use_tool, the clientRequestId inside its arguments is the retry key, as for a direct call over MCP', async () => {
     const { text, host } = await world({ threads: 'all', catalogue: 'use_tool' })
-    const create = (key: string) => text('use_tool', { tool: 'thread_create', arguments: { projectId: 'p1', title: 'Fix login', firstMessage: 'Look.', clientRequestId: key } })
+    const create = (key: string) => text('use_tool', { tool: 'thread_create', arguments: { kind: 'thread', projectId: 'p1', title: 'Fix login', message: 'Look.', clientRequestId: key } })
     for (const key of ['k1', 'k1', 'k2']) expect((await create(key)).error, key).toBe(false)
     const keys = vi.mocked(host.createThread!).mock.calls.map((made) => made[1].clientRequestId)
     // The two calls under k1 are one request to the service, keyed as Mousse's MCP server keys a direct call (`mcp:<key>`).
@@ -542,7 +525,7 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
     turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority }))
     const call = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: 'home', runId: homeRun.runId }))
 
-    const stopped = await call('thread_interrupt', { threadId: 'work', runId: workRun.runId })
+    const stopped = await call('thread_stop', { threadId: 'work', runId: workRun.runId })
     expect(stopped.isError, stopped.text).toBeFalsy()
     expect(port.stopBotWork).toHaveBeenCalledWith('act-9')
     expect(fake.host.stopRun).not.toHaveBeenCalled()
@@ -552,7 +535,7 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
       expect(sent.isError, intent).toBeFalsy()
     }
     // The old thread_steer is a note.
-    const steered = await call('thread_steer', { threadId: 'work', runId: workRun.runId, text: 'And quiet.' })
+    const steered = await call('thread_send', { intent: 'note', threadId: 'work', runId: workRun.runId, content: 'And quiet.' })
     expect(steered.isError, steered.text).toBeFalsy()
     // Credited to the bot turn that sent it, once per request. A note is the bot's own, never the owner's words, even on a
     // turn the owner started: only a message (work) may carry what the owner asked.
