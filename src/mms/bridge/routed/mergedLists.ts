@@ -197,10 +197,17 @@ export interface MergedListsOptions {
    */
   botOf?(threadId: string): { botId: string; name: string } | undefined
   /**
-   * Rows a bot started (`botOf`) changed status, or their status is no longer known (the computer went offline, its
-   * rows were dropped): called with the bot's threads here that started them, so the bot reads its threads again.
+   * The bot that launched thread `threadId` (its own id there) on computer `node`, from this computer's record of the
+   * launch (`RemoteLaunchRecord.senderBot`): a row whose launcher no longer names a bot (`botOf`, its chat was reset)
+   * still names the bot that started it.
    */
-  botRowsChanged?(launcherThreadIds: readonly string[]): void
+  launchedBotOf?(node: string, threadId: string): { botId: string; name: string } | undefined
+  /**
+   * Rows a bot started (`botOf`) changed status, or their status is no longer known (the computer went offline, its
+   * rows were dropped): called with the bot's threads here that started them and the bot each row names, so the bot
+   * reads its threads again.
+   */
+  botRowsChanged?(rows: ReadonlyArray<{ launcherThreadId: string; botId: string }>): void
 }
 
 /** The shape every snapshot is checked against before any row is made from it. */
@@ -519,7 +526,7 @@ export class MergedLists implements RemoteListsPort {
       this.cleared = true
       this.safely(() => this.options.store.dropCaches())
     }
-    const launchers = new Set<string>()
+    const launchers = new Map<string, string>()
     for (const c of this.computersByNode.values()) {
       this.detach(c, false)
       c.snapshot = undefined
@@ -1041,7 +1048,7 @@ export class MergedLists implements RemoteListsPort {
     })
     const threadsChanged = !sameMap(c.threads, threads)
     // The bots whose rows came, went or changed here: each reads its threads again, with their statuses below.
-    const launchers = new Set<string>()
+    const launchers = new Map<string, string>()
     if (threadsChanged) {
       this.botLaunchers(c, [...c.threads.keys()].filter((id) => c.threads.get(id) !== threads.get(id)), launchers)
       for (const [id, row] of threads) if (c.threads.get(id) !== row) this.botLauncher(row, launchers)
@@ -1162,9 +1169,11 @@ export class MergedLists implements RemoteListsPort {
   private withBot(row: Thread): Thread {
     const agent = row.startedFrom?.agent
     const self = this.options.self()
-    if (!agent || agent.subagent || !self || row.startedFrom?.node !== self || !this.options.botOf) return row
+    if (!agent || agent.subagent || !self || row.startedFrom?.node !== self || (!this.options.botOf && !this.options.launchedBotOf)) return row
     try {
-      const bot = this.options.botOf(agent.thread)
+      // The launcher's bot now, else the bot this computer recorded launching it (`launchedBotOf`).
+      const remoteId = row.node ? parseQualifiedId(row.id)?.id : undefined
+      const bot = this.options.botOf?.(agent.thread) ?? (remoteId ? this.options.launchedBotOf?.(row.node!, remoteId) : undefined)
       if (bot) row.startedByBot = { botId: bot.botId, name: bot.name, node: self }
     } catch {
       // Without its bot the row is listed as it came.
@@ -1172,22 +1181,23 @@ export class MergedLists implements RemoteListsPort {
     return row
   }
 
-  /** The bot's thread here that started `row`, added to `into` when a bot started it (`withBot`). */
-  private botLauncher(row: Thread | undefined, into: Set<string>): void {
-    const launcher = row?.startedByBot ? row.startedFrom?.agent?.thread : undefined
-    if (launcher) into.add(launcher)
+  /** The bot's thread here that started `row`, with the bot it names (`withBot`), added to `into` when a bot started it. */
+  private botLauncher(row: Thread | undefined, into: Map<string, string>): void {
+    const bot = row?.startedByBot?.node !== undefined ? row.startedByBot.botId : undefined
+    const launcher = bot ? row?.startedFrom?.agent?.thread : undefined
+    if (launcher && bot) into.set(launcher, bot)
   }
 
-  /** The bots' threads here that started the rows `ids` of `c`. */
-  private botLaunchers(c: Computer, ids: Iterable<string>, into = new Set<string>()): Set<string> {
+  /** The bots' threads here that started the rows `ids` of `c`, each with its bot. */
+  private botLaunchers(c: Computer, ids: Iterable<string>, into = new Map<string, string>()): Map<string, string> {
     for (const id of ids) this.botLauncher(c.threads.get(id), into)
     return into
   }
 
-  private noteBotRows(launchers: ReadonlySet<string>): void {
+  private noteBotRows(launchers: ReadonlyMap<string, string>): void {
     if (!launchers.size || !this.options.botRowsChanged) return
     try {
-      this.options.botRowsChanged([...launchers])
+      this.options.botRowsChanged([...launchers].map(([launcherThreadId, botId]) => ({ launcherThreadId, botId })))
     } catch {
       // A bot that reads its threads again never fails the lists.
     }

@@ -501,7 +501,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     proxiedServers: {}, toolRules: {}, warnings: []
   })
   const personTurn = (run: Rig, prompt: string, token: string, extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
-    run.service.chat({ threadId: 'thread', cwd: run.dirs.work, model: 'claude-sonnet-4-5', prompt, permissionMode: 'full', history: '', mcp: { url: `${run.mcp.url}/mcp`, token }, integrations: userServers(run), onText: () => undefined, ...extra })
+    run.service.chat({ threadId: 'thread', cwd: run.dirs.work, model: 'claude-sonnet-4-5', prompt, permissionMode: 'full', mcp: { url: `${run.mcp.url}/mcp`, token }, integrations: userServers(run), onText: () => undefined, ...extra })
 
   /** Nothing of a credential where another process, or a command Claude runs, can read it. */
   const clean = (process: Started) => {
@@ -535,9 +535,12 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     // Made before Claude Code starts, so the reader can look in it even when no pipe is left.
     mkdirSync(fifoRoot, { recursive: true, mode: 0o700 })
     plans.first[plans.first.length - 1] = readsCommand(run.reader, fifoRoot)
+    let head: string | null = null
+    let seq = 0
     const turn = async (prompt: string, token: string) => {
-      const text = await personTurn(run, prompt, token)
-      run.service.commitConversation('thread', '')
+      const text = await personTurn(run, prompt, token, head ? { headEntryId: head } : {})
+      head = `h${++seq}`
+      run.service.commitConversation('thread', head)
       return text
     }
     // Another process of the same user, while the turn runs and Claude Code has read its servers: it tries Claude Code's
@@ -596,8 +599,8 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     // and names the dropped one as no longer available (2.1.353; earlier ones kept offering it).
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] })
     expect(await personTurn(run, 'PLAN:first', TOKEN, { integrations: undefined })).toContain('done')
-    run.service.commitConversation('thread', '')
-    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { integrations: undefined })).toContain('done')
+    run.service.commitConversation('thread', 'h1')
+    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { integrations: undefined, headEntryId: 'h1' })).toContain('done')
     expect(run.started).toHaveLength(1)
     expect(run.mcp.calls.filter((call) => call.path === '/mcp' && call.method === 'tools/call').map((call) => call.credential)).toEqual(['first', 'second'])
     const second = run.anthropic.requests.filter((request) => request.plan === 'second')[0]!
@@ -608,9 +611,9 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] })
     const level = (prompt: string, token: string, tools: string) => personTurn(run, prompt, token, { integrations: undefined, mcp: { url: `${run.mcp.url}/mcp`, token, tools } })
     expect(await level('PLAN:first', TOKEN, 'access:read')).toContain('done')
-    run.service.commitConversation('thread', '')
+    run.service.commitConversation('thread', 'h1')
     expect(run.anthropic.requests.find((request) => request.plan === 'first')!.offered).toEqual(['mcp__mousse__ping', 'mcp__mousse__secret'])
-    expect(await level('PLAN:second', TOKEN_2, 'access:manage')).toContain('done')
+    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { integrations: undefined, headEntryId: 'h1', mcp: { url: `${run.mcp.url}/mcp`, token: TOKEN_2, tools: 'access:manage' } })).toContain('done')
     expect(run.started).toHaveLength(2)
     for (const request of run.anthropic.requests.filter((request) => request.plan === 'second'))
       expect(request.offered).toEqual(['mcp__mousse__gained', 'mcp__mousse__ping'])
@@ -620,10 +623,10 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
   it.skipIf(!hasBinary)(`a resumed session: the new process resumes it with the servers, none on its command line or in its environment, and Claude Code's debug log holds none${NO_BINARY}`, async () => {
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }, { name: 'mcp__web__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] }, { debug: true })
     expect(await personTurn(run, 'PLAN:first', TOKEN)).toContain('done')
-    run.service.commitConversation('thread', '')
+    run.service.commitConversation('thread', 'h1')
     // Stop ends the live process; the next turn resumes Claude Code's session in a new one.
     expect(run.service.stopThread('thread')).toBe('stopped')
-    expect(await personTurn(run, 'PLAN:second', TOKEN_2)).toContain('done')
+    expect(await personTurn(run, 'PLAN:second', TOKEN_2, { headEntryId: 'h1' })).toContain('done')
     expect(run.started).toHaveLength(2)
     expect(run.started[1]!.args.some((arg) => arg.startsWith('--resume'))).toBe(true)
     for (const process of run.started) clean(process)

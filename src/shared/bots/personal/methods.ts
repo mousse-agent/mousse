@@ -311,11 +311,14 @@ export interface BotsPersonalV2Api {
   'bots.delete': { params: { botId: string }; result: { purgeAt: string } }
   'bots.chat.list': {
     params: { botId: string; beforeSeq?: number; limit?: number }
-    /** `live`: the working activation, its live chip and its status (the bot's latest line before a step). */
-    result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string } }
+    /**
+     * `live`: the working activation, its live chip and its status (the bot's latest line before a step). `stale`: a bot
+     * of another computer that did not answer, read from the copy kept here, which may lack messages.
+     */
+    result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true }
   }
   'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true }; result: { message: BotChatMessage } }
-  'bots.chat.stop': { params: { botId: string }; result: Record<string, never> }
+  'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
   'bots.reminders.snooze': { params: { botId: string; messageId: string; choice: import('./chat').BotSnoozeChoice }; result: BotChatMessage }

@@ -387,7 +387,7 @@ export class ThreadDbStore {
   }
 
   forgetAll(): void {
-    for (const dir of [...this.inFlight.keys()]) this.settleBackgroundSave(dir)
+    for (const dir of new Set([...this.inFlight.keys(), ...this.collecting.keys()])) this.settleBackgroundSave(dir)
     this.entries.clear()
     this.cachedBytes = 0
   }
@@ -537,8 +537,12 @@ export class ThreadDbStore {
     const plan = this.plan(entry, change)
     const collectDue = Date.now() - (this.collectedAt.get(dir) ?? 0) > COLLECT_INTERVAL_MS
     if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length) {
-      // Nothing to write: as `save`, which does this and the hourly collection synchronously.
-      return Promise.resolve(this.save(dir, change))
+      // Nothing to write: the data is known by its rows, as `save` leaves it. The hourly collection of unused blobs goes
+      // to the write worker as well, behind what it is writing, rather than making the loop wait for it; the save is done
+      // (and its caller keeps the thread's lock) until the collection is, and fails with it, as `save` does.
+      this.registerObjects(entry, plan, [])
+      const stats: SaveStats = (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
+      return collectDue ? this.collectInBackground(dir, stats) : Promise.resolve(stats)
     }
     if (collectDue) plan.request.collectBlobs = true
     let resolve!: (stats: SaveStats) => void
@@ -550,15 +554,58 @@ export class ThreadDbStore {
     return done
   }
 
+  /** Collections of unused blobs sent by a background save that had nothing else to write, by thread folder. */
+  private readonly collecting = new Map<string, { write: BackgroundWrite<number>; stats: SaveStats }>()
+
   /**
-   * Asks the read worker, off the event loop, whether another writer moved the thread since memory took it, before a
-   * background save. Without it the save would ask the write worker, and wait while that worker writes another thread.
+   * The hourly collection of unused blobs for a background save with nothing else to write, sent to the write worker
+   * without waiting for it; the worker runs it in order with the writes around it. Like a background save, anything
+   * else that uses the thread's entry finishes it first (`settleBackgroundSave`), and its result is the save's: `stats`
+   * once done, or its failure (it is then due again).
+   */
+  private collectInBackground(dir: string, stats: SaveStats): Promise<SaveStats> {
+    const write = this.client.writeInBackground('collectBlobs', dir)
+    const pending = { write, stats }
+    this.collecting.set(dir, pending)
+    const settled = (): SaveStats => {
+      this.settleCollect(dir, pending)
+      const result = this.backgroundResults.get(dir)
+      if (result instanceof Error) throw result
+      return stats
+    }
+    return write.done.then(settled, settled)
+  }
+
+  /** Takes the collection's answer (waiting for it when it has not come) once, as `settleBackgroundSave` takes a save's. */
+  private settleCollect(dir: string, pending: { write: BackgroundWrite<number>; stats: SaveStats }): void {
+    if (this.collecting.get(dir) !== pending) return
+    this.collecting.delete(dir)
+    try {
+      pending.write.wait()
+      this.collectedAt.set(dir, Date.now())
+      this.backgroundResults.set(dir, pending.stats)
+    } catch (error) {
+      this.backgroundResults.set(dir, error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+
+  /**
+   * Brings the thread's entry up to what is committed before a background save, off the event loop: the read worker
+   * loads a thread not in memory, or says whether another writer moved it and reads what changed (`refresh`). The save
+   * that follows trusts that instead of asking the write worker, which may be busy writing another thread, so neither a
+   * warm nor a cold thread makes the loop wait. When the entry changed meanwhile (its own save, a load, a drop), nothing
+   * is trusted and the save catches up the synchronous way.
    */
   async checkInBackground(dir: string): Promise<void> {
     this.checkedInBackground.delete(dir)
-    if (!this.entries.has(dir)) return
-    const info = await this.client.call('info', dir)
-    this.checkedInBackground.set(dir, info)
+    const revision = await this.refresh(dir)
+    if (revision && this.isCurrent(revision)) this.checkedInBackground.set(dir, revision.info)
+  }
+
+  /** The thread's message count from memory alone, with no worker call; undefined when it is not in memory. */
+  cachedMessageCount(dir: string): number | undefined {
+    const entry = this.entries.get(dir)
+    return entry ? entry.collections.get(TRANSCRIPT)?.length ?? 0 : undefined
   }
 
   /** Whether a background save of the thread is on its way. */
@@ -573,6 +620,8 @@ export class ThreadDbStore {
    * (undefined when it never made one), also when it had already settled.
    */
   settleBackgroundSave(dir: string): SaveStats | Error | undefined {
+    const collect = this.collecting.get(dir)
+    if (collect) this.settleCollect(dir, collect)
     const pending = this.inFlight.get(dir)
     if (!pending) return this.backgroundResults.get(dir)
     this.inFlight.delete(dir)

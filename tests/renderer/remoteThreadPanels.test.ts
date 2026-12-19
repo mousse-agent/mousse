@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileEntry } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
+import { handedFileTabPath, useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { openFileInPanel } from '../../src/renderer/utils/chatLinks'
 
@@ -170,6 +170,115 @@ describe('Opening and saving a file of a thread on another computer', () => {
     expect(readFileInWorkspace).not.toHaveBeenCalled()
     expect(mousse.fs.readFile).not.toHaveBeenCalled()
     expect(mousse.fs.readFileDetails).not.toHaveBeenCalled()
+  })
+
+  describe('a file a reply handed over', () => {
+    const handed = (fileId: string, path: string, name = path.split('/').pop()!) =>
+      ({ threadId: REMOTE, messageId: 'message-1', fileId, name, path, size: 5, type: 'text' as const })
+
+    function handedBridge(getStatus: () => Promise<unknown>) {
+      const files = fileBridge(getStatus)
+      const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('hello'), mimeType: 'text/plain', size: 5, mtimeMs: 7, changed: true }))
+      const handedFileMedia = vi.fn(async () => ({ url: 'mousse-media://clip', mimeType: 'video/mp4', size: 9, mtimeMs: 3 }))
+      const saveHandedFile = vi.fn(async () => '/home/me/notes.txt')
+      const releaseMediaUrl = vi.fn(async () => undefined)
+      const mousse = files.mousse as unknown as { threads?: Record<string, unknown>; fs: Record<string, unknown> }
+      mousse.threads = { ...mousse.threads, handedFile, handedFileMedia, saveHandedFile }
+      Object.assign(mousse.fs, { releaseMediaUrl })
+      return { ...files, handedFile, handedFileMedia, saveHandedFile, releaseMediaUrl }
+    }
+
+    const button = (label: string) => [...document.body.querySelectorAll('button')].find((element) => element.textContent?.includes(label) || element.getAttribute('aria-label') === label)
+
+    // Allowed by the reply and the file's id: outside the thread's folder, with that folder unavailable, it still opens.
+    it('opens read-only in its own tab, read by the reply and its id, never by its path', async () => {
+      const { handedFile, saveHandedFile, readFileInWorkspace, mousse } = handedBridge(async () => { throw new Error('Mac mini is offline.') })
+      await showFiles()
+      await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
+      await act(async () => openFileInPanel({ path: '/tmp/notes.txt', threadId: REMOTE, handed: handed('hf_2', '/tmp/notes.txt') }))
+      await flush()
+      expect(handedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_2')
+      // Its text shows once the read-only viewer's chunk loads.
+      await vi.waitFor(() => expect(editor.props?.value).toBe('hello'))
+      expect(editor.props?.options?.readOnly).toBe(true)
+      expect(host.textContent).toContain('Changed since it was handed over.')
+      expect(document.body.textContent).not.toContain('outside the thread’s folder')
+      // Two files of one name are two tabs, each kept with what reads it.
+      const workspace = Object.values(useFileWorkspaceStore.getState().workspaces)[0]!
+      expect(workspace.openPaths).toHaveLength(2)
+      expect(workspace.openPaths.map((path) => workspace.targets?.[path]?.handed?.fileId)).toEqual(['hf_1', 'hf_2'])
+      await act(async () => button('Save as…')!.click())
+      await flush()
+      expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_2', 'notes.txt', { size: 5, mtimeMs: 7 }, expect.any(Function))
+      expect(readFileInWorkspace).not.toHaveBeenCalled()
+      expect(mousse.fs.readFile).not.toHaveBeenCalled()
+      expect(mousse.fs.readFileDetails).not.toHaveBeenCalled()
+    })
+
+    // Save as… refuses a file that changed since it was shown; opening it again from its reply shows the new version.
+    it('reads it again when opened again, and saves the version now shown', async () => {
+      const { handedFile, saveHandedFile } = handedBridge(async () => READY)
+      await showFiles()
+      await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
+      await flush()
+      handedFile.mockResolvedValue({ data: new TextEncoder().encode('hello!'), mimeType: 'text/plain', size: 6, mtimeMs: 8, changed: true })
+      await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
+      await flush()
+      expect(handedFile).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(editor.props?.value).toBe('hello!'))
+      await act(async () => button('Save as…')!.click())
+      await flush()
+      expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_1', 'notes.txt', { size: 6, mtimeMs: 8 }, expect.any(Function))
+    })
+
+    // A file of the folder whose name starts like a handed tab's is still a file of the folder.
+    it('leaves a file of the folder named handed:… to open from the folder', async () => {
+      const { handedFile, readFileInWorkspace } = handedBridge(async () => READY)
+      await showFiles()
+      await act(async () => openFileInPanel({ path: 'handed:report.md', threadId: REMOTE }))
+      await flush()
+      expect(readFileInWorkspace).toHaveBeenCalledWith('handed:report.md', REMOTE, undefined)
+      expect(handedFile).not.toHaveBeenCalled()
+      expect(host.textContent).not.toContain('can’t be opened here any more')
+    })
+
+    it('says one too large to show here can be saved, and saves it', async () => {
+      const { handedFile, saveHandedFile } = handedBridge(async () => READY)
+      handedFile.mockRejectedValue(Object.assign(new Error('too large'), { code: 'file_too_large' }))
+      await showFiles()
+      await act(async () => openFileInPanel({ path: '/remote/worktree/big.log', threadId: REMOTE, handed: handed('hf_big', '/remote/worktree/big.log') }))
+      await flush()
+      expect(host.textContent).toContain('big.log is too large to open here. Save a copy, or open it on Mac mini.')
+      expect(button('Retry open')).toBeDefined()
+      await act(async () => button('Save as…')!.click())
+      await flush()
+      expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_big', 'big.log', undefined, expect.any(Function))
+    })
+
+    it('reopens a kept tab by the reply and its id, never by its path', async () => {
+      const { handedFile, readFileInWorkspace, mousse } = handedBridge(async () => READY)
+      const file = handed('hf_1', '/etc/notes.txt')
+      const path = handedFileTabPath(file)
+      useFileWorkspaceStore.setState({ workspaces: { [`default::${qualifyId(NODE, 'p1')}::${REMOTE}`]: { openPaths: [path], activePath: path, targets: { [path]: { path: file.path, handed: file } } } } })
+      await showFiles()
+      expect(handedFile).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_1')
+      await vi.waitFor(() => expect(editor.props?.value).toBe('hello'))
+      expect(readFileInWorkspace).not.toHaveBeenCalled()
+      expect(mousse.fs.readFile).not.toHaveBeenCalled()
+    })
+
+    it('streams a video from there and lets the stream go when the tab closes', async () => {
+      const { handedFileMedia, releaseMediaUrl, handedFile } = handedBridge(async () => READY)
+      await showFiles()
+      await act(async () => openFileInPanel({ path: '/remote/clip.mp4', threadId: REMOTE, handed: { ...handed('hf_clip', '/remote/clip.mp4'), type: 'other' } }))
+      await flush()
+      expect(handedFileMedia).toHaveBeenCalledWith(REMOTE, 'message-1', 'hf_clip', '/remote/clip.mp4')
+      expect(handedFile).not.toHaveBeenCalled()
+      expect(releaseMediaUrl).not.toHaveBeenCalled()
+      await act(async () => button('Close preview')!.click())
+      await flush()
+      expect(releaseMediaUrl).toHaveBeenCalledWith('mousse-media://clip')
+    })
   })
 })
 

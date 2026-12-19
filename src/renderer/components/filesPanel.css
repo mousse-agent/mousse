@@ -362,3 +362,17 @@ div.files-video-preview {
 .files-reading-menu .files-reading-btn:focus-visible { outline: none; color: var(--text-primary); background: var(--ui-hover); }
 .files-reading-menu .files-reading-btn.on { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 9%, transparent); }
 .files-reading-menu .files-reading-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* A handed file of another computer's thread, read-only: a bar with its notice and Save as…, then the file. */
+.files-handed { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.files-handed-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.files-handed-notice { min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.files-handed-bar > .handed-file-save { margin-left: auto; }
+.files-handed .handed-file-save,
+.files-conflict-actions > .handed-file-save { display: inline-flex; align-items: center; gap: 6px; }
+.files-handed-body { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
+.files-handed-body > * { flex: 1 1 0; min-height: 0; }
+.files-handed-body > .pasted-text-preview-cut { flex: none; }
+.files-handed-body .handed-file-viewer-frame,
+.files-handed-body .handed-file-viewer-text { height: auto; }
+.files-handed-body > .handed-file-viewer-state { flex: none; padding: 16px; }

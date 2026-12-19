@@ -357,7 +357,6 @@ describe('CodexAdapter', () => {
       totalTokensUsed: 1230,
       usage: { input: 400, output: 30, cacheRead: 800, cacheWrite: 0 },
       contextSignature: 'codex:gpt-x',
-      nativeMessages: [],
       providerRef: { provider: 'codex', instanceId: 'codex', model: 'gpt-x', sessionId: T, nativeTurnId: 'turn-1' }
     })
     const refs = sink.calls.filter(([name]) => name === 'providerRef').map(([, ref]) => ref)

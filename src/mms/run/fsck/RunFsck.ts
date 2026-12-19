@@ -29,9 +29,8 @@ export interface RunFsckOptions {
   /** Root of the profile whose run state is checked (holds the profile database). */
   profileHome: string
   /**
-   * Run ids carried by the thread's durable message queue (`queue.json`), when the caller can read
-   * thread storage. Without it a queued run counts as waiting on the queue unless its `turn.start`
-   * already ended.
+   * Run ids carried by the thread's message queue (`queue_messages`), when the caller reads it.
+   * Without it a queued run counts as waiting on the queue unless its `turn.start` already ended.
    */
   queuedRunIds?: (threadId: string) => readonly string[] | null
 }

@@ -34,7 +34,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { isOpenActivityRow } from '../../src/mms/run/restartNote'
@@ -190,7 +189,7 @@ async function first(): Promise<void> {
     void d.orch.send('cut', false, { threadId: thread.id, clientRequestId: 'c-1' })
     await waitFor(() => d.engine.listRuns(thread.id).length === 2, 'the run of cut')
     const queued = await d.orch.send('next', false, { threadId: thread.id, clientRequestId: 'c-2' })
-    if (!queued.queued || readDurableQueue(d.store, thread.id).length !== 1) throw new Error('nothing was queued')
+    if (!queued.queued || d.engine.queue.list(thread.id).length !== 1) throw new Error('nothing was queued')
     writeFileSync(marker('go'), '')
     d.worker.notify()
     await new Promise<void>((resolve) => setTimeout(resolve, 20_000))
@@ -209,7 +208,7 @@ async function first(): Promise<void> {
     die()
   }
   const queued = await d.orch.send('next', false, { threadId: thread.id, clientRequestId: 'c-2' })
-  if (!queued.queued || readDurableQueue(d.store, thread.id).length !== 1) throw new Error('nothing was queued')
+  if (!queued.queued || d.engine.queue.list(thread.id).length !== 1) throw new Error('nothing was queued')
   if (scenario === 'steer') {
     if (!d.orch.promoteQueueItem(thread.id, queued.queueItem!.id).ok) throw new Error('the steer was refused')
   }
@@ -239,7 +238,7 @@ async function first(): Promise<void> {
           later: later.queueItem!.id,
           acknowledging: ids,
           accepted: d.store.loadThreadData(thread.id).messages.filter((message) => message.steerItemId && message.steerAccepted === true).map((message) => message.steerItemId!),
-          steering: readDurableQueue(d.store, thread.id).filter((item) => item.state === 'steering').map((item) => item.id)
+          steering: d.engine.queue.list(thread.id).filter((item) => item.state === 'steering').map((item) => item.id)
         }))
         die()
       }
@@ -269,11 +268,11 @@ async function restart(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 500))
     const pending = d.questions.listPendingForThread(id)
     const sent = readFileSync(marker('prompts.log'), 'utf-8').trim().split('\n').filter((line) => line.startsWith('restart:'))
-    held = { queue: readDurableQueue(d.store, id).length, sent, pending: pending.length }
+    held = { queue: d.engine.queue.list(id).length, sent, pending: pending.length }
     for (const request of pending) d.questions.settle(request.requestId, { permission: 'allow' }, { kind: 'user', via: 'gui' })
   }
   const idle = (): boolean =>
-    readDurableQueue(d.store, id).length === 0 && d.engine.getActiveRun(id) === null && !d.orch.isActiveTurnRunning(id) &&
+    d.engine.queue.list(id).length === 0 && d.engine.getActiveRun(id) === null && !d.orch.isActiveTurnRunning(id) &&
     !d.engine.store.listQueuedRuns(id).some((run) => d.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running')))
   const timedOut = await waitFor(idle, 'the thread idle').then(() => false, () => true)
   // Nothing more starts: a second reconciler pass and a moment of quiet.
@@ -287,7 +286,7 @@ async function restart(): Promise<void> {
     transcript: d.store.loadThreadData(id).messages.filter(visible).map((message) => `${message.role}:${message.content}`),
     live: d.orch.getMessages(id).filter(visible).map((message) => `${message.role}:${message.content}`),
     runs: d.engine.listRuns(id).map((run) => ({ clientRequestId: run.clientRequestId, status: run.status, interruptedBy: run.outcome?.interruptedBy ?? null })),
-    queue: readDurableQueue(d.store, id).length,
+    queue: d.engine.queue.list(id).length,
     active: d.engine.getActiveRun(id) !== null || d.orch.isActiveTurnRunning(id),
     nonTerminal: d.engine.store.listNonTerminalRuns().filter((run) => run.threadId === id).map((run) => run.status),
     restarted: [...repairs.queuedStarts, ...later.queuedStarts],

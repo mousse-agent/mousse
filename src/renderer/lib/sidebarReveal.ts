@@ -22,6 +22,6 @@ let seq = 0
 export function showProjectInSidebar(projectId: string): void {
   const store = useAppStore.getState()
   if (!store.threadsSidebarOpen) store.setThreadsSidebarOpen(true)
-  if (store.threadsSidebarView !== 'projects') store.setThreadsSidebarView('projects')
+  if (store.threadsSidebarView !== 'projects') store.revealThreadsSidebarView('projects')
   useSidebarRevealStore.setState({ project: { projectId, seq: ++seq, at: Date.now() } })
 }

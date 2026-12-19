@@ -1031,10 +1031,11 @@ export class MmsProfileServices {
       wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
       remoteWakeThread: (threadId) => this.remoteBotWakes.prime(threadId),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
-      // The threads a bot started, hidden ones too, and how each stands: the bot is busy while any of them works. Of
-      // those done, only the ones not archived and updated in the last six hours ("Recent").
+      // The threads a bot started (`startedByBotHere`: from its threads now, or naming it), hidden ones too, and how each
+      // stands: the bot is busy while any of them works. Of those done, only the ones not archived and updated in the last
+      // six hours ("Recent").
       // Those it started on the user's other computers too, as the merged lists show them and how each stands there.
-      launchedThreads: (creators) => {
+      launchedThreads: (creators, botId) => {
         const doneSince = new Date(Date.now() - BOT_LAUNCHED_RECENT_MS).toISOString()
         const projectName = (id: string) => this.projects.getProject(id)?.name
         const local = launchedThreadsIn({
@@ -1042,10 +1043,10 @@ export class MmsProfileServices {
           engine: this.runEngine,
           asks: (id) => this.questions.listPendingForThread(id).length > 0,
           projectName
-        }, creators, { doneSince })
+        }, creators, { doneSince, ...(botId !== undefined ? { botId } : {}) })
         // A thread on another computer carries what every computer knows that computer by (its helper identity), so a
         // device reading the bot names it as that device does.
-        return launchedHereAndThere(local, this.remoteLists, creators, { doneSince, projectName, computerKey: (node) => this.netEngine.endpointOf(node as NodeId) })
+        return launchedHereAndThere(local, this.remoteLists, creators, { doneSince, projectName, computerKey: (node) => this.netEngine.endpointOf(node as NodeId), ...(botId !== undefined ? { botId } : {}) })
       },
       // A question of a thread a bot started, shown to its owner to answer through it; and Forget reaching the rows of
       // the answers it relayed (docs/plans/owner-answer-relay.md).
@@ -1485,7 +1486,7 @@ export class MmsProfileServices {
     })
     // A thread a bot started began, was held, asks the owner or ended: that bot's header reads busy or free again.
     if (personalBots) {
-      const stop = watchLaunchedThreads({ runs: this.runEngine, questions: this.questions, threads: this.threads, thread: (id) => this.threads.getThread(id), changed: (creator, threadId) => personalBots.launchedThreadChanged(creator, threadId) })
+      const stop = watchLaunchedThreads({ runs: this.runEngine, questions: this.questions, threads: this.threads, thread: (id) => this.threads.getThread(id), changed: (creator, threadId, botId) => personalBots.launchedThreadChanged(creator, threadId, botId) })
       this.platform.onDispose(stop)
     }
     // Name the producing activation on bot-to-bot deltas. A window may still be reading the updated summary.
@@ -2341,7 +2342,7 @@ export class MmsProfileServices {
       {
         orchestrator: this.orchestrator,
         runEngine: this.runEngine,
-        pendingQueueLength: (id) => listPendingQueue(this.threads.loadMessageQueue(id)).length,
+        pendingQueueLength: (id) => listPendingQueue(this.runEngine.queue.list(id)).length,
         questions: this.questions,
         ptyManager: this.ptyManager,
         threadRuntimes: this.threadRuntimes,
@@ -4081,7 +4082,7 @@ export class MmsProfileServices {
   /**
    * Persist orchestrator messages + native context for a thread.
    * Merges existing agents, tasks, and Mousse-agent sessions from disk.
-   * Never passes messageQueue — queue persistence is exclusively via saveMessageQueue.
+   * Never passes messageQueue — the queue lives in the run database (`MessageQueue`).
    *
    * Missing/deleted threads are a safe no-op. Real I/O/persistence failures propagate
    * so queue acceptance cannot complete a claim after a silent write failure.
@@ -4117,8 +4118,11 @@ export class MmsProfileServices {
   }
 
   /**
-   * `persistOrchestratorThread` for the timed save, which nothing waits on: the database worker writes it while the
-   * event loop runs on (`ThreadDataStore.mutateThreadDataInBackground`). Same checks, same data, same failures.
+   * `persistOrchestratorThread` without making the event loop wait: the database worker writes it while the loop runs on
+   * (`ThreadDataStore.mutateThreadDataInBackground`). Used by the timed save and by `OrchestratorService.persistDurable`,
+   * whose caller awaits it. Same checks, same data, same failures: a missing, deleted or released thread is a no-op, as
+   * in the synchronous save (asked again when the save starts; a release saves the thread itself before it lets go), and
+   * a failed write or a lifecycle gate's refusal rejects the returned promise once the save is known not to be on disk.
    */
   private async persistOrchestratorThreadInBackground(id: string): Promise<void> {
     const owed = (): boolean => Boolean(this.threads.getThread(id)) && this.orchestrator.hasSession(id)
