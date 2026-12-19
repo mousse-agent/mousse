@@ -1,0 +1,6 @@
+files:
+  - out/main/**/*
+  - out/net-native/**/*
+  - out/browser-worker/**/*
+  - out/pi-runtime/**/*
+  - package.json

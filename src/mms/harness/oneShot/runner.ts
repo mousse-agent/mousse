@@ -61,7 +61,7 @@ export type OneShotFailureKind =
   | 'not_admitted'
   | 'cancelled'
 
-const NOT_ADMITTED_CODES = new Set(['unsupported', 'model_hidden', 'instance_disabled', 'instance_unknown', 'policy_unenforceable', 'binding_stale', 'provider_retired', 'no_model_selected', 'not_eligible', 'wont_run'])
+const NOT_ADMITTED_CODES = new Set(['unsupported', 'model_hidden', 'instance_disabled', 'instance_unknown', 'policy_unenforceable', 'binding_stale', 'no_model_selected', 'not_eligible', 'wont_run'])
 
 function codeOf(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | undefined)?.code

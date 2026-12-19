@@ -143,16 +143,16 @@ describe('one owning computer per automation', () => {
     expect(t.owner.scheduled.listJobs()).toHaveLength(owned)
   }, 60_000)
 
-  it('never falls back to this computer when routing is off', async () => {
+  it('never falls back to this computer when networking is off', async () => {
     const before = t.caller.scheduled.listJobs().length
-    t.routing(false)
+    t.networking(false)
     try {
       const refused = await t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('No fallback') }))
       expect(refused.code).toBe('computer_offline')
-      const { job } = await (async () => { t.routing(true); try { return await t.dispatch('scheduled.create', { node: t.node, input: manual('Back') }) } finally { t.routing(false) } })()
+      const { job } = await (async () => { t.networking(true); try { return await t.dispatch('scheduled.create', { node: t.node, input: manual('Back') }) } finally { t.networking(false) } })()
       expect((await t.refused(t.dispatch('scheduled.update', { id: job.id, patch: { name: 'Here?' } }))).code).toBe('computer_offline')
     } finally {
-      t.routing(true)
+      t.networking(true)
     }
     expect(t.caller.scheduled.listJobs()).toHaveLength(before)
   }, 60_000)
@@ -263,13 +263,13 @@ describe('the merged list', () => {
     expect(again.items.some((item: { id: string }) => item.id === t.qualified(weekly.id))).toBe(true)
   }, 60_000)
 
-  it('keeps nothing of another computer while routing is off', async () => {
-    t.routing(false)
+  it('keeps nothing of another computer while networking is off', async () => {
+    t.networking(false)
     try {
       const index = await t.dispatch('automations.list', {})
       expect(index.items.some((item: { computer: { local: boolean } }) => !item.computer.local)).toBe(false)
     } finally {
-      t.routing(true)
+      t.networking(true)
     }
   }, 60_000)
 })

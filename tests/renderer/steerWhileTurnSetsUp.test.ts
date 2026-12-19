@@ -98,7 +98,7 @@ beforeEach(async () => {
   // The previous turn has finished; a new turn of the thread (a subagent's result woke it) is being set up, so the
   // thread has no running turn yet.
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {},
     turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: 'thread-a',
     threads: [{ id: 'thread-a', name: 'A', createdAt: earlier(120), updatedAt: earlier(60), startedAt: earlier(120), order: 0 }] as never,

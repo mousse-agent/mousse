@@ -35,7 +35,7 @@ import { MessageQueue, type QueueOwnership } from '../../src/mms/run/MessageQueu
 import { QUEUE_IMAGES_DIR, queueImageFileName } from '../../src/mms/queue/queueImageFiles'
 import { claimNextNormal, editQueuedMessage, enqueueMessage, removeQueuedMessage, reorderQueuedMessages } from '../../src/mms/queue/ThreadMessageQueue'
 import type { ChatMessage, QueuedMessage } from '../../src/shared/types'
-import { createOrchestrator } from './phase6Fixture'
+import { createOrchestrator } from './testOrchestrator'
 
 const roots: string[] = []
 const closers: Array<() => void> = []
@@ -50,22 +50,19 @@ function fixture() {
   roots.push(root)
   process.env.MOUSSE_HOME = root
   const projects = new ProjectManager(root)
-  const store = new ThreadDataStore(projects, root, { profileId: randomUUID(), allowLegacyProjectData: false })
+  const store = new ThreadDataStore(projects, root, { profileId: randomUUID() })
   projects.setThreadStore(store)
-  store.setSqliteStoreEnabled(true)
   const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: root })), pid: 1 })
   engine.reconcileOnBoot()
-  const orch = createOrchestrator(root, store)
-  orch.setRunEngine(engine)
+  const orch = createOrchestrator(root, store, [], engine)
   closers.push(() => {
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
   })
   const queue = engine.queue
   const thread = store.createThread('Queued')
   // The thread keeps its data in thread.db, where a consumed message's write is checked by its id.
   store.mutateThreadData(thread.id, () => ({ messages: [userRow('seed', 'seed')] }))
-  expect(store.usesThreadDb(thread.id)).toBe(true)
   return { root, store, engine, orch, queue, thread, dir: store.getThreadDir(thread.id) }
 }
 

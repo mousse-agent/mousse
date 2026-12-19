@@ -3,12 +3,11 @@
  * computer's agent launched on another computer, and a person's Stop of the launcher reaching it, over two real daemons
  * linked by Bridge. The caller's agent calls each tool through the app-tool registry over the caller orchestrator's own
  * host, so a call goes through the handler's branch, the reach check, the routed calls (marked as the agent's where they
- * change something) and the owner's handling. The owner's turns are stood in for (no provider runs), so a run's status
- * there is what the test sets on that computer's run engine.
+ * change something) and the owner's handling. Tests that need a running turn hold it at a scripted provider.
  *
  * Inputs listed before the cases:
  * - reading: events and messages (with textOffset), ids qualified; a thread the caller did not launch;
- * - waiting: the run ends there, it waits on a person there, an older computer without `runs.wait` (polling), nothing to
+ * - waiting: the run ends there, it waits on a person there, nothing to
  *   wait for; a thread link in the run's final reply, read here and sent back;
  * - messaging: a send as the agent's, its replay with the same request id, a steer into a looser run;
  * - stopping: an agent-started run, a run a person there started, a person's Stop of the launcher with the link up and
@@ -41,7 +40,7 @@ import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
-import { cleanups, cleanupAll, homeOf, linked } from './routerFixture'
+import { cleanups, cleanupAll, holdTurn, homeOf, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
@@ -64,7 +63,7 @@ const remoteOf = (): RemoteLaunchedThreads => (t.caller.orchestrator as unknown 
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
   // These are about holding at the pause limit, which is off by default (Settings → Agents → Guardrails).
   pauseChainsAt(t.owner.runEngine)
   policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
@@ -86,15 +85,13 @@ afterEach(() => {
   policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'launched' })
 })
 
-/** The owner's turns are stood in for: what each is handed is recorded, and its run's status is the test's to set. */
+/** Record what the worker gives the turn body, without starting a provider. */
 function standInForTurns(): void {
   const open = (request: (typeof turns)[number]): Promise<unknown> => {
     turns.push(request)
     return Promise.resolve({ message: '', actions: [] })
   }
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) =>
-    open({ input: request.input, permissionMode: request.permissionMode, agent: request.agent })) as never)
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
+  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'executeTurn').mockImplementation(((input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
     open({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
@@ -127,8 +124,9 @@ async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'as
   }
   /** A thread launched on the owner by this launcher's agent; its id there, and the qualified id here. */
   const launch = async (firstMessage?: string) => {
-    const out = await tool('thread_create', { computer: t.node, title: `Launched ${++seq}`, ...(firstMessage ? { firstMessage } : {}), clientRequestId: `launch-${seq}` })
+    const out = await tool('thread_create', { kind: 'thread', computer: t.node, title: `Launched ${++seq}`, ...(firstMessage ? { message: firstMessage } : {}), clientRequestId: `launch-${seq}` })
     if (out.isError) throw new Error(JSON.stringify(out.body))
+    if (firstMessage) expect(out.body).toMatchObject({ firstMessage: 'sent', runId: expect.any(String) })
     const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
     return { far, id: qualifyId(t.node, far), runId: out.body.runId as string | undefined }
   }
@@ -147,14 +145,6 @@ async function personRun(farThreadId: string, mode: 'accept_edits' | 'auto' | 'f
   vi.spyOn(t.owner.runEngine, 'bindingForRun').mockImplementation((id) => (id === person.runId ? ({ policy: { permissionMode: mode } } as never) : real(id)))
   return person.runId
 }
-
-/** The run there starts, as its turn would. */
-function running(runId: string): void {
-  t.owner.runEngine.markStarting(runId)
-  t.owner.runEngine.markRunning(runId)
-}
-
-const isTerminal = (runId: string): boolean => ['completed', 'interrupted', 'failed', 'cancelled', 'uncertain'].includes(t.owner.runEngine.getRun(runId)!.status)
 
 describe('the thread tools on a thread launched on another computer (issue #1160)', () => {
   it('a bot\'s retry under the same request id finds its first message after the bot was renamed (#2010)', async () => {
@@ -241,14 +231,14 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const { far, id } = await launch()
     policy.set(t.callerNode, { maxPermissionMode: 'full' })
     const run = await personRun(far, 'full')
-    expect((await tool('thread_steer', { threadId: id, runId: run, text: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
+    expect((await tool('thread_send', { intent: 'note', threadId: id, runId: run, content: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
   }, 120_000)
 
   it('a kept Stop is given up only once that computer is no longer one of the user\'s computers', async () => {
-    standInForTurns()
+    const turn = holdTurn(t.owner, 'Built.')
     const { thread, launch } = await launcher()
     const { runId } = await launch('Build it.')
-    running(runId!)
+    expect(await turn.entered).toBe(runId)
     const port = portOf()
     const offline = t.statusIs('offline')
     await t.caller.orchestrator.stopThread(thread.id, 'user', { clientRequestId: `person-stop-${++seq}` })
@@ -273,20 +263,20 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       expect(notes.some((text) => text.includes('is no longer one of your computers'))).toBe(true)
     } finally {
       listed.mockRestore()
-      // Its run there is still going; the test ends it.
-      t.owner.runEngine.markTerminal(runId!, 'cancelled')
+      turn.release()
       remoteOf().start()
     }
   }, 120_000)
 
   it('archiving the launcher leaves the thread it handed work to there running', async () => {
-    standInForTurns()
+    const turn = holdTurn(t.owner, 'Built.')
     const { thread, launch } = await launcher()
-    const { runId } = await launch('Build it.')
-    running(runId!)
+    const { far, runId } = await launch('Build it.')
+    expect(await turn.entered).toBe(runId)
     await t.caller.orchestrator.archiveThread(thread.id, true, { waitForStop: true })
     expect(t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.stop).toBeNull()
-    expect(isTerminal(runId!)).toBe(false)
+    expect(t.owner.runEngine.getActiveRun(far)).toMatchObject({ runId, status: 'running' })
+    turn.release()
   }, 120_000)
 
   describe('reachability: a refusal names which it is, with the computer', () => {
@@ -298,7 +288,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       expect(calls).not.toHaveBeenCalled()
       // No agent answers an approval on another computer.
       const own = t.thread('The owner\'s own')
-      expect((await tool('approval_respond', { threadId: t.qualified(own.id), requestId: 'q-1', answers: { a: 'allow_once' } })).refusal).toMatchObject({ code: 'mousse_scope_denied' })
+      expect((await tool('request_answer', { kind: 'approval', threadId: t.qualified(own.id), requestId: 'q-1', answers: { a: 'allow_once' } })).refusal).toMatchObject({ code: 'mousse_scope_denied' })
     }, 120_000)
 
     it('a computer connecting is waited for, and one that needs an update is refused as such, sending nothing', async () => {
@@ -365,7 +355,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Hello.' })
     expect(sent).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
     expect(sent.body.message).toMatch(/any thread there/)
-    const steered = await tool('thread_steer', { threadId: t.qualified(theirs.id), runId: person, text: 'Faster.' })
+    const steered = await tool('thread_send', { intent: 'note', threadId: t.qualified(theirs.id), runId: person, content: 'Faster.' })
     expect(steered).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'none' } })
     expect(t.owner.runEngine.listRuns(theirs.id, { limit: 10 }).map((run) => run.runId)).toEqual([person])
     expect(turns).toHaveLength(0)
@@ -402,9 +392,8 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   /** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
   async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
-    vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
     service().pause()
-    const started = await tool('delegate_task', { title: `Far worker ${++seq}`, prompt: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
     if (started.isError) throw new Error(JSON.stringify(started.body))
     const launched = await service().launch(started.body.delegationId)
     if (launched.ok !== true) throw new Error(JSON.stringify(launched))
@@ -694,11 +683,10 @@ describe('a refusal of that computer\'s agent reach, as the agent reads it (issu
 describe('the app\'s Archive of a stand-in across a real restart', () => {
   it('kept while that computer is offline, it is sent by the restarted daemon once that computer answers', async () => {
     standInForTurns()
-    vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
     const service = (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
     service.pause()
     const { tool } = await launcher()
-    const started = await tool('delegate_task', { title: `Far worker ${++seq}`, prompt: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    const started = await tool('thread_create', { kind: 'subagent', title: `Far worker ${++seq}`, message: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
     if (started.isError) throw new Error(JSON.stringify(started.body))
     const launched = await service.launch(started.body.delegationId)
     if (launched.ok !== true) throw new Error(JSON.stringify(launched))
@@ -721,10 +709,8 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
     await t.caller.stop()
     const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, requireOwnership: false })
     cleanups.push(() => restarted.stop())
-    // The fixture's daemons run Net without the rest of a daemon's start; the restarted one does the same.
-    await restarted.net.start()
+    await restarted.start()
     await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })
-    ;(restarted.net as unknown as { config: { features: { netBridgeThreads: boolean } } }).config.features.netBridgeThreads = true
     expect(restarted.threads.getThread(childThreadId)?.archivedAt).toBeTruthy()
     expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
     // Its own passes send it, once the link is up again.

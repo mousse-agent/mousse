@@ -1,19 +1,9 @@
 import { useState } from 'react'
-import { STORAGE_POLICY_DEFAULTS, type StoragePolicy } from '../../../shared/storage'
 import { X } from '../../lib/icons'
 import { RECOMMENDED_COPY } from '../../lib/storageCopy'
 import { SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { RuleLine } from './StoragePolicyRows'
-
-/** The recommended rules for a profile that already has its own: the new ones on, the person's deleted-threads choice kept. */
-export function recommendedPolicy(current: StoragePolicy): StoragePolicy {
-  return {
-    schemaVersion: 1,
-    worktrees: { ...STORAGE_POLICY_DEFAULTS.worktrees, removeWithDeletedThreads: current.worktrees.removeWithDeletedThreads },
-    browser: { ...STORAGE_POLICY_DEFAULTS.browser }
-  }
-}
 
 /**
  * A one-time notice for a profile that was already in use: new cleanup rules exist, none of them is on,

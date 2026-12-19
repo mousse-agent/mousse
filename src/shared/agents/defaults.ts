@@ -1,5 +1,5 @@
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../integrations'
-import { AGENT_SYSTEM_PROMPT_FILE, type AgentDefinitionSettings, type AgentLimitsSettings, type AgentRuntimeKind } from './types'
+import { AGENT_SYSTEM_PROMPT_FILE, type AgentDefinitionSettings, type AgentRuntimeKind } from './types'
 
 export const AGENT_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/
 export const AGENT_SLUG_MAX_LENGTH = 64
@@ -29,25 +29,6 @@ export const DEFAULT_AGENT_LIMITS = {
 /** Whether a turn or tool-call limit is one (below `NO_COUNT_LIMIT`). */
 export function countLimited(value: number): boolean {
   return value < NO_COUNT_LIMIT
-}
-
-/** The defaults definitions were saved with before the ones above. */
-const LEGACY_DEFAULT_AGENT_LIMITS = {
-  maxTurns: 32,
-  maxToolCalls: 64,
-  maxElapsedMs: 10 * 60 * 1000,
-  maxArtifactBytes: 10 * 1024 * 1024
-} as const
-
-/**
- * The limits a definition runs under: its own, except that a definition still holding all four old defaults was never
- * given limits by its owner, so it runs under today's defaults. Read at run time and in the editor, never written back:
- * a published revision's bytes, and so its hash, stay as they were.
- */
-export function effectiveAgentLimits(limits: AgentLimitsSettings): AgentLimitsSettings {
-  const legacy = (Object.keys(LEGACY_DEFAULT_AGENT_LIMITS) as Array<keyof typeof LEGACY_DEFAULT_AGENT_LIMITS>)
-    .every((key) => limits[key] === LEGACY_DEFAULT_AGENT_LIMITS[key])
-  return legacy ? { ...limits, ...DEFAULT_AGENT_LIMITS } : limits
 }
 
 export function defaultAgentSettings(identity: {

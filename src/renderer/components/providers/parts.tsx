@@ -188,8 +188,7 @@ export function ProviderListRow({
   enabled,
   selected,
   onSelect,
-  onToggle,
-  locked
+  onToggle
 }: {
   iconId: string
   name: string
@@ -202,8 +201,6 @@ export function ProviderListRow({
   selected: boolean
   onSelect: () => void
   onToggle: (enabled: boolean) => Promise<void>
-  /** It stays off: Mousse no longer runs this kind of provider. */
-  locked?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const run = (action: () => Promise<void>) => {
@@ -241,7 +238,7 @@ export function ProviderListRow({
         </span>
       </div>
       <span className="prov-item-controls">
-        <Switch checked={enabled} label={`Enable ${name}`} disabled={busy || locked} onChange={(next) => run(() => onToggle(next))} />
+        <Switch checked={enabled} label={`Enable ${name}`} disabled={busy} onChange={(next) => run(() => onToggle(next))} />
       </span>
     </div>
   )

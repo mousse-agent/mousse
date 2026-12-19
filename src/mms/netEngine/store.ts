@@ -370,9 +370,6 @@ export class DeviceRegistry {
       db.database.exec(
         `CREATE UNIQUE INDEX IF NOT EXISTS net_engine_peers_computer ON net_engine_peers(computer) WHERE computer IS NOT NULL AND state NOT IN (${NOT_SERVING})`
       )
-      db.database.exec(
-        'CREATE TABLE IF NOT EXISTS legacy_alias(legacy_id TEXT PRIMARY KEY,computer TEXT NOT NULL,source TEXT NOT NULL) STRICT'
-      )
       // A join from a device this computer is already paired with, sent and not answered yet: what resumes it at a start.
       db.database.exec(
         'CREATE TABLE IF NOT EXISTS net_engine_pending_joins(invitation TEXT PRIMARY KEY,endpoint TEXT NOT NULL,older TEXT NOT NULL,journal TEXT NOT NULL) STRICT'
@@ -875,7 +872,7 @@ export class DeviceRegistry {
   }
 
   /**
-   * The computer a row was proven by. Only `computers.ts` reads and writes the `computer` column and `legacy_alias`, so
+   * The computer a row was proven by. Only `computers.ts` reads and writes the `computer` column, so
    * pairing ids and computer ids are joined in one place.
    */
   computerColumn(localId: NodeId): ComputerId | undefined {
@@ -920,12 +917,6 @@ export class DeviceRegistry {
     })
   }
 
-  /** The computer `legacy_alias` names for an old id (`computers.ts` only). */
-  legacyAlias(legacyId: string): ComputerId | undefined {
-    const row = this.db.database.prepare('SELECT computer FROM legacy_alias WHERE legacy_id=?').get(legacyId)
-    return row ? (row.computer as ComputerId) : undefined
-  }
-
   /** The serving row proven by `computer` (`computers.ts` only). */
   servingByComputer(computer: ComputerId): NodeId | undefined {
     const row = this.db.database
@@ -935,34 +926,25 @@ export class DeviceRegistry {
   }
 
   /**
-   * Runs `work` in one transaction with the `computer` column and `legacy_alias` (`computers.ts` only): `set` pins a
-   * row's computer, `alias` reads and inserts an alias.
+   * Pins a row's computer and fences any pairing it replaces in the same transaction.
    */
   computerTransaction<T>(
     work: (tx: {
       set(localId: NodeId, computer: ComputerId): void
       /** Fences a serving row (`replaced`) in the same write; false when it no longer serves. */
       fence(localId: NodeId): boolean
-      alias(legacyId: string): { computer: ComputerId; source: string } | undefined
-      addAlias(legacyId: string, computer: ComputerId, source: string): void
     }) => T
   ): T {
     const database = this.db.database
     return this.db.transaction(() => {
-      this.db.charge(3)
+      this.db.charge(2)
       return work({
         set: (localId, computer) =>
           void database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(computer, localId),
         fence: (localId) =>
           database
             .prepare(`UPDATE net_engine_peers SET state='replaced' WHERE local_id=? AND state NOT IN (${NOT_SERVING})`)
-            .run(localId).changes === 1,
-        alias: (legacyId) => {
-          const row = database.prepare('SELECT computer,source FROM legacy_alias WHERE legacy_id=?').get(legacyId)
-          return row ? { computer: row.computer as ComputerId, source: String(row.source) } : undefined
-        },
-        addAlias: (legacyId, computer, source) =>
-          void database.prepare('INSERT INTO legacy_alias VALUES(?,?,?)').run(legacyId, computer, source)
+            .run(localId).changes === 1
       })
     })
   }

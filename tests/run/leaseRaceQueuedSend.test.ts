@@ -8,41 +8,30 @@ import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { holdQueueAfterStop, listPendingQueue } from '../../src/mms/queue/ThreadMessageQueue'
-import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
-import { RunEngine } from '../../src/mms/run/RunEngine'
-import { RunStore } from '../../src/mms/run/RunStore'
+import type { RunEngine } from '../../src/mms/run/RunEngine'
 import {
   getExecutionLeasePath,
   releaseExecutionLeaseHandle,
   tryAcquireExecutionLease
 } from '../../src/mms/queue/ThreadExecutionLease'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
-import { createOrchestrator, piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { createOrchestrator } from './testOrchestrator'
 
 describe('a send that lost the race for the thread lease', () => {
   let home: string
   let store: ThreadDataStore
   let orch: OrchestratorService
   let adapter: ScriptedAdapter
-  /** Each orchestrator is one daemon: its run engine over the profile's run.db, where the queue is kept across restarts. */
-  let engine: RunEngine | undefined
-  const boot = (adapters: Parameters<typeof createOrchestrator>[2]): OrchestratorService => {
-    engine?.store.db.close()
-    const o = createOrchestrator(home, store, adapters)
-    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    o.setRunEngine(engine)
-    // Boot as the profile does: the engine's reconcile, with the queue's runs kept, and the queue's own recovery.
-    o.recoverRunEngineOnBoot()
-    return o
-  }
-  const queue = () => engine!.queue
+  /** The orchestrator's queue, in its run database (`createOrchestrator` keeps one database per store, across restarts). */
+  const queue = () => (orch as unknown as { runEngine: RunEngine }).runEngine.queue
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-lease-race-'))
     // Each test's threads live in its own home: a restart recovers only this test's queues.
     store = new ThreadDataStore(new ProjectManager(), home)
     adapter = piAdapter(() => 'ok')
-    orch = boot([adapter])
+    orch = createOrchestrator(home, store, [adapter])
     orch.setPersistCallback((threadId) => {
       if (!threadId) return
       const existing = store.loadThreadData(threadId)
@@ -58,9 +47,6 @@ describe('a send that lost the race for the thread lease', () => {
   afterEach(async () => {
     vi.restoreAllMocks()
     await orch.shutdown(5_000)
-    orch.setRunEngine(null)
-    engine?.store.db.close()
-    engine = undefined
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })
@@ -185,7 +171,7 @@ describe('a send that lost the race for the thread lease', () => {
     queue().mutate(thread.id, holdQueueAfterStop)
 
     await orch.shutdown(5_000)
-    orch = boot([adapter])
+    orch = createOrchestrator(home, store, [adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     await settle(400)
@@ -206,7 +192,7 @@ describe('a send that lost the race for the thread lease', () => {
     expect(adapter.turns).toHaveLength(0)
 
     await orch.shutdown(5_000)
-    orch = boot([adapter])
+    orch = createOrchestrator(home, store, [adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     await settle(600)
@@ -225,7 +211,7 @@ describe('a send that lost the race for the thread lease', () => {
 
     await orch.shutdown(5_000)
     const leasePath = holdAsPeer(thread.id)
-    orch = boot([adapter])
+    orch = createOrchestrator(home, store, [adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     await settle(200)
@@ -265,7 +251,7 @@ describe('a send that lost the race for the thread lease', () => {
         resolve('ok')
       }))
     })
-    orch = boot([gated])
+    orch = createOrchestrator(home, store, [gated])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     // No first turn ends until every thread's first turn runs: a drain that holds threads back times out here.
@@ -274,7 +260,7 @@ describe('a send that lost the race for the thread lease', () => {
     expect(running).toBe(threads.length)
 
     // Let every turn end as it comes, until each thread ran its own message and then its held one.
-    const deadline = Date.now() + 30_000
+    const deadline = Date.now() + 10_000
     while (gated.turns.length < 10 || running > 0) {
       if (Date.now() > deadline) throw new Error(`timed out with ${gated.turns.length} turns`)
       gates.splice(0).forEach((open) => open())
@@ -290,14 +276,14 @@ describe('a send that lost the race for the thread lease', () => {
       expect(order[0]).toContain(`LEASE-C${index}`)
       expect(order[1]).toContain(`HELD-OLD-${index}`)
     }
-  }, 60_000)
+  }, 20_000)
 
   it('waits for the lease when another process takes it between the startup look and the startup drain', async () => {
     const thread = store.createThread('Lease taken before the startup drain')
     orch.enqueueForThread(thread.id, 'LEASE-PU queued before the restart')
 
     await orch.shutdown(5_000)
-    orch = boot([adapter])
+    orch = createOrchestrator(home, store, [adapter])
     // The startup look finds the lease free and schedules the drain; a peer takes the lease before the drain runs.
     type Internals = { considerStartupDrain: (threadId: string) => void }
     const internals = orch as unknown as Internals
@@ -326,7 +312,7 @@ describe('a send that lost the race for the thread lease', () => {
     orch.enqueueForThread(thread.id, 'LEASE-CL queued before the restart')
 
     await orch.shutdown(5_000)
-    orch = boot([adapter])
+    orch = createOrchestrator(home, store, [adapter])
     // The startup drain finds the lease free and goes to claim; a peer takes the lease before the claim.
     type Drain = (session: unknown, opts?: { managedByStartup?: boolean }) => void
     const internals = orch as unknown as { scheduleQueueDrain: Drain }

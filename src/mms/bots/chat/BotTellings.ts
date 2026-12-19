@@ -1,6 +1,4 @@
 import { actionNudgeId } from '../activation/questionFollowUps'
-import type { BotChatMessage } from '../../../shared/bots/personal/chat'
-import { botNotificationKind } from '../../../shared/bots/personal/notification'
 import { randomUUID } from 'node:crypto'
 import type { BotAttention, BotTelling } from '../../../shared/bots/personal/telling'
 import type { BotStore, BotMessageRow } from '../store/BotStore'
@@ -35,14 +33,6 @@ export class BotTellings {
     if (windows && !this.windows) this.closedThrough = Number(this.store.get(`SELECT MAX(seq) AS seq FROM bot_messages
       WHERE tell IS NOT NULL AND tell != 'later' AND told_at IS NULL`)?.seq ?? 0)
     this.windows = windows
-  }
-  /** A successful legacy message push with no capable audience is a durable handoff receipt, not a release. */
-  noteLegacy(botId: string, message: BotChatMessage, quiet: boolean): void {
-    if (this.windows || quiet || !botNotificationKind(message, Date.parse(this.store.now()))) return
-    const row = this.store.message(message.id)
-    if (!row || row.botId !== botId || !row.tell || row.toldAt) return
-    this.store.run(`INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, 'true') ON CONFLICT DO NOTHING`,
-      botId, `cursor:telling-legacy:${message.id}`)
   }
   read(): void {
     for (const [id, rows] of this.banners) {
@@ -90,7 +80,6 @@ export class BotTellings {
   private unread(row: BotMessageRow): boolean {
     const bot = this.store.registry(row.botId)
     if (!bot || bot.deletedAt || row.seq <= bot.readSeq) return false
-    if (this.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `cursor:telling-legacy:${row.id}`)) return false
     const live = this.store.message(row.id)
     if (!live) return false
     const actionId = actionNudgeId(live.id)
@@ -99,17 +88,11 @@ export class BotTellings {
     return (!message.action || message.action.status === 'open') && (!message.ask || message.ask.status === 'open') && (!message.question || message.question.status === 'open')
   }
   release(now: number): void {
-    // One bulk maintenance transaction, including on legacy-only profiles. A receipt's message
-    // age is sufficient: messages outside the same day are never caught up, and missing rows keep no receipt.
+    // Later rows expire after a day, even when no window is attached.
     try {
-      this.store.db.transaction(() => {
-        const cutoff = new Date(now - 86_400_000).toISOString()
-        this.store.run(`UPDATE bot_messages INDEXED BY bot_messages_tell_due SET told_at = ?
-          WHERE tell IS NOT NULL AND told_at IS NULL AND tell = 'later' AND at <= ?`, new Date(now).toISOString(), cutoff)
-        this.store.run(`DELETE FROM bot_memory_state AS s WHERE s.key GLOB 'cursor:telling-legacy:*'
-          AND NOT EXISTS (SELECT 1 FROM bot_messages m WHERE m.bot_id = s.bot_id
-            AND s.key = 'cursor:telling-legacy:' || m.id AND m.at > ?)`, cutoff)
-      })
+      const cutoff = new Date(now - 86_400_000).toISOString()
+      this.store.run(`UPDATE bot_messages INDEXED BY bot_messages_tell_due SET told_at = ?
+        WHERE tell IS NOT NULL AND told_at IS NULL AND tell = 'later' AND at <= ?`, new Date(now).toISOString(), cutoff)
     } catch { /* The next upkeep pass retries expiration; it never arms the due timer. */ }
     if (!this.windows) return
     for (const [id, rows] of this.banners) if (rows.every(r => now - Date.parse(r.at) > 86_400_000)) this.banners.delete(id)
@@ -167,10 +150,7 @@ export class BotTellings {
   }
 
   private told(row: BotMessageRow, now: number): void {
-    this.store.db.transaction(() => {
-      this.store.run('UPDATE bot_messages SET told_at = ? WHERE id = ? AND told_at IS NULL', new Date(now).toISOString(), row.id)
-      this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `cursor:telling-legacy:${row.id}`)
-    })
+    this.store.run('UPDATE bot_messages SET told_at = ? WHERE id = ? AND told_at IS NULL', new Date(now).toISOString(), row.id)
   }
   private announce(rows: BotMessageRow[], sound: boolean, id = `bt_${randomUUID()}`, closed: false | string = false): void {
     rows = rows.map(r => this.store.message(r.id)!).filter(Boolean)

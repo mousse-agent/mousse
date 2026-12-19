@@ -12,6 +12,7 @@ import type { HandoffItem } from '../../src/mms/run/handoff/budget'
 import type { ProviderRef } from '../../src/mms/run/types'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import type { ChatMessage } from '../../src/shared/types'
+import { contextHandoff, turnMarker } from '../../src/mms/orchestrator/contextHandoff'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -46,7 +47,7 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
     { runOrdinal: 1, role: 'user', text: 'u1' }, { runOrdinal: 1, role: 'assistant', text: 'a1' },
     { runOrdinal: 2, role: 'user', text: 'u2' }, { runOrdinal: 2, role: 'assistant', text: 'a2' }
   ]
-  const to: ProviderRef = { provider: 'claude-subscription', model: 'sonnet' }
+  const to: ProviderRef = { instanceId: 'claude', provider: 'claude-subscription', model: 'sonnet' }
 
   it('reads the thread owner\'s transcript before its write transaction opens (M2)', async () => {
     fx = delegationFixture()
@@ -62,6 +63,19 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
     expect(plan.record.status).toBe('pending')
   })
 
+  it.each([
+    ['claude', 'native_resume'],
+    ['claude:work', 'full_summary'],
+    [undefined, 'full_summary']
+  ])('chooses the handoff strategy from the saved instance %s', async (instanceId, strategy) => {
+    fx = delegationFixture()
+    await ranOn('t', 'openai')
+    const run = await target('t')
+    transcript(items)
+    const from = { instanceId, provider: 'claude-subscription', sessionId: 'previous', model: 'sonnet' }
+    expect(fx.engine.handoffs.plan({ threadId: 't', targetRunId: run.runId, from, to, caps: CLAUDE_SUBSCRIPTION_CAPABILITIES }).strategy).toBe(strategy)
+  })
+
   it('a pending handoff whose turn already ended is failed instead of blocking', async () => {
     fx = delegationFixture()
     const run = await target('t')
@@ -72,6 +86,16 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
     expect(fx.engine.handoffs.pendingForThread('t')).toBeNull()
     expect(fx.engine.handoffs.get(plan.handoffId)!.status).toBe('failed')
   })
+})
+
+it('distinguishes a literal model tag from an explicit reasoning change', () => {
+  const from = { instanceId: 'pi:local-ollama', provider: 'local-ollama', model: 'phi3' }
+  const tagged = { ...from, model: 'phi3:medium' }
+  expect(contextHandoff(from, tagged)).toEqual({ from, to: tagged })
+  const low = { ...from, effort: 'low' }
+  const high = { ...from, effort: 'high' }
+  expect(contextHandoff(low, high)).toBeUndefined()
+  expect(turnMarker(low, high, (pick) => pick.effort)).toEqual({ from: low, to: high })
 })
 
 describe('provider switch through the orchestrator (SPEC §16.1)', () => {
@@ -99,6 +123,27 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
     daemon = phase6Daemon(home, [pi, claude])
     return { pi, claude, d: daemon }
   }
+
+  it('keeps a transcript with missing model history readable and refuses a send until context is explicitly cleared', async () => {
+    const { pi, d } = setup()
+    const thread = d.store.createThread('Transcript only')
+    const original = { id: 'old', role: 'user' as const, content: 'Earlier request', timestamp: new Date().toISOString() }
+    d.store.mutateThreadData(thread.id, () => ({ messages: [original] }))
+    d.orch.setThreadModelOverride(thread.id, PI)
+
+    expect(d.orch.getMessages(thread.id)).toEqual([original])
+    await expect(d.orch.send('Next request', false, { threadId: thread.id, clientRequestId: 'blocked-send' }))
+      .rejects.toThrow(/model history is missing/)
+    expect(pi.turns).toEqual([])
+    expect(d.store.loadThreadData(thread.id)).toMatchObject({ messages: [original], llmContext: undefined })
+
+    d.orch.clearConversationContext(thread.id)
+    await d.orch.send('Fresh request', false, { threadId: thread.id, clientRequestId: 'fresh-send' })
+    expect(pi.turns).toHaveLength(1)
+    expect(pi.turns[0].prompt).toContain('Fresh request')
+    expect(pi.turns[0].nativeHistory ?? '').not.toContain('Earlier request')
+    expect(d.orch.getMessages(thread.id)).toContainEqual(original)
+  })
 
   it('delivers a full_summary <handoff> block in the prompt, links it from the marker, and takes a switch made while it is pending from the next turn on', async () => {
     let release!: () => void

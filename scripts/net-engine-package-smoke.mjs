@@ -21,11 +21,12 @@
 //
 // Waits: MOUSSE_CHECK_PACKAGE_START_MS (180000) for the packaged app to be ready.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CheckFailed } from './check-packaged-net-helper.mjs'
+import { ensureDeps } from './ensure-deps.mjs'
 import { findUnpackedApp, helperFileName, HELPER_TARGETS, packagedLayout, parseHelperVersion } from './net-helper-build.mjs'
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -41,7 +42,7 @@ export function runsHere(target, platform = process.platform, arch = process.arc
 }
 
 /**
- * electron-builder's config for the smoke: this checkout's `build` from package.json, output in `<out>/release`, the
+ * electron-builder's resolved app config, with output in `<out>/release`, the
  * helper from `helperDir`, and only the extra resources that exist here (`exists`). Electron comes from
  * node_modules only when it is this computer's architecture.
  */
@@ -56,6 +57,7 @@ export function smokeConfig(build, { out, helperDir, sameArch, root = project, e
     extraResources: resources(build.extraResources),
     publish: null
   }
+  delete config.extends
   if (build.afterPack) config.afterPack = resolve(root, build.afterPack)
   for (const os of ['win', 'mac', 'linux'])
     if (build[os]) config[os] = { ...build[os], extraResources: resources(build[os].extraResources), extraFiles: resources(build[os].extraFiles) }
@@ -178,6 +180,13 @@ async function main(argv) {
     if (!runsHere(flags.target))
       throw new CheckFailed('wrong_host', `${flags.target} is not packaged and run on ${process.platform} ${process.arch}`)
 
+    // Reject linked node_modules and ensure checkout-owned dependencies before any staging or build mutation.
+    try {
+      ensureDeps(project)
+    } catch (error) {
+      throw new CheckFailed('package_failed', error instanceof Error ? error.message : String(error))
+    }
+
     // The helper under test, as the package will carry it.
     const version = spawnSync(helper, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
     const said = parseHelperVersion(version.stdout)
@@ -191,14 +200,11 @@ async function main(argv) {
     chmodSync(staged, 0o755)
     writeFileSync(join(helperDir, 'TARGET'), `${triple}\n`)
 
-    // electron-builder reads the dependency tree from npm, which counts a linked node_modules' packages as
-    // extraneous and leaves their dependencies out of the package: the app would not start.
-    if (lstatSync(join(project, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink())
-      throw new CheckFailed('package_failed', `${join(project, 'node_modules')} is a link to another folder; run npm ci in this checkout`)
     if (!flags.noBuild) step('npm', ['run', 'build'], 'build_failed')
 
     const [os, arch] = flags.target.split('-')
-    const build = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).build
+    const { getConfig } = await import('app-builder-lib/out/util/config/config.js')
+    const build = await getConfig(project)
     const config = smokeConfig(build, { out, helperDir, sameArch: arch === process.arch })
     const configFile = join(out, 'electron-builder.json')
     rmSync(join(out, 'release'), { recursive: true, force: true })

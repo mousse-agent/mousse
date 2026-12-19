@@ -30,7 +30,7 @@ describe('bot schedules after downtime', () => {
   it.each([70, 100])('retrying an unfinished claim %i minutes late records the original run as started', async (late) => {
     const due = await schedule()
     heartbeat(T0)
-    const store = new ScheduledJobStore(MousseConfigStore.load(join(f.base, 'mousse-home')))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(join(f.base, 'mousse-home')))
     const fresh = new ScheduledJobService({ runIsolated: async () => { throw new Error('not an agent job') } }, store)
     fresh.setClock(() => new Date(f.clock.now))
     fresh.setBotRunner({ findOccurrence: (input) => f.bots.findScheduledOccurrence(input), runOccurrence: (input) => f.bots.runScheduledOccurrence(input) })

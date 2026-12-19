@@ -89,7 +89,7 @@ describe('Stop latency', () => {
     const d = phase6Daemon(home, [adapter])
     daemon = d
     const thread = d.store.createThread('Stop latency')
-    d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    d.orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
     const phases: string[] = []
     d.orch.on('turn-state', (state: { threadId: string; phase: string }) => {
       if (state.threadId === thread.id) phases.push(state.phase)

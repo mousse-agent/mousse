@@ -1,3 +1,5 @@
+import { readPictureHeader, type PictureHead } from '../pictureInfo'
+
 /**
  * What a wallpaper image may be, read from its first bytes without decoding it. The daemon checks every image it keeps
  * (`WallpaperStore`) here before anything decodes it, so a file that is not a PNG, JPEG or WebP, or one whose size
@@ -5,7 +7,7 @@
  * The type comes from the bytes, never from a file name or a stored field.
  */
 
-export type WallpaperImageType = 'image/png' | 'image/jpeg' | 'image/webp'
+export type WallpaperImageType = Exclude<PictureHead['mimeType'], 'image/gif'>
 
 export interface WallpaperImageInfo {
   type: WallpaperImageType
@@ -34,78 +36,17 @@ export const WALLPAPER_UPLOAD_MAX_BYTES = Math.floor(((4 * 1024 * 1024 - 64 * 10
 /** The base64 text of the largest upload. */
 export const WALLPAPER_UPLOAD_MAX_BASE64 = Math.ceil(WALLPAPER_UPLOAD_MAX_BYTES / 3) * 4
 /** How much of a JPEG is searched for its size: its header comes before the image data. */
-const JPEG_SCAN_BYTES = 1024 * 1024
+const WALLPAPER_HEADER_BYTES = 1024 * 1024
 
 /** The sentence every refused image gets, so a caller cannot tell a missing file from an unreadable or invalid one. */
 export const WALLPAPER_REFUSED =
   'Mousse could not use that file as a wallpaper: it must be a PNG, JPEG or WebP on this computer, at most 32 MB, 16,384 pixels a side and 40 megapixels.'
 
-const u16be = (bytes: Uint8Array, at: number): number => (bytes[at] << 8) | bytes[at + 1]
-const u32be = (bytes: Uint8Array, at: number): number => ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3]
-const u16le = (bytes: Uint8Array, at: number): number => bytes[at] | (bytes[at + 1] << 8)
-const u24le = (bytes: Uint8Array, at: number): number => bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)
-const ascii = (bytes: Uint8Array, at: number, length: number): string => String.fromCharCode(...bytes.subarray(at, at + length))
-
-function png(bytes: Uint8Array): WallpaperImageInfo | null {
-  // Signature, then the IHDR chunk must come first: length 13, type IHDR, width, height.
-  if (bytes.length < 24) return null
-  if (u32be(bytes, 8) !== 13 || ascii(bytes, 12, 4) !== 'IHDR') return null
-  return { type: 'image/png', width: u32be(bytes, 16), height: u32be(bytes, 20) }
-}
-
-/** Start-of-frame markers: SOF0–SOF15 without DHT (C4), JPG (C8) and DAC (CC). */
-const isStartOfFrame = (marker: number): boolean => marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
-
-function jpeg(bytes: Uint8Array): WallpaperImageInfo | null {
-  const end = Math.min(bytes.length, JPEG_SCAN_BYTES)
-  let at = 2
-  while (at + 4 <= end) {
-    if (bytes[at] !== 0xff) return null
-    const marker = bytes[at + 1]
-    // Fill bytes before a marker.
-    if (marker === 0xff) { at += 1; continue }
-    // Markers without a length.
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue }
-    // End of image or start of scan before any frame header: no size to read.
-    if (marker === 0xd9 || marker === 0xda) return null
-    const length = u16be(bytes, at + 2)
-    if (length < 2) return null
-    if (isStartOfFrame(marker)) {
-      if (at + 9 > end || length < 7) return null
-      return { type: 'image/jpeg', height: u16be(bytes, at + 5), width: u16be(bytes, at + 7) }
-    }
-    at += 2 + length
-  }
-  return null
-}
-
-function webp(bytes: Uint8Array): WallpaperImageInfo | null {
-  if (bytes.length < 30 || ascii(bytes, 8, 4) !== 'WEBP') return null
-  const chunk = ascii(bytes, 12, 4)
-  if (chunk === 'VP8X') {
-    // Canvas width and height, each minus one, in 24 bits.
-    return { type: 'image/webp', width: u24le(bytes, 24) + 1, height: u24le(bytes, 27) + 1 }
-  }
-  if (chunk === 'VP8 ') {
-    // A key frame: frame tag (3 bytes), start code 9D 01 2A, then 14-bit width and height.
-    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null
-    return { type: 'image/webp', width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff }
-  }
-  if (chunk === 'VP8L') {
-    // Signature 0x2F, then 14-bit width and height, each minus one.
-    if (bytes[20] !== 0x2f) return null
-    const bits = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24)
-    return { type: 'image/webp', width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 }
-  }
-  return null
-}
-
-/** The type and size the image's header states, or null when it is not a PNG, JPEG or WebP whose size can be read. */
+/** The type and size the image's header states, or null when it cannot serve as a wallpaper. */
 export function readWallpaperHeader(bytes: Uint8Array): WallpaperImageInfo | null {
-  if (bytes.length >= 8 && bytes[0] === 0x89 && ascii(bytes, 1, 3) === 'PNG' && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return png(bytes)
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return jpeg(bytes)
-  if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF') return webp(bytes)
-  return null
+  const header = readPictureHeader(bytes.subarray(0, WALLPAPER_HEADER_BYTES))
+  if (!header || header.mimeType === 'image/gif') return null
+  return { type: header.mimeType, width: header.width, height: header.height }
 }
 
 /** Whether `info` is too large to keep. */

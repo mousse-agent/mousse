@@ -54,7 +54,7 @@ export class SpaceLocalService {
     method: K,
     input: SpacesLocalParams[K]
   ): Promise<SpacesLocalResults[K]> {
-    this.profile.options.net.assertFeature('netSpaces')
+    this.profile.options.net.assertEnabled()
     const params = validateSpacesLocal(method, input)
     if (this.stopped) return Promise.reject(new NetError('cancelled'))
     if (this.requests.size >= 128) return Promise.reject(new NetError('rate_limited'))

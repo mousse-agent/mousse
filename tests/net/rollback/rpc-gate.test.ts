@@ -22,7 +22,7 @@ async function fixture() {
       headless: true,
       requireOwnership: false
     })
-  let target = await create('target')
+  const target = await create('target')
   cleanup.push(() => target.stop())
   const caller = await create('caller')
   cleanup.push(() => caller.stop())
@@ -49,30 +49,6 @@ async function fixture() {
   expect(artifact.kind).toBe('node.artifact')
   const space = await target.spaces.local.request('spaces.create', { name: 'Independent Spaces' })
 
-  const restart = async (feature: 'netBridge' | 'netSpaces') => {
-    const db = target.net.runtime().db,
-      config = JSON.parse(
-        db.database.prepare('SELECT value FROM net_service_config').get()!.value as string
-      )
-    config.features[feature] = false
-    db.transaction(() => {
-      db.charge(1)
-      db.database.prepare('UPDATE net_service_config SET value=?').run(JSON.stringify(config))
-    })
-    await target.stop()
-    target = await create('target')
-    await target.net.start()
-    await target.net.request('net.unlock', { passphrase: 'rpc-gate-target' })
-    expect(target.net.status()).toMatchObject({ enabled: true, features: config.features })
-    const rt = target.net.runtime(),
-      self = rt.identity.self()!
-    const connection = await caller.net.connectDomainSession(
-      { ...self, transportKey: rt.keys.nodeKeys().transport, routes: target.net.status().routes },
-      new AbortController().signal
-    )
-    return connection
-  }
-
   const postSpace = async (connection: SyncSession) => {
     const rt = caller.net.runtime(),
       self = rt.identity.self()!,
@@ -92,7 +68,7 @@ async function fixture() {
       },
       ts: Date.now(),
       auth: { metaEpoch: head.epoch, metaSeq: head.seq },
-      body: { text: 'Spaces on the same session after Bridge denial' }
+      body: { text: 'Spaces on the same session as Bridge' }
     })
     const receipt = await connection.append(
       space.channel,
@@ -103,64 +79,10 @@ async function fixture() {
     expect(target.spaces.store.getById(space.channel, event)).toMatchObject(receipt)
     expect(connection.state()).toBe('open')
   }
-  return { target: () => target, caller, id, result, artifact, restart, postSpace }
+  await postSpace(session)
+  expect(
+    await session.rpc('authority.transfer.ready', {}, { id: newId('rpc'), deadlineMs: 5000 })
+  ).toMatchObject({ protected: true, unlocked: true })
 }
 
-it.each(['result', 'artifact', 'cancel'] as const)(
-  'rejects disabled Bridge %s after a composed profile restart and keeps Spaces on the same TLS session',
-  async (path) => {
-    const f = await fixture(),
-      session = await f.restart('netBridge'),
-      target = f.target(),
-      rt = target.net.runtime()
-    // The original DTO is not retained in the alias table and is not needed by policy.
-    const before = rt.db.database.prepare('SELECT * FROM net_rpc_aliases ORDER BY caller,id').all()
-    if (path === 'result') {
-      await expect(session.rpcResult(f.id, { deadlineMs: 5000 })).rejects.toMatchObject({
-        code: 'disabled'
-      })
-    } else if (path === 'artifact') {
-      const peer = target.net.session(f.caller.net.runtime().identity.self()!.node).peer
-      expect(() => rt.rpc.authorizedMethod('bridge.dispatch', peer)).toThrow(
-        expect.objectContaining({ code: 'disabled' })
-      )
-      const streams = rt.streams.listStreams(),
-        bindings = rt.db.database
-          .prepare('SELECT * FROM net_bridge_artifacts ORDER BY stream')
-          .all(),
-        executions = rt.db.database.prepare('SELECT * FROM net_executions ORDER BY id').all()
-      await expect(
-        session.rpc(
-          'bridge.artifacts.open',
-          { forRpcId: newId('rpc'), forMethod: 'bridge.dispatch' },
-          { id: newId('rpc'), idem: 'disabled-artifact', deadlineMs: 5000 }
-        )
-      ).rejects.toMatchObject({ code: 'disabled' })
-      expect(rt.streams.listStreams()).toEqual(streams)
-      expect(
-        rt.db.database.prepare('SELECT * FROM net_bridge_artifacts ORDER BY stream').all()
-      ).toEqual(bindings)
-      expect(rt.db.database.prepare('SELECT * FROM net_executions ORDER BY id').all()).toEqual(
-        executions
-      )
-    } else {
-      const peer = target.net.session(f.caller.net.runtime().identity.self()!.node).peer
-      await expect(rt.rpc.cancel(f.id, peer)).rejects.toMatchObject({ code: 'disabled' })
-      const cancel = vi.spyOn(rt.rpc, 'cancel')
-      await session.rpcCancel(f.id)
-      await vi.waitFor(() =>
-        expect(cancel).toHaveBeenCalledWith(f.id, expect.objectContaining({ node: peer.node }))
-      )
-      await expect(cancel.mock.results[0].value).rejects.toMatchObject({ code: 'disabled' })
-    }
-    expect(
-      rt.db.database.prepare('SELECT * FROM net_rpc_aliases ORDER BY caller,id').all()
-    ).toEqual(before)
-    await f.postSpace(session)
-    // Shared Net RPC is still useful on a Spaces-only session.
-    expect(
-      await session.rpc('authority.transfer.ready', {}, { id: newId('rpc'), deadlineMs: 5000 })
-    ).toMatchObject({ protected: true, unlocked: true })
-  },
-  20000
-)
+it('serves Bridge, Spaces and authority RPCs over one enabled session', fixture, 20000)

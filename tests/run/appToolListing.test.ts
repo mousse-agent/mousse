@@ -66,7 +66,7 @@ describe('listing and per-turn availability over the server', () => {
     expect(tools).toEqual(expect.arrayContaining(['thread_read', 'queue_list', 'question_ask']))
     expect(tools).not.toContain('thread_fork')
     expect(tools).not.toContain('queue_enqueue')
-    const refused = await callTool(mcp, 'queue_enqueue', { content: 'x' })
+    const refused = await callTool(mcp, 'thread_send', { content: 'x' })
     expect(refusalOf(refused)).toMatchObject({ code: 'mousse_read_only', refused: { code: 'lacks_capability', lacks: 'threads.manage' } })
   })
 })

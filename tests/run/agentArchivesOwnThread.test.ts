@@ -24,7 +24,7 @@ import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 /** What the scripted turn does after it called `thread_archive`. */
 type After = 'reply' | 'fail' | 'hold'

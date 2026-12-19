@@ -9,7 +9,6 @@ import { folderAccess } from '../src/mms/files/folderAccess'
 import { browsedRootRefusal, browsedSaveRefusal, normalizedBrowsedRoot } from '../src/mms/files/browsedRoot'
 import { parseWindowsDrives } from '../src/mms/files/drives'
 import { forgetResolvedSensitiveFolders } from '../src/mms/files/sensitiveFolders'
-import { BROWSE_NEEDS_NEWER_SERVICE, browsedRootParams, browseSupport } from '../src/main/ipc/browsedRoot'
 import { classifyRoutedMethod, ROUTED_FORBIDDEN_KEYS, ROUTED_METHODS } from '../src/shared/bridge/routed'
 
 /**
@@ -131,32 +130,5 @@ describe('the Windows drive list', () => {
       { path: 'Y:\\', label: 'Y:' },
       { path: 'Z:\\', label: 'Z:', volume: 'nas\\media' }
     ])
-  })
-})
-
-describe('a browsed folder sent from the main process', () => {
-  it('goes only to a service that understands it, asked once per service', async () => {
-    let instance = 'a'
-    let asked = 0
-    let methods = ['files.list']
-    const supported = browseSupport(() => instance, async () => { asked += 1; return { methods } })
-    expect(await browsedRootParams(undefined, supported)).toEqual({})
-    expect(await browsedRootParams('', supported)).toEqual({})
-    expect(asked).toBe(0)
-    await expect(browsedRootParams('D:\\notes', supported)).rejects.toThrow(BROWSE_NEEDS_NEWER_SERVICE)
-    await expect(browsedRootParams('D:\\notes', supported)).rejects.toThrow(BROWSE_NEEDS_NEWER_SERVICE)
-    expect(asked).toBe(1)
-    instance = 'b'
-    methods = ['files.list', 'files.drives']
-    expect(await browsedRootParams('D:\\notes', supported)).toEqual({ root: 'D:\\notes' })
-    expect(asked).toBe(2)
-  })
-
-  it('asks again after the question failed', async () => {
-    let fail = true
-    const supported = browseSupport(() => 'a', async () => { if (fail) throw new Error('gone'); return { methods: ['files.drives'] } })
-    await expect(browsedRootParams('/x', supported)).rejects.toThrow(BROWSE_NEEDS_NEWER_SERVICE)
-    fail = false
-    expect(await browsedRootParams('/x', supported)).toEqual({ root: '/x' })
   })
 })

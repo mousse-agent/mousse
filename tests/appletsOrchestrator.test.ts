@@ -30,7 +30,7 @@ async function fixture() {
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   services.push(main)
   await main.start()
-  main.settings.set({ provider: { llmProvider: 'claude-subscription', model: 'opus' } })
+  main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
   const thread = main.threads.createThread('Applet conversation')
   return { home, main, thread }
 }

@@ -1,3 +1,4 @@
+import { approvalWorker } from './support/approvalWorker'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -970,14 +971,15 @@ describe('Claude Subscription native provider', () => {
             const run = engine.getActiveRun(threadId)
             return run ? { runId: run.runId, instanceId: 'claude-subscription', provider: 'claude', origin: 'interactive', ...state, startedByPerson: true } : null
           },
-          effectDelivery: () => false,
           continuationDue: () => undefined
         })
         const sent = await engine.dispatch({ kind: 'send', threadId: 'thread', clientRequestId: 'claude-run', source: 'gui' })
         if (sent.status !== 'accepted') throw new Error('send rejected')
         engine.markStarting(sent.runId)
         engine.markRunning(sent.runId)
-        return { engine, state, close: () => db.close() }
+        const worker = approvalWorker(engine, questions)
+        worker.start()
+        return { engine, state, close: async () => { await worker.stop(); db.close() } }
       }
 
       it('is offered on a Bash prompt, answers the same command again, and still asks for another command or another shell', async () => {
@@ -1016,7 +1018,7 @@ describe('Claude Subscription native provider', () => {
           expect(prompts.every((entry) => entry.options.join() === 'allow,allow_always,reject')).toBe(true)
           expect(engine.approvals.listRules('thread')).toEqual([expect.objectContaining({ permissionKey: 'claude:command', grantedUnder: 'accept_edits' })])
         } finally {
-          close()
+          await close()
         }
       })
 
@@ -1050,7 +1052,7 @@ describe('Claude Subscription native provider', () => {
           expect(prompts[1]!.prompt).toMatch(/^Claude Code asks even in Full access: its own safety check\./)
           expect(prompts[1]!.options).toEqual(['allow', 'reject'])
         } finally {
-          close()
+          await close()
         }
       })
     })

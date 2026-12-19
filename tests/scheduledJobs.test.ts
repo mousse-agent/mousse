@@ -23,7 +23,7 @@ describe('ScheduledJobStore', () => {
     originalHome = process.env.MOUSSE_HOME
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-test-'))
     process.env.MOUSSE_HOME = tempHome
-    const config = MousseConfigStore.load(tempHome)
+    const config = MousseConfigStore.loadProfile(tempHome)
     store = new ScheduledJobStore(config)
   })
 
@@ -44,7 +44,7 @@ describe('ScheduledJobStore', () => {
       createdBy: { threadId: 'agent-thread', runId: 'run-1', requestId: 'schedule_create:agent-thread:req-1' },
       permissionCeiling: 'ask'
     })
-    const reloaded = new ScheduledJobStore(MousseConfigStore.load(tempHome)).getJob(job.id)
+    const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome)).getJob(job.id)
     expect(reloaded).toMatchObject({
       createdBy: { threadId: 'agent-thread', runId: 'run-1', requestId: 'schedule_create:agent-thread:req-1' },
       permissionCeiling: 'ask'
@@ -349,7 +349,7 @@ describe('ScheduledJobService stop + startup reconcile', () => {
   })
 
   it('start reconciles dead running jobs; stop prevents future ticks', async () => {
-    const config = MousseConfigStore.load(tempHome)
+    const config = MousseConfigStore.loadProfile(tempHome)
     const store = new ScheduledJobStore(config)
     const job = store.createJob({
       name: 'Orphan',
@@ -398,7 +398,7 @@ describe('ScheduledJobService stop + startup reconcile', () => {
   })
 
   it('a result delivered before a crash that left the occurrence unrecorded is delivered once', async () => {
-    const config = MousseConfigStore.load(tempHome)
+    const config = MousseConfigStore.loadProfile(tempHome)
     const store = new ScheduledJobStore(config)
     const projects = new ProjectManager()
     const threads = new ThreadDataStore(projects)
@@ -431,7 +431,7 @@ describe('ScheduledJobService stop + startup reconcile', () => {
   })
 
   it('a workflow result for a job whose project was removed is kept on a thread outside any project', async () => {
-    const config = MousseConfigStore.load(tempHome)
+    const config = MousseConfigStore.loadProfile(tempHome)
     const store = new ScheduledJobStore(config)
     const projects = new ProjectManager()
     const threads = new ThreadDataStore(projects)
@@ -447,7 +447,7 @@ describe('ScheduledJobService stop + startup reconcile', () => {
   })
 
   it('stale finisher produces no thread append and no job-state overwrite', async () => {
-    const config = MousseConfigStore.load(tempHome)
+    const config = MousseConfigStore.loadProfile(tempHome)
     const store = new ScheduledJobStore(config)
     const projects = new ProjectManager()
     const threads = new ThreadDataStore(projects)
@@ -532,7 +532,7 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
     originalHome = process.env.MOUSSE_HOME
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-occurrence-'))
     process.env.MOUSSE_HOME = tempHome
-    store = new ScheduledJobStore(MousseConfigStore.load(tempHome))
+    store = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome))
   })
 
   afterEach(() => {
@@ -555,7 +555,7 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
       name: 'Fields', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', selection,
       workspace: { kind: 'worktree', path: '/repo/wt' }, createdBy: { threadId: 't1', runId: 'r1' }
     })
-    const reloaded = new ScheduledJobStore(MousseConfigStore.load(tempHome)).getJob(job.id)
+    const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome)).getJob(job.id)
     expect(reloaded).toMatchObject({ selection, workspace: { kind: 'worktree', path: '/repo/wt' }, createdBy: { threadId: 't1', runId: 'r1' } })
   })
 
@@ -763,7 +763,7 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     originalHome = process.env.MOUSSE_HOME
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-service-'))
     process.env.MOUSSE_HOME = tempHome
-    config = MousseConfigStore.load(tempHome)
+    config = MousseConfigStore.loadProfile(tempHome)
     store = new ScheduledJobStore(config)
   })
 
@@ -858,7 +858,7 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     expect(store.getJob(person.id)?.runHistory?.[0]).toMatchObject({ status: 'ok' })
     expect(store.getJob(person.id)?.runHistory?.[0].agentCreated).toBeUndefined()
     // Saved with the label, not only shown with it.
-    const reloaded = new ScheduledJobStore(MousseConfigStore.load(tempHome))
+    const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome))
     expect(reloaded.getJob(mine.id)?.runHistory?.[0].agentCreated).toBe(true)
   })
 
@@ -961,7 +961,7 @@ describe('ScheduledJobService webhook placeholders', () => {
     originalHome = process.env.MOUSSE_HOME
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-placeholders-'))
     process.env.MOUSSE_HOME = tempHome
-    store = new ScheduledJobStore(MousseConfigStore.load(tempHome))
+    store = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome))
     prompts.length = 0
   })
 

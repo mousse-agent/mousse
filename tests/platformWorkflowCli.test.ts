@@ -51,6 +51,7 @@ async function fixture() {
   const owner = main.getOwnerLease()!
   const host = main.getInstallationHost()!
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' }), bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
+  await main.start()
   const server = new MmsProtocolServer({ mms: main, ownerToken: owner.owner.token })
   const endpoint = await server.start()
   expect(owner.setEndpoint(endpoint)).toBe(true)
@@ -186,8 +187,9 @@ describe('structured workflow CLI', () => {
       await expect(f.rpc.request('orchestrator.send', removedRequest)).rejects.toMatchObject({ code: 'invocation_cancelled' })
       await f.close()
       fresh = await MousseMainService.create({ homeDir: f.homeDir, repoRoot: f.root, requireOwnership: true, headless: true, ownerKind: 'daemon' })
+      await fresh.start()
+      fresh.afterReady()
       const restored = await fresh.getProfileServices(f.alice.id)
-      restored.orchestrator.recoverAndDrainPendingQueues()
       await vi.waitFor(async () => {
         const runs = await restored.platform.workflowRuns.runtime.list({ profileId: f.alice.id })
         expect(runs).toHaveLength(1); expect(runs[0].state).toBe('succeeded')
@@ -398,7 +400,7 @@ describe('structured workflow CLI', () => {
     ]) await expect(prepareWorkflowCommand(parseArgs(['workflow', ...args]))).rejects.toThrow()
     const root = newRoot(), input = join(root, 'input.json')
     writeFileSync(input, '\uFEFF{"literal":"$(must-not-run)","n":3}')
-    expect((await prepareWorkflowCommand(parseArgs(['workflows', 'run', '--no-wait', 'review', '--input-file', input]))).input).toEqual({ literal: '$(must-not-run)', n: 3 })
+    expect((await prepareWorkflowCommand(parseArgs(['workflow', 'run', '--no-wait', 'review', '--input-file', input]))).input).toEqual({ literal: '$(must-not-run)', n: 3 })
     writeFileSync(input, ' '.repeat(1024 * 1024 + 1))
     await expect(prepareWorkflowCommand(parseArgs(['workflow', 'run', 'review', '--input-file', input]))).rejects.toThrow('1 MiB')
     expect(['succeeded', 'failed', 'waiting-input', 'waiting-approval', 'cancelled', 'unknown-effect', 'recovery-required', 'interrupted', 'running'].map((state) => workflowWaitExitCode(state as WorkflowRunView['state']))).toEqual([0, 1, 3, 3, 4, 5, 5, 5, undefined])

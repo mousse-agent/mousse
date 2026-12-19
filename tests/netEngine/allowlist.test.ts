@@ -21,7 +21,6 @@ describe('the engine allow-lists', () => {
       routedNetMethod('stream.open'),
       routedNetMethod('stream.close'),
       routedNetMethod('page'),
-      routedNetMethod('stage'),
       routedNetMethod('stage.open'),
       routedNetMethod('stage.part'),
       routedNetMethod('send.open'),

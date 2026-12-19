@@ -135,13 +135,13 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     turns.register(appTurn({ threadId: 'thread-a', runId: next.runId }))
     const fresh = bearer({ runId: next.runId })
     expect(fresh.token).not.toBe(old.token)
-    expect((await rpc(server.url, old.token, call(1, 'queue_enqueue', { content: 'late' }))).status).toBe(401)
+    expect((await rpc(server.url, old.token, call(1, 'thread_send', { content: 'late' }))).status).toBe(401)
     expect(enqueued).toEqual([])
-    expect((await rpc(server.url, fresh.token, call(2, 'queue_enqueue', { content: 'now' }))).body.result.isError).toBeUndefined()
+    expect((await rpc(server.url, fresh.token, call(2, 'thread_send', { content: 'now' }))).body.result.isError).toBeUndefined()
     // A new runtime for the instance (an engine or account switch) is a new epoch: the bearer of the old one is closed.
     const switched = bearer({ runId: next.runId, generation: 'codex|default|1|0' })
     expect(switched.token).not.toBe(fresh.token)
-    expect((await rpc(server.url, fresh.token, call(3, 'queue_enqueue', { content: 'stale' }))).status).toBe(401)
+    expect((await rpc(server.url, fresh.token, call(3, 'thread_send', { content: 'stale' }))).status).toBe(401)
     expect(enqueued.map((item) => (item.input as { content: string }).content)).toEqual(['now'])
   })
 
@@ -170,7 +170,7 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const fresh = bearer({ runId: next.runId })
     expect(fresh.token).not.toBe(first.token)
     // A late call of turn N on its old bearer reaches nothing in turn N+1.
-    expect((await rpc(server.url, first.token, call(2, 'queue_enqueue', { content: 'late' }))).status).toBe(401)
+    expect((await rpc(server.url, first.token, call(2, 'thread_send', { content: 'late' }))).status).toBe(401)
     expect(enqueued).toEqual([])
   })
 
@@ -228,8 +228,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const unknown = await rpc(server.url, attachment.token, call(2, 'no_such_tool'))
     // The codes are the wire contract provider runtimes see, so they are pinned literally (-32601 is JSON-RPC's method-not-found).
     expect(unknown.body.error).toMatchObject({ code: -32601, data: { reason: 'mousse_unknown_tool' } })
-    // A hidden (in-process only) tool is unknown over MCP.
-    expect((await rpc(server.url, attachment.token, call(3, 'create_subagents', { agents: [{ name: 'a', task: 'b' }] }))).body.error).toMatchObject({ code: -32601 })
     // A tool that fails on its own input is a tool result the model can read, not a protocol error.
     const invalid = await rpc(server.url, attachment.token, call(4, 'task_update', { id: '' }))
     expect(invalid.body.error).toBeUndefined()

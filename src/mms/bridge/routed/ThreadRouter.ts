@@ -44,7 +44,6 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
-import { RoutedStager } from './stager'
 import { AttachedThreads } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
 import { pageFilesOutdated, threadViewOutdated, type RemoteThreadViews } from './remoteThreadViews'
@@ -58,7 +57,6 @@ const RESULT_WITH_THREADS = new Set([
   'threads.rename',
   'threads.pin',
   'threads.archive',
-  'threads.settle',
   'threads.regenerateTitle',
   'threads.setModel',
   'threads.setWorktreeEnabled',
@@ -117,7 +115,7 @@ export interface ThreadRouterOptions {
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
   peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine'>>
-  /** Whether threads route to other computers (`bridgeThreadsOn`). */
+  /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
   /** Ends every wait when the profile closes. */
@@ -162,12 +160,7 @@ export class ThreadRouter implements ThreadRouterPort {
         changed: (node, signal) => options.peers.nextChange(node, signal),
         computer: (node) => this.computer(node),
         signal: options.signal,
-        resolveArtifact: options.resolveArtifact,
-        stager: new RoutedStager({
-          identity: net.runtime().identity,
-          keys: net.runtime().keys,
-          clock: { now: () => Date.now() }
-        })
+        resolveArtifact: options.resolveArtifact
       })
     this.attached = new AttachedThreads({
       services,

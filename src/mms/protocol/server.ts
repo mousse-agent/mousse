@@ -432,9 +432,9 @@ export class MmsProtocolServer {
     else this.emitToSubscribers(this.ring.push(type, data, threadId, profileId), profileId ?? null)
     // In-daemon watchers (the phone's live lists) learn of project and thread list
     // changes made through requests, which reach no service event of their own.
-    if (profileId && type === 'projects.updated') services.events.broadcast('projects:updated', data)
-    else if (profileId && type === 'threads.updated') services.events.broadcast('threads:updated', data)
-    else if (profileId && threadId) services.events.broadcast('thread:event', { type, data, threadId })
+    if (profileId && type === 'projects.updated') services.events.emit({ channel: 'projects:updated', data })
+    else if (profileId && type === 'threads.updated') services.events.emit({ channel: 'threads:updated', data })
+    else if (profileId && threadId) services.events.emit({ channel: 'thread:event', data: { type, data, threadId } })
   }
 
   private wireOrchestratorEvents(services: MmsProfileServices): void {
@@ -832,10 +832,6 @@ export class MmsProtocolServer {
       )
     })
 
-    // UI capability intents (Electron decides focus/open/notify)
-    onOrch('quick-action-created', (payload: unknown) => {
-      emitToSubscribers(this.ring.push('ui.quick-action-created', payload, undefined))
-    })
     // An agent added one of the profile's actions for every project: every window reads them again.
     onOrch('quick-actions-changed', (payload: unknown) => {
       this.pushRequestEvent(services, false, 'quickActions.updated', payload)
@@ -1045,8 +1041,7 @@ export class MmsProtocolServer {
     if (services.personalBots) onEmitter(services.personalBots.events, 'changed', (event: unknown) => {
       emitToSubscribers(this.ring.push('bots.changed', event, undefined))
     })
-    // A new or changed chat row (run reports, asks and errors notify), and a working bot's live chip.
-    // Each goes once the pictures it shows are described (their sizes, for the window to give them their place), in order.
+    // Chat rows go in order once their pictures have dimensions for the window.
     if (services.personalBots) {
       const described = services.personalBots.service?.describedMessages?.()
       onEmitter(services.personalBots.events, 'message', (event: { botId: string; message: BotChatMessage }) => {
@@ -1773,10 +1768,6 @@ export class MmsProtocolServer {
   private deliverEventToClient(session: ClientSession, event: DaemonProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
     if (!this.sendRaw(session, this.messageFormFor(session, event))) return
-    if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
-      const services = this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)
-      try { services?.personalBots?.noteLegacyTelling(event.data) } catch { /* A best-effort receipt cannot undo a sent frame. */ }
-    }
     session.lastSeq = event.sequence
   }
 

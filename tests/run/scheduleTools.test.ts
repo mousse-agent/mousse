@@ -45,7 +45,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     const callerRun = await fx.runningRun('caller')
-    const jobs = new ScheduledJobStore(MousseConfigStore.load(home))
+    const jobs = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const state = {
       limits: { permissionCeiling: 'full' as PermissionMode },
       /** The limits on agent jobs a person set (`scheduled.agentJob*`): read at every call. */
@@ -150,7 +150,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       state.limits = { permissionCeiling: 'accept_edits', heldTo } as typeof state.limits
       const { job } = await result(call('schedule_create', CREATE))
       expect(stored(job.id).heldTo).toEqual(heldTo)
-      expect(new ScheduledJobStore(MousseConfigStore.load(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
+      expect(new ScheduledJobStore(MousseConfigStore.loadProfile(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
     })
 
     it.each([

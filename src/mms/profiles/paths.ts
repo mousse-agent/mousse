@@ -8,7 +8,6 @@ import { assertOwnedPath, assertProfileId, joinOwnedPath } from './pathSafety'
 export const PROFILES_DIR_NAME = 'profiles'
 export const INSTALLATION_MANIFEST_NAME = 'installation.json'
 export const PROFILE_MANIFEST_NAME = 'profile.json'
-export const MIGRATION_DIR_NAME = 'migration'
 
 export interface InstallationEndpointIdentity {
   canonicalHome: string
@@ -31,11 +30,6 @@ export interface InstallationPaths {
   readonly repositoriesDir: string
   readonly browserBinariesDir: string
   readonly profilesDir: string
-  readonly migrationDir: string
-  readonly migrationJournal: string
-  readonly migrationLease: string
-  readonly migrationStagingDir: string
-  readonly migrationSnapshotDir: string
   readonly endpoint: InstallationEndpointIdentity
   profileRoot(profileId: string): string
 }
@@ -58,10 +52,7 @@ export interface ProfilePaths {
   readonly workflowRunsDir: string
   readonly integrationsDir: string
   readonly secretsDir: string
-  readonly controlDir: string
   readonly scheduledDir: string
-  /** Leftover folder of the removed Channels feature: the legacy-home migration still copies it here, nothing reads it. */
-  readonly channelsDir: string
   readonly browserDir: string
   readonly artifactsDir: string
   readonly draftsDir: string
@@ -71,10 +62,6 @@ export interface ProfilePaths {
   /** Everything Mousse Extensions keeps for this profile: registries, catalog cache, package blobs, state, sessions. */
   readonly extensionsDir: string
   readonly lineEditsJson: string
-  /** HomeDir argument for existing ControlStore(homeDir) which joins `control`. */
-  readonly controlStoreHome: string
-  /** HomeDir argument for ThreadStorageLayout(homeDir). */
-  readonly threadStorageHome: string
 }
 
 export function createInstallationPaths(homeDir: string): InstallationPaths {
@@ -83,7 +70,6 @@ export function createInstallationPaths(homeDir: string): InstallationPaths {
     throw new ProfilePathError('Installation home must resolve to an absolute path', { homeDir })
   }
   const profilesDir = join(canonicalHome, PROFILES_DIR_NAME)
-  const migrationDir = join(canonicalHome, MIGRATION_DIR_NAME)
   const paths: InstallationPaths = {
     homeDir: canonicalHome,
     installationManifest: join(canonicalHome, INSTALLATION_MANIFEST_NAME),
@@ -98,11 +84,6 @@ export function createInstallationPaths(homeDir: string): InstallationPaths {
     repositoriesDir: join(canonicalHome, 'repositories'),
     browserBinariesDir: join(canonicalHome, 'browser-binaries'),
     profilesDir,
-    migrationDir,
-    migrationJournal: join(migrationDir, 'journal.json'),
-    migrationLease: join(migrationDir, '.lease'),
-    migrationStagingDir: join(migrationDir, 'staging'),
-    migrationSnapshotDir: join(migrationDir, 'snapshot'),
     endpoint: {
       canonicalHome,
       homeHash: hashHomeForEndpoint(canonicalHome),
@@ -139,9 +120,7 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     workflowRunsDir: join(root, 'workflow-runs'),
     integrationsDir: join(root, 'integrations'),
     secretsDir: join(root, 'secrets'),
-    controlDir: join(root, 'control'),
     scheduledDir: join(root, 'scheduled'),
-    channelsDir: join(root, 'channels'),
     browserDir: join(root, 'browser'),
     artifactsDir: join(root, 'artifacts'),
     draftsDir: join(root, 'drafts'),
@@ -149,9 +128,7 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     mcpOAuthDir: join(root, 'secrets', 'mcp-oauth'),
     agentConfigsDir: join(root, 'agent-configs'),
     extensionsDir: join(root, 'extensions'),
-    lineEditsJson: join(root, 'line-edits.json'),
-    controlStoreHome: root,
-    threadStorageHome: root
+    lineEditsJson: join(root, 'line-edits.json')
   }
   return Object.freeze(paths)
 }

@@ -1,6 +1,5 @@
 /**
- * `queue_list`, `queue_enqueue` and `queue_update` (and its old names `queue_edit`, `queue_remove`, `queue_reorder` and
- * `queue_promote_to_steer`) through the registry's central check (docs/run-engine/SPEC §15.1): which threads they
+ * `queue_list`, `thread_send` and `queue_update` through the registry's central check (docs/run-engine/SPEC §15.1): which threads they
  * reach, what the caller must name (the queue revision, the run), what each tool asks of its host, how a refusal
  * reaches the agent, and what a listing shows. The queue itself is covered end to end in `queueEditDaemon.test.ts`.
  */
@@ -21,15 +20,10 @@ const item = (id: string, patch: Partial<QueuedMessage> = {}): QueuedMessage => 
 })
 
 /**
- * One command per tool, as the agent would send it, and the command the host must be given: under each old name, and
- * as the `op` of `queue_update` that replaced it. `key` is the name its request key keeps (the old tool's).
+ * Public calls and their queue commands. `key` is the operation's receipt prefix.
  */
 const TOOLS: Array<{ tool: string; args: Record<string, unknown>; command: AgentQueueCommand; key?: string }> = [
-  { tool: 'queue_enqueue', args: { content: 'hello', expectedRevision: 'rev-1' }, command: { op: 'enqueue', content: 'hello', expectedRevision: 'rev-1' } },
-  { tool: 'queue_edit', args: { itemId: 'i1', content: 'new', expectedRevision: 'rev-1' }, command: { op: 'edit', itemId: 'i1', content: 'new', expectedRevision: 'rev-1' } },
-  { tool: 'queue_remove', args: { itemId: 'i1', expectedRevision: 'rev-1' }, command: { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' } },
-  { tool: 'queue_reorder', args: { orderedIds: ['i2', 'i1'], expectedRevision: 'rev-1' }, command: { op: 'reorder', orderedIds: ['i2', 'i1'], expectedRevision: 'rev-1' } },
-  { tool: 'queue_promote_to_steer', args: { itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'run-x' }, command: { op: 'promote', itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'run-x' } },
+  { tool: 'thread_send', key: 'queue_enqueue', args: { content: 'hello', expectedRevision: 'rev-1' }, command: { op: 'enqueue', content: 'hello', expectedRevision: 'rev-1' } },
   { tool: 'queue_update', key: 'queue_edit', args: { op: 'edit', itemId: 'i1', content: 'new', expectedRevision: 'rev-1' }, command: { op: 'edit', itemId: 'i1', content: 'new', expectedRevision: 'rev-1' } },
   { tool: 'queue_update', key: 'queue_remove', args: { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' }, command: { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' } },
   { tool: 'queue_update', key: 'queue_reorder', args: { op: 'move', orderedIds: ['i2', 'i1'], expectedRevision: 'rev-1' }, command: { op: 'reorder', orderedIds: ['i2', 'i1'], expectedRevision: 'rev-1' } },
@@ -90,16 +84,10 @@ describe('the queue tools (SPEC §15.1)', () => {
       }
     })
 
-    it('a call under an old name is its own op, whatever op it names', async () => {
-      const { call, host } = await world()
-      expect((await call('queue_remove', { op: 'send_now', itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'run-x' })).isError).toBeUndefined()
-      expect(host.queueCommand).toHaveBeenLastCalledWith('caller', { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' }, expect.anything())
-    })
-
     it('a call without a clientRequestId is keyed by its own call id: two calls are two commands, a retry that names its key is one', async () => {
       const { call, host } = await world()
-      await call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1' })
-      await call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1' })
+      await call('queue_update', { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' })
+      await call('queue_update', { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' })
       const keys = vi.mocked(host.queueCommand!).mock.calls.map((entry) => entry[2].clientRequestId)
       expect(new Set(keys).size).toBe(2)
       expect(keys.every((key) => /^queue_remove:caller:mcp:/.test(key))).toBe(true)
@@ -109,7 +97,7 @@ describe('the queue tools (SPEC §15.1)', () => {
   describe('on another thread', () => {
     it('an unknown thread is refused as one the caller may not reach, never as missing', async () => {
       const { call, denied } = await world()
-      const error = await denied(call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1', threadId: 'nowhere' }))
+      const error = await denied(call('queue_update', { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1', threadId: 'nowhere' }))
       expect(error!.code).toBe('mousse_scope_denied')
       expect(error!.message).toMatch(/not available to this credential/)
     })
@@ -122,7 +110,7 @@ describe('the queue tools (SPEC §15.1)', () => {
       for (const id of [foreign.childThreadId, own.childThreadId]) threads.set(id, thread(id))
       // A message to any subagent would run without its parent hearing the result: its parent uses continue_subagent.
       for (const child of [foreign, own])
-        expect((await denied(call('queue_enqueue', { threadId: child.childThreadId, content: 'x', expectedRevision: 'rev-1' })))!.code).toBe('mousse_scope_denied')
+        expect((await denied(call('thread_send', { threadId: child.childThreadId, content: 'x', expectedRevision: 'rev-1' })))!.code).toBe('mousse_scope_denied')
       for (const { tool, args } of TOOLS.slice(1)) {
         const error = await denied(call(tool, { ...args, threadId: foreign.childThreadId }))
         expect(error, tool).toMatchObject({ code: 'mousse_scope_denied' })
@@ -140,7 +128,7 @@ describe('the queue tools (SPEC §15.1)', () => {
       }
       expect(host.queueCommand).not.toHaveBeenCalled()
       // The caller's own thread is its own, whatever it is.
-      expect((await call('queue_remove', { itemId: 'i1', expectedRevision: 'rev-1' })).isError).toBeUndefined()
+      expect((await call('queue_update', { op: 'remove', itemId: 'i1', expectedRevision: 'rev-1' })).isError).toBeUndefined()
     })
 
     it('an archived thread takes no new message, edit or steer, but its queue can be tidied (remove, reorder)', async () => {
@@ -157,7 +145,7 @@ describe('the queue tools (SPEC §15.1)', () => {
   })
 
   describe('what the agent must name', () => {
-    it('every change to an existing message names the queue revision it read, and a promotion the run; so does an enqueue on another thread', async () => {
+    it('every change to an existing message names the queue revision it read, and a promotion the run', async () => {
       const { call, host } = await world()
       for (const { tool, args } of TOOLS.slice(1)) {
         const { expectedRevision: _revision, ...without } = args
@@ -165,15 +153,12 @@ describe('the queue tools (SPEC §15.1)', () => {
         expect(result.isError, tool).toBe(true)
         expect(result.text, tool).toMatch(/expectedRevision is required/)
       }
-      for (const [tool, args] of [['queue_promote_to_steer', {}], ['queue_update', { op: 'send_now' }]] as const)
-        expect(await call(tool, { ...args, itemId: 'i1', expectedRevision: 'rev-1' }), tool).toMatchObject({ isError: true, text: expect.stringMatching(/expectedRunId/) })
+      expect(await call('queue_update', { op: 'send_now', itemId: 'i1', expectedRevision: 'rev-1' })).toMatchObject({ isError: true, text: expect.stringMatching(/expectedRunId/) })
       // queue_update names its op, one of the four.
       for (const op of [undefined, 'promote', 'enqueue'])
         expect(await call('queue_update', { op, itemId: 'i1', content: 'x', expectedRevision: 'rev-1' }), String(op)).toMatchObject({ isError: true, text: expect.stringMatching(/op must be one of/) })
-      const own = await call('queue_enqueue', { content: 'x' })
+      const own = await call('thread_send', { content: 'x' })
       expect(own.isError).toBeUndefined()
-      const other = await call('queue_enqueue', { content: 'x', threadId: 'target' })
-      expect(other).toMatchObject({ isError: true, text: expect.stringMatching(/expectedRevision is required to queue a message on another thread/) })
       expect(host.queueCommand).toHaveBeenCalledTimes(1)
     })
   })
@@ -183,16 +168,16 @@ describe('the queue tools (SPEC §15.1)', () => {
       const { call, denied, answer } = await world()
       const args = { itemId: 'i1', content: 'x', expectedRevision: 'rev-1' }
       answer.result = () => { throw new QueueConflictError('revision_mismatch', 'The queue changed since you read it.', { expectedRevision: 'rev-1', revision: 'rev-9' }) }
-      expect(await denied(call('queue_edit', args))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'revision_mismatch', expectedRevision: 'rev-1', revision: 'rev-9' } })
+      expect(await denied(call('queue_update', { op: 'edit', ...args }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'revision_mismatch', expectedRevision: 'rev-1', revision: 'rev-9' } })
       answer.result = () => { throw new QueueConflictError('ceiling_exceeded', 'Too loose.', { callerMode: 'ask', targetMode: 'full' }) }
-      expect(await denied(call('queue_promote_to_steer', { itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'r' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
+      expect(await denied(call('queue_update', { op: 'send_now', itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'r' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
       answer.result = () => { throw new QueueAccessError('This message cannot be changed by another writer.') }
-      expect(await denied(call('queue_edit', args))).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('another writer') })
+      expect(await denied(call('queue_update', { op: 'edit', ...args }))).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('another writer') })
       answer.result = () => { throw new DomainRpcError('agent_hops_exceeded', 'hops') }
-      expect(await denied(call('queue_enqueue', { content: 'x', threadId: 'target', expectedRevision: 'rev-1' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_hops_exceeded' } })
+      expect(await denied(call('thread_send', { content: 'x', threadId: 'target', expectedRevision: 'rev-1' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_hops_exceeded' } })
       // Anything else is a plain error result the agent can read.
       answer.result = () => { throw new Error('Queued message content is required.') }
-      expect(await denied(call('queue_edit', args))).toMatchObject({ code: 'failed', message: 'Queued message content is required.' })
+      expect(await denied(call('queue_update', { op: 'edit', ...args }))).toMatchObject({ code: 'failed', message: 'Queued message content is required.' })
     })
   })
 

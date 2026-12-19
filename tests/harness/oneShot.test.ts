@@ -88,7 +88,7 @@ function setup() {
   })
   harnesses.push(harness)
   const request = (patch: Partial<OneShotRequest> = {}): OneShotRequest => ({
-    selection: { instanceId: 'pi:openai', llmProvider: 'openai', model: `${MODEL.id}:low` },
+    selection: { instanceId: 'pi:openai', llmProvider: 'openai', model: MODEL.id, effort: 'low' },
     purpose: 'title',
     system: 'You name chats.',
     prompt: 'User request: fix the login bug',

@@ -71,8 +71,10 @@ async function waitFor(cond: () => boolean, label: string, timeoutMs = 10_000): 
 function daemon(home: string, script: Script, pid: number) {
   const projects = new ProjectManager()
   const store = new ThreadDataStore(projects)
-  const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, llmProvider: 'openai', model: 'gpt-replay' } }
+  const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-replay' } }
+  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), pid })
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
     { get: () => settings } as never, {} as never,
     undefined, undefined, undefined, undefined, undefined, projects
@@ -80,8 +82,6 @@ function daemon(home: string, script: Script, pid: number) {
   orch.setThreadStore(store)
   const adapter = new ScriptedPiAdapter(script)
   orch.setHarness(testHarness({ adapters: [adapter], profileHome: home }))
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), pid })
-  orch.setRunEngine(engine)
   const boot = engine.reconcileOnBoot()
   const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
   worker.start()
@@ -93,14 +93,14 @@ function daemon(home: string, script: Script, pid: number) {
     crash: async () => {
       await worker.stop()
       orch.attachEffectWorker(null)
-      orch.setRunEngine(null)
+      orch.detachRunEngine()
       engine.store.db.close()
     },
     stop: async () => {
       await worker.stop()
       orch.attachEffectWorker(null)
       engine.shutdown()
-      orch.setRunEngine(null)
+      orch.detachRunEngine()
       engine.store.db.close()
     }
   }

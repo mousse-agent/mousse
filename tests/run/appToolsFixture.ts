@@ -24,9 +24,7 @@ export function fakeAppToolHost(overrides: Partial<AppToolHost> = {}) {
     taskStatus: vi.fn(() => ({ status: 'running' })),
     taskCancel: vi.fn(async () => ({ cancelled: [] })),
     listDelegations: vi.fn(() => []),
-    listSubagents: vi.fn(() => []),
-    reportResult: vi.fn(() => ({ merged: false })),
-    named: { create: vi.fn(), createBatch: vi.fn(), recall: vi.fn() }
+    listSubagents: vi.fn(() => [])
   }
   const tasks = new TaskQueue()
   const enqueued: Array<{ threadId: string; input: unknown }> = []

@@ -112,7 +112,9 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
     provider: { ...getDefaultSettings().provider, ...selection },
     permissions: { defaultMode: 'full' as const }
   }
+  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(),
     new TaskQueue(),
     new WorktreeManager(home),
@@ -127,8 +129,6 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
     projects
   )
   orch.setThreadStore(store)
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-  orch.setRunEngine(engine)
   orch.recoverRunEngineOnBoot()
   const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
   worker.start()
@@ -274,7 +274,7 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
   } finally {
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     for (const stop of stops) await stop()
     if (previousHome === undefined) delete process.env.MOUSSE_HOME

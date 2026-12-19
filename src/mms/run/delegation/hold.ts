@@ -184,7 +184,7 @@ const RESULT_SOURCES: ReadonlySet<string> = new Set([
 
 /**
  * Whether a run of a subagent may be the source of a task's result: a terminal run with a
- * conversational source (integration runs and local actions never are), whether or not it produced
+ * conversational source (local actions never are), whether or not it produced
  * text. A run that never started said nothing (a wake cancelled before it ran, a queued message the
  * user removed), so it counts only for the task it belongs to (`ownRunId`), whose outcome it is.
  */

@@ -294,3 +294,134 @@ describe('a resume trusts what is on disk, not the record alone', () => {
     for (const [path, bytes] of Object.entries(edits)) expect(copies.some((ref) => { try { return restored(f.cwd, ref, path).equals(bytes) } catch { return false } }), path).toBe(true)
   })
 })
+
+describe('rebuildable folder guards on cleanup and resume', () => {
+  // Inputs: .gitignore changed on resume (no longer ignored); nested bare repo inside rebuildable folder;
+  // tampered record adding a non-rebuildable folder; tampered unheld proof entry alongside a rebuildable folder;
+  // a symlink named after a rebuildable folder.
+  function ignoreNodeModules(f: ReturnType<typeof setup>): void {
+    writeFileSync(join(f.cwd, '.gitignore'), 'ignored/\nnode_modules/\n')
+    git(f.cwd, 'add', '.gitignore'); git(f.cwd, 'commit', '-qm', 'ignore node_modules')
+  }
+
+  it('does not delete a recorded rebuildable folder on resume once .gitignore stops ignoring it, and keeps its file', async () => {
+    const f = setup()
+    ignoreNodeModules(f)
+    const { info, deleting } = await crashed(f, 'proof-rebuildable-unignored', {
+      prepare: (worktree) => { mkdirSync(join(worktree, 'node_modules')); writeFileSync(join(worktree, 'node_modules', 'keep.txt'), 'unignored now\n') }
+    })
+    mkdirSync(join(deleting, 'node_modules'), { recursive: true })
+    const kept = Buffer.from('unignored now 99ab\n')
+    writeFileSync(join(deleting, 'node_modules', 'keep.txt'), kept)
+    writeFileSync(join(deleting, '.gitignore'), 'ignored/\n')
+
+    const result = await f.manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: f.cwd }, { safeCheckout: true })
+    expect(result.success).toBe(true)
+    expect(existsSync(deleting)).toBe(false)
+    expect(result.late!.some((copy) => { try { return restored(f.cwd, copy.ref, 'node_modules/keep.txt').equals(kept) } catch { return false } })).toBe(true)
+  })
+
+  it('fails safe after rename and keeps the folder when a rebuildable folder holds a nested bare repository', async () => {
+    const f = setup()
+    ignoreNodeModules(f)
+    const info = await f.manager.createWorktree('proof-rebuildable-bare', f.cwd)
+    const mirror = join(info.path, 'node_modules', 'mirror.git')
+    mkdirSync(join(info.path, 'node_modules'), { recursive: true })
+    git(f.cwd, 'init', '-q', '--bare', mirror)
+
+    const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
+    expect(result).toMatchObject({ success: false, kept: { code: 'cleanup_stopped', reason: expect.stringMatching(/another repository/) } })
+    expect(result.kept!.reason).not.toContain('was touched')
+    const left = result.kept!.path!
+    expect(existsSync(join(left, '.git'))).toBe(true)
+    expect(existsSync(join(left, 'node_modules', 'mirror.git', 'HEAD'))).toBe(true)
+  })
+
+  it('fails safe on resume when a rebuildable folder is present alongside an unheld proof entry, leaving both untouched', async () => {
+    const f = setup()
+    ignoreNodeModules(f)
+    const { info, deleting, recordPath } = await crashed(f, 'proof-rebuildable-tamper', {
+      prepare: (worktree) => { mkdirSync(join(worktree, 'node_modules')); writeFileSync(join(worktree, 'node_modules', 'dep.js'), 'dep\n') }
+    })
+    mkdirSync(join(deleting, 'node_modules'), { recursive: true }); writeFileSync(join(deleting, 'node_modules', 'dep.js'), 'dep\n')
+    const secret = Buffer.from('unheld secret 4f11\n')
+    writeFileSync(join(deleting, 'secret.bin'), secret)
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as CleanupRecord
+    record.proof.push({ path: 'secret.bin', kind: 'file', digest: digestOf(secret), bytes: secret.length, mode: lstatSync(join(deleting, 'secret.bin')).mode, blob: blobOf(secret) })
+    writeFileSync(recordPath, JSON.stringify(record))
+
+    const result = await f.manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: f.cwd }, { safeCheckout: true })
+    expect(result).toMatchObject({ success: false, kept: { code: 'cleanup_stopped', reason: expect.stringMatching(/secret\.bin/) } })
+    expect(readFileSync(join(deleting, 'secret.bin')).equals(secret)).toBe(true)
+    expect(readFileSync(join(deleting, 'node_modules', 'dep.js'), 'utf8')).toBe('dep\n')
+  })
+
+  it('rejects a cleanup record tampered with a non-rebuildable folder in rebuildableFolders', async () => {
+    const f = setup()
+    const { info, deleting, recordPath } = await crashed(f, 'proof-rebuildable-bad-record')
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as CleanupRecord
+    record.rebuildableFolders = ['ignored']
+    writeFileSync(recordPath, JSON.stringify(record))
+
+    const result = await f.manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: f.cwd }, { safeCheckout: true })
+    expect(result).toMatchObject({ success: false, kept: { code: 'cleanup_running' } })
+    expect(readFileSync(join(deleting, 'ignored', 'out.bin'), 'utf8')).toBe('agent output\n')
+  })
+
+  it.skipIf(!SYMLINKS)(`treats a symlink named node_modules as a link rather than a rebuildable folder, preserving its target${SYMLINKS ? '' : ' (skipped: this computer cannot create symlinks without a privilege)'}`, async () => {
+    const f = setup()
+    writeFileSync(join(f.cwd, '.gitignore'), 'ignored/\nnode_modules\n')
+    git(f.cwd, 'add', '.gitignore'); git(f.cwd, 'commit', '-qm', 'ignore node_modules link')
+    const outside = join(f.root, 'outside-deps'); mkdirSync(outside); writeFileSync(join(outside, 'keep.txt'), 'target intact\n')
+    const info = await f.manager.createWorktree('proof-rebuildable-symlink', f.cwd)
+    symlinkSync(outside, join(info.path, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
+    expect(result).toMatchObject({ success: true, copy: { files: 1 } })
+    expect(existsSync(info.path)).toBe(false)
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('target intact\n')
+  })
+
+  it('preserves and counts build/.env when .gitignore only ignores .env, and keeps explicit build/ disposable', async () => {
+    const f = setup()
+    writeFileSync(join(f.cwd, '.gitignore'), '.env\n')
+    git(f.cwd, 'add', '.gitignore'); git(f.cwd, 'commit', '-qm', 'ignore .env only')
+    const secret = Buffer.from('API_KEY=only-in-build-env\n')
+    const info = await f.manager.createWorktree('proof-build-env-only', f.cwd)
+    mkdirSync(join(info.path, 'build')); writeFileSync(join(info.path, 'build', '.env'), secret)
+
+    const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
+    expect(result).toMatchObject({ success: true, copy: { files: 1 } })
+    expect(existsSync(info.path)).toBe(false)
+    expect(restored(f.cwd, result.copy!.ref, 'build/.env').equals(secret)).toBe(true)
+
+    const f2 = setup()
+    writeFileSync(join(f2.cwd, '.gitignore'), 'build/\n')
+    git(f2.cwd, 'add', '.gitignore'); git(f2.cwd, 'commit', '-qm', 'ignore build explicitly')
+    const info2 = await f2.manager.createWorktree('proof-build-explicit', f2.cwd)
+    mkdirSync(join(info2.path, 'build')); writeFileSync(join(info2.path, 'build', 'app.js'), 'console.log(1)\n')
+
+    const result2 = await f2.manager.cleanupValidatedAgentWorktree(info2, { safeCheckout: true, keepIgnored: { owner: f2.owner } })
+    expect(result2.success).toBe(true)
+    expect(result2.copy).toBeUndefined()
+    expect(existsSync(info2.path)).toBe(false)
+  })
+
+  it('on resume, preserves build/.env when .gitignore switches from build/ to .env only', async () => {
+    const f = setup()
+    writeFileSync(join(f.cwd, '.gitignore'), 'ignored/\nbuild/\n')
+    git(f.cwd, 'add', '.gitignore'); git(f.cwd, 'commit', '-qm', 'ignore build')
+    const { info, deleting } = await crashed(f, 'proof-resume-build-env', {
+      prepare: (worktree) => { mkdirSync(join(worktree, 'build')); writeFileSync(join(worktree, 'build', 'old.js'), 'old\n') }
+    })
+    const secret = Buffer.from('SECRET=resume-env-only\n')
+    mkdirSync(join(deleting, 'build'), { recursive: true })
+    writeFileSync(join(deleting, 'build', '.env'), secret)
+    writeFileSync(join(deleting, '.gitignore'), 'ignored/\n.env\n')
+
+    const result = await f.manager.cleanupValidatedAgentWorktree({ path: deleting, branch: info.branch, repositoryRoot: f.cwd }, { safeCheckout: true })
+    expect(result.success).toBe(true)
+    expect(existsSync(deleting)).toBe(false)
+    expect(result.late!.some((copy) => { try { return restored(f.cwd, copy.ref, 'build/.env').equals(secret) } catch { return false } })).toBe(true)
+  })
+})

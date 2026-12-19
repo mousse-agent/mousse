@@ -1,5 +1,5 @@
 import { dirname, join } from 'path'
-import type { ApiKeyCredential, Credential, MutableModels, Provider } from '@earendil-works/pi-ai'
+import type { ApiKeyCredential, Credential, MutableModels } from '@earendil-works/pi-ai'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
 import { planReplyProblem, UsageProblemError, usageProblemOf } from './planReplies'
 import { getEnvApiKey, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
@@ -24,7 +24,7 @@ import {
 } from '../../shared/dictation'
 import { isTtsModelId, resolveProviderTtsVoice, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { getMousseHomeDir } from '../data/paths'
-import { piRetiredOf, PI_RETIRED } from '../harness/drivers/pi/retired'
+import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
   CLAUDE_PROVIDER_ID,
   isClaudeSubscriptionToken,
@@ -65,30 +65,9 @@ const AMBIENT_PROVIDERS: Record<string, AmbientProviderInfo> = {
 
 /**
  * Subscription sign-ins Mousse does not offer: Claude's belongs to the Claude Code agent, and
- * ChatGPT's (pi-ai's Sign in with ChatGPT on `openai`) to the Codex agent. The retired providers
- * (`PI_RETIRED`) offer no sign-in at all.
+ * ChatGPT's (pi-ai's Sign in with ChatGPT on `openai`) to the Codex agent.
  */
 const RETIRED_OAUTH: ReadonlySet<string> = new Set(['anthropic', 'openai'])
-
-/**
- * A provider a Mousse update retired (`PI_RETIRED`): its bundled catalog for display, and no auth.
- * The stored credential stays until a Move deletes it, but nothing resolves it: no request carries
- * it and no token is refreshed (`Models.getAuth` reads the provider as not configured).
- */
-function retiredProvider(provider: Provider): Provider {
-  const refuse = (): never => {
-    throw new Error(`${provider.name} was retired by a Mousse update. Move it in Settings → Providers.`)
-  }
-  return {
-    id: provider.id,
-    name: provider.name,
-    ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
-    auth: {},
-    getModels: () => provider.getModels(),
-    stream: refuse,
-    streamSimple: refuse
-  }
-}
 
 /** Providers whose apiKey.login needs multiple prompts (not a single secret field). */
 const GUIDED_API_KEY_PROVIDERS = new Set([
@@ -141,15 +120,12 @@ export class ProviderAuthService {
     this.credentials = new FileCredentialStore(authPath)
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
     this.models = builtinModels({ credentials: this.credentials, modelsStore: this.modelsStore })
-    for (const id of Object.keys(PI_RETIRED)) {
-      const provider = this.models.getProvider(id)
-      if (provider) this.models.setProvider(retiredProvider(provider))
-    }
+    for (const id of EXCLUDED_PI_PROVIDER_IDS) this.models.deleteProvider(id)
     enhanceProvidersWithOpenAiCompatibleFetch(this.models.getProviders())
     this.catalogOverlay = new PiCatalogOverlay(join(home, 'pi-catalog-cache.json'))
     for (const provider of this.models.getProviders()) {
-      // Anthropic is replaced by the Claude SDK provider, whose catalog is live; a retired one fetches nothing.
-      if (provider.id !== CLAUDE_PROVIDER_ID && !piRetiredOf(provider.id)) this.catalogOverlay.attach(provider)
+      // Anthropic's Claude SDK provider supplies its own live catalog.
+      if (provider.id !== CLAUDE_PROVIDER_ID) this.catalogOverlay.attach(provider)
     }
     // Registered after the overlay: a local server's list is its own, never the published catalog's.
     this.local = new LocalConnections(join(home, 'local-connections.json'), this.models, this.credentials)
@@ -293,6 +269,7 @@ export class ProviderAuthService {
   }
 
   has(providerId: string): boolean {
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return false
     if (this.local.has(providerId)) return true
     if (providerId === 'anthropic') {
       const credential = this.credentials.get(providerId)
@@ -384,8 +361,6 @@ export class ProviderAuthService {
     this.ensureCatalogInitialized()
     return this.models
       .getProviders()
-      // A retired provider offers no model to choose (its entry keeps its Move prompt).
-      .filter((provider) => !piRetiredOf(provider.id))
       .map((provider) => this.toLlmProviderOption(provider.id))
       .filter((provider): provider is LlmProviderOption => provider !== null)
       .sort((a, b) => a.label.localeCompare(b.label))
@@ -393,13 +368,12 @@ export class ProviderAuthService {
 
   /** Every provider with a saved credential, and every local connection (a keyless one has none). */
   private configuredIds(): string[] {
-    const ids = this.credentials.listProviderIds()
+    const ids = this.credentials.listProviderIds().filter((id) => !EXCLUDED_PI_PROVIDER_IDS.has(id))
     return [...ids, ...this.local.ids().filter((id) => !ids.includes(id))]
   }
 
   getConfiguredLlmProviders(): LlmProviderOption[] {
-    // A retired provider stays configured (Settings, Move) but offers no model to choose.
-    const configuredIds = this.configuredIds().filter((id) => this.has(id) && !piRetiredOf(id))
+    const configuredIds = this.configuredIds().filter((id) => this.has(id))
     if (configuredIds.length === 0) return []
 
     this.ensureCatalogInitialized()
@@ -490,8 +464,6 @@ export class ProviderAuthService {
     if (RETIRED_OAUTH.has(providerId)) {
       return { success: false, error: 'Sign in with ChatGPT belongs to the Codex agent, not the OpenAI API provider.' }
     }
-    const retired = this.retiredLoginError(providerId)
-    if (retired) return { success: false, error: retired }
     const provider = this.models.getProvider(providerId)
     const oauthProvider = provider?.auth.oauth
 
@@ -511,8 +483,7 @@ export class ProviderAuthService {
   }
 
   async runApiKeyLogin(session: LoginSession, providerId: string): Promise<ProviderLoginResult> {
-    const retired = this.retiredLoginError(providerId)
-    if (retired) return { success: false, error: retired }
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return { success: false, error: `Unknown model API provider: ${providerId}` }
     if (providerId in AMBIENT_PROVIDERS) {
       return this.verifyAmbientProvider(providerId)
     }
@@ -547,8 +518,7 @@ export class ProviderAuthService {
   }
 
   async setApiKey(providerId: string, apiKey: string, env?: Record<string, string>): Promise<void> {
-    const retired = this.retiredLoginError(providerId)
-    if (retired) throw new Error(retired)
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) throw new Error(`Unknown model API provider: ${providerId}`)
     const trimmed = apiKey.trim()
     if (!trimmed) {
       throw new Error('API key cannot be empty')
@@ -561,15 +531,6 @@ export class ProviderAuthService {
       key: trimmed,
       ...(env && Object.keys(env).length > 0 ? { env } : {})
     }))
-  }
-
-  /**
-   * A retired provider takes no sign-in: a new one would overwrite the device's stored credential,
-   * which another profile may still use, for an entry that cannot run.
-   */
-  private retiredLoginError(providerId: string): string | undefined {
-    const retired = piRetiredOf(providerId)
-    return retired ? `${this.getProviderDisplayName(providerId)} was retired by a Mousse update. Move it to ${retired.target} in Settings → Providers.` : undefined
   }
 
   async verifyAmbientProvider(providerId: string): Promise<ProviderLoginResult> {
@@ -609,12 +570,6 @@ export class ProviderAuthService {
           status: 'unavailable' as const,
           windows: [],
           message: 'Anthropic API key usage is billed through Claude Console; quota data is unavailable here.'
-        }
-        if (piRetiredOf(provider.id)) return {
-          ...provider,
-          status: 'unavailable' as const,
-          windows: [],
-          message: 'This connection was retired by a Mousse update. Move it in Settings → Providers.'
         }
         const reader = ProviderAuthService.usageReaderFor(provider.id)
         if (reader) return reader(this, provider)

@@ -14,11 +14,11 @@ describe('isIdempotentTool', () => {
   it('classifies the SPEC §12.6 lists', () => {
     for (const name of ['read_file', 'list_dir', 'ls', 'git_status', 'git_diff', 'web_search',
       'web_fetch', 'browser_observe', 'browser_find', 'browser_extract', 'browser_screenshot',
-      'task_list', 'list_subagents', 'list_delegations', 'integrate_delegation', 'integrate_subagent'])
+      'task_list', 'list_subagents', 'list_delegations'])
       expect(isIdempotentTool(name), name).toBe(true)
     for (const name of ['bash', 'run_command', 'write_file', 'edit_file', 'browser_act',
-      'browser_open', 'task_create', 'task_update', 'create_subagent', 'create_subagents',
-      'recall_subagent', 'delegate_task', 'continue_subagent', 'answer_subagent', 'task_status', 'task_cancel',
+      'browser_open', 'task_create', 'task_update',
+      'delegate_task', 'continue_subagent', 'answer_subagent', 'task_status', 'task_cancel',
       'question_ask'])
       expect(isIdempotentTool(name), name).toBe(false)
   })

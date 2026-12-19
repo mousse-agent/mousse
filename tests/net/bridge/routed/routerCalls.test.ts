@@ -52,7 +52,6 @@ function clientWith(overrides: (session: SyncSessionLike) => SyncSessionLike): R
     signal: new AbortController().signal,
     // A wait for the computer listens to the router's own directory, as the router's client does.
     changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
-    stager: (t.router.client as unknown as { deps: { stager?: never } }).deps.stager
   })
 }
 const withClient = async <T>(client: RoutedClient, run: () => Promise<T>): Promise<T> => {
@@ -182,10 +181,9 @@ it('retries a held status on the owner and rejects an in-flight read from before
     }
   }))
   await withClient(older, async () => {
-    expect((await t.dispatch('git.status', { ...scope, attempt: 2 })).status.branch).toBe('rebuilt')
+    expect(await t.refused(t.dispatch('git.status', { ...scope, attempt: 2 }))).toMatchObject({ code: 'computer_outdated' })
   })
-  expect(transmitted).toHaveLength(1)
-  expect(JSON.stringify(transmitted[0])).not.toMatch(/workspaceGeneration|attempt/)
+  expect(transmitted).toHaveLength(0)
 }, 60_000)
 
 describe("the person's Archive of a thread on another computer", () => {
@@ -201,7 +199,7 @@ describe("the person's Archive of a thread on another computer", () => {
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
   }, 60_000)
 
-  it('reaches an owner from before Stop and archive without force, which such an owner never refuses', async () => {
+  it('refuses Stop and archive when the owner cannot accept force', async () => {
     const thread = t.thread()
     const transmitted: unknown[] = []
     const older = clientWith((real) => ({
@@ -214,11 +212,11 @@ describe("the person's Archive of a thread on another computer", () => {
       }
     }))
     await withClient(older, async () => {
-      await t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true })
+      const refusal = await t.refused(t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true }))
+      expect(refusal).toMatchObject({ code: 'computer_outdated', details: { method: 'threads.archive', key: 'force' } })
     })
-    expect(transmitted).toHaveLength(1)
-    expect(JSON.stringify(transmitted[0])).not.toMatch(/force/)
-    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+    expect(transmitted).toHaveLength(0)
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
   }, 60_000)
 })
 
@@ -367,8 +365,7 @@ describe('what a computer refused, in words', () => {
         if (method !== 'net.info') return answer
         const info = answer as { routed: Record<string, number> }
         const { 'threads.pin': _pin, ...rest } = info.routed
-        // This computer knows rows at version 1 only, and has no pin.
-        return { ...info, routed: { ...rest, 'orchestrator.send': 1 } }
+        return { ...info, routed: rest }
       }
     }))
     await withClient(older, async () => {
@@ -377,14 +374,7 @@ describe('what a computer refused, in words', () => {
       expect(refusal.message).toMatch(/^Update Mousse on .* to do this\.$/)
       // Everything else it has keeps working.
       await expect(t.dispatch('threads.rename', { threadId: id, name: 'Still works' })).resolves.toBeDefined()
-      // A key only a newer version knows is the one action that says so: a large message needs staging.
-      const small = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-      await t.dispatch('orchestrator.send', { threadId: id, content: 'short', requestId: 'old-1' })
-      const needsStaging = await t.refused(
-        t.dispatch('orchestrator.send', { threadId: id, content: 'y'.repeat(100 * 1024), requestId: 'old-2' })
-      )
-      expect(needsStaging).toMatchObject({ code: 'computer_outdated' })
-      small.mockRestore()
+
     })
   }, 60_000)
 
@@ -560,7 +550,7 @@ describe('a picture a remote reply shows in HTML', () => {
 })
 
 describe('the Auto permission mode', () => {
-  it('is set on a computer that knows it, and reaches an older one as Auto-accept edits', async () => {
+  it('is set only on a computer that supports it', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
     const stored = () => t.owner.threads.getThread(thread.id)!.permissionMode
@@ -580,8 +570,8 @@ describe('the Auto permission mode', () => {
         }
       }))
       await withClient(older, async () => {
-        await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' })
-        expect(stored()).toBe('accept_edits')
+        expect(await t.refused(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' }))).toMatchObject({ code: 'computer_outdated', details: { key: 'mode' } })
+        expect(stored()).toBe('ask')
         // The other modes go as they are.
         await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
         expect(stored()).toBe('ask')
@@ -645,7 +635,7 @@ describe('a send bound to what was shown (expect)', () => {
 })
 
 describe("a chat's first message, sent from a window on this computer", () => {
-  it("is held to the owner's rule, an older window is told to update, and an older owner is sent it without the mark", async () => {
+  it("is held to the owner's rule, an older window is told to update, and an owner without the mark refuses", async () => {
     const thread = t.owner.threads.createThread('First', undefined, undefined, { started: true, firstSendPending: true })
     const id = t.qualified(thread.id)
     const window = { ...t.connection('window-1'), capabilities: new Set([FIRST_SEND_BINDING_CAPABILITY]) }
@@ -653,7 +643,6 @@ describe("a chat's first message, sent from a window on this computer", () => {
     expect(await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'hi' }))).toMatchObject({ code: 'first_send_unbound', message: 'Update Mousse to send the first message in this chat.' })
     // A window cannot set the mark itself.
     expect(await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'hi', window: 'binds' }))).toMatchObject({ message: 'Update Mousse to send the first message in this chat.' })
-    // An owner from before the mark takes the send without it, instead of refusing the call as outdated.
     const sent: unknown[] = []
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {
@@ -669,10 +658,9 @@ describe("a chat's first message, sent from a window on this computer", () => {
     }))
     await withClient(older, async () => {
       const refusal = await t.refused(t.dispatch('orchestrator.send', { threadId: id, content: 'hi' }, window))
-      expect(refusal.code).not.toBe('computer_outdated')
+      expect(refusal).toMatchObject({ code: 'computer_outdated', details: { key: 'window' } })
     })
-    expect(sent).toHaveLength(1)
-    expect(JSON.stringify(sent[0])).not.toContain('"window"')
+    expect(sent).toHaveLength(0)
     expect(t.owner.threads.getThread(thread.id)?.firstSendPending).toBe(true)
   }, 60_000)
 })
@@ -887,31 +875,24 @@ describe('a reply that is lost', () => {
 describe('a large image sent with a message', () => {
   const image = { name: 'shot.png', mimeType: 'image/png', data: pngBuffer(150 * 1024, 9).toString('base64') }
 
-  it('goes up whole to a computer from before parts, and once more when the link drops on the way', async () => {
+  it('refuses before uploading to a computer without the staging methods', async () => {
     const thread = t.thread()
-    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-    let opened = 0
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {
+        if (method.startsWith('routed.stage') || method === 'routed.orchestrator.send') throw new Error('Unexpected upload or send')
         const answer = await real.rpc(method, params, options)
-        if (method === 'net.info') {
-          const info = answer as { routed: Record<string, number> }
-          const { 'stage.open': _open, 'stage.part': _parts, ...routed } = info.routed
-          return { ...info, routed }
-        }
-        if (method === 'bridge.artifacts.open' && ++opened === 1) {
-          ;(real as unknown as { close(code: string): void }).close('peer_offline')
-          throw new NetError('peer_offline')
-        }
-        return answer
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        const { 'stage.open': _open, 'stage.part': _parts, ...routed } = info.routed
+        return { ...info, routed }
       }
     }))
-    await withClient(older, () =>
-      t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-whole' })
-    )
-    expect(opened).toBe(2)
-    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual([image])
-    send.mockRestore()
+    await withClient(older, async () => {
+      const refusal = await t.refused(t.dispatch('orchestrator.send', {
+        threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-unsupported'
+      }))
+      expect(refusal).toMatchObject({ code: 'computer_outdated', details: { key: 'stagedValues' } })
+    })
   }, 120_000)
 })
 
@@ -927,50 +908,15 @@ describe("a person's Steer that goes with the message", () => {
         return { ...info, routed: { ...info.routed, 'orchestrator.send': version } }
       }
     }))
-  const queuedReply = (threadId: string, content: string) =>
-    ({ accepted: true, queued: true, queueItem: { id: `item-${content}`, threadId, content, state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0 } })
-
-  it('goes to an older owner as the message alone: it waits in that thread\'s queue, and nothing sends it now', async () => {
+  it('refuses an owner that cannot honor Steer with the message', async () => {
     const thread = t.thread()
-    const id = t.qualified(thread.id)
     const sends: Array<Record<string, unknown>> = []
-    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue(queuedReply(thread.id, 'Look') as never)
-    const now = vi.spyOn(t.owner.orchestrator, 'promoteQueueItem')
-    try {
-      await withClient(reporting(12, sends), async () => {
-        const answer = await t.dispatch('orchestrator.send', { threadId: id, content: 'Look', requestId: 'steer-old', steer: true, spoken: true })
-        expect(answer).toMatchObject({ queued: true, queueItem: { id: 'item-Look' } })
-        expect(answer).not.toHaveProperty('steerApplied')
-      })
-      expect(JSON.stringify(sends[0])).not.toMatch(/"steer"|"spoken"/)
-      expect(send.mock.calls[0]![2]).not.toHaveProperty('steer')
-      expect(now).not.toHaveBeenCalled()
-    } finally {
-      send.mockRestore()
-      now.mockRestore()
-    }
-  }, 60_000)
-
-  it('keeps its place among the thread\'s sends to an older owner', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const sends: Array<Record<string, unknown>> = []
-    const order: string[] = []
-    const send = vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (input: unknown) => {
-      const content = typeof input === 'string' ? input : (input as { content: string }).content
-      order.push(content)
-      return { accepted: true } as never
+    await withClient(reporting(12, sends), async () => {
+      const refusal = await t.refused(t.dispatch('orchestrator.send', {
+        threadId: t.qualified(thread.id), content: 'Look', requestId: 'unsupported-steer', steer: true, spoken: true
+      }))
+      expect(refusal).toMatchObject({ code: 'computer_outdated', details: { key: 'steer' } })
     })
-    try {
-      await withClient(reporting(12, sends), async () => {
-        await Promise.all([
-          t.dispatch('orchestrator.send', { threadId: id, content: 'First, with Steer', requestId: 'order-1', steer: true }),
-          t.dispatch('orchestrator.send', { threadId: id, content: 'Second', requestId: 'order-2' })
-        ])
-      })
-      expect(order).toEqual(['First, with Steer', 'Second'])
-    } finally {
-      send.mockRestore()
-    }
+    expect(sends).toHaveLength(0)
   }, 60_000)
 })

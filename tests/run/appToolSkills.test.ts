@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { SkillLifecycleService } from '../../src/mms/integrations/skills/SkillLifecycleService'
 import { SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -111,9 +111,9 @@ describe('skill_list and skill_load over MCP', () => {
   it('revokes an inherited Settings selection during a definition turn and keeps its explicit grant', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-app-skill-grant-'))
     try {
-      const context = createLegacySingleProfileContext({ profileRoot: root })
+      const context = testProfileContext({ profileRoot: root })
       const skills = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(skills, context)
+      const lifecycle = new SkillLifecycleService(skills)
       const install = (name: string) => lifecycle.create({ name, description: name, scope: 'global', instructions: 'Granted instructions.' })
       const inherited = await install('inherited-review')
       const source = join(root, 'source.md')

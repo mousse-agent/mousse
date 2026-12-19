@@ -3,6 +3,7 @@
  * and panel-event routing, and the agent summon tools (`extension_panel_list` / `extension_panel_open`).
  */
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -476,7 +477,7 @@ describe('McpManager extension session meta and panel events', () => {
       settings.integrations.mcp.enabledServers = servers.map((server) => server.installationId!)
     })
     const events: Array<[string, unknown]> = []
-    const mcp = new McpManager({ discover: async () => ({ servers, sources: [], diagnostics: [] }) } as never, store as never, async () => {}, {
+    const mcp = new McpManager({ context: testProfileContext(), discover: async () => ({ servers, sources: [], diagnostics: [] }) }, store as never, async () => {}, {
       clientFactory: factory,
       onExtensionPanelEvent: (id, params) => events.push([id, params])
     })

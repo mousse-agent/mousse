@@ -31,7 +31,7 @@ function tempDir(prefix: string): string {
   return dir
 }
 
-async function setup(options: { stateFiles?: Record<string, unknown> } = {}) {
+async function setup() {
   const fake = await fakeOpencodeServer()
   const root = tempDir('mousse-opencode-server-')
   const bin = join(root, 'bin')
@@ -40,7 +40,6 @@ async function setup(options: { stateFiles?: Record<string, unknown> } = {}) {
   writeFileSync(binaryPath, '#!/bin/sh\n', { mode: 0o755 })
   const stateDir = join(root, 'state')
   mkdirSync(stateDir, { recursive: true })
-  for (const [name, value] of Object.entries(options.stateFiles ?? {})) writeFileSync(join(stateDir, name), JSON.stringify(value))
   const project = join(root, 'project')
   mkdirSync(project, { recursive: true })
   const driver = opencodeDriver({ startServer: (launch, signal) => fake.start(launch, signal), interruptWaitMs: 2_000 })
@@ -239,24 +238,6 @@ describe('OpenCode on its server API', () => {
     await turn(runtime, project, { mode: 'ask', history: 'something else' })
     expect(fake.sessions.size).toBe(2)
     expect(String(fake.calls.filter((call) => call.path.endsWith('/prompt')).at(-1)!.body?.text)).toMatch(/Previous conversation[\s\S]*something else/)
-  })
-
-  it('resumes a session the entry saved while it ran OpenCode over ACP', async () => {
-    const history = 'earlier'
-    const { createHash } = await import('node:crypto')
-    const fixture = await setup()
-    const project = fixture.project
-    await fixture.runtime.stop()
-    await fixture.fake.close()
-    const { fake, runtime } = await setup({
-      stateFiles: { 'acp.json': { sessions: { t1: { sessionId: 'ses_from_acp', cwd: project, historyKey: createHash('sha256').update(history).digest('hex'), instanceId: 'opencode:opencode' } } } }
-    })
-    fake.sessions.set('ses_from_acp', { id: 'ses_from_acp', body: {}, permissions: undefined })
-    await turn(runtime, project, { mode: 'ask', history })
-    expect(fake.calls.some((call) => call.method === 'POST' && call.path === '/api/session')).toBe(false)
-    expect(fake.calls.some((call) => call.path === '/api/session/ses_from_acp/prompt')).toBe(true)
-    // Its rules are this mode's, whatever ACP left on it.
-    expect((fake.sessions.get('ses_from_acp')!.permissions as Array<{ effect: string }>)[0]!.effect).toBe('ask')
   })
 
   it('Stop interrupts the run on the server and ends the turn', async () => {

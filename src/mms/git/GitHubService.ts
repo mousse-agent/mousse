@@ -7,10 +7,7 @@ import type {
   GitHubCreateRepositoryInput,
   GitHubCreateRepositoryResult
 } from '../../shared/github'
-import { defaultRunner, isMissingExecutable, processMessage, type ExecutableRunner } from './ghRunner'
-
-export { createGhFallbackRunner } from './ghRunner'
-export type { ExecutableResult, ExecutableRunner } from './ghRunner'
+import { gitHubRunner, isMissingExecutable, processMessage, type ExecutableRunner } from './ghRunner'
 
 function validateRepository(value: string): string {
   const repository = value.trim()
@@ -33,7 +30,7 @@ function validateRepositoryName(value: string): string {
 export class GitHubService {
   private operationActive = false
 
-  constructor(private readonly runExecutable: ExecutableRunner = defaultRunner) {}
+  constructor(private readonly runExecutable: ExecutableRunner = gitHubRunner) {}
 
   async getAvailability(): Promise<GitHubAvailability> {
     if (this.operationActive) {

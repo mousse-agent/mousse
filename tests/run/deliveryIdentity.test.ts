@@ -73,6 +73,19 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
     })
   })
 
+  /** A queue item (`steer-late`) that carries the row, held in the queue by an admitted turn. */
+  const queuedWithRow = async () => {
+    const w = await finished()
+    const run = w.d.engine.listRuns(w.parent.id)[0]
+    const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
+    w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
+    const session = w.d.orch.getOrCreateSession(w.parent.id)
+    session.turnAdmitted = true
+    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId })
+    const [item] = w.d.orch.listQueue(w.parent.id)
+    return { ...w, item, session, effect }
+  }
+
   describe('a row is delivered by one delivery at a time', () => {
     it('a queued steer drops the rows another delivery took over, and delivers only its own', async () => {
       const w = await finished()
@@ -85,19 +98,6 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.startsWith(RESULT_NOTICE))).toEqual([])
       expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: wake.effectId })
     })
-
-    /** A queue item (`steer-late`) that carries the row, held in the queue by an admitted turn. */
-    const queuedWithRow = async () => {
-      const w = await finished()
-      const run = w.d.engine.listRuns(w.parent.id)[0]
-      const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
-      w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
-      const session = w.d.orch.getOrCreateSession(w.parent.id)
-      session.turnAdmitted = true
-      ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId })
-      const [item] = w.d.orch.listQueue(w.parent.id)
-      return { ...w, item, session, effect }
-    }
 
     it('a removal and the release of its rows commit together: one that fails changes neither', async () => {
       const w = await queuedWithRow()
@@ -220,29 +220,38 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
     })
   })
 
-  describe('a queued result that runs without a turn.start effect', () => {
-    const drainDirect = async (parentReply?: Parameters<typeof world>[1]) => {
-      const w = await finished('All modules look fine.', parentReply)
-      const run = w.d.engine.listRuns(w.parent.id)[0]
-      const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
-      w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
-      const session = w.d.orch.getOrCreateSession(w.parent.id)
-      session.turnAdmitted = true
-      ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [w.row.inboxId], effectId: effect.effectId })
-      // Recording the effect fails, so the item runs directly.
-      vi.spyOn(w.d.orch as any, 'enqueueTurnStart').mockImplementation(() => { throw new Error('outbox unavailable') })
-      session.turnAdmitted = false
-      ;(w.d.orch as any).scheduleQueueDrain(session)
-      await waitFor(() => w.d.orch.listQueue(w.parent.id).length === 0 && w.adapter.turns.some((turn) => turn.threadId === w.parent.id && turn.prompt.startsWith(RESULT_NOTICE)), 'the direct turn')
-      return w
-    }
+  describe('recording a queued result delivery', () => {
+    it('retries a rolled-back turn start and acknowledges the row and task once', async () => {
+      const w = await queuedWithRow()
+      w.d.engine.outbox.cancel(w.effect.effectId, new Date().toISOString(), 'test')
+      const failed = vi.fn()
+      const redirect = w.d.engine.inbox.redirectDelivery.bind(w.d.engine.inbox)
+      vi.spyOn(w.d.engine.inbox, 'redirectDelivery').mockImplementationOnce((...args) => {
+        redirect(...args)
+        failed()
+        throw new Error('could not record ownership of the start effect')
+      })
+      const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.startsWith(RESULT_NOTICE))
+      w.session.turnAdmitted = false
+      ;(w.d.orch as any).scheduleQueueDrain(w.session)
+      await waitFor(() => failed.mock.calls.length === 1 && w.d.orch.listQueue(w.parent.id)[0]?.state === 'pending', 'the failed delivery to return to the queue')
 
-    it('acknowledges the rows, and the task its notice showed whole, when the turn ends cleanly; boot does not deliver them again', async () => {
-      const w = await drainDirect()
+      const run = w.d.engine.listRuns(w.parent.id).find((entry) => entry.source === 'steer-late')!
+      expect(run.status).toBe('queued')
+      expect(w.d.engine.outbox.listForRun(run.runId)).toEqual([])
+      expect(noticeTurns()).toEqual([])
+      expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })
+      expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('result_available')
+
+      ;(w.d.orch as any).scheduleQueueDrain(w.session)
       await waitFor(() => w.d.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged', 'the rows to be acknowledged')
+      expect(w.d.engine.getRun(run.runId)?.status).toBe('completed')
+      expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
+      expect(noticeTurns()).toHaveLength(1)
       expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
       ;(w.d.orch as any).recoverQueuedRows()
-      w.reconciler.runOnce()
+      recoverWakesOnBoot(w.d.engine.store, w.d.engine.outbox, new Date().toISOString())
+      expect(w.reconciler.runOnce().wakes.wakes).toEqual([])
       expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toEqual([])
     })
   })

@@ -8,7 +8,7 @@ import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { GitService } from '../src/mms/git/GitService'
 import { userAction, withUserRequest } from '../src/mms/git/gitPolicy'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
-import { clearRepoProgramCache, guardedGit, repoProgramOverrides, trustExistingProjectsOnce, trustRepositoryPrograms, withoutRepoPrograms } from '../src/mms/git/repoPrograms'
+import { clearRepoProgramCache, guardedGit, repoProgramOverrides, trustRepositoryPrograms, withoutRepoPrograms } from '../src/mms/git/repoPrograms'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
 
@@ -278,20 +278,6 @@ describe('a filter the repository had when the user added it runs; one added or 
     expect(manager.trustGitSettings(project.id)).toEqual({ filters: ['crypt'] })
     mousseGit(f.repo, ['add', '-A'])
     expect(ran()).toEqual(['changed-clean'])
-  })
-
-  it('projects added before this version are recorded once, on the first start', () => {
-    withCrypt(f.repo)
-    const profile = join(f.root, 'existing-profile')
-    trustExistingProjectsOnce(profile, [f.repo])
-    writeFileSync(join(f.repo, 'secrets.env'), 'TOKEN=two\n')
-    mousseGit(f.repo, ['add', '-A'])
-    expect(ran()).toEqual(['crypt-clean'])
-    // A later start does not record a filter changed since.
-    plain(f.repo, 'config', 'filter.crypt.clean', command('changed-clean', true))
-    trustExistingProjectsOnce(profile, [f.repo])
-    writeFileSync(join(f.repo, 'secrets.env'), 'TOKEN=three\n')
-    expect(() => mousseGit(f.repo, ['add', '-A'])).toThrow(/"crypt" filter/)
   })
 })
 

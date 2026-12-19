@@ -7,13 +7,10 @@
  *
  * Restarts are real: both databases close and open again, the run engine boots (a new daemon epoch) and then the bots.
  */
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botInstructions } from '../../src/mms/bots/instructions'
-import { BOTS_MIGRATIONS } from '../../src/mms/bots/store/BotStore'
 import { BotSpendScope } from '../../src/mms/bots/store/scopes'
 import { budgetLimitsOf, RunCounterBook } from '../../src/mms/harness/budget'
-import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import { wakeThreads } from '../../src/mms/run/delegation/wake'
 import { BOT_TOOLS, subagentData } from '../../src/mms/run/mcp/appTools/bots'
 import type { BotTurnPayload } from '../../src/mms/run/types'
@@ -44,7 +41,6 @@ describe('a bot\'s work subagents as delegations', () => {
     return { id: activation.id, ...(await start(f, activation.id)) }
   }
 
-  const ledger = (activationId: string) => f.store.subagentRuns(activationId)
   const turnStart = (runId: string) => f.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')!
   const openHolds = (activationId: string) => f.store.all('SELECT id FROM bot_spend_reservations WHERE activation_id = ? AND settled_at IS NULL ORDER BY id', activationId).map((row) => String(row.id))
   /** The budget the runtime runs a turn under, handed over as the orchestrator and the gateway hand it (`startTurn`). */
@@ -123,10 +119,29 @@ describe('a bot\'s work subagents as delegations', () => {
     f.clock.now += 1_000
     await f.restart({ ...how, down: 3_600_000 })
     expect(f.runs.getRun(childRun!)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
-    expect(f.store.subagentRun(job.id, childRun!)).toMatchObject({ usedMs: used, chargedAt: expect.any(String) })
+    const stopped = f.store.subagentRun(job.id, childRun!)!
+    expect(stopped).toMatchObject({ usedMs: used, chargedAt: expect.any(String), outcome: 'stopped' })
+    const mainCharge = f.store.dispatch(job.id, job.payload.dispatchN)!.usedMs ?? 0
+    expect(f.store.counters(job.id).activeMs).toBe(mainCharge + used)
+
+    const continuation = f.store.lastMainDispatch(job.id)!
+    expect(continuation).toMatchObject({ kind: 'continue' })
+    const resumed = await start(f, job.id, continuation.n)
+    expect(resumed.prepared.prompt.match(/"Prices"/g)).toHaveLength(1)
+    expect(resumed.prepared.prompt).toContain('were stopped')
+    expect(await resumed.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find reviews.' })).toHaveProperty('started')
+    const replacement = subagentRuns(f, job.id).find((id) => id !== childRun)!
+    const nextChild = await startSubagent(f, replacement)
+    expect(f.runs.delegations.getByChildRun(replacement)).toMatchObject({ parentRunId: resumed.payload.runId })
+    await finish(f, nextChild.payload, 'completed', { text: 'The reviews are in.' })
+    await finish(f, resumed.payload, 'completed', { text: 'Here is my comparison.' })
+    expect(f.store.activation(job.id)).toMatchObject({ status: 'done' })
+
     const charged = f.store.counters(job.id).activeMs
     await f.restart()
     expect(f.store.counters(job.id).activeMs).toBe(charged)
+    expect(f.store.subagentRun(job.id, childRun!)).toMatchObject({ usedMs: used, chargedAt: stopped.chargedAt })
+    expect(subagentRuns(f, job.id)).toEqual([childRun, replacement])
   })
 
   it('a crash between the run database\'s commit and the reservation: the restart reserves it from its turn, it never runs, and its work hears it stopped', async () => {
@@ -209,7 +224,7 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.runs.inbox.listPending(job.payload.threadId)).toEqual([])
     expect(f.runs.delegations.getByChildRun(child.payload.runId)!.status).toBe('acknowledged')
     // The work's turn was cut off by the crash; its next turn hears of it once, and its steer does not repeat it.
-    const next = f.store.dispatches(job.id).filter((dispatch) => dispatch.kind !== 'subagent').at(-1)!
+    const next = f.store.lastMainDispatch(job.id)!
     expect(next.n).toBeGreaterThan(1)
     const again = await start(f, job.id, next.n)
     expect(again.prepared.prompt.match(/"Prices"/g)).toHaveLength(1)
@@ -236,83 +251,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.runs.deliverBotResults()).toEqual([row!.inboxId])
     expect(f.runs.inbox.get(row!.inboxId)!.status).toBe('acknowledged')
     expect(f.store.subagentRun(job.id, child.payload.runId)).toMatchObject({ outcome: 'done', deliveredAt: expect.any(String) })
-  })
-
-  it('an upgrade from Run DB v28 and bots.db v14 with work in flight: both migrate, the older subagent settles once, and new subagents run as delegations', async () => {
-    const job = await work('w1')
-    const spec = { title: 'Prices', brief: 'Find the prices.', selection: { instanceId: 'pi:openrouter', model: 'some/model' } }
-    f.store.insertDispatch({ activationId: job.id, n: 2, kind: 'subagent', mainN: 1, clientRequestId: `${job.id}:s2`, threadId: 'legacy-sub', prompt: { text: 'Find the prices.', subagent: spec } as never, policyDigest: f.store.activation(job.id)!.grantDigest })
-    const sent = await f.runs.dispatch({ kind: 'send', threadId: 'legacy-sub', clientRequestId: `${job.id}:s2:run`, source: 'bot' })
-    if (sent.status !== 'accepted') throw new Error('rejected')
-    f.runs.markStarting(sent.runId)
-    f.runs.markRunning(sent.runId)
-    f.store.run('UPDATE bot_dispatches SET run_id = ?, started_at = ? WHERE activation_id = ? AND n = 2', sent.runId, f.clock.now, job.id)
-    f.clock.now += 2_000
-    f.runs.heartbeat(sent.runId)
-    // The files as the previous build left them: Run DB v28 (no bot columns on delegations) and bots.db v14.
-    const previous = new DatabaseSync(':memory:')
-    for (const migration of RUN_MIGRATIONS.filter((entry) => entry.version <= 28)) previous.exec(migration.sql)
-    const previousBots = new DatabaseSync(':memory:')
-    for (const migration of BOTS_MIGRATIONS.filter((entry) => entry.version <= 14)) previousBots.exec(migration.sql)
-    // Every table too: a later migration the rewind below does not undo shows here, not as a failed migration at boot.
-    const tables = (db: DatabaseSync) => db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT IN (\'run_schema_migrations\') AND name NOT LIKE \'sqlite_%\' ORDER BY name').all()
-    const shape = (db: DatabaseSync) => ({
-      tables: tables(db),
-      columns: db.prepare('SELECT name, type, "notnull", dflt_value FROM pragma_table_info(\'delegations\') ORDER BY cid').all(),
-      // Every index: one a later migration adds and the rewind leaves behind fails that migration at boot.
-      indexes: db.prepare('SELECT name FROM sqlite_master WHERE type = \'index\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all()
-    })
-    await f.restart({
-      crashed: true,
-      whileDown: (paths) => {
-        const run = new DatabaseSync(paths.runDb)
-        run.exec(`DROP TABLE queue_messages;
-          CREATE TABLE queue_commands(command_key TEXT PRIMARY KEY, thread_id TEXT NOT NULL, intent TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','effects_pending','applied','failed')), result TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, applied_at TEXT) STRICT;
-          CREATE INDEX queue_commands_thread_status ON queue_commands(thread_id, status); DELETE FROM run_schema_migrations WHERE version = 37;
-          DROP INDEX thread_events_thread_type_run; DROP INDEX inbox_child_result_delegation; DELETE FROM run_schema_migrations WHERE version = 36;
-          DROP INDEX runs_non_terminal; DROP INDEX inbox_pending; DROP INDEX inbox_delivered_effect; DROP INDEX tool_invocations_started; DELETE FROM run_schema_migrations WHERE version = 35;
-          ALTER TABLE daemon_epochs DROP COLUMN end_cause; DELETE FROM run_schema_migrations WHERE version = 34;
-          ALTER TABLE remote_subagents DROP COLUMN read_only; DELETE FROM run_schema_migrations WHERE version = 33;
-          DROP TABLE remote_held_sends; DELETE FROM run_schema_migrations WHERE version = 32;
-          DROP TABLE agent_chain_holds; DROP TABLE agent_chains; DELETE FROM run_schema_migrations WHERE version = 31;
-          DROP TABLE tree_revisions; DELETE FROM run_schema_migrations WHERE version = 30;
-          DROP INDEX delegations_by_root_activation; DROP INDEX delegations_child_run;
-          ALTER TABLE delegations DROP COLUMN bot_id; ALTER TABLE delegations DROP COLUMN root_activation_id;
-          ALTER TABLE delegations DROP COLUMN bot_access; ALTER TABLE delegations DROP COLUMN bot_read_only;
-          DELETE FROM run_schema_migrations WHERE version = 29; PRAGMA user_version = 28;`)
-        expect(shape(run)).toEqual(shape(previous))
-        run.close()
-        const bots = new DatabaseSync(paths.botsDb)
-        bots.exec(`DROP TRIGGER bot_message_send_tombstone; DROP TABLE bot_send_tombstones; DELETE FROM run_schema_migrations WHERE version = 24;
-          ALTER TABLE bot_reminders DROP COLUMN exchange; DELETE FROM run_schema_migrations WHERE version IN (21, 22, 23); DROP TABLE bot_file_access; DELETE FROM run_schema_migrations WHERE version = 20; DROP TABLE bot_sandbox; DELETE FROM run_schema_migrations WHERE version = 19; DROP TABLE bot_owner_ask_launches; DROP TABLE bot_owner_asks;
-          DROP INDEX bot_jobs_open_by_owner_ask; ALTER TABLE bot_jobs DROP COLUMN owner_ask_id;
-          ALTER TABLE bot_reminders DROP COLUMN owner_asks_json; DELETE FROM run_schema_migrations WHERE version = 18;
-          ALTER TABLE bot_reminders DROP COLUMN device_json; ALTER TABLE bot_actions DROP COLUMN answered_from_json;
-          ALTER TABLE bot_jobs DROP COLUMN device_json; DELETE FROM run_schema_migrations WHERE version = 17;
-          DROP TABLE bot_chain_holds; DELETE FROM run_schema_migrations WHERE version = 16;
-          DROP TABLE bot_subagent_runs; DELETE FROM run_schema_migrations WHERE version = 15; PRAGMA user_version = 14;`)
-        expect(tables(bots)).toEqual(tables(previousBots))
-        bots.close()
-      }
-    })
-    previous.close()
-    previousBots.close()
-    expect(f.runs.store.db.statement('PRAGMA user_version').get()).toEqual({ user_version: RUN_MIGRATIONS.at(-1)!.version })
-    expect(f.store.get('PRAGMA user_version')).toEqual({ user_version: BOTS_MIGRATIONS.at(-1)!.version })
-    // The older subagent: its run ended at the boot, charged once up to its last heartbeat.
-    expect(f.runs.getRun(sent.runId)).toMatchObject({ status: 'interrupted' })
-    expect(f.store.dispatch(job.id, 2)).toMatchObject({ kind: 'subagent', usedMs: 2_000, settledBy: 'run' })
-    // The work goes on; a subagent it starts now is a delegation.
-    const next = f.store.dispatches(job.id).filter((dispatch) => dispatch.kind !== 'subagent').at(-1)!
-    expect(f.store.activation(job.id)!.status).toBe('running')
-    expect(next.n).toBeGreaterThan(2)
-    const again = await start(f, job.id, next.n)
-    expect(await again.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find reviews.' })).toHaveProperty('started')
-    expect(subagentRuns(f, job.id)).toHaveLength(1)
-    expect(ledger(job.id)).toHaveLength(1)
-    // Settled once: another restart charges the older one nothing more.
-    await f.restart({ crashed: true })
-    expect(f.store.dispatch(job.id, 2)!.usedMs).toBe(2_000)
   })
 
   it('a brief over the limit is refused whole and makes no thread; a result over the run database\'s cut is kept whole and read page by page', async () => {

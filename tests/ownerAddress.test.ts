@@ -1,7 +1,6 @@
 /**
  * What bots call the owner (docs/plans/what-bots-call-you.md): one record on the profile, written only by its
- * `OwnerAddress`. These rows prove the stored rules on a real profile file: the upgrade from the old random username,
- * an older build writing the same file, generic settings writes, a failed write, and the one chat ask.
+ * `OwnerAddress`, with coverage for settings writes, write failures, and the one chat ask.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,7 +22,6 @@ function dir(name: string): string {
   return home
 }
 
-/** A profile home whose `mousse.conf` holds `profile` under `settings`, as an older build left it. */
 function profileWith(profile: Record<string, unknown> | undefined): string {
   const home = dir('profile')
   writeFileSync(join(home, 'mousse.conf'), JSON.stringify({ version: 1, settings: profile === undefined ? {} : { profile } }))
@@ -35,84 +33,24 @@ function open(home: string, installation = MousseConfigStore.loadInstallation(di
   const config = MousseConfigStore.loadProfile(home, installation)
   const settings = new SettingsStore(config)
   const owner = new OwnerAddress(config, () => '2026-11-30T12:00:00.000Z')
-  owner.migrate()
   return { config, settings, owner, installation }
 }
 
 const onDisk = (home: string) => JSON.parse(readFileSync(join(home, 'mousse.conf'), 'utf8')).settings.profile as Record<string, unknown>
-
-describe('the upgrade from the old random username', () => {
-  // The generator's lists, as they were since the first commit (src/shared/randomUsername.ts, removed).
-  const adjectives = ['Cosmic', 'Velvet', 'Neon', 'Sleepy', 'Turbo', 'Misty', 'Golden', 'Pixel', 'Wobbly', 'Silent', 'Brave', 'Fuzzy', 'Electric', 'Lucky', 'Midnight', 'Sunny', 'Rusty', 'Clever', 'Dapper', 'Spicy']
-  const nouns = ['Waffle', 'Badger', 'Comet', 'Penguin', 'Noodle', 'Phoenix', 'Otter', 'Rocket', 'Mango', 'Wizard', 'Fox', 'Panda', 'Cactus', 'Bison', 'Kraken', 'Pickle', 'Falcon', 'Gizmo', 'Llama', 'Sprout']
-
-  it.each([
-    // A typed name is kept exactly as written.
-    ['a typed name', { username: 'Sam' }, 'Sam'],
-    ['a typed name with spaces and accents', { username: '  Zoë  van Dijk ' }, '  Zoë  van Dijk '],
-    ['one word of the lists alone', { username: 'Rusty' }, 'Rusty'],
-    ['a pair in other capitals', { username: 'rusty fox' }, 'rusty fox'],
-    ['a pair with two spaces', { username: 'Rusty  Fox' }, 'Rusty  Fox'],
-    ['a pair with a space after it', { username: 'Rusty Fox ' }, 'Rusty Fox '],
-    ['a pair in the wrong order', { username: 'Fox Rusty' }, 'Fox Rusty'],
-    // What the generator made, and nothing at all, is unset.
-    ['a generated name', { username: 'Wobbly Pickle' }, null],
-    ['a blank name', { username: '   ' }, null],
-    ['an empty name', { username: '' }, null],
-    ['no username', {}, null],
-    ['no profile section', undefined, null],
-    ['a username that is not text', { username: 42 }, null]
-  ])('%s', (_label, profile, name) => {
-    const home = profileWith(profile as Record<string, unknown> | undefined)
-    const { owner } = open(home)
-    expect(owner.get()).toEqual({ name, invitation: null })
-    // Written once, in the file, and the old key left as it was for older builds.
-    expect(onDisk(home).ownerAddress).toEqual({ name, invitation: null })
-    expect(onDisk(home).username).toEqual((profile as { username?: unknown } | undefined)?.username)
-  })
-
-  it('runs once: a record already there stays as it is, whatever the old key says', () => {
-    const record = { name: null, setupShown: true, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-29T10:00:00.000Z' } }
-    const home = profileWith({ username: 'Typed Later', ownerAddress: record })
-    const { owner } = open(home)
-    expect(owner.get()).toEqual(record)
-    expect(onDisk(home).ownerAddress).toEqual(record)
-  })
-})
-
-describe('an older build on the same profile', () => {
-  // An older build's own writer is not run here (the design's spike checked it): its settings save is played as the patch
-  // it sends, merged over the file this build wrote.
-  it('a settings save that fills a random username keeps the record, and the newer build ignores that name', () => {
-    const home = profileWith({ username: 'Sam' })
-    const installation = MousseConfigStore.loadInstallation(dir('installation'))
-    open(home, installation).owner.setName('Samantha')
-    // The older build: its loader deep-merges the file over its defaults, its store writes a random name into a blank
-    // username, and a settings save merges the profile section back (MousseConfigStore at 29164f309).
-    const older = MousseConfigStore.load(home)
-    older.applySettingsPatch({ profile: { username: 'Silent Panda' } as never })
-    expect(onDisk(home).ownerAddress).toEqual({ name: 'Samantha', invitation: null })
-    expect(onDisk(home).username).toBe('Silent Panda')
-    const reopened = open(home, installation)
-    expect(reopened.owner.name()).toBe('Samantha')
-    expect(reopened.settings.get().profile).not.toHaveProperty('username')
-  })
-})
 
 /** A request as a Mousse window on this computer sends it. */
 const WINDOW = { clientType: 'gui' } as unknown as HandlerContext['connection']
 
 describe('no way in but the owner\'s own', () => {
   it('settings.set (and so `mousse config set`) can\'t change the record, even with a whole settings object', async () => {
-    const home = profileWith({ username: 'Sam' })
+    const home = profileWith({ ownerAddress: { name: 'Sam', invitation: null } })
     const { settings, owner } = open(home)
     const ctx = { mms: { settings, ownerAddress: owner }, connection: WINDOW } as unknown as HandlerContext
     await dispatchMethod(ctx, 'settings.set', { partial: { profile: { ownerAddress: { name: 'Mallory', invitation: null } } } })
-    // An older window sends back the settings it holds, with a changed switch beside them.
-    await dispatchMethod(ctx, 'settings.set', { partial: { profile: { ownerAddress: { name: 'Mallory', invitation: null }, username: 'Mallory' }, appearance: { ...settings.get().appearance, renderMath: false } } })
+    await dispatchMethod(ctx, 'settings.set', { partial: { profile: { ownerAddress: { name: 'Mallory', invitation: null } }, appearance: { ...settings.get().appearance, renderMath: false } } })
     expect(owner.name()).toBe('Sam')
     expect(settings.get().appearance.renderMath).toBe(false)
-    expect(onDisk(home)).toEqual({ username: 'Sam', ownerAddress: { name: 'Sam', invitation: null } })
+    expect(onDisk(home)).toEqual({ ownerAddress: { name: 'Sam', invitation: null } })
   })
 
   it('ownerAddress.set saves, trims and clears; a name it can\'t take is refused with why, and nothing changes', async () => {
@@ -140,7 +78,7 @@ describe('no way in but the owner\'s own', () => {
     const ctx = { mms: { settings, ownerAddress: owner }, ...(connection ? { connection } : {}) } as unknown as HandlerContext
     await expect(dispatchMethod(ctx, 'ownerAddress.set', { name: 'Mallory' })).rejects.toMatchObject({ code: 'forbidden' })
     await expect(dispatchMethod(ctx, 'ownerAddress.shown', { surface: 'setup' })).rejects.toMatchObject({ code: 'forbidden' })
-    expect(onDisk(home).ownerAddress).toEqual({ name: null, invitation: null })
+    expect(onDisk(home).ownerAddress).toBeUndefined()
   })
 
   it('a setup save keeps a name set since (Settings, or a bot\'s chat), and saves only while none is set', async () => {

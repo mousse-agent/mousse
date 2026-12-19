@@ -167,8 +167,7 @@ export function AgentEditor({
         {source && <RegistrySourceRow snapshot={snapshot} source={source} actions={actions} />}
         <DisplayNameRow snapshot={snapshot} onRename={(displayName) => actions.configure({ displayName })} />
       </EditorSection>
-      {/* A kind Mousse no longer runs has no models to list or refresh. */}
-      {snapshot.runs.failure !== 'replaced' && <ModelsEditorSection snapshot={snapshot} onSave={onSaveModelPrefs} onRefresh={onRefreshModels} reveal={revealModels} />}
+      <ModelsEditorSection snapshot={snapshot} onSave={onSaveModelPrefs} onRefresh={onRefreshModels} reveal={revealModels} />
       {/* Advanced: what the user can change, in titled groups; the read-only facts last, in Info. */}
       <SettingsAdvanced>
         {hasBehaviorRows(snapshot) && (
@@ -261,7 +260,6 @@ export function ModelsEditorSection({
 export function ApiEditor({
   snapshot,
   setup,
-  banner,
   move,
   removeHint,
   onRemove,
@@ -272,8 +270,6 @@ export function ApiEditor({
 }: {
   snapshot: InstanceSnapshot
   setup: ReactNode
-  /** The persistent Move banner of an entry whose old route is going away, above its Setup. */
-  banner?: ReactNode
   move?: ReactNode
   removeHint?: string
   onRemove: () => Promise<void>
@@ -287,7 +283,6 @@ export function ApiEditor({
   return (
     <>
       <EditorHeader snapshot={snapshot} removeLabel="Remove provider" removeHint={removeHint} onRemove={onRemove} />
-      {banner}
       <EditorSection title="Setup">
         {setup}
         {move}

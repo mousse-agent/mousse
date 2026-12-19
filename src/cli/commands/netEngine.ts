@@ -4,6 +4,7 @@ import qrcode from 'qrcode-generator'
 import type { ParsedArgs } from '../parseArgs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { failureJson, formatTable, writeOutput } from '../output'
 import { netCliFailure } from './net'
 import { runNetEngineCommand } from './netEngineSsh'
@@ -764,10 +765,7 @@ export async function runNetEngine(args: ParsedArgs): Promise<void> {
   try {
     const request = prepareNetEngineCommand(args)
     client = await connectDaemonClient({ homeDir: args.globals.homeDir || undefined })
-    const profile =
-      (request.kind === 'ssh-add' ? request.localProfile : args.globals.profile) ??
-      (await client.request<{ defaultProfileId: string }>('profiles.status')).defaultProfileId
-    await client.request('profiles.bind', { profile })
+    await bindDaemonProfile(client, request.kind === 'ssh-add' ? request.localProfile : args.globals.profile)
     process.exitCode = await executeNetEngineCommand(request, client.client, terminalIO(args, client, request.kind === 'invite'))
   } catch (error) {
     const failure =

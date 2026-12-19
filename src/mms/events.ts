@@ -7,6 +7,7 @@ export type MmsEvent =
   | { channel: 'scheduled:status'; data: unknown }
   | { channel: 'net:updated'; data: import('../shared/net/local').NetStatus }
   | { channel: 'providers:install'; data: import('../shared/providerAuth').CliInstallEvent }
+  | { channel: 'workflow-runs:error'; data: { profileId: string; runId: string; message: string } }
   /**
    * An event a request handler raised outside the protocol server, to be pushed to this daemon's
    * subscribers (its windows) like one raised by a window's own request. A routed call from another
@@ -46,33 +47,7 @@ export class MmsEventBus {
     this.emitter.off(channel, handler)
   }
 
-  emit<E extends MmsEvent>(event: E): void {
+  emit(event: MmsEvent): void {
     this.emitter.emit(event.channel, event.data)
-  }
-
-  /** Broadcast helper matching legacy `(channel, data)` signature. */
-  broadcast(channel: string, data: unknown): void {
-    this.emitter.emit(channel, data)
-  }
-
-  onAny(handler: (channel: string, data: unknown) => void): () => void {
-    const channels: MmsEventChannel[] = [
-      'projects:updated',
-      'threads:updated',
-      'scheduled:updated',
-      'scheduled:status',
-      'net:updated'
-    ]
-    const listeners = channels.map((channel) => {
-      const listener = (data: unknown): void => handler(channel, data)
-      this.emitter.on(channel, listener)
-      return { channel, listener }
-    })
-    let disposed = false
-    return () => {
-      if (disposed) return
-      disposed = true
-      for (const { channel, listener } of listeners) this.emitter.off(channel, listener)
-    }
   }
 }

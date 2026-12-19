@@ -13,6 +13,7 @@ import {
 } from 'node:fs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { failureJson, writeOutput } from '../output'
 import { NODE_CAPABILITIES, type NodeCapability } from '../../shared/net/capabilities'
 import { NET_ERRORS, isNetErrorCode, type NetErrorCode } from '../../shared/net/errors'
@@ -915,14 +916,7 @@ export async function runNet(args: ParsedArgs): Promise<void> {
       homeDir: args.globals.homeDir || undefined,
       requestTimeoutMs: 60_000
     })
-    if (args.globals.profile)
-      await client.request('profiles.bind', { profile: args.globals.profile })
-    else {
-      const status = await client.request<{ defaultProfileId: string }>('profiles.status')
-      await client.request('profiles.bind', {
-        profile: status.defaultProfileId
-      })
-    }
+    await bindDaemonProfile(client, args.globals.profile)
     process.exitCode = await executeNetCommand(request, client, {
       emit: (value, text) => writeOutput(args.globals.mode, value, () => text)
     })

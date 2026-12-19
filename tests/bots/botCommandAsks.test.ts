@@ -1,15 +1,10 @@
 /**
  * "Run commands" in auto mode over a real engine and `bots.db`: a new bot's work runs ordinary commands; a destructive
  * one is refused with one card per command and folder, whose Allow once lets that command run (and no other), whose
- * Allow gives Full commands. Bots made before keep what they had, once (`upgradeCommands`).
+ * Allow gives Full commands.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { COMMANDS_UPGRADE_FILE } from '../../src/mms/bots/activation/BotEngine'
-import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
-import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -113,51 +108,5 @@ describe('a new bot runs commands in auto mode', () => {
     await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
     expect(f.store.activation(run.id)!.status).toBe('done')
     expect(cards()).toHaveLength(1)
-  })
-})
-describe('bots made before keep what they had, once', () => {
-  /** The owner publishes `permissions` and approves them, as the definition methods do. */
-  function approve(id: string, permissions: (held: BotManifest) => BotManifest) {
-    const entry = f.bots.get(id)
-    const saved = f.bots.save({ ...entry.draft, permissions: permissions(entry.published!.permissions) }, entry.draftHash)
-    f.bots.approve(id, botManifestDigest(f.bots.publish(id, saved.draftHash).permissions))
-  }
-  const tools = (id: string) => f.store.activeGrant(id)!.manifest.tools
-  const file = () => join(f.store.directory, COMMANDS_UPGRADE_FILE)
-
-  it('one that held commands gets Full commands, one without gets Run commands, and a bot made after is left alone', async () => {
-    const without = botId
-    approve(without, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
-    const held = (await createBot(f, { name: 'Old', reply: 'Hi.', clientRequestId: 'old' })).botId
-    rmSync(file(), { force: true })
-    f.bots.upgradeCommands()
-    expect(tools(held)).toEqual(expect.arrayContaining(['shell', 'shell_full']))
-    expect(tools(without)).toContain('shell')
-    expect(tools(without)).not.toContain('shell_full')
-    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ version: 2 })
-    // Made after: its starter Run commands is never taken for an old bot's.
-    const fresh = (await createBot(f, { name: 'New', reply: 'Hi.', clientRequestId: 'new' })).botId
-    f.bots.upgradeCommands()
-    expect(tools(fresh)).not.toContain('shell_full')
-    expect(tools(without)).not.toContain('shell_full')
-  })
-
-  it('a pass cut short is redone from its plan: a bot it already gave Run commands does not get Full commands', async () => {
-    approve(botId, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
-    // The plan was written and this bot already moved, then the service stopped.
-    writeFileSync(file(), JSON.stringify({ version: 1, plan: { [botId]: 'basic' } }))
-    approve(botId, (held) => ({ ...held, tools: [...held.tools, 'shell'] }))
-    f.bots.upgradeCommands()
-    expect(tools(botId)).toContain('shell')
-    expect(tools(botId)).not.toContain('shell_full')
-    expect(existsSync(file())).toBe(true)
-  })
-
-  it('a bot whose commands are switched off keeps them off', async () => {
-    const row = f.bots.service.get(botId).permissions.find((item) => /run commands/i.test(item.title))!
-    f.bots.service.setPermission(botId, row.id, false)
-    rmSync(file(), { force: true })
-    f.bots.upgradeCommands()
-    expect(tools(botId)).not.toContain('shell')
   })
 })

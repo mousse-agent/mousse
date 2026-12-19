@@ -687,8 +687,7 @@ describe('Your phone with Mousse ID', () => {
     await toPage('Use Mousse on your phone')
     const navigation = await import('../../src/renderer/lib/settingsNavigation')
     await click('Pair phone')
-    expect(navigation.takePendingSettingsSection()).toBe('connections')
-    expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
+    expect(navigation.takePendingSettingsRequest()).toEqual({ section: 'connections', anchor: 'let-device-in' })
   })
 
   it('has no phone page while the helper status read failed', async () => {

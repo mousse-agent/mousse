@@ -8,8 +8,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getExecutionLeasePath, isLeaseHeldByLivePeer } from '../../src/mms/queue/ThreadExecutionLease'
+import { createNativeContext, userMessage } from '../../src/mms/orchestrator/nativeContext'
 import { ThreadSession } from '../../src/mms/orchestrator/ThreadSession'
 import { Reconciler } from '../../src/mms/run/Reconciler'
+import { RunEngine } from '../../src/mms/run/RunEngine'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage } from '../../src/shared/types'
 import { RESTART_INTERRUPTED_TEXT, RESTART_UNSENT_TEXT } from '../../src/mms/run/restartNote'
@@ -221,34 +223,85 @@ describe('continue after restart (SPEC §16.4)', () => {
     const rows = (d: Phase6Daemon, threadId: string) =>
       d.store.loadThreadData(threadId).messages.map((message) => [message.role, message.content, ...(message.hidden ? ['hidden'] : []), ...(message.streaming ? ['streaming'] : []), ...(message.incomplete ? ['incomplete'] : [])])
 
+    const claimStart = async (d: Phase6Daemon, threadId: string, content: string, reuseLastUser = false) => {
+      await d.worker.stop()
+      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: 'before-crash', source: 'gui' })
+      if (sent.status !== 'accepted') throw new Error('send rejected')
+      d.engine.outbox.enqueue({
+        threadId,
+        runId: sent.runId,
+        kind: 'turn.start',
+        payload: { runId: sent.runId, threadId, input: { content, mode: 'agent' }, reuseLastUser, displayUserMessage: true, source: 'gui' }
+      })
+      expect(d.engine.outbox.claimNext(d.engine.leaseOwner, new Date().toISOString())?.runId).toBe(sent.runId)
+      return sent.runId
+    }
+
     it('a send whose turn was being set up: interrupted, its message kept in the transcript, and never sent', async () => {
       const dir = setupHome()
       const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })
       const thread = first.store.createThread('Setup')
       first.orch.setThreadModelOverride(thread.id, PI)
-      await first.worker.stop()
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'setup-1', source: 'gui' })
-      if (sent.status !== 'accepted') throw new Error('send rejected')
-      first.engine.outbox.enqueue({
-        threadId: thread.id,
-        runId: sent.runId,
-        kind: 'turn.start',
-        payload: { runId: sent.runId, threadId: thread.id, input: { content: 'Set it up', mode: 'agent' }, reuseLastUser: false, displayUserMessage: true, source: 'gui' }
-      })
-      // The worker claims it, and the daemon dies while the turn is set up.
-      expect(first.engine.outbox.claimNext(first.engine.leaseOwner, new Date().toISOString())?.runId).toBe(sent.runId)
+      const runId = await claimStart(first, thread.id, 'Set it up')
       await first.crash()
 
       const pi = piAdapter((input) => `reply to ${input.prompt}`)
       const second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
       daemons.push(second)
-      expect(second.boot.interrupted).toEqual([sent.runId])
-      expect(second.engine.getRun(sent.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
+      expect(second.boot.interrupted).toEqual([runId])
+      expect(second.engine.getRun(runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
       expect(rows(second, thread.id)).toEqual([['user', 'Set it up'], ['system', RESTART_INTERRUPTED_TEXT]])
+      expect(second.store.loadThreadData(thread.id).llmContext).toMatchObject({
+        fidelity: 'native', messages: [{ role: 'user', content: 'Set it up' }]
+      })
       expect(second.orch.getMessages(thread.id).map((message) => message.content)).toEqual(['Set it up', RESTART_INTERRUPTED_TEXT])
       // Rule 5 has nothing to start again, and the provider never gets it.
       expect(new Reconciler({ store: second.engine.store, outbox: second.engine.outbox, tools: second.engine.tools }).runOnce().queuedStarts).toEqual([])
       await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(pi.turns).toEqual([])
+    })
+
+    it.each([
+      { description: 'a new send records its own prompt exactly once', reuseLastUser: false, previousTurnId: undefined },
+      { description: 'a connection retry reuses the existing prompt', reuseLastUser: true, previousTurnId: 'earlier-run' }
+    ])('after an interrupted start, $description', async ({ reuseLastUser, previousTurnId }) => {
+      const dir = setupHome()
+      const pi = piAdapter(() => 'unused')
+      const first = phase6Daemon(dir, [pi], { pid: 1 })
+      daemons.push(first)
+      const thread = first.store.createThread('Repeated prompt')
+      const content = 'Set it up'
+      first.store.mutateThreadData(thread.id, () => ({
+        messages: [{ id: 'earlier', role: 'user', content, timestamp: new Date().toISOString(), turnId: previousTurnId }],
+        llmContext: createNativeContext([userMessage(content)])
+      }))
+      const runId = await claimStart(first, thread.id, content, reuseLastUser)
+      await first.crash()
+
+      // The process stops after writing the transcript but before acknowledging it in the run ledger.
+      const acknowledge = vi.spyOn(RunEngine.prototype, 'markRestartTranscriptWritten').mockImplementationOnce(() => {
+        throw new Error('restart transcript acknowledgment failed')
+      })
+      let second: Phase6Daemon
+      try {
+        second = phase6Daemon(dir, [pi], { pid: 2, orchestratorBoot: true })
+      } finally {
+        acknowledge.mockRestore()
+      }
+      daemons.push(second)
+      expect(second.engine.pendingRestartTranscripts().map((run) => run.runId)).toEqual([runId])
+      const saved = second.store.loadThreadData(thread.id)
+      const expectedTurnIds = reuseLastUser ? [previousTurnId] : [previousTurnId, runId]
+      expect(saved.messages.filter((message) => message.role === 'user').map((message) => [message.turnId, message.content]))
+        .toEqual(expectedTurnIds.map((turnId) => [turnId, content]))
+      expect(saved.llmContext?.messages).toMatchObject(expectedTurnIds.map(() => ({ role: 'user', content })))
+      expect(saved.messages.filter((message) => message.role === 'system').map((message) => message.turnId)).toEqual([runId])
+      await second.crash()
+
+      const third = phase6Daemon(dir, [pi], { pid: 3, orchestratorBoot: true })
+      daemons.push(third)
+      expect(third.store.loadThreadData(thread.id)).toEqual(saved)
+      expect(third.engine.pendingRestartTranscripts()).toEqual([])
       expect(pi.turns).toEqual([])
     })
 
@@ -271,7 +324,8 @@ describe('continue after restart (SPEC §16.4)', () => {
           // Both copies an older build wrote, with no queue item named: the turn read the first before the second was queued.
           { id: 'read-echo', role: 'user', content: 'Look at B', timestamp: readAt, steered: true },
           { id: 'unread-echo', role: 'user', content: 'Look at B', timestamp: queuedAt, steered: true }
-        ] as ChatMessage[]
+        ] as ChatMessage[],
+        llmContext: createNativeContext([userMessage('Build it'), userMessage('Look at B')])
       }))
       first.engine.queue.mutate(thread.id, () => [
         { id: 'steer-1', threadId: thread.id, content: 'Look at B', enqueuedAt: queuedAt, order: 1, intent: 'steer', state: 'steering', steerRunId: cut.runId }
@@ -289,29 +343,16 @@ describe('continue after restart (SPEC §16.4)', () => {
       expect(messages.some((message) => message.id === 'unread-echo')).toBe(false)
     })
 
-    /** A send whose turn.start the worker claimed, then the daemon died while the turn was set up. */
-    const crashWhileStarting = async (dir: string, content: string) => {
+    it('a thread that moved on keeps the unsent prompt separate from its later model history', async () => {
+      const dir = setupHome()
       const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })
+      daemons.push(first)
       const thread = first.store.createThread('Starting')
       first.orch.setThreadModelOverride(thread.id, PI)
-      await first.worker.stop()
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `start-${content}`, source: 'gui' })
-      if (sent.status !== 'accepted') throw new Error('send rejected')
-      first.engine.outbox.enqueue({
-        threadId: thread.id,
-        runId: sent.runId,
-        kind: 'turn.start',
-        payload: { runId: sent.runId, threadId: thread.id, input: { content, mode: 'agent' }, reuseLastUser: false, displayUserMessage: true, source: 'gui' }
-      })
-      expect(first.engine.outbox.claimNext(first.engine.leaseOwner, new Date().toISOString())?.runId).toBe(sent.runId)
+      const content = 'Set it up'
+      const runId = await claimStart(first, thread.id, content)
       const threadDir = first.store.getThreadDir(thread.id)
       await first.crash()
-      return { thread, runId: sent.runId, threadDir }
-    }
-
-    it('a thread that moved on before its line could be written keeps the message that was never sent', async () => {
-      const dir = setupHome()
-      const { thread, runId, threadDir } = await crashWhileStarting(dir, 'Set it up')
       // Another process holds the thread at the second boot, and a later turn runs there meanwhile.
       const lease = getExecutionLeasePath(threadDir)
       const stamp = new Date().toISOString()
@@ -319,18 +360,27 @@ describe('continue after restart (SPEC §16.4)', () => {
       const booted = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true })
       daemons.push(booted)
       expect(booted.engine.pendingRestartTranscripts().map((run) => run.runId)).toEqual([runId])
-      const later = await booted.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'later-1', source: 'gui' })
-      if (later.status !== 'accepted') throw new Error('send rejected')
-      booted.engine.markStarting(later.runId)
-      booted.engine.markRunning(later.runId)
-      booted.engine.markTerminal(later.runId, 'completed')
-      await booted.crash()
       rmSync(lease, { force: true })
+      const later = await booted.orch.send(content, false, { threadId: thread.id, clientRequestId: 'later-1' })
+      expect(later.runId).toBeTruthy()
+      const beforeRecovery = booted.orch.getNativeContext(thread.id)
+      expect(beforeRecovery.messages).toContainEqual(expect.objectContaining({ role: 'user', content }))
+      booted.store.mutateThreadData(thread.id, () => ({
+        messages: booted.orch.getMessagesForPersistence(thread.id),
+        llmContext: beforeRecovery
+      }))
+      await booted.crash()
 
       const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true })
       daemons.push(third)
       // Out of order beats lost: the message is kept, says it never ran, and no interrupted line lands after the later turn.
-      expect(rows(third, thread.id)).toEqual([['user', 'Set it up'], ['system', RESTART_UNSENT_TEXT]])
+      const recovered = third.store.loadThreadData(thread.id)
+      expect(recovered.messages.filter((message) => message.role === 'user')).toMatchObject([
+        { turnId: later.runId, content },
+        { turnId: runId, content, notSent: true }
+      ])
+      expect(recovered.messages.at(-1)).toMatchObject({ turnId: runId, role: 'system', content: RESTART_UNSENT_TEXT })
+      expect(recovered.llmContext).toEqual(beforeRecovery)
       expect(third.orch.getTurnState(thread.id).phase).not.toBe('stopped')
       expect(third.engine.pendingRestartTranscripts()).toEqual([])
     })

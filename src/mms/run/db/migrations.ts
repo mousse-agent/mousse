@@ -964,6 +964,14 @@ CREATE INDEX inbox_child_result_delegation ON inbox(json_extract(payload, '$.del
 `
   },
   {
+    version: 37,
+    sql: `
+ALTER TABLE delegations ADD COLUMN effort TEXT;
+ALTER TABLE remote_subagents ADD COLUMN effort TEXT;
+ALTER TABLE remote_launches ADD COLUMN effort TEXT;
+`
+  },
+  {
     // Queued and steered messages move from each thread's queue file into this table (`MessageQueue.ts`), the one
     // durable record of who owns a message on its way to a provider. The journal of agent queue commands goes: a
     // change and its side effects now commit in one transaction, with its receipt in `receipts`.
@@ -973,7 +981,7 @@ CREATE INDEX inbox_child_result_delegation ON inbox(json_extract(payload, '$.del
     //   delivery), `uncertain` (a dispatch whose outcome is unknown: never sent again on its own).
     // - `dispatch_token`: one per dispatch attempt; every change of ownership names it, so a late callback changes nothing.
     // - `payload`: the queued message (`QueuedMessage`); its images are files in the thread's `queue-images/`.
-    version: 37,
+    version: 38,
     sql: `
 DROP TABLE queue_commands;
 CREATE TABLE queue_messages(

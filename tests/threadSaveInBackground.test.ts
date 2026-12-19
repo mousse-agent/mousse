@@ -34,7 +34,6 @@ describe('the timed save, written in the background', () => {
     threadId = mms.threads.createThread('Streaming').id
     dir = mms.threads.getThreadDir(threadId)
     mms.threads.mutateThreadData(threadId, () => ({ messages: [message('m0')] }))
-    expect(mms.threads.usesThreadDb(threadId)).toBe(true)
   })
 
   afterEach(async () => {

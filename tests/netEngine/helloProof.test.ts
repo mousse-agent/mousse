@@ -196,8 +196,6 @@ describe('a proven hello', () => {
     await expect(client.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
     expect(caller.computers.computerOf(caller.row)).toBe(owner.identity.id())
     expect(owner.computers.computerOf(owner.row)).toBe(caller.identity.id())
-    expect(owner.computers.aliasOf(owner.row)).toBe(caller.identity.id())
-    expect(owner.computers.aliasOf(CALLER_ENDPOINT)).toBe(caller.identity.id())
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
     expect(dispatched).toEqual(['pullRequests.list'])
   })

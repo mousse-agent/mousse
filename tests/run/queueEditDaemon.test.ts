@@ -129,7 +129,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     home = undefined
   })
 
-  const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+  const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
   const GO = 'Go'
 
   /**
@@ -194,12 +194,12 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         const revision = async () => (parse(await call(mcp!, 'queue_list', { threadId: w.other.id })) as { revision: string }).revision
         seen.list = await call(mcp!, 'queue_list', { threadId: w.other.id })
         const rev = revision
-        seen.enqueue = await call(mcp!, 'queue_enqueue', { threadId: w.other.id, content: 'a note from me', expectedRevision: await rev() })
+        seen.enqueue = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'a note from me', expectedRevision: await rev() })
         const queued = (parse(seen.enqueue) as { item: { id: string } }).item.id
-        seen.edit = await call(mcp!, 'queue_edit', { threadId: w.other.id, itemId: ids.one, content: 'reworded', expectedRevision: await rev() })
-        seen.reorder = await call(mcp!, 'queue_reorder', { threadId: w.other.id, orderedIds: [ids.two, ids.one, queued], expectedRevision: await rev() })
-        seen.promote = await call(mcp!, 'queue_promote_to_steer', { threadId: w.other.id, itemId: ids.two, expectedRevision: await rev(), expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
-        seen.remove = await call(mcp!, 'queue_remove', { threadId: w.other.id, itemId: ids.one, expectedRevision: await rev() })
+        seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: w.other.id, itemId: ids.one, content: 'reworded', expectedRevision: await rev() })
+        seen.reorder = await call(mcp!, 'queue_update', { op: 'move', threadId: w.other.id, orderedIds: [ids.two, ids.one, queued], expectedRevision: await rev() })
+        seen.promote = await call(mcp!, 'queue_update', { op: 'send_now', threadId: w.other.id, itemId: ids.two, expectedRevision: await rev(), expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
+        seen.remove = await call(mcp!, 'queue_update', { op: 'remove', threadId: w.other.id, itemId: ids.one, expectedRevision: await rev() })
         return 'ok'
       })
       await w.attach()
@@ -285,7 +285,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
           return 'held'
         }
         if (input.threadId === c.askCaller.id && input.prompt === GO)
-          seen.edit = await call(mcp!, 'queue_edit', { threadId: c.target.id, itemId: ids.typed, content: 'actually, wipe it', expectedRevision: (await list(mcp!, c.target.id)).revision })
+          seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: c.target.id, itemId: ids.typed, content: 'actually, wipe it', expectedRevision: (await list(mcp!, c.target.id)).revision })
         return 'ok'
       })
       const { w, askCaller, target } = c
@@ -335,7 +335,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         }
         if (input.prompt !== GO) return 'ok'
         const promote = async (threadId: string, itemId: string) =>
-          call(mcp!, 'queue_promote_to_steer', { threadId, itemId, expectedRevision: (await list(mcp!, threadId)).revision, expectedRunId: d.engine.getActiveRun(threadId)!.runId })
+          call(mcp!, 'queue_update', { op: 'send_now', threadId, itemId, expectedRevision: (await list(mcp!, threadId)).revision, expectedRunId: d.engine.getActiveRun(threadId)!.runId })
         if (input.threadId === r.askCaller.id) {
           seen.askIntoFull = await promote(r.fullTarget.id, ids.typedFull)
           seen.askIntoAsk = await promote(r.askTarget.id, ids.typedAsk)
@@ -427,11 +427,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const w = world(async (input, mcp) => {
         if (input.threadId !== w.parent.id || input.prompt !== GO) return 'ok'
         const rev = async () => (await list(mcp!)).revision
-        seen.own = await call(mcp!, 'queue_enqueue', { content: 'my own note' })
+        seen.own = await call(mcp!, 'thread_send', { content: 'my own note' })
         ids.own = (parse(seen.own) as { item: { id: string } }).item.id
         ids.person = w.typed(w.parent.id, 'stop doing X, and do not push').id
-        seen.person = await call(mcp!, 'queue_remove', { itemId: ids.person, expectedRevision: await rev() })
-        seen.removeOwn = await call(mcp!, 'queue_remove', { itemId: ids.own, expectedRevision: await rev(), clientRequestId: 'rm-1' })
+        seen.person = await call(mcp!, 'queue_update', { op: 'remove', itemId: ids.person, expectedRevision: await rev() })
+        seen.removeOwn = await call(mcp!, 'queue_update', { op: 'remove', itemId: ids.own, expectedRevision: await rev(), clientRequestId: 'rm-1' })
         ids.left = w.queue(w.parent.id).map((item) => item.id).join(',')
         return 'ok'
       })
@@ -462,7 +462,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
           return 'held'
         }
         if (input.threadId === w.parent.id && input.prompt === GO)
-          seen.promote = await call(mcp!, 'queue_promote_to_steer', { threadId: w.other.id, itemId: ids.item, expectedRevision: (await list(mcp!, w.other.id)).revision, expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
+          seen.promote = await call(mcp!, 'queue_update', { op: 'send_now', threadId: w.other.id, itemId: ids.item, expectedRevision: (await list(mcp!, w.other.id)).revision, expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
         return 'ok'
       })
       await w.attach()

@@ -83,7 +83,7 @@ function restoreFromNotice(notice: string, ref: string, top: string, path: strin
 
 /**
  * Runs a publish in a child process that is killed (SIGKILL) when Git is asked for `when`, a `case` pattern; or, with
- * `phase` `before`/`after`, that exits around its `change-publish` `git_applied` record, with `script` run for `when`.
+ * `phase` `before`/`after`, that exits around its receipt write, with `script` run for `when`.
  */
 async function publishCrashingAt(f: { owner: string; workspace: string; cwd: string }, when: string, operationId: string, crash: { phase: 'git' | 'before' | 'after'; script?: string } = { phase: 'git' }): Promise<void> {
   const bin = launcher(when, crash.script ?? `${KILL_CRASH_CHILD}; exit 1`)

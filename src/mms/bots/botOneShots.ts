@@ -16,7 +16,7 @@ interface BotSelection {
 export async function botNameOneShot(harness: Pick<HarnessGateway, 'oneShot'>, input: { selection: BotSelection; prompt: string; signal?: AbortSignal }): Promise<string> {
   const { selection } = input
   return (await harness.oneShot({
-    selection: { instanceId: selection.instanceId, llmProvider: selection.instanceId.split(':')[0] ?? '', model: selection.model, ...(selection.effort ? { effort: selection.effort } : {}) },
+    selection: { instanceId: selection.instanceId, model: selection.model, ...(selection.effort ? { effort: selection.effort } : {}) },
     ...(input.signal ? { signal: input.signal } : {}),
     purpose: 'title',
     op: 'bot_name',
@@ -30,7 +30,7 @@ export async function botNameOneShot(harness: Pick<HarnessGateway, 'oneShot'>, i
 export async function botDigestOneShot(harness: Pick<HarnessGateway, 'oneShot'>, input: { selection: BotSelection; system: string; prompt: string; signal?: AbortSignal }): Promise<string> {
   const { selection } = input
   return (await harness.oneShot({
-    selection: { instanceId: selection.instanceId, llmProvider: selection.instanceId.split(':')[0] ?? '', model: selection.model },
+    selection: { instanceId: selection.instanceId, model: selection.model },
     ...(input.signal ? { signal: input.signal } : {}),
     purpose: 'title',
     task: 'chat_digest',

@@ -73,13 +73,13 @@ async function setup() {
   const store = new ThreadDataStore(projects)
   const selection = { instanceId: 'acp:echo', llmProvider: '', model: 'default' }
   const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...selection }, permissions: { defaultMode: 'full' as const } }
+  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), heartbeatMs: 50 })
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
     { get: () => settings } as never, {} as never, undefined, undefined, undefined, undefined, undefined, projects
   )
   orch.setThreadStore(store)
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), heartbeatMs: 50 })
-  orch.setRunEngine(engine)
   orch.recoverRunEngineOnBoot()
   const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
   worker.start()
@@ -97,7 +97,7 @@ async function setup() {
   cleanups.push(async () => {
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()
   })

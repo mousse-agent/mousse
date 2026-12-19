@@ -1,12 +1,9 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
-  acpEntryForOpencode,
-  instanceIdForLegacyProvider,
   isPlainInstanceId,
   legacyProviderForInstance,
   piInstanceId,
   piProviderIdOf,
-  replacedDriverOf,
   providerInstanceDisabled,
   providerInstanceUnknown,
   readProviderInstances,
@@ -15,9 +12,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMap
 } from '../../shared/providerInstances'
-import { mirrorHash, tupleConfig, MIRROR_MARKER_KEY, type VendorMirror } from './vendorMirror'
-import { piRetiredOf } from './drivers/pi/retired'
-import { upgradeSelection } from '../../shared/modelSelection'
+import { EXCLUDED_PI_PROVIDER_IDS } from './drivers/pi/supportedProviders'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 
 /**
@@ -90,8 +85,7 @@ function builtinPiProviders(): ReadonlySet<string> {
 
 /**
  * A profile's provider instances: the stored map extended with the seeds (vendor instances and
- * one `pi:<provider>` per credentialed pi-ai provider), resolution of an instance id, and the
- * legacy `llmProvider` mapping used wherever an old selection still arrives. Without a store the
+ * one `pi:<provider>` per credentialed pi-ai provider) and resolution of instance ids. Without a store the
  * map lives in memory (tests, single-process tools).
  *
  * Removed instances are tombstoned (`removedInstances`): a tombstoned id is absent everywhere, even
@@ -108,28 +102,23 @@ export class ProviderInstanceService {
   constructor(private readonly options: {
     store?: ProviderInstanceStore
     providerAuth?: PiCatalog
-    /**
-     * The vendor mirror of a built-in instance (its service's `settings.json`): a seeded entry starts
-     * with the launch settings and sign-out found there, and the marker that records them.
-     */
-    mirrorFor?: (instanceId: string) => VendorMirror | undefined
   } = {}) {}
 
   /**
    * The effective instance map. Seeds the profile's stored map with any instance it lacks and
-   * persists only when something changed; a stored entry is never rewritten (except a superseded
-   * seed, see `seedProviderInstances`). After a failed read nothing is written: the map comes from
+   * preserves existing entries. After a failed read nothing is written. The map comes from
    * the last successful read, and the error is reported by `storeError()`. Removed instances are
    * left out, whatever the stored map holds for them.
    */
   list(): ProviderInstanceMap {
     const { stored, readable } = this.readStored()
     const seeded = this.seed(stored)
-    const changed = seeded.added.length > 0 || seeded.upgraded.length > 0 || stored.seedVersion !== seeded.seedVersion
+    const changed = seeded.added.length > 0 || stored.seedVersion !== seeded.seedVersion
     if (changed && readable) this.writeStored({ instances: seeded.instances, seedVersion: seeded.seedVersion, removed: removedIds(stored.removed) })
     const removed = removedIds(stored.removed)
     const listed = readProviderInstances(seeded.instances)
     for (const instanceId of removed) delete listed[instanceId]
+    for (const providerId of EXCLUDED_PI_PROVIDER_IDS) delete listed[piInstanceId(providerId)]
     return listed
   }
 
@@ -151,7 +140,7 @@ export class ProviderInstanceService {
    * A removed (tombstoned) instance takes no entry, except with `revive` (an explicit add): then a
    * fresh entry replaces any stale one and the tombstone goes, in the same write.
    */
-  setEntry(instanceId: string, entry: ProviderInstanceConfig, options: { revive?: boolean; switchSet?: boolean } = {}): void {
+  setEntry(instanceId: string, entry: ProviderInstanceConfig, options: { revive?: boolean } = {}): void {
     if (!isPlainInstanceId(instanceId)) throw new Error(`Invalid provider instance id "${instanceId}"`)
     const { stored, readable } = this.readStored()
     if (!readable) throw new Error(this.readError ?? 'The provider instances could not be read')
@@ -161,13 +150,8 @@ export class ProviderInstanceService {
     const seeded = this.seed(stored)
     // An explicit add writes a fresh entry: nothing of a stale one (an older build's re-seed) is kept.
     const previous = options.revive ? undefined : seeded.instances[instanceId]
-    // An OpenCode added as an ACP agent is written back as an ACP entry (`acpEntryForOpencode`).
-    const written = acpEntryForOpencode(previous, entry) ?? entry
-    // An entry of a kind Mousse no longer runs only reads as off: its stored switch stays as it was, for older builds,
-    // unless this write sets the switch itself (`switchSet`: turned off on purpose).
-    const keepSwitch = !options.switchSet && replacedDriverOf(written.driver) && isRecord(previous) && typeof previous.enabled === 'boolean'
-    const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: written.driver, enabled: keepSwitch ? previous.enabled : written.enabled }
-    if (written.config && Object.keys(written.config).length) next.config = { ...written.config }
+    const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: entry.driver, enabled: entry.enabled }
+    if (entry.config && Object.keys(entry.config).length) next.config = { ...entry.config }
     else delete next.config
     this.writeExplicit({
       instances: { ...seeded.instances, [instanceId]: next },
@@ -233,72 +217,43 @@ export class ProviderInstanceService {
     return { instanceId, entry, llmProvider }
   }
 
-  /** `instanceIdForLegacyProvider` with this profile's pi-ai catalog. */
-  instanceIdForLegacyProvider(llmProvider: string): string {
-    return instanceIdForLegacyProvider(llmProvider, (providerId) => this.isKnownPiProvider(providerId))
-  }
-
-  /** The instance id a selection names: its own, or the one its legacy `llmProvider` maps to. */
-  instanceIdOf(selection: { instanceId?: string; llmProvider?: string }): string {
-    return selection.instanceId?.trim() || this.instanceIdForLegacyProvider(selection.llmProvider ?? '')
-  }
-
   /**
    * A selection arriving from protocol or tool input, as stored: the instance must exist and be
    * enabled, and `llmProvider` is re-derived from it. Throws the instance errors.
    */
-  overrideFor(input: { instanceId?: string; llmProvider?: string; model: string; effort?: string }): ModelOverride {
-    const resolved = this.resolve(this.instanceIdOf(input))
-    const { model, effort } = upgradeSelection({ model: input.model, ...(input.effort ? { effort: input.effort } : {}) })
+  overrideFor(input: Pick<ModelOverride, 'instanceId' | 'model' | 'effort'>): ModelOverride {
+    const resolved = this.resolve(input.instanceId?.trim() ?? '')
+    const { model, effort } = input
     return { instanceId: resolved.instanceId, llmProvider: resolved.llmProvider, model, ...(effort ? { effort } : {}) }
   }
 
-  /**
-   * Migrate-on-read for a stored selection: adds the instance id when the legacy name maps to one,
-   * re-derives `llmProvider` from a known instance, and moves a reasoning level packed into the
-   * model into its own field. Never throws; a selection whose instance cannot be mapped keeps it and
-   * fails loudly when a turn resolves it.
-   */
-  migrate<T extends ModelOverride>(override: T): T
-  migrate<T extends ModelOverride>(override: T | undefined): T | undefined
-  migrate<T extends ModelOverride>(override: T | undefined): T | undefined {
-    if (!override) return override
-    const upgraded = upgradeSelection(override)
-    try {
-      const instanceId = this.instanceIdOf(upgraded)
-      const entry = this.get(instanceId)
-      const llmProvider = entry ? legacyProviderForInstance(instanceId, entry) : undefined
-      return { ...upgraded, instanceId, llmProvider: llmProvider ?? upgraded.llmProvider } as T
-    } catch {
-      return upgraded
-    }
+  /** Normalizes a stored selection and derives its provider name from the selected instance. */
+  normalize<T extends ModelOverride>(override: T): T
+  normalize<T extends ModelOverride>(override: T | undefined): T | undefined
+  normalize<T extends ModelOverride>(override: T | undefined): T | undefined {
+    if (!override) return undefined
+    const instanceId = typeof override.instanceId === 'string' ? override.instanceId.trim() : ''
+    const entry = instanceId ? this.get(instanceId) : undefined
+    return { ...override, instanceId, llmProvider: (entry && legacyProviderForInstance(instanceId, entry)) ?? override.llmProvider }
   }
 
   /**
-   * The stored map with its seeds; a vendor seed copies its vendor file's tuple and records the
-   * marker. A removed instance is never seeded; a stored entry for it stays as it is on disk.
+   * The stored map with its seeds. Removed instances stay out of the active map.
    */
   private seed(stored: StoredProviderInstances): ReturnType<typeof seedProviderInstances> {
     const removed = new Set(removedIds(stored.removed))
     const credentialed = this.credentialedPiProviders().filter((providerId) => !removed.has(piInstanceId(providerId)))
-    const seeded = seedProviderInstances(stored.instances, credentialed, stored.seedVersion, undefined, undefined, (instanceId) => {
-      const mirror = this.options.mirrorFor?.(instanceId)
-      const vendor = mirror?.read()
-      // Unreadable: no marker, so the first start that reads it copies it (without overwriting).
-      if (!mirror || !vendor || vendor === 'unreadable') return undefined
-      return { ...tupleConfig(vendor, mirror.fields), [MIRROR_MARKER_KEY]: mirrorHash(vendor) }
-    })
+    const seeded = seedProviderInstances(stored.instances, credentialed, stored.seedVersion)
     const added = seeded.added.filter((instanceId) => !removed.has(instanceId))
     for (const instanceId of seeded.added) if (removed.has(instanceId)) delete seeded.instances[instanceId]
     return { ...seeded, added }
   }
 
-  /** Whether `providerId` names a pi-ai provider: in the catalogue, credentialed, or retired by an update. */
+  /** Whether `providerId` names a pi-ai provider: in the catalogue, credentialed, or registered locally. */
   isKnownPiProvider(providerId: string): boolean {
     const auth = this.options.providerAuth
-    // A retired provider stays known after its sign-in and registration are gone, so an old
-    // selection naming it follows its Move, or reads retired, never unknown.
-    if (builtinPiProviders().has(providerId) || piRetiredOf(providerId)) return true
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return false
+    if (builtinPiProviders().has(providerId)) return true
     if (auth?.credentials?.listProviderIds().includes(providerId)) return true
     // The pi loop serves any provider the credential service reports as configured.
     try {
@@ -317,7 +272,7 @@ export class ProviderInstanceService {
     const auth = this.options.providerAuth
     try {
       return (auth?.credentials?.listProviderIds() ?? [])
-        .filter((id) => !id.startsWith('web-tool:'))
+        .filter((id) => !id.startsWith('web-tool:') && !EXCLUDED_PI_PROVIDER_IDS.has(id))
         .filter((id) => auth?.has?.(id) ?? true)
     } catch {
       return []

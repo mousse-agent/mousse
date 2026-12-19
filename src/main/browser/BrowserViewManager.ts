@@ -1,6 +1,7 @@
 import { session, WebContentsView, type BrowserWindow } from 'electron'
 import { WINDOW_RESIZE_BORDER } from '../../shared/windowResize'
-import type { BrowserBounds, BrowserState } from '../../shared/types'
+import type { BrowserBounds } from '../../shared/browser/types'
+import type { BrowserState } from '../../shared/types'
 import { profileBrowserPartition } from './browserPolicy'
 import { routeWindowOpens } from './windowOpen'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browserGuestPreload'

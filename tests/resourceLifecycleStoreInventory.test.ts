@@ -8,6 +8,7 @@ import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleSt
 import { buildResourceInventory } from '../src/mms/lifecycle/ResourceInventory'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
+import { readThreadRecord, readThreadRecordSync } from '../src/mms/data/threadRecords'
 import { getExternalResourceClaims } from '../src/mms/lifecycle/LifecycleClaims'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { seedLegacyNamedEpisode } from './fixtures/legacy-named-agent'
@@ -62,7 +63,7 @@ describe('source-derived lifecycle resource inventory', () => {
     await expect(getExternalResourceClaims(store, new Set(['another-task']))).rejects.toThrow(/Shared ownership cannot be proven/)
   })
 
-  it.each(['agents.json', 'workspace.json', 'agent-episodes.json'])('rejects a dangling peer %s authority instead of omitting its claims', async (name) => {
+  it.each(['agents.json', 'workspace.json', 'agent-episodes.json', 'mousse-agent-sessions.json'])('rejects a dangling peer %s authority instead of omitting its claims', async (name) => {
     const { home, store, location } = fixture()
     writeFileSync(join(location, 'retained.txt'), 'owned bytes stay until peer claims are established')
     const coordinator = new ResourceLifecycleCoordinator(store, { drain: async () => {}, settleMutationOwnership: async () => {}, projectIndex: () => {}, projectPurged: () => {} })
@@ -79,6 +80,19 @@ describe('source-derived lifecycle resource inventory', () => {
     expect(preview.blockers.some((reason) => reason.includes(name))).toBe(true)
     await expect(coordinator.purge({ taskId: 'task', operationId: 'purge', expectedGeneration: preview.generation, previewDigest: preview.digest })).rejects.toThrow()
     expect(existsSync(join(store.require('task').location, 'retained.txt'))).toBe(true)
+  })
+
+  it('blocks cleanup when a standalone session file is the only record of its worktree', async () => {
+    const { home, store, location, inventory } = fixture()
+    const worktreePath = join(home, 'old-worktree')
+    const record = join(location, 'mousse-agent-sessions.json')
+    json(record, [{ agentId: 'worker', worktreePath }])
+    const result = await inventory()
+    expect(result.resources.some((resource) => resource.identity === worktreePath)).toBe(false)
+    expect(result.blockers).toContainEqual(expect.stringContaining(record))
+    expect(() => readThreadRecordSync(record)).toThrow(/Unsupported standalone session record/)
+    await expect(readThreadRecord(record)).rejects.toThrow(/Unsupported standalone session record/)
+    await expect(getExternalResourceClaims(store, new Set(['another-task']))).rejects.toThrow(/Shared ownership cannot be proven/)
   })
 
   it('includes actual browser artifact payload and worker-container associations without scanning cache data', async () => {

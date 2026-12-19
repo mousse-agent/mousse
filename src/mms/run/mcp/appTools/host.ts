@@ -170,7 +170,7 @@ export type AgentRemoteThreadResult =
       title: string
       /** The mode it was set to there; null until that computer confirmed it. */
       permissionMode: PermissionMode | null
-      model: { instanceId: string; model: string } | null
+      model: { instanceId: string; model: string; effort?: string } | null
       /** The run the first message started there. */
       runId?: string
       /** What became of the first message; absent when none was asked for. */
