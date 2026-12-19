@@ -16,7 +16,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { AppToolTurns, createAppToolRegistry, type AppToolHost, type AppToolTurn, type BotAppToolDeps, type McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import type { BotMcpTool } from '../../src/shared/bots/personal/authority'
-import { BROWSER_AUTOMATION_TOOLS } from '../../src/shared/browser/automation'
+import { THEME_SET_TOOL } from '../../src/mms/run/mcp/appTools/appearance'
 import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
@@ -31,7 +31,8 @@ const JOB: CompileInput['botTools'] = {
   themes: false, owner: true, tasks: true, images: false, applets: false, subagents: true, questions: false, cards: false, bots: false, catalogue: 'use_tool'
 }
 
-const BROWSER_TOOL = BROWSER_AUTOMATION_TOOLS[0]!
+/** A tool the job does not grant (`themes: false`). */
+const UNGRANTED_TOOL = THEME_SET_TOOL
 const NOTES: BotMcpTool = {
   name: 'notes__search', providerName: 'notes_search', server: 'srv-notes', tool: 'search', serverName: 'Notes', description: 'Search the notes.',
   inputSchema: { type: 'object', properties: { limit: { type: 'number' } }, required: ['limit'] }
@@ -85,9 +86,9 @@ describe('what a bot catalogue turn on Pi registers', () => {
     expect(declared).toEqual(expect.arrayContaining(['memory_search', 'tool_catalogue', 'use_tool']))
     expect(declared).not.toContain('files_read')
     expect(hidden).toContain('files_read')
-    // Every hidden tool is one its grant holds; the browser is not granted.
+    // Every hidden tool is one its grant holds; theme changes are not granted.
     for (const name of hidden) expect(w.granted).toContain(name)
-    expect(listed.map((tool) => tool.name)).not.toContain(BROWSER_TOOL)
+    expect(listed.map((tool) => tool.name)).not.toContain(UNGRANTED_TOOL)
     // Its `use_tool` takes its arguments left out or as a string.
     const useTool = listed.find((tool) => tool.name === 'use_tool')!
     expect(useTool.inputSchema.required).toEqual(['tool'])
@@ -97,7 +98,7 @@ describe('what a bot catalogue turn on Pi registers', () => {
 describe('use_tool on a bot catalogue turn on Pi', () => {
   it('refuses an ungranted tool with its grant refusal, never its schema, whatever its arguments', async () => {
     const w = await world()
-    const ran = await w.call('use_tool', { tool: BROWSER_TOOL, arguments: 'not json' })
+    const ran = await w.call('use_tool', { tool: UNGRANTED_TOOL, arguments: 'not json' })
     expect(ran.isError).toBe(true)
     expect(ran.text).not.toContain('Arguments:')
     expect(ran.text).not.toContain('invalid_arguments')

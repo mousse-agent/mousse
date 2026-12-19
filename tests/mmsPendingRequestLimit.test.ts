@@ -172,7 +172,7 @@ describe('request limit overload', () => {
     answer = () => 'hold'
     const open = (threadId: string) => [
       ...[1, 2, 3].map(() => client.request('files.root', { threadId })),
-      ...[1, 2].map(() => client.request('browser.tabRequests', { profileId: 'p' })),
+      ...[1, 2].map(() => client.request('threads.list', {})),
       client.request('projects.list'),
       client.request('settings.get'),
       client.request('settings.getOptions'),

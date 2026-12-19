@@ -540,62 +540,74 @@ function fetchSegment(node: string, text: string, signal: AbortSignal, retryDela
   return { next, outcome }
 }
 
-/**
- * Synthesizes `markdown` on `node` via `speech.speak` and streams the clips to local speakers. The part after the one
- * playing is fetched while it plays, so it is ready when the current one ends. A part that still fails after a few
- * quiet tries is skipped and logged; reading goes on with the rest. Only a reading that cannot start (its first part
- * fails, or no clip plays) rejects, and nothing has played then. `alreadyPlaying` says an earlier call of the same
- * reading has played, so this one never rejects.
- */
-export async function speakOnRemoteComputer(
-  node: string,
-  markdown: string,
-  options: SpeakOptions,
-  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, alreadyPlaying = false }: { retryDelays?: readonly number[]; alreadyPlaying?: boolean } = {}
-): Promise<void> {
-  const segments = splitRemoteSpeechParts(markdown)
-  if (segments.length === 0) return
+/** One `speech.speak` request's text, and the silence to leave after its audio, in seconds. */
+interface RemoteSegment {
+  text: string
+  pauseAfter: number
+}
 
+export interface RemoteSpeakTuning {
+  /** Waits before each new try of a failed part. */
+  retryDelays?: readonly number[]
+  /** Waits out the silence after a part; resolves early when `signal` aborts. */
+  wait?: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+/**
+ * Reads the parts `nextSegment` hands out on `node`, in order, through one `AudioContext`. The part after the one
+ * playing is requested once this one has arrived, while it still plays, and never more than one ahead. A part's
+ * `pauseAfter` is left as silence before the next one starts. A part that still fails after a few quiet tries is
+ * skipped and logged; reading goes on with the rest. Only a reading that cannot start (its first part fails, or no
+ * clip plays) rejects, and nothing has played then. A stop ends playback at once and cancels the request in flight.
+ */
+async function playRemoteSegments(
+  node: string,
+  nextSegment: (signal: AbortSignal) => Promise<RemoteSegment | null>,
+  options: SpeakOptions,
+  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep }: RemoteSpeakTuning
+): Promise<void> {
   let started = false
   let playError: unknown = null
-  // Ends the fetches of this call however it ends, so no part is read on the other computer for nobody.
+  // Ends the fetches of this reading however it ends, so no part is read on the other computer for nobody.
   const fetching = new AbortController()
   const signal = AbortSignal.any([options.signal, fetching.signal])
-  const context = new AudioContext()
-  const meter = createLevelMeter(context)
-  meter.analyser.connect(context.destination)
-  options.onLevels(meter.levels)
-
-  const fetches = new Map<number, SegmentFetch>()
-  const fetchAt = (index: number): SegmentFetch => {
-    let fetch = fetches.get(index)
-    if (!fetch) {
-      fetch = fetchSegment(node, segments[index]!, signal, retryDelays)
-      fetches.set(index, fetch)
-    }
-    return fetch
+  let output: { context: AudioContext; node: AudioNode } | null = null
+  const speakers = (): { context: AudioContext; node: AudioNode } => {
+    if (output) return output
+    const context = new AudioContext()
+    const meter = createLevelMeter(context)
+    meter.analyser.connect(context.destination)
+    options.onLevels(meter.levels)
+    return (output = { context, node: meter.analyser })
+  }
+  const onStart = (): void => {
+    if (started) return
+    started = true
+    options.onPlaying()
+  }
+  const fetchNext = async (): Promise<{ fetch: SegmentFetch; pauseAfter: number } | null> => {
+    const segment = await nextSegment(signal)
+    if (!segment || signal.aborted) return null
+    return { fetch: fetchSegment(node, segment.text, signal, retryDelays), pauseAfter: segment.pauseAfter }
   }
 
   try {
-    for (let index = 0; index < segments.length; index++) {
-      if (options.signal.aborted) return
-      const fetch = fetchAt(index)
-      // The next part is fetched once this one has arrived, while this one still plays. A first part that failed
-      // ends the reading instead.
-      if (index + 1 < segments.length) void fetch.outcome.then((failure) => {
-        if (!signal.aborted && (!failure || started || alreadyPlaying)) fetchAt(index + 1)
-      })
+    let upcoming = fetchNext()
+    let silence: Promise<void> = Promise.resolve()
+    for (;;) {
+      const part = await upcoming
+      if (!part || options.signal.aborted) break
+      // The next part is requested once this one has arrived. If this was a first part that failed, the reading
+      // ends below and `fetching` cancels that request.
+      upcoming = part.fetch.outcome.then(fetchNext)
+      await silence
       for (;;) {
-        const clip = await fetch.next()
+        const clip = await part.fetch.next()
         if (!clip || options.signal.aborted) break
         await options.pause.whenPlaying(options.signal)
         if (options.signal.aborted) break
         try {
-          await playAssembledClip(clip, options, { context, node: meter.analyser }, () => {
-            if (started) return
-            started = true
-            options.onPlaying()
-          })
+          await playAssembledClip(clip, options, speakers(), onStart)
         } catch (error) {
           playError ??= error
           console.warn('[read aloud] a clip could not be played; skipping it', error)
@@ -603,67 +615,91 @@ export async function speakOnRemoteComputer(
       }
       // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
       if (options.signal.aborted) return
-      const failure = await fetch.outcome
-      fetches.delete(index)
-      if (!failure) continue
-      console.warn(`[read aloud] skipped part ${index + 1} of ${segments.length} after retries`, failure)
-      if (!started && !alreadyPlaying) throw failure
+      const failure = await part.fetch.outcome
+      if (failure) {
+        console.warn('[read aloud] skipped a part after retries', failure)
+        if (!started) throw failure
+      }
+      // Counts from the end of this part, while the next one arrives.
+      silence = part.pauseAfter > 0 ? wait(part.pauseAfter * 1000, signal) : Promise.resolve()
     }
-    if (!started && !alreadyPlaying && playError) throw playError
+    if (!started && !options.signal.aborted && playError) throw playError
   } finally {
     fetching.abort()
-    void context.close().catch(() => undefined)
+    if (output) void output.context.close().catch(() => undefined)
   }
 }
 
+/** Synthesizes `markdown` on `node` via `speech.speak` and plays it here, cut into parts (`splitRemoteSpeechParts`). */
+export async function speakOnRemoteComputer(
+  node: string,
+  markdown: string,
+  options: SpeakOptions,
+  tuning: RemoteSpeakTuning = {}
+): Promise<void> {
+  const segments = splitRemoteSpeechParts(markdown)
+  let index = 0
+  if (segments.length === 0) return
+  await playRemoteSegments(
+    node,
+    async () => (index < segments.length ? { text: segments[index++]!, pauseAfter: 0 } : null),
+    options,
+    tuning
+  )
+}
+
 /**
- * Reads a reply that is still streaming in on `node`. What arrives while one part plays is sent as the next part, so
- * the first words go out at once and later ones do not wait a round trip each.
+ * Reads a reply that is still streaming in on `node`, one piece per request: the next piece is requested while the one
+ * before it plays, and each piece's `pauseAfter` is kept as silence after it.
  */
 export async function speakPiecesOnRemoteComputer(
   node: string,
   pieces: AsyncIterable<SpeechPiece>,
-  options: SpeakOptions
+  options: SpeakOptions,
+  tuning: RemoteSpeakTuning = {}
 ): Promise<void> {
-  const buffered: string[] = []
+  const buffered: RemoteSegment[] = []
   let ended = false
   let failure: unknown = null
-  const waiting: { wake: (() => void) | null } = { wake: null }
+  let wake: (() => void) | null = null
+  const notify = (): void => {
+    const fn = wake
+    wake = null
+    fn?.()
+  }
   const pump = (async () => {
     try {
       for await (const piece of pieces) {
-        buffered.push(piece.text)
-        waiting.wake?.()
+        const parts = splitRemoteSpeechParts(piece.text)
+        parts.forEach((text, index) =>
+          buffered.push({ text, pauseAfter: index === parts.length - 1 ? Math.max(0, piece.pauseAfter ?? 0) : 0 })
+        )
+        if (parts.length > 0) notify()
       }
     } catch (error) {
       failure = error
     } finally {
       ended = true
-      waiting.wake?.()
+      notify()
     }
   })()
 
-  const stop = (): void => waiting.wake?.()
-  options.signal.addEventListener('abort', stop, { once: true })
-  let playing = false
-  const onPlaying = (): void => {
-    if (playing) return
-    playing = true
-    options.onPlaying()
-  }
-  while (!options.signal.aborted) {
-    if (buffered.length === 0) {
-      if (ended) break
-      await new Promise<void>((resolve) => { waiting.wake = resolve })
-      waiting.wake = null
-      continue
+  const nextSegment = async (signal: AbortSignal): Promise<RemoteSegment | null> => {
+    while (buffered.length === 0 && !ended && !signal.aborted) {
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          signal.removeEventListener('abort', done)
+          wake = null
+          resolve()
+        }
+        wake = done
+        signal.addEventListener('abort', done, { once: true })
+      })
     }
-    const text = buffered.splice(0).join(' ').trim()
-    if (!text) continue
-    // Once the reply is being heard, a part that cannot be read is skipped rather than ending the reading.
-    await speakOnRemoteComputer(node, text, { ...options, onPlaying }, { alreadyPlaying: playing })
+    return signal.aborted ? null : (buffered.shift() ?? null)
   }
-  options.signal.removeEventListener('abort', stop)
+
+  await playRemoteSegments(node, nextSegment, options, tuning)
   if (options.signal.aborted) return
   await pump
   if (failure) throw failure

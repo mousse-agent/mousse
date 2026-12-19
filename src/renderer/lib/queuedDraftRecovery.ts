@@ -3,7 +3,7 @@ import { withDraftAppended, type RecoveredQueueDraft } from '../hooks/useThreadQ
 import { useAppStore } from '../stores/appStore'
 import type { ChatImageAttachment } from '../../shared/types'
 import { imagePayloadToFile } from '../utils/imageAttachments'
-import { composerPartsFromMarkers } from '../utils/messageAttachments'
+import { composerPartsFromMarkers, formatBrowserElementBlock } from '../utils/messageAttachments'
 
 type ImageBytes = { name: string; mimeType: string; data: string }
 
@@ -52,8 +52,8 @@ async function imageBytes(threadId: string, itemId: string | undefined, image: C
  * Puts an unsaved edit whose queued message started into the thread's composer, as the composer holds a message
  * it gives back: the edited text after what the composer has, the message's images as attached files (`addFiles`,
  * since the composer keeps files by thread in memory), its files with paths as attached files sent as those paths, its
- * browser elements and references as attachments, and the markers it cannot rebuild (file names without paths, voice
- * messages) as text after the edited text. An image a queue list sent by name only is fetched first; `onImagesLost`
+ * references as attachments, and the markers it cannot rebuild (file names without paths, voice messages, browser
+ * elements picked in the old in-app browser) as text after the edited text. An image a queue list sent by name only is fetched first; `onImagesLost`
  * gets how many could not be, so none is dropped without a word.
  */
 export async function restoreQueuedDraft(
@@ -65,13 +65,12 @@ export async function restoreQueuedDraft(
 ): Promise<void> {
   const store = useAppStore.getState()
   const parts = composerPartsFromMarkers(recovered.markers)
-  const text = [recovered.text, parts.text].filter(Boolean).join('\n\n')
+  // A browser element picked in the old in-app browser is no attachment any more: it stays as the text it was sent as.
+  const elements = parts.browserElements.map((element) => formatBrowserElementBlock(element))
+  const text = [recovered.text, parts.text, ...elements].filter(Boolean).join('\n\n')
   // An edit that cleared the text gives back only the attachments: the composer's text stays as it is.
   if (text) store.setComposerDraft(threadId, withDraftAppended(store.composerDrafts[threadId] ?? '', text))
   for (const reference of parts.references) store.addComposerReference(threadId, reference)
-  for (const element of parts.browserElements) {
-    store.addBrowserElementAttachment(threadId, { ...element, id: crypto.randomUUID(), text: element.text ?? '' })
-  }
   const fetched = await Promise.all((recovered.images ?? []).map((image, index) => imageBytes(threadId, recovered.itemId, image, index, fetch)))
   const images = fetched.flatMap((image): AttachedFile[] => {
     if (!image) return []

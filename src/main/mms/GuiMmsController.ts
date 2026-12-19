@@ -15,10 +15,6 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { EventEmitter } from 'events'
 import type { WebContents } from 'electron'
 import type { ThreadActivitySnapshot } from '../../shared/types'
-import type { AttachedBrowserCommand, AttachedBrowserCommandHandler } from '../../mms/protocol/connectionCommands'
-import { BROWSER_ATTACHED_V1_CAPABILITY } from '../../shared/browser/connectionCommands'
-import { BROWSER_VIEWER_CAPABILITY } from '../../shared/browser/host'
-import { BROWSER_SETUP_CAPABILITY } from '../../shared/browser/setup'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -275,13 +271,6 @@ interface WindowReopen {
   opening?: boolean
 }
 
-export interface GuiAttachedBrowserHost {
-  handleCommand(sender: WebContents, command: AttachedBrowserCommand, signal: AbortSignal): Promise<Awaited<ReturnType<AttachedBrowserCommandHandler>>>
-  releaseWindow(sender: WebContents): Promise<void>
-  acknowledgeClosed(sender: WebContents): Promise<void>
-  shutdown(): Promise<void>
-}
-
 const GUI_PLATFORM_CAPABILITIES = [
   ERROR_INFO_CAPABILITY,
   PROFILES_V1_CAPABILITY,
@@ -291,8 +280,6 @@ const GUI_PLATFORM_CAPABILITIES = [
   INTEGRATION_CAPABILITY,
   CHAT_CAPABILITY,
   NET_LOCAL_CAPABILITY,
-  BROWSER_VIEWER_CAPABILITY,
-  BROWSER_SETUP_CAPABILITY,
   FIRST_SEND_BINDING_CAPABILITY,
   THREAD_ROWS_CAPABILITY,
   BOT_TELLING_CAPABILITY,
@@ -310,7 +297,6 @@ export class GuiMmsController extends EventEmitter {
   private readonly profileTransitions = new Map<number, number>()
   private readonly windowSessions = new Map<number, WindowSession>()
   private readonly windowSessionOpenings = new Map<number, Promise<WindowSession>>()
-  private attachedBrowserHost?: GuiAttachedBrowserHost
   /** Receives extension panel traffic of a window's own connection (`extension.panelCommand` / `extension.panelEvent`). */
   private extensionPanelSink: ((senderId: number, event: { type: string; data: unknown }) => void) | null = null
   private readonly windowEventUnsubs = new Map<number, () => void>()
@@ -550,7 +536,6 @@ export class GuiMmsController extends EventEmitter {
     this.nativeInstaller = undefined
     this.setGitSetup(null)
     await Promise.allSettled([...this.windowSessionOpenings.values()])
-    await this.attachedBrowserHost?.shutdown()
     this.clearAllTimersAndListeners()
     this.setState('stopped')
     if (this.client) {
@@ -720,11 +705,6 @@ export class GuiMmsController extends EventEmitter {
     this.extensionPanelSink = sink
   }
 
-  setAttachedBrowserHost(host: GuiAttachedBrowserHost): void {
-    if (this.windowSessions.size || this.windowSessionOpenings.size) throw new Error('Install browser host before opening window sessions')
-    this.attachedBrowserHost = host
-  }
-
   async readThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
     return readThreadEditorFile(await this.clientForCurrentSender(), params, expectedRoot)
   }
@@ -744,10 +724,8 @@ export class GuiMmsController extends EventEmitter {
       this.emit('window-profile-changing', {senderId: sender.id})
     }
     let result: T
-    let rebound = false
     try {
       const client = await this.clientForCurrentSender()
-      if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
       result = await client.request<T>(method, params, timeoutMs, options)
       if (transition) {
         const session = this.windowSessions.get(sender.id)
@@ -758,7 +736,6 @@ export class GuiMmsController extends EventEmitter {
           this.afterWindowSubscribe(sender.id, session.client, subscribed, 'profile-bound')
           // Only a switch that finished: after a failed one the window keeps the profile the service has it on.
           this.rememberWindowProfile(sender, bound.profile.id)
-          rebound = true
         }
       }
     } catch (error) {
@@ -776,14 +753,6 @@ export class GuiMmsController extends EventEmitter {
         if (remaining > 0) this.profileTransitions.set(sender.id, remaining)
         else this.profileTransitions.delete(sender.id)
       }
-    }
-    // The browser host reads the window's binding, which stays hidden until the switch has ended; a switch that
-    // overlaps another leaves this to the last one. The window is bound by now, so a closure proof that cannot be
-    // acknowledged stays for the next binding of that profile instead of failing a switch that already happened.
-    if (rebound && sender && this.getWindowBindingForSender(sender.id)) {
-      await this.attachedBrowserHost?.acknowledgeClosed(sender).catch((error: unknown) => {
-        this.log('window.browser-ack-failed', { window: sender.id, error: describeLinkError(error) })
-      })
     }
     return result
   }
@@ -853,13 +822,6 @@ export class GuiMmsController extends EventEmitter {
     this.windowProfiles.set(sender.id, profileId)
   }
 
-  /** Private host requests never reconnect or change the owning window connection. */
-  async requestAttachedBrowser<T>(sender: WebContents, method: string, params: unknown): Promise<T> {
-    const session = this.windowSessions.get(sender.id)
-    if (!session?.client.connected || sender.isDestroyed()) throw new Error('Browser window connection is closed')
-    return session.client.request<T>(method, params)
-  }
-
   getBaseBinding(): TrustedProfileBinding | null {
     return this.baseBinding
   }
@@ -925,16 +887,13 @@ export class GuiMmsController extends EventEmitter {
       ownerToken: owner,
       endpoint,
       clientType: 'gui',
-      requestedCapabilities: [...GUI_PLATFORM_CAPABILITIES, ...(this.attachedBrowserHost ? [BROWSER_ATTACHED_V1_CAPABILITY] : [])],
+      requestedCapabilities: [...GUI_PLATFORM_CAPABILITIES],
       requestTimeoutMs: this.requestTimeoutMs,
       helloTimeoutMs: this.helloTimeoutMs,
       // Views of a window ask the same reads at the same moment; one request answers them all (#420).
       shareIdenticalReads: true
     })
     client = windowClient
-    if (this.attachedBrowserHost) {
-      windowClient.setAttachedBrowserCommandHandler((command, { signal }) => this.attachedBrowserHost!.handleCommand(sender, command, signal))
-    }
     await connectGuiClient(windowClient, this.homeDir)
     const bound = await this.bindWindowClient(sender, windowClient)
     const session: WindowSession = {
@@ -974,13 +933,6 @@ export class GuiMmsController extends EventEmitter {
     // A new desktop can attach to a service that never stopped. Refresh its bound profile in the
     // background, after subscribing so the window hears the results. Older daemons just read the snapshots.
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
-    // A closed tab's proof that cannot be acknowledged stays for the next connection; it never closes this one. Closing
-    // it opened the window's connection again at once, every 100 ms, for as long as the proof was refused (#3079).
-    // A connection that dropped meanwhile fails as before, so its reopen goes on.
-    await this.attachedBrowserHost?.acknowledgeClosed(sender).catch((error: unknown) => {
-      if (!windowClient.connected) throw error
-      this.log('window.browser-ack-failed', { window: sender.id, error: describeLinkError(error) })
-    })
     // Hold the threads the window shows again. The service released the lost connection's leases, including streams
     // from other computers, which would otherwise leave the window showing an old transcript.
     for (const threadId of this.shownThreadsOf?.(sender.id) ?? []) {
@@ -1223,8 +1175,6 @@ export class GuiMmsController extends EventEmitter {
     const operation = (async () => {
       const leaving = this.leaveShownThreads(senderId, session)
       if (leaving) await leaving
-      await this.attachedBrowserHost?.releaseWindow(session.sender)
-      await session.client.awaitCommandShutdown(30_000)
       await session.client.close()
       this.windowEventUnsubs.get(senderId)?.()
       this.windowEventUnsubs.delete(senderId)

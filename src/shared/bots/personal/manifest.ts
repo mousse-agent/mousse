@@ -1,4 +1,3 @@
-import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool } from '../../browser/automation'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
 import { PROFILER_TOOL_NAMES, type ProfilerToolName } from '../../diagnostics/profiler'
 import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/tools'
@@ -177,18 +176,13 @@ export const BOT_DEFAULT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetc
 
 /**
  * "Use the browser": one permission for every browser tool, asked for once and remembered. The
- * grant names it alone; `compileBotThread` turns it into the browser tools, which drive the bot's
- * own browser (`src/mms/bots/browser/`), never the owner's tabs or another thread's.
+ * grant names it alone; `compileBotThread` turns it into the browser tools, which drive the tabs of
+ * the bot's own threads in the bot's session (`src/mms/browser/AgentBrowser.ts`), never the owner's tabs or another thread's.
  */
 export const BOT_BROWSER_PERMISSION = 'browser'
 
-/**
- * The browser tools a bot with the browser gets: all of them. `browser_request_human` hands only a session of the
- * bot's own run to its owner (`BotTabs`), never the owner's tabs or a thread's; the bot also says so in its reply. Only
- * a main turn that may ask its owner gets it (`compileBotThread`, `turnRefusals`): never a subagent, a consult or a run
- * started by hand.
- */
-export const BOT_BROWSER_TOOLS: readonly BrowserAutomationTool[] = [...BROWSER_AUTOMATION_TOOLS]
+/** The browser tools a bot with the browser gets: all of them (`src/mms/run/mcp/appTools/browser.ts`). */
+export const BOT_BROWSER_TOOLS: readonly string[] = ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human']
 
 /**
  * "Use the computer": see and operate apps on this computer through Cua Driver (`src/shared/computerUse.ts`), one
@@ -437,7 +431,7 @@ export function botMayBeOffered(name: string): boolean {
 }
 
 const OWN_APP_TOOLS: ReadonlySet<string> = new Set(BOT_OWN_APP_TOOLS)
-const BROWSER_TOOLS: ReadonlySet<string> = new Set(BROWSER_AUTOMATION_TOOLS)
+const BROWSER_TOOLS: ReadonlySet<string> = new Set(BOT_BROWSER_TOOLS)
 
 /** Each tool of a group other than the browser, threads, the profiler and themes, by its group's name. */
 const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([

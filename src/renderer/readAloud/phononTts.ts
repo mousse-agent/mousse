@@ -58,14 +58,15 @@ export function parsePhononConfig(json: string): PhononConfig {
 
 /**
  * How text is prepared, as the card's loop and the Python runtime do: capitalized, ending in
- * sentence punctuation, and read at most about 50 tokens at a time.
+ * sentence punctuation, and read at most about 50 tokens at a time. The tokenizer's normalizer
+ * turns an em dash into a plain space, so it becomes a comma first to keep its pause.
  */
 export const PHONON_TEXT: PocketTextOptions = {
   removeSemicolons: false,
   appendTerminalPunctuation: true,
   capitalizeFirstLetter: true,
   padWithSpacesForShortInputs: false,
-  replaceCharacters: {},
+  replaceCharacters: { ' — ': ', ', '—': ',' },
   maxTokensPerChunk: 50
 }
 

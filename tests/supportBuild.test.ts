@@ -30,7 +30,6 @@ function createCheckout(root: string, label: string, options: { withModules?: bo
   writeFileSync(join(root, 'tests/support/build.ts'), buildSource)
   // Static imports in build.ts only need the exported names present for sharedBuild/rejection tests.
   writeFileSync(join(root, 'scripts/build-cli.mjs'), 'export const getCliBuildOptions = () => ({}), getCliBundleOptions = () => ({}), getLanFrontWorkerBuildOptions = () => ({})\n')
-  writeFileSync(join(root, 'scripts/build-browser-worker.mjs'), 'export const getBrowserWorkerBuildOptions = () => ({})\n')
   writeFileSync(join(root, 'scripts/build-net-native-reader.mjs'), 'export const buildPackagedNativeReader = () => ({})\n')
   const entry = join(root, 'src/index.js')
   writeFileSync(entry, `import { tag } from 'fixture-ext'\nexport const value = tag + ':v1'\n`)

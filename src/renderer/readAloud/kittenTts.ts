@@ -58,7 +58,7 @@ export function parseKittenConfig(json: string): KittenConfig {
 
 function withPunctuation(text: string): string {
   const trimmed = text.trim()
-  return trimmed && !'.!?,;:'.includes(trimmed[trimmed.length - 1]) ? `${trimmed},` : trimmed
+  return trimmed && !'.!?,;:'.includes(trimmed.replace(/"$/, '').at(-1) ?? '') ? `${trimmed},` : trimmed
 }
 
 /**

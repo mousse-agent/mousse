@@ -64,9 +64,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'workflow':
         await (await import('./commands/workflow')).runWorkflow(args)
         break
-      case 'browser':
-        await (await import('./commands/browser')).runBrowser(args)
-        break
       case 'automation':
         await (await import('./commands/automation')).runAutomation(args)
         break

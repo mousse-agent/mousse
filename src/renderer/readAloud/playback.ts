@@ -72,12 +72,18 @@ export interface StreamOutput {
 
 /** Samples quieter than this count as silence padding from local TTS models. */
 const SILENCE_THRESHOLD = 0.005
-const LEAD_SECONDS = 0.02
-const TRAIL_SECONDS = 0.06
+const LEAD_SECONDS = 0.04
+/** Kept after the last sound so a word's decay and the breath after it are not clipped. */
+const TRAIL_SECONDS = 0.14
+/** A cut tail fades out over this long, so it ends without a click. */
+const FADE_OUT_SECONDS = 0.012
 /** Small lead so Web Audio starts cleanly without clipping the first sample. */
 const SCHEDULE_LEAD_SECONDS = 0.01
 
-/** Trims leading/trailing model silence padding while keeping short onset/decay cushions. */
+/**
+ * Trims leading/trailing model silence padding while keeping short onset/decay cushions. A tail
+ * that was cut fades out, in a copy, so the caller's samples are never changed.
+ */
 export function trimSilence(samples: Float32Array, sampleRate: number): Float32Array {
   let first = 0
   while (first < samples.length && Math.abs(samples[first]) < SILENCE_THRESHOLD) first += 1
@@ -86,7 +92,13 @@ export function trimSilence(samples: Float32Array, sampleRate: number): Float32A
   while (last > first && Math.abs(samples[last]) < SILENCE_THRESHOLD) last -= 1
   const start = Math.max(0, first - Math.round(LEAD_SECONDS * sampleRate))
   const end = Math.min(samples.length, last + 1 + Math.round(TRAIL_SECONDS * sampleRate))
-  return samples.subarray(start, end)
+  if (end === samples.length) return samples.subarray(start, end)
+  const trimmed = samples.slice(start, end)
+  const fade = Math.min(trimmed.length, Math.round(FADE_OUT_SECONDS * sampleRate))
+  for (let i = 1; i <= fade; i += 1) {
+    trimmed[trimmed.length - i] *= 0.5 - 0.5 * Math.cos((Math.PI * (i - 1)) / fade)
+  }
+  return trimmed
 }
 
 /**

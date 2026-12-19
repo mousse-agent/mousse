@@ -37,7 +37,8 @@ export function parseSupertonicConfig(json: string): SupertonicConfig {
 
 /** Wraps already-cleaned text in the language tag the model expects. */
 export function supertonicText(input: string, language = SUPERTONIC_ANY_LANGUAGE): string {
-  let text = input.normalize('NFKD').replace(/\s+/g, ' ').trim()
+  // The indexer has no em dash (it would become -1); a comma keeps its pause.
+  let text = input.normalize('NFKD').replace(/\s*—\s*/g, ', ').replace(/\s+/g, ' ').trim()
   if (text && !/[.!?;:,'")\]}…。」』】〉》›»]$/.test(text)) text += '.'
   return `<${language}>${text}</${language}>`
 }

@@ -1,124 +1,238 @@
-import type { Tool } from '@earendil-works/pi-ai'
-import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool } from '../../../../shared/browser/automation'
-import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
-import {
-  BROWSER_READ_TOOLS,
-  browserToolEffect,
-  dispatchBrowserTool,
-  getBrowserToolDefinitions,
-  resolveTrustedBrowserTarget
-} from '../../../orchestrator/browser'
-import type { LlmToolEvent } from '../../../harness/turnEvents'
+import { BROWSER_HOST_INPUT_KEYS, BROWSER_HOST_MAX_INPUT_TEXT_LENGTH, BROWSER_HOST_MAX_URL_LENGTH, BROWSER_HOST_MAX_WHEEL_DELTA, BROWSER_TAB_ASK_MAX_LENGTH, isValidBrowserTabId, type BrowserHostInputKey } from '../../../../shared/browserHostTransport'
+import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
+import { isWebUrl } from '../../../../shared/nativeBrowser'
+import { AgentBrowserError, type AgentBrowser, type AgentBrowserAction, type AgentBrowserCaller, type AgentBrowserErrorCode } from '../../../browser/AgentBrowser'
 import type { AppToolHost } from './host'
-import { botUploadSource, projectUploadSource } from './browserUploads'
-import { disabledInSettings, plainSchema, type AppToolTurn, type MousseTool, type ToolOutcome } from './types'
-
-/** The runtime a turn's browser tools run on: its host's own (an agent chat's), else the profile's. */
-function runtimeFor(host: AppToolHost, turn: AppToolTurn): BrowserRuntimePort | undefined {
-  return turn.browserRuntime ?? host.browserRuntime?.()
-}
-
-/** Whether a browser_act call fills a saved secret (`{action: {type: 'fill', secret}}`). */
-function namesSecret(args: Record<string, unknown>): boolean {
-  const action = args.action
-  return Boolean(action && typeof action === 'object' && !Array.isArray(action) && (action as Record<string, unknown>).secret !== undefined)
-}
-
-/** The browser tools as a turn's binding offers them (vision, backend and screenshot support). */
-function turnDefinitions(host: AppToolHost, turn: AppToolTurn): Tool[] {
-  const runtime = runtimeFor(host, turn)
-  const binding = turn.browser
-  if (!runtime || !binding || binding.mode !== 'structured') return []
-  return getBrowserToolDefinitions({
-    vision: binding.vision === true,
-    backend: resolveTrustedBrowserTarget(runtime, binding.execution).target?.backend ?? 'electron-attached',
-    screenshots: runtime.capabilities?.(binding.execution)?.screenshots
-  })
-}
+import { refused, type RefusalCode } from './refusal'
+import { disabledInSettings, type AppToolTurn, type Availability, type JsonSchema, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
 /**
- * The host-bound browser tools. A native MCP client lists every one with the widest schema (a
- * vision binding with screenshots) so its list stays stable; the turn's binding decides at call time
- * what runs, and an in-process loop (or a runtime sent a definition turn's tools) is sent the turn's
- * own definitions.
+ * The agent browser tools (docs/plans/native-browser.md): tabs Electron main holds for the caller's thread, opened,
+ * observed and acted on through the profile's `AgentBrowser`. Every call acts as its credential's thread and run; no
+ * argument names a thread, profile or run. A turn that only reads (a read-only mode or subagent) observes without
+ * claiming a tab and never acts.
  */
-export function browserTools(host: AppToolHost): MousseTool[] {
-  const listing = getBrowserToolDefinitions({ vision: true, screenshots: true })
-  const perTurn = new WeakMap<AppToolTurn, Tool[]>()
-  const definitions = (turn: AppToolTurn): Tool[] => {
-    let tools = perTurn.get(turn)
-    if (!tools) perTurn.set(turn, (tools = turnDefinitions(host, turn)))
-    return tools
-  }
-  // In the order the pi loop has always sent them.
-  const names = [...listing.map((tool) => tool.name), ...BROWSER_AUTOMATION_TOOLS.filter((name) => !listing.some((tool) => tool.name === name))]
-  return names.map((name): MousseTool => {
-    const listed = listing.find((tool) => tool.name === name) ?? { name, description: name, parameters: { type: 'object', properties: {} } as unknown as Tool['parameters'] }
-    return {
-      name,
-      description: listed.description,
-      inputSchema: plainSchema(listed),
-      definition: (turn) => definitions(turn).find((tool) => tool.name === name) ?? listed,
-      access: 'actsAsCaller',
-      class: BROWSER_READ_TOOLS.has(name as BrowserAutomationTool) ? 'read' : 'mutation',
-      // `browser.read` observes; `browser.act` opens, acts and changes tabs (listing them only reads).
-      browserRight: (args) => browserToolEffect(name as BrowserAutomationTool, args) === 'read' ? 'browser.read' : 'browser.act',
-      listed: () => Boolean(host.browserRuntime?.()),
-      available: (turn) => {
-        const runtime = runtimeFor(host, turn)
-        if (!runtime || !turn.browser || turn.browser.mode === 'disabled')
-          return runtime
-            ? 'Browser tools are not bound for this turn. Root must supply a trusted execution context.'
-            : 'Browser runtime is not bound. Call setBrowserRuntime before dispatching browser tools.'
-        if (!turn.trusted && !turn.settingsEnabled(name)) return disabledInSettings(name)
-        // A screenshot cannot reach a model without image input: the turn does not hold it, so neither the turn's
-        // "usable now" line nor a call offers it.
-        if (name === 'browser_screenshot' && !turn.browser.vision)
-          return 'Browser screenshots require a model with image input support. Use browser_observe or browser_find instead.'
-        return true
-      },
-      offered: (turn) => Boolean(turn.browser) && turn.settingsEnabled(name) &&
-        turn.browser!.policy.allowedTools.includes(name) && definitions(turn).some((tool) => tool.name === name),
-      describe: () => `Browser tool ${name}`,
-      handler: async (args, ctx): Promise<ToolOutcome> => {
-        const runtime = runtimeFor(host, ctx.turn)
-        const binding = ctx.turn.browser
-        if (!runtime || !binding) throw new Error('Browser runtime is not bound. Call setBrowserRuntime before dispatching browser tools.')
-        // A saved sign-in password is a secret: typed only by a bot's turn that may use its secrets (its chat or work for
-        // its owner), in its own browser. What comes back is masked with the bot's secrets, as its other tools' results are.
-        if (name === 'browser_act' && namesSecret(args)) {
-          if (!ctx.turn.bot) return { text: 'Only a bot types a saved password, in its own browser. Fill the field with text you were given, or ask the person.', isError: true }
-          if (!ctx.turn.bot.appTools.has('secret_request')) return { text: 'A saved password is typed only in your chat or work for your owner.', isError: true }
-        }
-        const mask = ctx.turn.bot ? host.secrets?.()?.masker(binding.execution.threadId) : undefined
-        const callEvent: LlmToolEvent = {
-          kind: 'build_tool_call',
-          title: `Browser tool ${name}`,
-          summary: 'The assistant called a host-bound browser tool.',
-          details: [`Tool: ${name}`],
-          response: JSON.stringify(args, null, 2)
-        }
-        ctx.timeline?.record(callEvent, 'start')
-        // A bot uploads what its file tools may read; a thread, files in its project folder.
-        const uploads = name === 'browser_act' ? (ctx.turn.bot ? botUploadSource(ctx.turn.bot) : projectUploadSource(ctx.turn.projectPath)) : undefined
-        const dispatched = await dispatchBrowserTool({ port: runtime, binding, name, args, signal: ctx.signal, ...(uploads ? { uploads } : {}) })
-        const result = mask ? { ...dispatched, text: mask(dispatched.text) } : dispatched
-        if (result.dispatched) ctx.markEffect?.()
-        ctx.timeline?.record({
-          kind: 'build_tool_result',
-          title: `Browser tool ${name}`,
-          summary: result.isError ? 'The browser tool returned an error.' : 'The browser tool returned successfully.',
-          details: [`Tool: ${name}`],
-          response: result.text
-        }, 'complete')
-        return {
-          text: result.text,
-          isError: result.isError,
-          // What the browser reported once it acted is its output, not a refusal.
-          ...(result.isError && result.dispatched ? { ran: true } : {}),
-          ...(result.image && binding.vision ? { images: [{ data: result.image.data, mimeType: result.image.mimeType }] } : {})
-        }
-      }
+
+const TAB_ID: JsonSchema = { type: 'string', maxLength: 64, description: 'A tab id from browser_tabs or browser_open. Omit for your current tab.' }
+
+const OPEN_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    url: { type: 'string', maxLength: BROWSER_HOST_MAX_URL_LENGTH, description: 'An http or https address to load. Omit for a blank tab.' }
+  },
+  additionalProperties: false
+}
+
+const TABS_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: { select: { ...TAB_ID, description: 'Make this tab your current tab.' } },
+  additionalProperties: false
+}
+
+const OBSERVE_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: { tabId: TAB_ID },
+  additionalProperties: false
+}
+
+const ACT_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    tabId: TAB_ID,
+    action: {
+      type: 'string',
+      enum: ['click', 'scroll', 'type', 'key'],
+      description: 'click at x,y; scroll by deltaY (and deltaX) at x,y (default the middle); type text (or a saved password) into the focused field; press key.'
+    },
+    x: { type: 'number', description: 'Pixels from the left of your last browser_observe picture.' },
+    y: { type: 'number', description: 'Pixels from the top of your last browser_observe picture.' },
+    deltaX: { type: 'integer', minimum: -BROWSER_HOST_MAX_WHEEL_DELTA, maximum: BROWSER_HOST_MAX_WHEEL_DELTA },
+    deltaY: { type: 'integer', minimum: -BROWSER_HOST_MAX_WHEEL_DELTA, maximum: BROWSER_HOST_MAX_WHEEL_DELTA, description: 'Positive scrolls down.' },
+    text: { type: 'string', minLength: 1, maxLength: BROWSER_HOST_MAX_INPUT_TEXT_LENGTH },
+    secret: {
+      type: 'string', minLength: 1, maxLength: 128,
+      description: 'With type, instead of text: the name of a saved sign-in password (secret_request with for: {signIn}). Click the page\'s password field first. Mousse types it only into a focused password field on the site it was saved for; you never see it.'
+    },
+    key: { type: 'string', enum: [...BROWSER_HOST_INPUT_KEYS] }
+  },
+  required: ['action'],
+  additionalProperties: false
+}
+
+const REQUEST_HUMAN_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    tabId: TAB_ID,
+    reason: {
+      type: 'string',
+      minLength: 1,
+      maxLength: BROWSER_TAB_ASK_MAX_LENGTH,
+      description: 'Short plain request telling the person what to do in this tab (e.g. "Solve the captcha" or "Approve the 2FA prompt").'
     }
+  },
+  required: ['reason'],
+  additionalProperties: false
+}
+
+const CODES: Readonly<Record<AgentBrowserErrorCode, RefusalCode>> = {
+  unavailable: 'unavailable',
+  not_found: 'conflict',
+  observe_first: 'conflict',
+  person: 'conflict',
+  busy: 'conflict',
+  invalid: 'invalid_arguments',
+  refused: 'scope_denied',
+  cancelled: 'cancelled',
+  failed: 'failed'
+}
+
+function caller(ctx: ToolCallContext): AgentBrowserCaller {
+  return { threadId: ctx.caller.threadId, runId: ctx.caller.runId }
+}
+
+function tabIdOf(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (!isValidBrowserTabId(value)) throw new AgentBrowserError('invalid', 'tabId is not a tab id.')
+  return value
+}
+
+function actionOf(args: Record<string, unknown>): AgentBrowserAction {
+  switch (args.action) {
+    case 'click':
+      if (typeof args.x !== 'number' || typeof args.y !== 'number') throw new AgentBrowserError('invalid', 'click needs x and y.')
+      return { kind: 'click', x: args.x, y: args.y }
+    case 'scroll':
+      if (typeof args.deltaY !== 'number') throw new AgentBrowserError('invalid', 'scroll needs deltaY.')
+      return {
+        kind: 'scroll', deltaY: args.deltaY,
+        ...(typeof args.deltaX === 'number' ? { deltaX: args.deltaX } : {}),
+        ...(typeof args.x === 'number' ? { x: args.x } : {}),
+        ...(typeof args.y === 'number' ? { y: args.y } : {})
+      }
+    case 'type':
+      if (args.secret !== undefined) {
+        if (args.text !== undefined) throw new AgentBrowserError('invalid', 'type takes text or secret, not both.')
+        if (typeof args.secret !== 'string' || !args.secret) throw new AgentBrowserError('invalid', 'secret must be the name of a saved password.')
+        return { kind: 'type', secret: args.secret }
+      }
+      if (typeof args.text !== 'string') throw new AgentBrowserError('invalid', 'type needs text.')
+      return { kind: 'type', text: args.text }
+    case 'key':
+      if (typeof args.key !== 'string') throw new AgentBrowserError('invalid', 'key needs key.')
+      return { kind: 'key', key: args.key as BrowserHostInputKey }
+    default:
+      throw new AgentBrowserError('invalid', 'action must be click, scroll, type or key.')
+  }
+}
+
+/** Whether this turn may act in the browser: not a read-only mode, not a read-only subagent. */
+function mayAct(host: AppToolHost, turn: AppToolTurn): boolean {
+  return !turn.modeFacts.readOnly && host.readOnlyThread?.(turn.threadId) !== true
+}
+
+async function run(work: () => Promise<ToolOutcome>): Promise<ToolOutcome> {
+  try {
+    return await work()
+  } catch (error) {
+    if (error instanceof AgentBrowserError) return refused(CODES[error.code], error.message, error.code === 'busy' || error.code === 'person' ? { retry: 'later' } : {})
+    throw error
+  }
+}
+
+export function browserTools(host: AppToolHost): MousseTool[] {
+  const browser = (): AgentBrowser => {
+    const found = host.browser?.()
+    if (!found) throw new AgentBrowserError('unavailable', 'The browser is not available here.')
+    return found
+  }
+  const gate = (name: string, acts: boolean) => (turn: AppToolTurn): Availability => {
+    const found = host.browser?.()
+    if (!found) return 'The browser is not available here.'
+    // A bot's turn holds the browser by its grant (the registry checks it); a thread's, unless Settings turned it off.
+    if (!turn.bot && !turn.trusted && !turn.settingsEnabled(name)) return disabledInSettings(name)
+    if (acts && turn.modeFacts.readOnly) return 'This turn runs in a mode that only reads; it cannot act in the browser.'
+    if (!found.available) return 'The browser opens once the Mousse desktop app runs on this computer.'
+    return true
+  }
+  const common = (name: string, acts: boolean) => ({
+    listed: () => Boolean(host.browser?.()),
+    available: gate(name, acts),
+    offered: (turn: AppToolTurn) => gate(name, acts)(turn) === true,
+    describe: () => `Browser ${name.replace('browser_', '')}`
   })
+  const tools: MousseTool[] = [
+    {
+      name: 'browser_open',
+      description: 'Opens a new browser tab for this thread, at url when given, and makes it your current tab. It opens even with no Mousse window; the person can watch or take it over. Returns the tab.',
+      inputSchema: OPEN_SCHEMA,
+      access: 'actsAsCaller',
+      class: 'mutation',
+      ...common('browser_open', true),
+      handler: (args, ctx) => run(async () => {
+        const url = args.url
+        if (url !== undefined && (typeof url !== 'string' || url.length > BROWSER_HOST_MAX_URL_LENGTH || !isWebUrl(url)))
+          throw new AgentBrowserError('invalid', 'url must be an http or https address.')
+        const tab = await browser().open(caller(ctx), url as string | undefined, ctx.signal)
+        return { text: JSON.stringify({ tab }) }
+      })
+    },
+    {
+      name: 'browser_tabs',
+      description: 'Lists the browser tabs you may use (this thread\'s), with who holds each: you, free, a person, paused after a person left, or another run. select makes a tab your current tab.',
+      inputSchema: TABS_SCHEMA,
+      access: 'reads',
+      class: 'read',
+      ...common('browser_tabs', false),
+      handler: (args, ctx) => run(async () => {
+        const select = tabIdOf(args.select)
+        if (select) await browser().select(caller(ctx), select, ctx.signal)
+        return { text: JSON.stringify({ tabs: await browser().tabs(caller(ctx), ctx.signal) }) }
+      })
+    },
+    {
+      name: 'browser_observe',
+      description: 'Takes a fresh picture of a tab (default your current tab) and claims it for this run when it is free. Act only on what the latest picture shows: x and y of browser_act are its pixels. Observe again after the page changes or a person hands the tab back.',
+      inputSchema: OBSERVE_SCHEMA,
+      access: 'reads',
+      class: 'read',
+      ...common('browser_observe', false),
+      handler: (args, ctx) => run(async () => {
+        const seen = await browser().observe(caller(ctx), tabIdOf(args.tabId), { mayAct: mayAct(host, ctx.turn), signal: ctx.signal })
+        const { image, ...rest } = seen
+        const text = JSON.stringify({ ...rest, width: image.width, height: image.height,
+          ...(ctx.turn.toolImages ? {} : { picture: 'not shown: this model cannot read images in tool results' }) })
+        return { text, ...(ctx.turn.toolImages ? { images: [{ data: image.data, mimeType: image.mimeType }] } : {}) }
+      })
+    },
+    {
+      name: 'browser_act',
+      description: 'One action in a tab you hold (default your current tab), measured against your latest browser_observe picture: click, scroll, type or key. Never repeat an action that was refused; observe the tab again first.',
+      inputSchema: ACT_SCHEMA,
+      access: 'actsAsCaller',
+      class: 'mutation',
+      ...common('browser_act', true),
+      handler: (args, ctx) => run(async () => {
+        const action = actionOf(args)
+        const done = await browser().act(caller(ctx), tabIdOf(args.tabId), action, ctx.signal)
+        return { text: JSON.stringify({ done: action.kind, tabId: done.tabId, ...(done.note ? { note: done.note } : {}), next: 'Observe the tab to see the result.' }) }
+      })
+    },
+    {
+      name: 'browser_request_human',
+      description: 'Asks a person to perform a step in a browser tab (such as a captcha, checkbox, or 2FA prompt). The tab shows your request and stays open for them until they hand it back, then this call returns. Observe the tab again after it resumes.',
+      inputSchema: REQUEST_HUMAN_SCHEMA,
+      access: 'actsAsCaller',
+      class: 'mutation',
+      ...common('browser_request_human', true),
+      handler: (args, ctx) => run(async () => {
+        const reason = args.reason
+        if (typeof reason !== 'string') throw new AgentBrowserError('invalid', 'reason must be a short text request.')
+        const done = await browser().requestHuman(caller(ctx), tabIdOf(args.tabId), reason, ctx.signal)
+        return { text: JSON.stringify({ ...done, next: 'The person handed the tab back. Observe it before acting.' }) }
+      })
+    }
+  ]
+  // A bot's permission ("use the browser") names exactly these tools.
+  if (tools.some((tool) => !BOT_BROWSER_TOOLS.includes(tool.name))) throw new Error('Browser tools and BOT_BROWSER_TOOLS differ')
+  return tools
 }

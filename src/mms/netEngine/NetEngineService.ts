@@ -17,7 +17,7 @@ import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord
 import type { BridgeNodePolicy } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
-import { isBotStreamKind } from '../../shared/bridge/routed'
+import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
 import {
   isNetEngineWay,
   type EngineFeature,
@@ -45,7 +45,6 @@ import {
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
 import { checkNodePolicy } from '../net/checkNodePolicy'
-import { THREAD_VIEW_STREAM_METHOD } from '../../shared/browser/threadView'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
 import type { NetRuntime, NetService } from '../net/NetService'
 import {
@@ -69,7 +68,6 @@ import type { BridgeClient, EngineClient } from './session/client'
 import type { UpdateThereParams } from '../updates/askUpdate'
 import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
 import { LOOPBACK_TUNNEL_FEATURE } from '../../shared/net/tunnel'
-import { LoopbackBrowserProxy, type BrowserProxyAccess } from './browserProxy'
 import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
@@ -244,15 +242,14 @@ const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
  * so remote threads and terminals work with v1 networking off.
  */
 /**
- * A device with no connection left to this computer (`serving` false; another still open keeps everything): a bot's
- * browser it took over goes back to the bot, and a thread's browser it holds (its Take over, or a New tab it opened) goes
- * back to the agent at once, not when the hold's lease runs out. A connection lost is not a refusal: the thread views
- * it still had end with their own streams.
+ * A device with no connection left to this computer (`serving` false; another still open keeps everything): its views
+ * of the bots' and threads' browsers end, and a tab it took over goes back to its bot or agent at once, not when the
+ * hold's lease runs out.
  */
 export function releaseUnservedViews(node: NodeId, serving: boolean, bridge: Pick<BridgeProfileService, 'botViews' | 'threadViews'> | undefined): void {
   if (serving || !bridge) return
   bridge.botViews.releaseNode(node)
-  bridge.threadViews.disconnected(node)
+  bridge.threadViews.releaseNode(node)
 }
 
 export class NetEngineService implements EngineDirectoryPort {
@@ -281,34 +278,6 @@ export class NetEngineService implements EngineDirectoryPort {
   editorTest?: EngineEditorTestOptions
   /** The pairings the editor aliases were last told of. */
   private aliasedComputers?: string
-  /** The browser proxy of each paired computer a window asked for (`browserProxy`), until the engine stops. */
-  private readonly browserProxies = new Map<NodeId, Promise<LoopbackBrowserProxy>>()
-
-  /**
-   * What a window gives the browser session of tabs that show a thread of `node`: the port of a proxy on this
-   * computer's `127.0.0.1` that carries each loopback connection to `node`'s own loopback, and its credentials. Started
-   * on first use, one per computer. For this computer's windows only (never routed, never in the renderer's methods).
-   */
-  async browserProxy(node: NodeId): Promise<BrowserProxyAccess> {
-    const run = this.require()
-    if (!run.peers.get(node)) throw new NetError('bad_request', 'Unknown computer.')
-    let proxy = this.browserProxies.get(node)
-    if (!proxy) {
-      const starting = LoopbackBrowserProxy.start({
-        open: (target, signal) => this.openLoopback(node, target, signal),
-        computerName: () => this.started?.peers.get(node)?.name || 'The other computer'
-      })
-      proxy = starting
-      this.browserProxies.set(node, starting)
-      starting.catch(() => {
-        if (this.browserProxies.get(node) === starting) this.browserProxies.delete(node)
-      })
-    }
-    const started = await proxy
-    // The engine stopped while it started: that proxy is closed, and its access would be of no use.
-    if (this.browserProxies.get(node) !== proxy) throw new NetError('disabled')
-    return started.access()
-  }
 
   /**
    * Opens a loopback tunnel to `target` on `node`, once the computer's status lets a call through (as an editor
@@ -326,11 +295,6 @@ export class NetEngineService implements EngineDirectoryPort {
       throw new TunnelError('offline')
     }
     return started.editor.loopback.open(started.editor.clientLink(node, client), target, signal)
-  }
-
-  private closeBrowserProxies(): void {
-    for (const proxy of this.browserProxies.values()) void proxy.then((started) => started.close(), () => undefined)
-    this.browserProxies.clear()
   }
 
   /** The pairings an editor can open a folder on: every serving one, by its name. */
@@ -2703,12 +2667,12 @@ export class NetEngineService implements EngineDirectoryPort {
         botStream: (stream) => isBotStreamKind(bridge().threads.privateAccess(stream)?.kind),
         callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
         botview: (connection, stream) => {
-          const views = bridge().botViews
+          const views = this.options.bridge()?.botViews
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
-        // A thread agent's browser watched from another computer: on the thread's own lane, under the routed checks.
-        threadview: (caller, channel) => bridge().threadViews.accept(caller, channel),
+        // A thread's browser view rides the thread's own lane: a `mousse.rpc` stream whose first message is its watch.
+        threadview: (caller, channel) => bridge().threadViews.attach({ node: caller.node, caller }, channel),
         calledBy: (caller, name, features, deviceKind, about) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
@@ -2762,7 +2726,7 @@ export class NetEngineService implements EngineDirectoryPort {
         onServingChanged: (node) => {
           // A pairing that can no longer reach this computer keeps no editor tunnel here.
           editor.reconcile()
-          // Nor a bot's browser it took over: the bot has it back at once.
+          // Nor a bot's browser tab it took over: the bot has it back at once.
           releaseUnservedViews(node, sessions.serving(node), this.options.bridge())
           // B: A's first live inbound with the row's grant connects it ("Added over SSH from <A>").
           const row = liveRow(node)
@@ -3202,7 +3166,6 @@ export class NetEngineService implements EngineDirectoryPort {
     started.editor.tunnels.endAll('net_off', false)
     // Browser tabs of other computers' threads lose their proxies; a window asks for new ones when it needs them.
     started.editor.loopback.endAll('net_off')
-    this.closeBrowserProxies()
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
     this.since.clear()
@@ -3695,9 +3658,8 @@ export class NetEngineService implements EngineDirectoryPort {
       who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`,
       { details: { reason: 'needs_update' } }
     )
-  }
-  /**
-   * Opens one live view of a thread agent's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
+  }  /**
+   * Opens one live view of a thread's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
    * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
    */
   openThreadView(node: NodeId): EngineStream {
@@ -3706,12 +3668,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
     return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
-  openBotView(node: NodeId): EngineStream {
-    const started = this.started
-    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
-    if (this.cutOff(node)) throw new NetError('incompatible_peer')
-    return started.sessions.client(node).connection.open('mousse.botview')
-  }
+
   client(node: NodeId): BridgeClient {
     const started = this.started
     if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
