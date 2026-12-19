@@ -25,7 +25,6 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSy
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { getConfig } from 'app-builder-lib/out/util/config/config.js'
 import { CheckFailed } from './check-packaged-net-helper.mjs'
 import { ensureDeps } from './ensure-deps.mjs'
 import { findUnpackedApp, helperFileName, HELPER_TARGETS, packagedLayout, parseHelperVersion } from './net-helper-build.mjs'
@@ -204,6 +203,7 @@ async function main(argv) {
     if (!flags.noBuild) step('npm', ['run', 'build'], 'build_failed')
 
     const [os, arch] = flags.target.split('-')
+    const { getConfig } = await import('app-builder-lib/out/util/config/config.js')
     const build = await getConfig(project)
     const config = smokeConfig(build, { out, helperDir, sameArch: arch === process.arch })
     const configFile = join(out, 'electron-builder.json')

@@ -114,7 +114,7 @@ describe('tests/support/build.ts checkout-local cache', () => {
     rmSync(a.cacheDir, { recursive: true, force: true })
     expect(existsSync(a.cacheDir)).toBe(false)
     expect(existsSync(outB)).toBe(true)
-    const modBAgain = await import(`${pathToFileURL(outB).href}?after-delete=1`)
+    const modBAgain = await import(new URL('?after-delete=1', pathToFileURL(outB)).href)
     expect(modBAgain.value).toBe('b:v1')
 
     const outAAgain = await buildA.sharedBuild({
@@ -146,13 +146,13 @@ describe('tests/support/build.ts checkout-local cache', () => {
 
     const [first, second] = await Promise.all([mod.sharedBuild(options), mod.sharedBuild(options)])
     expect(second).toBe(first)
-    expect((await import(`${pathToFileURL(first).href}?r=1`)).value).toBe('rebuild:v1')
+    expect((await import(new URL('?r=1', pathToFileURL(first)).href)).value).toBe('rebuild:v1')
 
     writeFileSync(checkout.entry, `import { tag } from 'fixture-ext'\nexport const value = tag + ':v2'\n`)
     backdate(checkout.entry, 1_000)
     const updated = await mod.sharedBuild(options)
     expect(updated).toBe(first)
-    expect((await import(`${pathToFileURL(updated).href}?r=2`)).value).toBe('rebuild:v2')
+    expect((await import(new URL('?r=2', pathToFileURL(updated)).href)).value).toBe('rebuild:v2')
   })
 
   it('rejects missing or linked cache roots before writing anything', async () => {
