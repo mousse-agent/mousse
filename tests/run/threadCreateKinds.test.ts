@@ -1,6 +1,5 @@
 /**
- * `thread_create`'s two kinds (docs/plans/tool-api.md §2.1, #2004): who may start each, the old names of the subagent
- * kind, a retry under either name, and what an older call that names no kind starts.
+ * `thread_create`'s two kinds (docs/plans/tool-api.md §2.1, #2004): who may start each, and the independent thread's rules.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentThreadRequest, ToolOutcome } from '../../src/mms/run/mcp/appTools'
@@ -47,7 +46,7 @@ describe('thread_create kinds', () => {
       registry.call(name, args, request({ threadId: 'parent', runId: run.runId, toolCallId }))
     return { call, createThread, createRemoteThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine, registry }
   }
-  const subagent = { prompt: 'Read the logs', title: 'Log reader', workspace: 'shared' }
+  const subagent = { message: 'Read the logs', title: 'Log reader', workspace: 'shared' }
   const lacks = (outcome: ToolOutcome) => (JSON.parse(outcome.text) as { refused: { lacks?: string } }).refused.lacks
 
   it('kind subagent is held by a read-only child; kind thread needs threads.start, which it lacks', async () => {
@@ -73,20 +72,11 @@ describe('thread_create kinds', () => {
     expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, projectId: 'other' })))?.message).toMatch(/projectId is for kind "thread"/)
   })
 
-  it('an older call with no kind starts the thread it always did, its hidden one shown, under the same request key', async () => {
+  it('a call without a kind leaves both launch handlers untouched', async () => {
     const { call, createThread, delegateTask } = await setup()
-    await call('thread_create', { projectId: 'home', title: 'Docs pass', firstMessage: 'Tidy the docs' })
-    expect(createThread).toHaveBeenCalledTimes(1)
-    // A hidden thread in its own project, with a first message: the same thread as before (its permissions, its workspace,
-    // the chain's hold on its first message), never a subagent. The service never hides an agent's thread (#2004).
-    const quiet = await call('thread_create', { projectId: 'home', firstMessage: 'Check the flaky test', workspace: 'new_worktree', hidden: true }, 'mcp:quiet')
-    expect(quiet.isError).toBeUndefined()
-    expect(JSON.parse(quiet.text).note).toMatch(/kind "subagent"/)
-    expect(createThread).toHaveBeenCalledTimes(2)
-    expect(createThread).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'home', workspace: 'new_worktree', firstMessage: 'Check the flaky test' }), expect.objectContaining({ clientRequestId: 'thread_create:parent:mcp:quiet' }))
-    // A retry is the same request: the key names the call, not the run.
-    await call('thread_create', { projectId: 'home', firstMessage: 'Check the flaky test', workspace: 'new_worktree', hidden: true }, 'mcp:quiet')
-    expect(createThread).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ clientRequestId: 'thread_create:parent:mcp:quiet' }))
+    const outcome = await denied(call('thread_create', { projectId: 'home', title: 'Docs pass', message: 'Tidy the docs' }))
+    expect(outcome?.message).toMatch(/kind must be/)
+    expect(createThread).not.toHaveBeenCalled()
     expect(delegateTask).not.toHaveBeenCalled()
   })
 

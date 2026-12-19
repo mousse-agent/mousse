@@ -34,21 +34,10 @@ import {
 
 export const MMS_RUNTIME_FILENAME = 'mms.runtime.json'
 /**
- * The one stop request file of earlier versions. Still written for a daemon that holds the home (it may
- * be an earlier version, which reads only this file) and honoured for the daemon whose token it carries.
- * Removed only once the daemon it names has stopped (`clearStopRequest`), or when it has named a daemon
- * that does not hold the home for `STALE_STOP_REQUEST_MS` (`removeStaleStopRequests`): an earlier version
- * may have just written it for another daemon.
- */
-export const MMS_STOP_REQUEST_FILENAME = 'mms.stop.request.json'
-/**
  * Carries the owner token a window client chose for a daemon it starts, so it can stop that daemon
  * before the daemon has written its lease (`service run` reads and drops it).
  */
 export const DAEMON_OWNER_TOKEN_ENV = 'MOUSSE_DAEMON_OWNER_TOKEN'
-
-/** Legacy plain-pid file; still cleared when migrating. */
-export const MMS_PID_FILENAME = 'mms.pid'
 
 /** Recent empty/corrupt runtime files are held (publication race). */
 export const RUNTIME_PUBLICATION_GRACE_MS = 2_000
@@ -69,8 +58,6 @@ export interface MmsRuntimeRecord {
    * Runtime readiness never invents independent ownership.
    */
   token: string
-  /** @deprecated Alias for token; kept for clarity in status output. */
-  ownerToken?: string
   home: string
   startedAt: string
   readyAt: string
@@ -117,14 +104,6 @@ export function getMmsRuntimePath(homeDir: string): string {
 export function getMmsStopRequestPath(homeDir: string, token: string): string {
   const key = createHash('sha256').update(token).digest('hex').slice(0, 16)
   return join(canonicalizeHome(homeDir), `mms.stop.request.${key}.json`)
-}
-
-export function getLegacyStopRequestPath(homeDir: string): string {
-  return join(canonicalizeHome(homeDir), MMS_STOP_REQUEST_FILENAME)
-}
-
-export function getMmsPidPath(homeDir: string): string {
-  return join(canonicalizeHome(homeDir), MMS_PID_FILENAME)
 }
 
 /**
@@ -277,7 +256,6 @@ export function publishOwnRuntimeRecord(
     pid: process.pid,
     processInstanceId: PROCESS_INSTANCE_ID,
     token: opts.ownerToken,
-    ownerToken: opts.ownerToken,
     home,
     startedAt: opts.startedAt ?? owner.acquiredAt,
     readyAt: now,
@@ -302,24 +280,7 @@ export function publishOwnRuntimeRecord(
   }
 
   writeJsonAtomic(path, record)
-  clearLegacyPid(home)
   return record
-}
-
-/** @deprecated Use publishOwnRuntimeRecord with ownerToken */
-export function writeOwnRuntimeRecord(
-  homeDir: string,
-  opts: { ownerToken: string; version?: string; startedAt?: string }
-): MmsRuntimeRecord {
-  return publishOwnRuntimeRecord(homeDir, opts)
-}
-
-function clearLegacyPid(homeDir: string): void {
-  try {
-    if (existsSync(getMmsPidPath(homeDir))) unlinkSync(getMmsPidPath(homeDir))
-  } catch {
-    /* ignore */
-  }
 }
 
 /**
@@ -330,7 +291,6 @@ export function removeOwnRuntimeRecord(homeDir: string, token: string): boolean 
   const home = canonicalizeHome(homeDir)
   const inspection = inspectRuntimeFile(home)
   if (inspection.kind === 'missing') {
-    clearLegacyPid(home)
     return true
   }
   if (inspection.kind === 'unreadable') {
@@ -343,7 +303,6 @@ export function removeOwnRuntimeRecord(homeDir: string, token: string): boolean 
   } catch {
     return false
   }
-  clearLegacyPid(home)
   return true
 }
 
@@ -364,7 +323,6 @@ export function resolveRuntimeStatus(homeDir: string): {
   const inspection = inspectRuntimeFile(home)
 
   if (inspection.kind === 'missing') {
-    clearLegacyPid(home)
     return {
       running: owner.owned,
       record: null,
@@ -377,7 +335,6 @@ export function resolveRuntimeStatus(homeDir: string): {
     if (mayReclaimUnreadableRuntime(getMmsRuntimePath(home))) {
       try {
         unlinkSync(getMmsRuntimePath(home))
-        clearLegacyPid(home)
         return { running: owner.owned, record: null, staleRemoved: true, owner }
       } catch {
         return {
@@ -406,7 +363,6 @@ export function resolveRuntimeStatus(homeDir: string): {
     } catch {
       /* ignore */
     }
-    clearLegacyPid(home)
     return {
       running: owner.owned,
       record: null,
@@ -421,22 +377,19 @@ export function resolveRuntimeStatus(homeDir: string): {
     } catch {
       /* ignore */
     }
-    clearLegacyPid(home)
     return { running: owner.owned, record: null, staleRemoved: true, owner }
   }
 
   return { running: true, record, staleRemoved: false, owner }
 }
 
-/** `shared` also writes the earlier versions' file, for a daemon that holds the home and may be one of them. */
-export function writeStopRequest(homeDir: string, token: string, opts: { shared?: boolean } = {}): MmsStopRequest {
+export function writeStopRequest(homeDir: string, token: string): MmsStopRequest {
   const request: MmsStopRequest = {
     token,
     requestedAt: new Date().toISOString(),
     requesterPid: process.pid
   }
   writeJsonAtomic(getMmsStopRequestPath(homeDir, token), request)
-  if (opts.shared) writeJsonAtomic(getLegacyStopRequestPath(homeDir), request)
   return request
 }
 
@@ -454,48 +407,13 @@ function parseStopRequestFile(path: string): MmsStopRequest | null {
   }
 }
 
-/**
- * The shared file as last read, by path: a service polls for its stop many times a second, and a shared file
- * left for another daemon is only read again once it has been replaced (every write renames a new file in).
- */
-const sharedStopRequestSeen = new Map<string, { version: string; request: MmsStopRequest | null }>()
-
-function readStopRequestFile(path: string, remember = false): MmsStopRequest | null {
-  let version: string
-  try {
-    const stat = statSync(path, { throwIfNoEntry: false })
-    if (!stat) {
-      if (remember) sharedStopRequestSeen.delete(path)
-      return null
-    }
-    version = `${stat.ino}:${stat.size}:${stat.mtimeMs}`
-  } catch {
-    return null
-  }
-  const seen = remember ? sharedStopRequestSeen.get(path) : undefined
-  if (seen?.version === version) return seen.request
-  const request = parseStopRequestFile(path)
-  if (remember && request) sharedStopRequestSeen.set(path, { version, request })
-  return request
-}
-
-/** The stop request for the daemon with `token`, from its own file or the earlier versions' shared one. */
 export function readStopRequest(homeDir: string, token: string): MmsStopRequest | null {
-  const own = readStopRequestFile(getMmsStopRequestPath(homeDir, token))
-  if (own?.token === token) return own
-  const shared = readStopRequestFile(getLegacyStopRequestPath(homeDir), true)
-  return shared?.token === token ? shared : null
+  const request = parseStopRequestFile(getMmsStopRequestPath(homeDir, token))
+  return request?.token === token ? request : null
 }
 
-/**
- * Removes the stop request for the daemon with `token`, once it has stopped: its own file, and the shared one
- * while that still names it. A shared file naming another daemon stays.
- */
 export function clearStopRequest(homeDir: string, token: string): void {
   removeFile(getMmsStopRequestPath(homeDir, token))
-  const shared = getLegacyStopRequestPath(homeDir)
-  const names = (path: string) => parseStopRequestFile(path)?.token === token
-  if (names(shared)) removeClaimed(shared, names)
 }
 
 /**
@@ -516,7 +434,7 @@ export function removeStaleStopRequests(homeDir: string, ownToken: string, now =
     return Boolean(stat) && now - stat!.mtimeMs >= STALE_STOP_REQUEST_MS && parseStopRequestFile(path)?.token !== ownToken
   }
   for (const name of names) {
-    if (!/^mms\.stop\.request(\.[0-9a-f]{16})?\.json$/.test(name)) continue
+    if (!/^mms\.stop\.request\.[0-9a-f]{16}\.json$/.test(name)) continue
     const path = join(home, name)
     try {
       if (stale(path)) removeClaimed(path, stale)

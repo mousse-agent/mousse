@@ -29,7 +29,10 @@ export interface AcpQuirks {
    * The agent runs background commands (`run_command` left open at `end_turn`) and background subagents
    * (`invoke_subagent` whose launch completes before the child does) after `session/prompt` returns, then wakes up
    * out-of-turn with updates and tool calls when they finish (Antigravity `agy acp`). Mousse tracks that pending work
-   * (`LiveProcessHost.backgroundWork`) and runs each reactive wakeup as a `provider-continuation` turn.
+   * (`LiveProcessHost.backgroundWork`) and runs each reactive wakeup as a `provider-continuation` turn. agy 1.6 ends the
+   * prompt that way only for an `IsDaemon` command: for any other command it sent to the background it holds
+   * `session/prompt` open, with no update, until the command ends, so such a prompt gets the longer
+   * `COMMAND_SILENCE_MS` window.
    */
   backgroundWork?: boolean
   /**

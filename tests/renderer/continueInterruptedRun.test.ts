@@ -57,7 +57,7 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread whose last run a Stop cut off.
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {}, stopRequests: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {}, stopRequests: {},
     turnStates: { 'thread-a': { threadId: 'thread-a', phase: 'stopped', turnId: 'run-1', updatedAt: now } } as never,
     activeThreadId: 'thread-a',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,

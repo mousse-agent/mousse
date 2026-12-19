@@ -48,7 +48,7 @@ describe('the scheduler', () => {
   const start = (service: ScheduledJobService) => { (service as unknown as { stopped: boolean }).stopped = false }
 
   it('keeps an occurrence whose thread is busy due, with its repeat, and runs it on a later tick (#404)', async () => {
-    const store = new ScheduledJobStore(MousseConfigStore.load(home))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     let busy = true
     const calls: string[] = []
     const service = new ScheduledJobService({
@@ -79,7 +79,7 @@ describe('the scheduler', () => {
   })
 
   it('collapses the repeats missed while the computer was off into one run, marked, that runs once', async () => {
-    const store = new ScheduledJobStore(MousseConfigStore.load(home))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const prompts: string[] = []
     const service = new ScheduledJobService({ runIsolated: async (prompt) => { prompts.push(prompt); return { text: 'Bumped.', silent: false } } }, store)
     start(service)
@@ -110,7 +110,7 @@ describe('the scheduler', () => {
   })
 
   it('never marks a run a busy scheduler delayed as missed while offline, however late', async () => {
-    const store = new ScheduledJobStore(MousseConfigStore.load(home))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const prompts: string[] = []
     const service = new ScheduledJobService({ runIsolated: async (prompt) => { prompts.push(prompt); return { text: 'Done.', silent: false } } }, store)
     start(service)
@@ -127,7 +127,7 @@ describe('the scheduler', () => {
   })
 
   it('announces how each run ended once, with whether its Tell me lets it notify', async () => {
-    const store = new ScheduledJobStore(MousseConfigStore.load(home))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const replies = ['[SILENT]', 'Two new comments.']
     const service = new ScheduledJobService({ runIsolated: async () => ({ text: replies.shift()!, silent: false }) }, store)
     start(service)

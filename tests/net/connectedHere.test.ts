@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { NetService, type NetRuntime } from '../../src/mms/net/NetService'
 import { NodeStreamAuthority } from '../../src/mms/net/sync/nodeAuthority'
 import { systemClock } from '../../src/mms/net/clock'
-import { NET_SCHEMA_VERSION } from '../../src/mms/net/store/database'
 import type { SyncSupervisor } from '../../src/mms/net/sync/supervisor'
 import { SpaceProfileService } from '../../src/mms/spaces/SpaceProfileService'
 import { newId, spaceMetaStream, type NodeId, type UserId } from '../../src/shared/net'
@@ -179,29 +178,27 @@ describe('the keeper and a member', () => {
 })
 
 describe('how a device becomes connected', () => {
-  it('a store from before the record connects every listed device once, with the key store locked, and takes no schema step of its own', async () => {
+  it('keeps a disconnection and does not connect another listed device on restart', async () => {
     const a = await keeper(),
       b = await member(a, 'Laptop'),
       c = await member(a, 'Desk PC')
+    await vi.waitFor(async () => expect(await device(b.net, c.node)).toMatchObject({ connection: 'none' }))
     await b.net.request('net.protect', { passphrase: 'connected-laptop' })
     await b.net.request('bridge.disconnect', { node: a.node })
     await b.net.shutdown()
-    // As an older build left it: no records and no marker.
+    // A current layout with unused metadata from a build that still tracked connection conversion.
     const db = new DatabaseSync(join(b.path, 'net', 'net.db'))
-    db.exec('DELETE FROM net_connections; DELETE FROM net_local_markers')
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS net_schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS net_local_markers(name TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
+      DELETE FROM net_local_markers;
+    `)
     db.close()
+
     const restarted = service(b.path)
     expect(restarted.runtime().keys.state()).toBe('locked')
-    expect(restarted.runtime().connections.state(a.node)).toBe('connected')
-    expect(restarted.runtime().connections.state(c.node)).toBe('connected')
-    // Once: a choice made after it stays.
-    await restarted.request('net.unlock', { passphrase: 'connected-laptop' })
-    await restarted.request('bridge.disconnect', { node: c.node })
-    await restarted.shutdown()
-    const again = service(b.path)
-    expect(again.runtime().connections.state(c.node)).toBe('disconnected')
-    // The records take no schema step of their own: the version is the one this build writes anyway.
-    expect(again.runtime().db.database.prepare('PRAGMA user_version').get()!.user_version).toBe(NET_SCHEMA_VERSION)
+    expect(restarted.runtime().connections.state(a.node)).toBe('disconnected')
+    expect(restarted.runtime().connections.state(c.node)).toBe('none')
   }, 90_000)
 })
 

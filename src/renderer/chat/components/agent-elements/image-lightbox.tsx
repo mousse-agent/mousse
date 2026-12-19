@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { coverMotion } from "../../../lib/offscreenMotion";
 import { createPortal } from "react-dom";
 import {
   IconChevronLeft,
@@ -125,9 +126,13 @@ export function ImageLightbox({
   const overlay = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
+    const uncover = coverMotion(overlay.current);
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeButton.current?.focus();
-    return () => opener?.focus();
+    return () => {
+      uncover?.();
+      opener?.focus();
+    };
   }, [open]);
 
   // An arrow that goes away at the first or last image takes the focus with it: keep it in the preview.

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { DEFAULT_MAX_TURNS } from '../../src/mms/run/EffectWorker'
 import { holdQueueAfterStop, listPendingQueue } from '../../src/mms/queue/ThreadMessageQueue'
 import { mutateDurableQueue } from '../../src/mms/queue/durableQueue'
 import {
@@ -15,7 +16,8 @@ import {
   tryAcquireExecutionLease
 } from '../../src/mms/queue/ThreadExecutionLease'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
-import { createOrchestrator, piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { createOrchestrator } from './testOrchestrator'
 
 describe('a send that lost the race for the thread lease', () => {
   let home: string
@@ -36,7 +38,7 @@ describe('a send that lost the race for the thread lease', () => {
         messages: orch.getMessages(threadId),
         agents: existing.agents,
         tasks: existing.tasks,
-        llmContext: orch.getNativeContext(threadId)
+        contextState: orch.getContextStateForSave(threadId)
       })
     })
   })
@@ -249,7 +251,7 @@ describe('a send that lost the race for the thread lease', () => {
     expect(listPendingQueue(store.loadMessageQueue(thread.id)).map((item) => item.content)).toEqual(['HELD-OLD before the Stop', 'ADDED after the Stop'])
   })
 
-  it('starts every thread whose lease wait began at startup without waiting for another thread, one turn per thread', async () => {
+  it('starts the threads whose lease wait began at startup up to the turn limit, one turn per thread, and runs them all', async () => {
     // Every thread has a Stop-held queue and a message that waited for the lease of the old process.
     const threads = Array.from({ length: 5 }, (_, index) => store.createThread(`Startup lease wait ${index}`))
     const now = new Date().toISOString()
@@ -280,10 +282,11 @@ describe('a send that lost the race for the thread lease', () => {
     orch = createOrchestrator(home, store, [gated])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
-    // No first turn ends until every thread's first turn runs: a drain that holds threads back times out here.
-    await waitFor(() => gates.length >= threads.length, 'every thread\'s first startup turn', 5_000)
+    // Resumed turns start up to the service's turn limit at once (`DEFAULT_MAX_TURNS`); the rest wait their turn.
+    const atOnce = Math.min(threads.length, DEFAULT_MAX_TURNS)
+    await waitFor(() => gates.length >= atOnce, 'the first startup turns', 5_000)
     await settle(400)
-    expect(running).toBe(threads.length)
+    expect(running).toBe(atOnce)
 
     // Let every turn end as it comes, until each thread ran its own message and then its held one.
     const deadline = Date.now() + 10_000

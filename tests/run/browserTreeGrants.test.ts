@@ -120,7 +120,6 @@ describe('which runs a browser grant covers', () => {
       // From another computer's agent: its chain does not start here, so nothing says a webhook did not start it.
       ['an agent\'s message from another computer', 'from-afar', () => f.store.createRun({ threadId: 'from-afar', source: 'mcp', outcome: { sentByAgent: true } }), undefined],
       ['an agent\'s message naming another computer\'s chain', 'afar-chain', () => f.store.createRun({ threadId: 'afar-chain', source: 'mcp', outcome: { sentByAgent: true, agentChain: 'remote:nod_laptop:abc' } }), undefined],
-      ['an integration', 'integration', () => f.store.createRun({ threadId: 'integration', source: 'integration' }), undefined],
       ['a steer follow-up', 'steer', () => f.store.createRun({ threadId: 'steer', source: 'steer-followup' }), undefined]
     ]
     for (const [what, threadId, make, backend] of rows) {

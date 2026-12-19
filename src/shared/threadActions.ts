@@ -54,15 +54,25 @@ export type ThreadActionState =
   | 'undo_conflict'
   | 'undone'
 
-export interface NativeContextBoundary {
-  messageIndex: number
-  activeStartIndex?: number
-  compactionGeneration: number
-  fidelity: 'exact' | 'compacted' | 'legacy'
-  compaction?: import('./types').NativeCompactionCheckpoint
-  acceptedQueueItemIds?: string[]
-  acceptedSteerItemIds?: string[]
-  safeBoundaryProof?: string
+/**
+ * Immutable conversation cut point on `ChatMessage[]`: the ID of the last `ChatMessage` included
+ * at this boundary, or `null` when the cut is before any message.
+ */
+export interface ConversationBoundary {
+  headEntryId: string | null
+}
+
+export const EMPTY_CONVERSATION_BOUNDARY: ConversationBoundary = { headEntryId: null }
+
+export function conversationBoundaryOf(messages: readonly { id: string }[], end = messages.length): ConversationBoundary {
+  const index = Math.min(Math.max(0, end), messages.length)
+  return { headEntryId: index > 0 ? messages[index - 1]!.id : null }
+}
+
+export function isConversationBoundary(value: unknown): value is ConversationBoundary {
+  if (!value || typeof value !== 'object') return false
+  const head = (value as { headEntryId?: unknown }).headEntryId
+  return head === null || (typeof head === 'string' && head.length > 0)
 }
 
 export interface ExternalEffect {
@@ -102,10 +112,10 @@ export interface ThreadAction {
   parentActionId?: ActionId
   presentationMessageStart: number
   presentationMessageEnd: number
-  /** Context position before the turn was admitted; conversation undo restores here. */
-  nativeContextStartBoundary?: NativeContextBoundary
-  /** Context position after the turn settled; forks restore this point. */
-  nativeContextBoundary: NativeContextBoundary
+  /** Conversation boundary before the turn was admitted; undo and prompt-edit restore here. */
+  conversationStartBoundary?: ConversationBoundary
+  /** Conversation boundary after the turn settled; redo and post-turn forks restore here. */
+  conversationBoundary: ConversationBoundary
   /** The code before the action: a workspace snapshot, or a branch commit in actions recorded before snapshots. */
   startSha: string
   /** The code after the action, as `startSha`. */
@@ -158,7 +168,7 @@ export interface ConversationBranch {
   gitBranch: string
   retainedRef: string
   activeActionId?: ActionId
-  contextBoundary: NativeContextBoundary
+  contextBoundary: ConversationBoundary
   lifecycle: 'active' | 'inactive' | 'tombstoned'
   creationReason: 'initial' | 'fork' | 'undo' | 'recovery'
   createdAt: string

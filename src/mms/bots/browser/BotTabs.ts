@@ -784,7 +784,7 @@ export class BotTabs implements BotBrowserHost {
 
   // -- the owner's views: the thread views of the bot's home thread
 
-  async view(botId: string, options: { frame?: boolean; last?: boolean; viewId?: string; connectionId?: string } = {}): Promise<BotBrowserView> {
+  async view(botId: string, options: { viewId?: string; connectionId?: string } = {}): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
     if (elsewhere(options.connectionId)) await this.followTab(state, { touch: true })
     const connectionId = viewConnection(options.connectionId)
@@ -849,15 +849,6 @@ export class BotTabs implements BotBrowserHost {
   async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
     const state = this.stateFor(botId)
     return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release, options)
-  }
-
-  /** An older app's Take over and input: it is asked to update. */
-  async control(_botId: string, _control: 'owner' | 'bot', _connectionId = 'local'): Promise<BotBrowserView> {
-    throw new BrowserAutomationError({ code: 'unsupported', message: 'Update Mousse to take over the bot\'s browser.' })
-  }
-
-  async input(_botId: string, _input: unknown, _connectionId = 'local'): Promise<BotBrowserView> {
-    throw new BrowserAutomationError({ code: 'unsupported', message: 'Update Mousse to use the bot\'s browser.' })
   }
 
   /**

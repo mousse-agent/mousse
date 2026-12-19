@@ -86,8 +86,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'threads.rename': 'work',
   'threads.pin': 'work',
   'threads.archive': 'work',
-  // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
-  'threads.settle': 'work',
   'threads.regenerateTitle': 'work',
   'threads.setExpiry': 'work',
   'threads.delete': 'work',
@@ -137,7 +135,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A terminal's stream is held to the terminal switch where it opens and on every record.
     'stream.open': 'view',
     'stream.close': 'view',
-    stage: 'work',
     // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
     'stage.open': 'work',
     'stage.part': 'work',
@@ -317,8 +314,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.rename': 'work',
     'threads.pin': 'work',
     'threads.archive': 'work',
-    // Legacy name of `threads.archive`, from a computer that runs an older Mousse.
-    'threads.settle': 'work',
     'threads.dismissArchiveKept': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',

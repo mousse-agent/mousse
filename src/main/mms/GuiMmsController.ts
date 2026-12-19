@@ -1,7 +1,7 @@
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
 import { KEEP_AWAKE_CAPABILITY } from '../../shared/keepAwake'
 import { ERROR_INFO_CAPABILITY } from '../../shared/errors'
-import { connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from './guiDaemonCompatibility'
+import { connectGuiClient, readThreadEditorFile, writeThreadEditorFile } from './guiDaemonCompatibility'
 /**
  * Production Electron-side MMS client lifecycle.
  * Discovers/spawns the standalone daemon, connects via LocalMmsClient, reconnects
@@ -24,6 +24,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
+import { bindDaemonProfile } from '../../cli/profileBinding'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
@@ -809,11 +810,6 @@ export class GuiMmsController extends EventEmitter {
     }
   }
 
-  /** Whether the service this window talks to has `method` (one the app can do without; see `daemonSupports`). */
-  async supports(method: string): Promise<boolean> {
-    return daemonSupports(await this.clientForCurrentSender(), method)
-  }
-
   getWindowBinding(): TrustedProfileBinding | null {
     const sender = this.senderAls.getStore()
     if (!sender) return null
@@ -848,10 +844,6 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /** The service a window's connection talks to: answers and updates are numbered per service instance. */
-  tellsForSender(senderId: number): boolean {
-    return this.windowSessions.get(senderId)?.client.hello?.capabilities.includes(BOT_TELLING_CAPABILITY) ?? false
-  }
-
   instanceForSender(senderId: number): string | undefined {
     return this.windowSessions.get(senderId)?.client.hello?.instanceId
   }
@@ -1045,15 +1037,12 @@ export class GuiMmsController extends EventEmitter {
     const remembered = this.windowProfiles.get(sender.id)
     if (remembered) {
       try {
-        return await client.request<{ profile: { id: string }; epoch: number }>('profiles.bind', { profile: remembered })
+        return await bindDaemonProfile(client, remembered)
       } catch (error) {
         this.log('window.profile-unavailable', { window: sender.id, error: describeLinkError(error) })
       }
     }
-    return client.request<{ profile: { id: string }; epoch: number }>('profiles.bind', { profile: 'default' }).catch(async () => {
-      const listed = await client.request<{ defaultProfileId: string }>('profiles.status')
-      return client.request<{ profile: { id: string }; epoch: number }>('profiles.bind', { profile: listed.defaultProfileId })
-    })
+    return bindDaemonProfile(client)
   }
 
   /** A window's own connection closed. Main's own closes (`closeWindowSession`, `stop`) are not losses. */
@@ -1385,7 +1374,7 @@ export class GuiMmsController extends EventEmitter {
         }
         this.log('service.unreachable', { error: describeLinkError(err) })
       }
-      writeStopRequest(this.homeDir, gone!, { shared: true })
+      writeStopRequest(this.homeDir, gone!)
       await this.waitForServiceToLeave(gone!, leaveBy)
     }
   }
@@ -1507,7 +1496,7 @@ export class GuiMmsController extends EventEmitter {
       attempts: unanswered.attempts,
       unansweredMs: since - unanswered.since
     })
-    writeStopRequest(this.homeDir, owner.token, { shared: true })
+    writeStopRequest(this.homeDir, owner.token)
     let endBy = since + this.unresponsiveStopGraceMs
     let ended = false
     while (this.ownerHolds(owner.token)) {
@@ -1837,6 +1826,7 @@ export class GuiMmsController extends EventEmitter {
 
     try {
       const hello = await connectGuiClient(client, this.homeDir)
+      const bound = await bindDaemonProfile(client)
       this.assertMayConnect()
 
       this.detachEventHandlers()
@@ -1847,15 +1837,7 @@ export class GuiMmsController extends EventEmitter {
       }
       this.client = client
       this.lastHello = hello
-      try {
-        const bound = await client.request<{ profile?: { id?: string }; epoch?: number }>('profiles.bind', { profile: 'default' })
-        if (bound.profile?.id && typeof bound.epoch === 'number') {
-          this.baseBinding = { profileId: bound.profile.id, epoch: bound.epoch }
-        }
-      } catch {
-        // Older single-profile daemons remain usable through the legacy path.
-        this.baseBinding = null
-      }
+      this.baseBinding = { profileId: bound.profile.id, epoch: bound.epoch }
       this.reconnectAttempts = 0
 
       this.eventUnsub = client.onEvent((event) => {

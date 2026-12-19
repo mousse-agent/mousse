@@ -1,3 +1,4 @@
+import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { AlertTriangle, ArrowUp, Check, Folder, FolderOpen, FolderPlus, GitFork, GitHub, Laptop, Lock, Monitor, X } from '../lib/icons'
@@ -113,12 +114,13 @@ export function NewProjectDialog() {
 function NewProjectPanel() {
   const projects = useAppStore((state) => state.projects)
   const chosenParent = useAppStore((state) => state.newProjectParent)
+  const initialHint = useAppStore((state) => state.newProjectHint)
   const close = () => useAppStore.getState().setNewProjectOpen(false)
   const { byNode } = useComputers()
   const task = useProjectTask()
   const [query, setQuery] = useState('')
   const [computer, setComputer] = useState(THIS_COMPUTER)
-  const [hint, setHint] = useState<'clone' | 'new' | null>(null)
+  const [hint, setHint] = useState<'clone' | 'new' | null>(initialHint)
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const listId = useId()
@@ -376,7 +378,7 @@ function NewProjectPanel() {
 
   let position = 0
   return (
-    <div className="ui-modal-overlay thread-search-overlay new-project-overlay" onClick={close} role="presentation">
+    <div ref={coverMotion} className="ui-modal-overlay thread-search-overlay new-project-overlay" onClick={close} role="presentation">
       <div
         className="ui-modal-surface thread-search-dialog new-project-dialog"
         onClick={(event) => event.stopPropagation()}

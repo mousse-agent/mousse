@@ -197,18 +197,17 @@ async function snapshotOf(kind: TurnKind, told: string[] = []) {
     const words = (text: string) => text.split(run.runId).join('<run>')
     const dispatch: Record<string, string> = {}
     /**
-     * Each tool called with no arguments, each kind of `thread_create`, and each that takes `threadId` (or `thread`) with
-     * another thread and a private one.
+     * Each request and creation kind, plus calls of other tools with no arguments or with thread targets.
      */
     const calls = registry.list().flatMap((tool) => {
       // `request_answer` is the kind of the request its id names: one call of each kind.
       if (tool.name === 'request_answer')
         return Object.entries(REQUESTS).map(([requestId, { label }]) => ({ key: `${tool.name} ${label}`, name: tool.name, args: { requestId } }))
+      if (tool.name === 'thread_create') return ['subagent', 'thread'].map((kind) => ({ key: `${tool.name} ${kind}`, name: tool.name, args: { kind } }))
       const schema = JSON.stringify(tool.inputSchema)
       const key = schema.includes('"threadId"') ? 'threadId' : schema.includes('"thread"') ? 'thread' : undefined
       return [
         { key: tool.name, name: tool.name, args: {} },
-        ...(tool.name === 'thread_create' ? ['subagent', 'thread'] : []).map((kind) => ({ key: `${tool.name} ${kind}`, name: tool.name, args: { kind } })),
         ...(key ? ['thread-b', 'thread-private'].map((threadId) => ({ key: `${tool.name} ${threadId}`, name: tool.name, args: { [key]: threadId } })) : [])
       ]
     })

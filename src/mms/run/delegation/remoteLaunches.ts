@@ -38,6 +38,7 @@ export interface RemoteLaunchRecord {
   hidden: boolean | null
   instanceId: string | null
   model: string | null
+  effort?: string
   /** The most the thread may run in there, before that computer's limit narrows it: the launcher's own mode. */
   permissionMode: PermissionMode
   /** This launch asks the receiving computer to apply its default at creation. Kept beside the mark. */
@@ -146,6 +147,7 @@ function fromRow(row: Row): RemoteLaunchRecord {
     hidden: row.hidden === null || row.hidden === undefined ? null : int(row.hidden) === 1,
     instanceId: str(row.instance_id),
     model: str(row.model),
+    ...(typeof row.effort === 'string' ? { effort: row.effort } : {}),
     permissionMode: isPermissionMode(mode) ? mode : 'ask',
     remoteMode: remoteMode && isPermissionMode(remoteMode) ? remoteMode : null,
     // A row's first_message_mode is retired (Plan mode is gone): a first message always runs as an agent turn.
@@ -188,9 +190,9 @@ export class RemoteLaunchRecords {
     this.store.db
       .statement(
         `INSERT INTO remote_launches(creation_key, launcher_thread_id, launcher_run_id, node, computer_name, title,
-           remote_project_id, worktree, hidden, instance_id, model, permission_mode, first_message, first_message_mode, mark,
+           remote_project_id, worktree, hidden, instance_id, model, effort, permission_mode, first_message, first_message_mode, mark,
            state, first_message_state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)`
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)`
       )
       .run(
         input.creationKey,
@@ -205,6 +207,7 @@ export class RemoteLaunchRecords {
         input.hidden === null ? null : input.hidden ? 1 : 0,
         input.instanceId,
         input.model,
+        input.effort ?? null,
         input.permissionMode,
         input.firstMessage?.content ?? null,
         input.firstMessage ? 'agent' : null,

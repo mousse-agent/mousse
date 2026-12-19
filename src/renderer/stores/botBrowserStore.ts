@@ -4,12 +4,10 @@ import { createWatchedBrowserStore, type WatchedBrowserCall, type WatchedBrowser
 
 /**
  * Each bot's own browser as its chat shows it: the live preview in its reply and the split view. The
- * general view store (`watchedBrowserStore.ts`) over the `bots.browser.*` methods, keyed by bot. A
- * service that predates watching or holds answers `bots.browser.get` with a picture and takes
- * `control` and `input` instead.
+ * general view store (`watchedBrowserStore.ts`) over the `bots.browser.*` methods, keyed by bot.
  */
 
-export { STOP_GRACE_MS, WATCHED_BROWSER_FRAME_MS as BOT_BROWSER_FRAME_MS, viewId } from './watchedBrowserStore'
+export { STOP_GRACE_MS, viewId } from './watchedBrowserStore'
 
 /** Whether pictures can arrive: live, or not updating since a time (ms since the epoch). */
 export type BotBrowserStream = WatchedBrowserStream
@@ -27,8 +25,7 @@ const bots = createWatchedBrowserStore<BotBrowserView, BotBrowserFrameEvent>({
     send: 'bots.browser.send',
     open: 'bots.browser.open',
     tab: 'bots.browser.tab',
-    resume: 'bots.browser.resume',
-    legacy: { control: 'bots.browser.control', input: 'bots.browser.input' }
+    resume: 'bots.browser.resume'
   },
   frames: (listener) => window.mousse.personalBots?.onBrowserFrame?.(listener) ?? (() => undefined),
   chooseFiles: () => {

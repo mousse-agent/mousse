@@ -31,7 +31,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.workOnThreads',
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
-  'netEngine.address.remove',
+  'netEngine.route.remove',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -75,6 +75,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.unblock',
   // "Accept phone approvals from your other computers" (account trust §16), on or off
   'netEngine.account.acceptShared',
+  'netEngine.account.automaticComputers',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -306,6 +307,8 @@ export interface NetEngineDevice {
    * `managed_by_account`); it is removed from the account in the dashboard.
    */
   fromAccount?: true
+  /** A two-way link authorized by the current Mousse ID account. */
+  automaticComputer?: true
   phoneBotsPending?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
@@ -614,6 +617,7 @@ export const ENGINE_FEATURES = [
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
   'account-shared-allow',
+  'account-computers',
   // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
   'plus-spaces-resolve',
   'plus-spaces-issuers'
@@ -948,6 +952,8 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
+  /** Whether to link other signed-in computers automatically. */
+  automaticComputers?: boolean
   /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
   plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
@@ -958,11 +964,8 @@ export interface NetEngineStatus {
    * {start}`; asked once per installation, while the switch is on.
    */
   loginStart?: 'ask'
-  /**
-   * "Let my other devices work here" (on unless turned off), set while v1 networking is off: this group shows the
-   * switch then (`netEngine.workOnThreads {enabled}`), and v1's Devices group shows it otherwise. One setting.
-   */
-  workOnThreads?: boolean
+  /** Whether other computers may work on this computer's threads. */
+  workOnThreads: boolean
   /** This computer's own routes, when its helper speaks protocol 1.1. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare

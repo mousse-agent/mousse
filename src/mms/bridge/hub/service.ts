@@ -22,6 +22,7 @@ import type {
   Signed
 } from '../../../shared/net'
 import { ROUTED_METHODS } from '../../../shared/bridge/routed'
+import { DomainRpcError } from '../../protocol/domainRegistry'
 import type {
   BridgeEntityRef,
   BridgeMethod,
@@ -157,7 +158,7 @@ export interface BridgeHubOptions {
     explain?(error: unknown, node: NodeId, method: string): unknown
     /**
      * The routed rows `node` serves, by version (`RoutedClient.versionsOrRefusal`): read before a call sends a key its
-     * row gained after version 1. Without it no such key is sent.
+     * row gained after version 1.
      */
     versions?(node: NodeId): Promise<Record<string, number> | undefined>
     bind(stream: StreamId, node: NodeId): void
@@ -1096,34 +1097,22 @@ export class BridgeHub {
   ): Promise<unknown> {
     return this.call(target, 'projects.match', identity, options)
   }
-  /**
-   * What the target's composer offers one of its threads (`threadId`), or a new chat drafted in one of its projects
-   * (`projectId`, with that project's skills). A computer from before `projectId` is asked without it, and offers that
-   * new chat its personal skills only.
-   */
+  /** What the target’s composer offers for an existing thread or a draft in a project. */
   async composerOptions(
     target: NodeId,
     scope: { threadId?: string; projectId?: string } = {},
     options: BridgeHubRequestOptions = {}
   ): Promise<unknown> {
     const { threadId, projectId } = scope
-    const params = threadId
-      ? { threadId }
-      : projectId && (await this.ownerTakes(target, 'composer.options', 'projectId'))
-        ? { projectId }
-        : {}
-    return this.call(target, 'composer.options', params, options)
+    if (threadId) return this.call(target, 'composer.options', { threadId }, options)
+    if (projectId && this.isEngine(target)) {
+      const versions = await this.options.engine?.versions?.(target)
+      if ((versions?.['composer.options'] ?? 0) < (ROUTED_METHODS['composer.options']?.since?.projectId ?? 1))
+        throw new DomainRpcError('computer_outdated', 'Update Mousse on that computer to load project skills.', { node: target, method: 'composer.options', key: 'projectId' })
+    }
+    return this.call(target, 'composer.options', projectId ? { projectId } : {}, options)
   }
-  /**
-   * Whether `target` takes `key` of a routed row: an engine pairing whose version of the row has it. A v1 device, and a
-   * computer whose versions cannot be read, are sent the row's version 1 keys only.
-   */
-  private async ownerTakes(target: NodeId, method: BridgeMethod, key: string): Promise<boolean> {
-    const read = this.options.engine?.versions
-    if (!read || !this.isEngine(target)) return false
-    const versions = await read(target).catch(() => undefined)
-    return (versions?.[method] ?? 0) >= (ROUTED_METHODS[method]?.since?.[key] ?? 1)
-  }
+
   setModel(
     ref: BridgeEntityRef,
     model: BridgeRemoteParams['threads.setModel']['model'],

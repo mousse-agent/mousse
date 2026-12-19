@@ -23,15 +23,15 @@ function fixture() {
 }
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }) })
 
-const boundary = { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
+const boundary = { headEntryId: null as string | null }
 const SCREENSHOT = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10])
-const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, nativeContextBoundary: boundary })
+const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, conversationBoundary: boundary })
 
 function turnOptions(repo: string, turnId: string, start: number) {
   return {
     threadId: 'thread', turnId, conversationBranchId: 'main', workspacePath: repo,
     presentationMessageStart: start, presentationMessageEnd: start + 1,
-    nativeContextStartBoundary: { ...boundary, messageIndex: start }, nativeContextBoundary: { ...boundary, messageIndex: start }
+    conversationStartBoundary: { headEntryId: start === 0 ? null : `msg-${start}` }, conversationBoundary: { headEntryId: `msg-${start + 1}` }
   }
 }
 
@@ -54,7 +54,7 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
     expect(saved).toMatchObject({ actor: { kind: 'user' }, state: 'completed', endSha: startSha, presentationMessageStart: 0, presentationMessageEnd: 0, externalEffects: [], commits: [] })
     expect(saved!.startSha).toBe(before)
     // No conversation start boundary: the app never offers the record as a turn to undo.
-    expect(saved!.nativeContextStartBoundary).toBeUndefined()
+    expect(saved!.conversationStartBoundary).toBeUndefined()
     expect(saved!.changedPaths.map((item) => item.path).sort()).toEqual(['notes/screen shot.png', 'staged.txt', 'value.txt'])
     expect(saved!.git).toMatchObject({ headBefore: before, headAfter: before, rewroteHistory: false })
     // Nothing was committed, switched or staged: the checkout is exactly as the user left it.

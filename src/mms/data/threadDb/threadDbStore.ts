@@ -95,8 +95,8 @@ export interface ThreadDataChange {
   messages?: StoredThreadData['messages']
   agents?: StoredThreadData['agents']
   tasks?: StoredThreadData['tasks']
-  /** null removes the model context. */
-  llmContext?: StoredThreadData['llmContext'] | null
+  /** null removes the context state. */
+  contextState?: StoredThreadData['contextState'] | null
   /** null removes every subagent session. */
   mousseAgentSessions?: StoredThreadData['mousseAgentSessions'] | null
 }
@@ -406,7 +406,7 @@ export class ThreadDbStore {
     let data: StoredThreadData | undefined
     const get = (): StoredThreadData => (data ??= this.materialize(dir, entry))
     const lazy = {} as StoredThreadData
-    for (const key of ['messages', 'agents', 'tasks', 'llmContext', 'mousseAgentSessions'] as const) {
+    for (const key of ['messages', 'agents', 'tasks', 'contextState', 'mousseAgentSessions'] as const) {
       Object.defineProperty(lazy, key, { enumerable: true, configurable: true, get: () => get()[key] })
     }
     return lazy
@@ -485,12 +485,12 @@ export class ThreadDbStore {
    * Writes what differs between `change` and the stored thread, in one transaction, and returns once it is on disk.
    * Throws if it could not be saved; memory then still describes what is on disk.
    */
-  save(dir: string, change: ThreadDataChange, info?: Record<string, string>): SaveStats {
+  save(dir: string, change: ThreadDataChange): SaveStats {
     for (let attempt = 0; ; attempt++) {
       const entry = this.fresh(dir)
       const plan = this.plan(entry, change)
       const collectDue = Date.now() - (this.collectedAt.get(dir) ?? 0) > COLLECT_INTERVAL_MS
-      if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length && !info) {
+      if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length) {
         // Nothing to write; unused blobs are still collected when that is due.
         if (collectDue) {
           this.client.callSync('collectBlobs', dir)
@@ -499,7 +499,6 @@ export class ThreadDbStore {
         this.registerObjects(entry, plan, [])
         return (this.lastSave = { inserted: 0, updated: 0, deleted: 0, state: 0, bytes: 0 })
       }
-      if (info) plan.request.info = info
       // Blobs no row needs any more are collected at least hourly, also when no blob-bearing row changed now
       // (an attachment removed while its blob was still too new to collect).
       if (collectDue) plan.request.collectBlobs = true
@@ -631,14 +630,8 @@ export class ThreadDbStore {
     if (change.messages !== undefined) target.set(TRANSCRIPT, change.messages)
     if (change.agents !== undefined) targetState.set('agents', change.agents)
     if (change.tasks !== undefined) targetState.set('tasks', change.tasks)
-    if (change.llmContext !== undefined) {
-      replacedPrefixes.push('c:')
-      targetState.set('context', null)
-      if (change.llmContext !== null) {
-        const parts = decompose({ messages: [], agents: [], tasks: [], llmContext: change.llmContext })
-        for (const [coll, items] of parts.collections) if (coll.startsWith('c:')) target.set(coll, items)
-        targetState.set('context', parts.state.get('context'))
-      }
+    if (change.contextState !== undefined) {
+      targetState.set('contextState', change.contextState ?? null)
     }
     if (change.mousseAgentSessions !== undefined) {
       replacedPrefixes.push('s:')

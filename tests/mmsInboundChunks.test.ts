@@ -113,7 +113,7 @@ describe('service taking requests in chunks', () => {
     process.env.MOUSSE_HOME = home
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
     await mms.start()
-    mms.settings.set({ provider: { llmProvider: 'openai', model: 'test' } })
+    mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
     scriptTurns(mms, async () => 'ok')
     ownerToken = mms.getOwnerLease()!.owner.token
     server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })

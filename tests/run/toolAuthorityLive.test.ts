@@ -48,14 +48,14 @@ describe('a subagent refused what it lacks tells its tree (§2.4)', () => {
 describe('a definition turn\'s per-turn list (§1.3 "Removed": `offered` is the per-turn definition filter)', () => {
   it('holds only what its grants name, and never a delegation tool even when granted', () => {
     const turns = new AppToolTurns()
-    const grants = { builtinTools: [{ id: 'task_list' }, { id: 'integrate_delegation' }], mcpTools: [] }
+    const grants = { builtinTools: [{ id: 'task_list' }, { id: 'thread_create' }], mcpTools: [] }
     turns.register(appTurn({ threadId: 't', runId: 'r', definition: { grants, mcpTools: [] } as never }))
     const registry = new ToolRegistry({ activeRunId: () => 'r', turns })
       .register(tool('task_list', 'reads'))
       .register(tool('task_create', 'actsAsCaller'))
-      .register(tool('integrate_delegation', 'actsAsCaller', { class: 'delegation' }))
+      .register(tool('thread_create', 'actsAsCaller', { class: 'delegation' }))
     expect(registry.listForTurn('t', 'r').map((listed) => listed.name)).toEqual(['task_list'])
     // Another turn of the thread gets its stable list.
-    expect(registry.listForTurn('t', undefined).map((listed) => listed.name)).toEqual(['task_list', 'task_create', 'integrate_delegation'])
+    expect(registry.listForTurn('t', undefined).map((listed) => listed.name)).toEqual(['task_list', 'task_create', 'thread_create'])
   })
 })

@@ -181,7 +181,7 @@ describe('a bot’s turn on OpenCode', () => {
         tools: {},
         bot,
         bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are Penny.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-        context: { nativeHistoryAfterTurn: (text: string) => `${history}|${text}` }
+        context: { headEntryIdAfterTurn: (text: string) => `${history}|${text}` }
       } as never
     )
     return { result, asked, tools }
@@ -214,7 +214,7 @@ describe('a bot’s turn on OpenCode', () => {
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b2', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
       { drainSteer: () => undefined, heartbeat: () => {} } as never,
-      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
     )
     const [session] = [...fake.sessions.values()]
     expect(session!.permissions).toEqual(botSessionRules(mousseServerName('thread:bot:b2')))

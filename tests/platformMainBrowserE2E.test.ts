@@ -41,7 +41,7 @@ describe('main-agent existing in-app browser pipeline', () => {
     const provider = main.providerAuth.models.getProviders().find((entry) => main.providerAuth.models.getModels(entry.id).length > 0)!
     const model = main.providerAuth.models.getModels(provider.id)[0]
     const settings = main.settings.get()
-    main.settings.set({ provider: { llmProvider: provider.id, model: model.id }, integrations: {
+    main.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id }, integrations: {
       ...settings.integrations, tools: { enabled: true, enabledTools: [...BROWSER_AUTOMATION_TOOLS] },
       skills: { ...settings.integrations.skills, enabled: false }, mcp: { ...settings.integrations.mcp, enabled: false }
     } })
@@ -184,7 +184,7 @@ describe('main-agent existing in-app browser pipeline', () => {
       async startTurn(input, sink, _ctl, host): Promise<TurnResult> {
         const ref = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
         sink.providerRef(ref)
-        session.push(input.messages.at(-1)!)
+        session.push({ role: 'user', content: input.prompt, timestamp: Date.now() })
         const tools: Tool[] = main.orchestrator.mcpToolRegistry().listForTurn(input.threadId, input.runId)
           .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema as never }))
         let text = ''
@@ -251,6 +251,7 @@ describe('main-agent existing in-app browser pipeline', () => {
     })
     let child: ReturnType<typeof spawn> | undefined
     try {
+      await main.start()
       const endpoint = await protocol.start()
       await new Promise<void>((done) => site.listen(0, '127.0.0.1', done))
       const port = (site.address() as { port: number }).port

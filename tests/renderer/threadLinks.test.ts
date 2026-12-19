@@ -86,7 +86,7 @@ describe('a thread link in a bot\'s message', () => {
     async function showRemote(chat: ReturnType<typeof message>[], answer?: (method: string, params: unknown) => unknown) {
       const here = { node: SELF, name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
       const request = vi.fn(async (method: string, params: unknown) => answer?.(method, params) ?? (method === 'net.status'
-        ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+        ? { enabled: true, self: { node: SELF }, keystore: 'unlocked' }
         : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] }))
       installPreload(fake, { threads: { select }, platformRequest: { request } })
       useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })
@@ -185,5 +185,30 @@ describe('a thread link to a thread the window does not list', () => {
     expect(links()[0]!.textContent).toBe('the check')
     expect(links()[0]!.getAttribute('aria-label')).toBe('Open thread the check')
     await act(async () => { reads[1]!.answer(null) })
+  })
+})
+
+describe('a thread link in inline code', () => {
+  const render = (content: string) => act(() => root.render(createElement('div', null, createElement(Markdown, { content }))))
+
+  it('draws a lone thread link in inline code as a chip, and leaves code blocks and surrounding text as code', () => {
+    render([
+      'Returned `Rework` (`mousse://thread/t-fix/`).',
+      'Double backticks: ``mousse://thread/t-docs``.',
+      'With a command: `thread_read mousse://thread/t-docs`.',
+      'Double with text: ``thread_read mousse://thread/t-docs``.',
+      '```',
+      'mousse://thread/t-docs',
+      '```'
+    ].join('\n\n'))
+    expect(links().map((link) => link.querySelector('.thread-chip-title')?.textContent)).toEqual(['Fix the login page', 'Write the docs'])
+    expect(links().map((link) => link.getAttribute('href'))).toEqual(['mousse://thread/t-fix', 'mousse://thread/t-docs'])
+    const codes = [...host.querySelectorAll('code')].map((code) => code.textContent?.trim())
+    expect(codes).toEqual([
+      'Rework',
+      'thread_read mousse://thread/t-docs',
+      'thread_read mousse://thread/t-docs',
+      'mousse://thread/t-docs'
+    ])
   })
 })

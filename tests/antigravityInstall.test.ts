@@ -8,7 +8,7 @@ import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { installNativeAntigravity } from '../src/mms/harness/acp/presets/antigravity/nativeInstall'
 
-const fake = vi.hoisted(() => ({ spawnLine: undefined as string | undefined, stdouts: [] as Array<{ write(line: string): void }> }))
+const fake = vi.hoisted(() => ({ spawnLine: undefined as string | undefined, stderrs: [] as Array<{ write(line: string): void }> }))
 
 // The download and check of Google's release are stood in for; the service's install runs as shipped.
 vi.mock('../src/mms/harness/acp/presets/antigravity/nativeInstall', async (importOriginal) => ({
@@ -26,9 +26,9 @@ vi.mock('node:child_process', async (importOriginal) => {
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
         exitCode: null, signalCode: null, kill: vi.fn()
       })
-      fake.stdouts.push(child.stdout)
+      fake.stderrs.push(child.stderr)
       const line = fake.spawnLine
-      if (line) setTimeout(() => child.stdout.write(line), 0)
+      if (line) setTimeout(() => child.stderr.write(line), 0)
       return child
     }),
     spawnSync: vi.fn((_file: string, args: string[]) => ({
@@ -48,7 +48,7 @@ const feed = vi.fn(async () => Response.json({
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
 
-beforeEach(() => { fake.spawnLine = undefined; fake.stdouts.length = 0 })
+beforeEach(() => { fake.spawnLine = undefined; fake.stderrs.length = 0 })
 afterEach(() => {
   for (const service of services.splice(0)) service.stop()
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
@@ -92,11 +92,11 @@ describe('Antigravity install', () => {
   })
 
   it('leaves the settings alone when a cancel lands after the download finished', async () => {
-    const { service, saved, saveLaunch } = setup({ binaryPath: 'kept', signedIn: true }, { binaryPath: 'kept' })
+    const { service, saved, saveLaunch } = setup({ binaryPath: 'kept', nativeSignedIn: true }, { binaryPath: 'kept' })
     installMock.mockImplementation(async () => { service.stop(); return installed('x') })
     await expect(service.install()).rejects.toThrow('Antigravity install cancelled')
     expect(saveLaunch).not.toHaveBeenCalled()
-    expect(saved()).toEqual({ binaryPath: 'kept', signedIn: true })
+    expect(saved()).toEqual({ binaryPath: 'kept', nativeSignedIn: true })
   })
 
   it('aborts a running install when the provider stops', async () => {
@@ -111,25 +111,23 @@ describe('Antigravity install', () => {
 })
 
 describe('Antigravity sign-in state', () => {
-  const signedIn = { signedIn: true, models: [{ id: 'm', label: 'M' }] }
+  const signedIn = { nativeSignedIn: true, models: [{ id: 'm', label: 'M' }] }
 
   function installedService(settings: Record<string, unknown> = signedIn) {
     const context = setup(settings)
-    // The 1.1.1 server from a manual path: it prints its sign-in link on stdout.
-    vi.spyOn(context.service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ kind: 'legacy', binary: join(context.home, 'agy_acp_server'), source: 'manual' })
+    vi.spyOn(context.service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ binary: join(context.home, 'agy'), source: 'manual' })
     const changed = vi.fn()
     context.service.hooks.changed = changed
     return { ...context, changed }
   }
-  const askForSignIn = () => { fake.spawnLine = `Open the following link to authenticate the ACP server: ${authUrl}\n` }
 
   it('ignores a late sign-in request from a process that started before the latest sign-in', async () => {
     const { service, home, saved, changed } = installedService()
     const chat = service.chat({ threadId: 't', cwd: home, model: 'm', prompt: 'hi', onText: () => undefined })
     const rejected = expect(chat).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    await vi.waitFor(() => expect(fake.stdouts).toHaveLength(1))
+    await vi.waitFor(() => expect(fake.stderrs).toHaveLength(1))
     ;(service as unknown as { signInGeneration: number }).signInGeneration += 1 // a login finished meanwhile
-    fake.stdouts[0].write(`Open the following link to authenticate the ACP server: ${authUrl}\n`)
+    fake.stderrs[0].write(`Open this link in a browser to log in with Google: ${authUrl}\n`)
     await rejected
     expect(saved()).toMatchObject(signedIn)
     expect(service.configured()).toBe(true)

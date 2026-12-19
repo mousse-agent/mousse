@@ -28,7 +28,7 @@ describe('voice_settings_read and voice_settings_set', () => {
 
   const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; speed?: number } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-voice-tools-'))
-    const settings = new SettingsStore(MousseConfigStore.load(home))
+    const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     if (options.speed !== undefined) settings.set({ speech: { speed: options.speed as 1 } })
     const broadcasts: MousseSettings[] = []
     const voice = settingsVoiceHost(settings, (saved) => broadcasts.push(saved))

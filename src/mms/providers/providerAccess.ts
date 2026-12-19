@@ -30,7 +30,6 @@ export interface ProfileInstances {
   isRemoved(instanceId: string): boolean
   /** Turned off on this computer: the usage page leaves it out. */
   isDisabled?(instanceId: string): boolean
-  instanceIdForLegacyProvider(llmProvider: string): string
 }
 
 /**
@@ -52,24 +51,8 @@ export interface ProviderAccess {
 }
 
 export function createProviderAccess(auth: SharedProviderCalls, instances: ProfileInstances): ProviderAccess {
-  const removed = (providerId: string): boolean => {
-    let instanceId: string
-    try {
-      instanceId = instances.instanceIdForLegacyProvider(providerId)
-    } catch {
-      // A name no instance maps to was never added here, so it was not removed either.
-      return false
-    }
-    return instances.isRemoved(instanceId)
-  }
-  // A provider turned off in Settings is not shown on the usage page (nor read for it).
-  const disabled = (providerId: string): boolean => {
-    try {
-      return instances.isDisabled?.(instances.instanceIdForLegacyProvider(providerId)) ?? false
-    } catch {
-      return false
-    }
-  }
+  const removed = (providerId: string): boolean => instances.isRemoved(piInstanceId(providerId))
+  const disabled = (providerId: string): boolean => instances.isDisabled?.(piInstanceId(providerId)) ?? false
   const refuseRemoved = (providerId: string): void => {
     if (removed(providerId)) throw new ProviderRemovedError(auth.getProviderDisplayName(providerId), providerId)
   }

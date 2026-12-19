@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -121,12 +121,26 @@ describe('thread pages from thread.db', () => {
     expect(changes.messages.map((row) => (JSON.parse(row.payload) as ChatMessage).content)).toEqual(['written again'])
   })
 
-  it('moves a database of the first format to the second when it is opened', async () => {
+  it('pages a reopened database with all visible messages still in order', async () => {
     client.quiesce(dir)
-    const db = new DatabaseSync(join(dir, 'thread.db'))
-    db.exec('ALTER TABLE items DROP COLUMN hidden; ALTER TABLE removed DROP COLUMN msg_id; PRAGMA user_version=1;')
-    db.close()
     const page = await client.call('page', dir, { limit: 1000, maxBytes: 10_000_000 })
-    expect(page.messages).toHaveLength(90)
+    expect(ids(page.messages)).toEqual(transcript(100).filter((entry) => !entry.hidden).map((entry) => entry.id))
+    expect(page.earlier).toBeUndefined()
+  })
+
+  it('refuses a database of the retired format without changing it', async () => {
+    client.quiesce(dir)
+    const path = join(dir, 'thread.db')
+    const db = new DatabaseSync(path)
+    try {
+      db.exec('PRAGMA journal_mode=DELETE; ALTER TABLE items DROP COLUMN hidden; ALTER TABLE removed DROP COLUMN msg_id; PRAGMA user_version=1;')
+    } finally {
+      db.close()
+    }
+    const before = readFileSync(path)
+    await expect(client.call('page', dir, { limit: 20, maxBytes: 1_000_000 })).rejects.toMatchObject({ code: 'format' })
+    expect(readFileSync(path)).toEqual(before)
+    expect(() => client.callSync('readLifecycleRecords', dir)).toThrow(/Unsupported thread database format/)
+    expect(readFileSync(path)).toEqual(before)
   })
 })

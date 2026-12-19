@@ -70,7 +70,7 @@ try {
         fixture.requests=[]
         fixture.nodes=[node('n-self','Studio Mac',{self:true}),node('n-linux','Build Linux'),node('n-phone','Pocket',{kind:'phone'}),node('n-off','Old Mac',{state:'closed'})]
         fixture.remote={
-          'net.status':()=>({enabled:true,self:{node:'n-self'},keystore:'unlocked',features:{netBridge:true,netSpaces:true,netBridgeThreads:true}}),
+          'net.status':()=>({enabled:true,self:{node:'n-self'},keystore:'unlocked'}),
           'net.transport.list':()=>({manifests:[]}),
           'bridge.nodes':()=>({nodes:fixture.nodes}),
           'bridge.hub.openProject':({path})=>path==='/srv/new'?{ok:true,project:{id:'r3',name:'new',path}}:{ok:false,error:'That folder does not exist on this computer.'},

@@ -24,24 +24,6 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
     <section id="labs" className="settings-section">
       <SettingsGroup title="Performance" icon={Gauge}>
         <SettingsRow
-          title="Performance"
-          anchor="labs-hybrid-bot-faces"
-          htmlFor="labs-hybrid-bot-faces"
-          description={
-            <span title="On: each bot's body is drawn once per state and kept as a picture, and only its flat 2D eyes move. Off: every bot face is drawn in 3D as it moves.">
-              Bots use less GPU using 2D hybrid rendering
-            </span>
-          }
-          control={
-            <Switch
-              id="labs-hybrid-bot-faces"
-              label="Performance"
-              checked={settings.experimental.hybridBotFaces === true}
-              onChange={(hybridBotFaces) => void onUpdate({ experimental: { hybridBotFaces } })}
-            />
-          }
-        />
-        <SettingsRow
           title="Sidebar animations"
           anchor="labs-sidebar-animations"
           htmlFor="labs-sidebar-animations"

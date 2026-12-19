@@ -48,14 +48,14 @@ beforeAll(async () => {
   git('add', 'file.txt')
   git('commit', '-q', '-m', 'one')
 
-  t = await linked()
+  t = await linked({ startDaemons: true })
   projectId = t.owner.projects.openProject(repo).id
   const models = t.owner.providerAuth.models
   const provider = models.getProviders().find((entry) => models.getModels(entry.id).some((model) => model.api === 'anthropic-messages'))!
   const model = models.getModels(provider.id).find((entry) => entry.api === 'anthropic-messages')!
   vi.spyOn(t.owner.providerAuth, 'has').mockReturnValue(true)
   vi.spyOn(models, 'getAuth').mockResolvedValue({ apiKey: 'deterministic-fixture-only' } as never)
-  t.owner.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+  t.owner.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
   const pi = piAdapter(() => 'Done')
   const scripted = pi.startTurn.bind(pi)
   pi.startTurn = async (input, sink, control, host) => {

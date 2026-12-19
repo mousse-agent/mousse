@@ -78,7 +78,7 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
     providerRef: (ref) => void refs.push(ref), steerAccepted: noop, providerMetrics: noop, lineEdits: noop
   }
   const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: noop }
-  const host: AdapterHost = { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => text } }
+  const host: AdapterHost = { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text } }
   return { input, sink, ctl, host, controller, refs }
 }
 

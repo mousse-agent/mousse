@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
@@ -24,17 +24,18 @@ import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { testHarness } from '../../src/mms/run/testkit/harness'
-import { piAdapter } from './phase6Fixture'
+import { holdTurnStarts, piAdapter } from './phase6Fixture'
 
-function createOrchestrator(home: string, store: ThreadDataStore): OrchestratorService {
+function createOrchestrator(home: string, store: ThreadDataStore, engine: RunEngine): OrchestratorService {
   process.env.MOUSSE_HOME = home
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(),
     new TaskQueue(),
     new WorktreeManager(home),
     new PtyManager(),
     // The profile's default model is a pi instance; a turn with no selection runs it.
-    { get: () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, llmProvider: 'openai', model: 'gpt-x' } }) } as never,
+    { get: () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-x' } }) } as never,
     {} as never
   )
   orch.setThreadStore(store)
@@ -44,10 +45,8 @@ function createOrchestrator(home: string, store: ThreadDataStore): OrchestratorS
 /** Boots an engine with a worker and reconciler the way `MmsProfileServices.start` does. */
 function startEngine(
   orch: OrchestratorService,
-  home: string
+  engine: RunEngine
 ): { engine: RunEngine; worker: EffectWorker; reconciler: Reconciler } {
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-  orch.setRunEngine(engine)
   orch.recoverRunEngineOnBoot()
   const worker = new EffectWorker({
     outbox: engine.outbox,
@@ -96,8 +95,9 @@ describe('OrchestratorService over the Run Engine', () => {
     projectRepo = mkdtempSync(join(tmpdir(), 'mousse-bridge-repo-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
-    orch = createOrchestrator(home, store)
-    ;({ engine, worker, reconciler } = startEngine(orch, home))
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
+    orch = createOrchestrator(home, store, engine)
+    ;({ engine, worker, reconciler } = startEngine(orch, engine))
     forwarded.length = 0
     orch.on('run-event', (event: ThreadEvent) => forwarded.push(event))
     chatCalls = 0
@@ -121,11 +121,25 @@ describe('OrchestratorService over the Run Engine', () => {
     reconciler.stop()
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     rmSync(home, { recursive: true, force: true })
     rmSync(projectRepo, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
+  })
+
+  it('refuses an acknowledged send if its effect cannot be recorded', async () => {
+    const thread = store.createThread('Effect write failed')
+    vi.spyOn(engine.outbox, 'enqueue').mockImplementationOnce(() => { throw new Error('Effect write failed') })
+
+    await expect(orch.send('first', false, { threadId: thread.id, awaitMode: 'ack' })).rejects.toThrow('Effect write failed')
+    expect(engine.listRuns(thread.id)).toMatchObject([{ status: 'cancelled' }])
+    expect(orch.getMessages(thread.id)).toEqual([])
+    expect(chatCalls).toBe(0)
+
+    releaseFirst()
+    await expect(orch.send('second', false, { threadId: thread.id })).resolves.toMatchObject({ message: expect.any(String) })
+    expect(chatCalls).toBe(1)
   })
 
   it('tracks a stopped turn and a queued follow-up as runs', async () => {
@@ -343,6 +357,38 @@ describe('OrchestratorService over the Run Engine', () => {
     expect(engine.getRun(runId)!.status).toBe('completed')
   }, 30_000)
 
+  it.each(['detached', 'stopped'] as const)('refuses a send while the worker is %s and accepts the retry once it runs', async (state) => {
+    const thread = store.createThread('Worker unavailable')
+    const options = { threadId: thread.id, clientRequestId: 'worker-retry', awaitMode: 'ack' as const }
+    await worker.stop()
+    if (state === 'detached') orch.attachEffectWorker(null)
+    await expect(orch.send('retry me', false, options)).rejects.toMatchObject({ code: 'run_worker_unavailable' })
+    expect(engine.listRuns(thread.id)).toEqual([])
+    expect(chatCalls).toBe(0)
+
+    worker.start()
+    orch.attachEffectWorker(worker)
+    releaseFirst()
+    const ack = await orch.send('retry me', false, options)
+    expect(ack.accepted).toBe(true)
+    await waitFor(() => engine.getRun(ack.runId!)?.status === 'completed', 10_000, 'the retried send to complete')
+    expect(chatCalls).toBe(1)
+  })
+
+  it('releases the sender when the worker stops before its effect starts', async () => {
+    const thread = store.createThread('Unclaimed start')
+    holdTurnStarts(engine, thread.id)
+    const sending = orch.send('pending start', false, { threadId: thread.id, clientRequestId: 'worker-stop' })
+    const rejected = expect(sending).rejects.toMatchObject({ code: 'profile_draining' })
+    await waitFor(() => engine.listRuns(thread.id).some((run) => effectStatuses(engine, thread.id, 'turn.start', run.runId).includes('pending')), 10_000, 'the pending start to be recorded')
+    await worker.stop()
+    await rejected
+    expect(chatCalls).toBe(0)
+    const [run] = engine.listRuns(thread.id)
+    expect(run).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
+    expect(effectStatuses(engine, thread.id, 'turn.start', run.runId)).toEqual(['pending', 'cancelled'])
+  })
+
   it("makes a replayed 'turn' send of a live run wait for the same result", async () => {
     const thread = store.createThread('replay-live')
     orch.getOrCreateSession(thread.id).projectCwd = projectRepo
@@ -375,7 +421,7 @@ describe('OrchestratorService over the Run Engine', () => {
     const session = orch.getOrCreateSession(thread.id)
     session.projectCwd = projectRepo
     releaseFirst()
-    // A run in `finalizing` whose legacy turn has already let go of the session.
+    // A run still in `finalizing` whose provider turn has already let go of the session.
     const sent = await engine.dispatch({
       kind: 'send',
       threadId: thread.id,
@@ -389,8 +435,17 @@ describe('OrchestratorService over the Run Engine', () => {
     // Keep the session busy so the late steer waits on the queue instead of draining at once.
     session.turnAdmitted = true
 
+    const enqueue = engine.outbox.enqueue.bind(engine.outbox)
+    vi.spyOn(engine.outbox, 'enqueue').mockImplementationOnce((input) => {
+      enqueue(input)
+      throw new Error('the steer effect could not be committed')
+    })
+    await expect(orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id)).rejects.toThrow('the steer effect could not be committed')
+    expect(effectStatuses(engine, thread.id, 'turn.steer', sent.runId)).toEqual([])
+    expect(orch.listQueue(thread.id)).toEqual([])
+
     const steer = await orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id)
-    expect(steer).toMatchObject({ status: 'accepted', runId: sent.runId })
+    expect(steer).toMatchObject({ status: 'accepted', runId: sent.runId, replayed: false })
     await waitFor(
       () => effectStatuses(engine, thread.id, 'turn.steer', sent.runId).at(-1) === 'succeeded',
       10_000,

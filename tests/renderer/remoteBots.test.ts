@@ -1576,14 +1576,6 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
   })
 
-  it('reads a picture from the web piece by piece from there when this computer\'s service is older', async () => {
-    vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('Unknown method'), { code: 'method_not_found' }))
-    await open(maker(), [message(1, { text: '![Map](https://example.com/map.png)' })])
-    await settle()
-    expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toContain('https://example.com/map.png')
-    expect(host.querySelector('img[alt="Map"]')).not.toBeNull()
-  })
-
   it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
     const address = 'https://example.com/ferry.jpg'
     vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))

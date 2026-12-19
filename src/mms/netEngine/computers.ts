@@ -62,10 +62,8 @@ export class EngineComputers {
   }
 
   /**
-   * Pins the computer a pairing's hello proved, and at its first proof records the row's `local_id` and endpoint as
-   * aliases of that computer (`legacy_alias`), so the mapping outlives the row. `taken`: another serving row is proven
-   * by the same computer (two endpoints say they are one computer); `changed`: the row was proven by another
-   * computer; `not_serving`: the row was removed. None of those pins anything.
+   * Pins the computer a pairing's hello proved. `taken`: another serving row is proven by the same computer.
+   * `changed`: the row was proven by another computer. `not_serving`: the row was removed.
    */
   pin(
     pairing: NodeId,
@@ -78,8 +76,7 @@ export class EngineComputers {
      */
     holder?: { may(holder: NodeId): boolean; done(holder: EnginePeerRow): void }
   ): 'pinned' | 'same' | 'taken' | 'changed' | 'not_serving' {
-    const row = this.peers.serving(pairing)
-    if (!row) return 'not_serving'
+    if (!this.peers.serving(pairing)) return 'not_serving'
     let fenced: EnginePeerRow | undefined
     const outcome = this.peers.computerTransaction((tx) => {
       const pinned = this.peers.computerColumn(pairing)
@@ -92,8 +89,6 @@ export class EngineComputers {
         fenced = older
       }
       tx.set(pairing, computer)
-      this.alias(tx, row.localId, computer, 'pairing')
-      this.alias(tx, row.endpoint, computer, 'endpoint')
       return 'pinned' as const
     })
     if (fenced) holder?.done(fenced)
@@ -162,21 +157,5 @@ export class EngineComputers {
 
   private failed(reason: ResolveReason, computer: ComputerId): Resolution & { outcome: 'failed' } {
     return { outcome: 'failed', reason, sentence: resolveSentence(reason, this.nameOf(computer)) }
-  }
-
-  /** The computer an old id (a pairing's `local_id`, or an endpoint) named, from `legacy_alias`. */
-  aliasOf(legacyId: string): ComputerId | undefined {
-    return this.peers.legacyAlias(legacyId)
-  }
-
-  /** The first answer for a legacy id is kept; a different later one is not applied (slice 8 reports it). */
-  private alias(
-    tx: Parameters<Parameters<EnginePeerStore['computerTransaction']>[0]>[0],
-    legacyId: string,
-    computer: ComputerId,
-    source: string
-  ): void {
-    if (!legacyId || tx.alias(legacyId)) return
-    tx.addAlias(legacyId, computer, source)
   }
 }

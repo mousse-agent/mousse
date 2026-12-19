@@ -37,7 +37,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   home = mkdtempSync(join(tmpdir(), 'mousse-user-theme-editor-'))
-  store = new SettingsStore(MousseConfigStore.load(home))
+  store = new SettingsStore(MousseConfigStore.loadProfile(home))
 })
 
 afterEach(() => {
@@ -84,7 +84,7 @@ describe('user themes in Settings → Appearance', () => {
     expect(store.get().appearance.userThemes[0]!.css).toBe('')
     act(() => button('Save').click())
 
-    const reloaded = new SettingsStore(MousseConfigStore.load(home)).get().appearance
+    const reloaded = new SettingsStore(MousseConfigStore.loadProfile(home)).get().appearance
     expect(reloaded.userThemes).toEqual([expect.objectContaining({ id: 'user-my-theme', name: 'Paper', base: 'light', css: '[data-mousse="sidebar"] { font-family: monospace }' })])
     expect(checked()).toEqual(['Paper'])
   })

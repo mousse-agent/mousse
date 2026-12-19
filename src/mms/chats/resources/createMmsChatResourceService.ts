@@ -128,7 +128,7 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
             actionOptions = { threadId: binding.threadId, turnId: `chat-terminal:${randomUUID()}`, actor: { kind: 'user' },
               conversationBranchId: metadata.conversationBranchId, workspacePath: binding.workspaceRoot, heldThreadLease: lease,
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              nativeContextBoundary: latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' },
+              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null },
               externalEffects: [{ kind: 'unknown', reversible: false, description: 'Shared terminal commands may affect external services or ignored files.' }] }
             // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
             startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
@@ -189,7 +189,7 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
             await actions.runCheckpointedAction({ threadId: binding.threadId, turnId: randomUUID(), actor: { kind: 'user' },
               conversationBranchId: metadata.conversationBranchId, workspacePath: binding.workspaceRoot, heldThreadLease: lease,
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              nativeContextBoundary: latest?.nativeContextBoundary ?? { messageIndex: 0, compactionGeneration: 0, fidelity: 'legacy' }
+              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
             }, mutate)
           } else mutate()
           return { status: 'saved', file: { path, content, revision: chatFileRevision(content) } }

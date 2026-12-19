@@ -67,6 +67,29 @@ describe('pull request methods through the daemon protocol', () => {
   /** The folder a call ran in, with Windows and macOS path spellings made comparable. */
   const normalized = (path: unknown) => String(path).replace(/\\/g, '/').toLowerCase()
 
+  it('keeps a watch when refreshing its link and ends it when the link changes to another PR', async () => {
+    vi.spyOn(mms.gitService.codeHost, 'getPullRequestDetail').mockImplementation(async (_folder, number) => detailOf({
+      identity: { host: 'github.com', nameWithOwner: 'acme/app', number }, number,
+      url: `https://github.com/acme/app/pull/${number}`
+    }))
+    vi.spyOn(mms.gitService.codeHost, 'viewerLogin').mockResolvedValue(null)
+    const project = mms.projects.openProject(f.repo)
+    const threadId = mms.threads.createThread('Watch PR', project.id).id
+    const link = (number: number) => client.request<{ thread: Thread }>('pullRequests.link', { threadId, number })
+    const status = () => client.request('pullRequests.watchStatus', { threadId })
+
+    await link(7)
+    await expect(client.request('pullRequests.watch', { threadId, watch: 'notify' }))
+      .resolves.toMatchObject({ status: { mode: 'notify', state: 'watching' } })
+    expect((await link(7)).thread.pullRequest).not.toHaveProperty('watch')
+    await expect(status()).resolves.toMatchObject({ status: { mode: 'notify', state: 'watching' } })
+
+    await link(8)
+    await expect(status()).resolves.toMatchObject({ status: { mode: 'off', state: 'off' } })
+    await link(7)
+    await expect(status()).resolves.toMatchObject({ status: { mode: 'off', state: 'ended', ended: { reason: 'unlinked' } } })
+  })
+
   describe('merging and closing a pull request', () => {
     it('merges with the method the host offers, in the thread\'s own worktree, passing the shown head', async () => {
       const method = vi.spyOn(mms.gitService.codeHost, 'defaultMergeMethod').mockResolvedValue('merge')

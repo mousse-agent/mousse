@@ -34,8 +34,7 @@ export const INSTALL_OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
 }
 
 /** Why the binary does not run. `override_not_found` never falls back to PATH. */
-/** `replaced`: Mousse no longer runs this kind of entry (`HarnessDriver.replacedBy`); it stays off. */
-export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed' | 'replaced'
+export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed'
 
 export interface InstanceBinary {
   /** Resolved executable; absent when nothing was found. */
@@ -98,17 +97,12 @@ export type NextStepAction =
   | 'recheck'
   | 'sign_in'
   | 'update'
-  /** A Mousse update retired the entry's route: move to the agent that replaces it. */
-  | 'move'
 
 export interface NextStep {
   action: NextStepAction
   label: string
   /** A command the user can copy (advisory update, terminal sign-in). */
   command?: string
-  /** The headline and the explanation of a persistent prompt (`move`). */
-  title?: string
-  detail?: string
 }
 
 export interface InstanceEnabled {
@@ -295,13 +289,6 @@ export interface InstanceSnapshot {
    * uses it when it names the same action the status calls for.
    */
   nextStep?: NextStep
-  /**
-   * An older Mousse version changed this provider's settings in its own settings file, found when
-   * Mousse started: `older_applied` took them over (shown until the next start or a change);
-   * `older_conflict` kept this version's and offers "Use the older settings"
-   * (`configure({ useOlderSettings: true })`) until the user picks or saves.
-   */
-  settingsNotice?: { kind: 'older_applied' | 'older_conflict'; message: string }
   /** The entry's agent telemetry; absent on older daemons. */
   telemetry?: InstanceTelemetry
   /**
@@ -349,8 +336,7 @@ const DEFAULT_STEPS: Record<NextStepAction, string> = {
   fix_override: 'Change path',
   recheck: 'Check again',
   sign_in: 'Sign in',
-  update: 'Update',
-  move: 'Move'
+  update: 'Update'
 }
 
 function step(snapshot: InstanceSnapshot, action: NextStepAction, label = DEFAULT_STEPS[action]): NextStep {
@@ -358,9 +344,8 @@ function step(snapshot: InstanceSnapshot, action: NextStepAction, label = DEFAUL
   return hint?.action === action ? hint : { action, label }
 }
 
-/** A retired entry has no sign-in to offer: signed out, its step stays Move. */
 function signInStep(snapshot: InstanceSnapshot, label?: string): NextStep {
-  return snapshot.nextStep?.action === 'move' ? snapshot.nextStep : step(snapshot, 'sign_in', label)
+  return step(snapshot, 'sign_in', label)
 }
 
 function updateStep(snapshot: InstanceSnapshot): NextStep | null {
@@ -390,21 +375,6 @@ const STALE_DETAIL = 'The last check did not finish. Showing the last good statu
  */
 export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
   const { enabled, install, runs, auth } = snapshot
-
-  // Retired by a Mousse update: nothing runs on it, on or off, and Move is the one step.
-  if (runs.state === 'no' && snapshot.nextStep?.action === 'move') {
-    return {
-      headline: snapshot.nextStep.title ?? 'Retired',
-      detail: snapshot.nextStep.detail ?? runs.message ?? null,
-      tone: 'warning',
-      nextStep: snapshot.nextStep
-    }
-  }
-
-  // A kind Mousse no longer runs: off for good, with where to go instead and nothing to turn on.
-  if (runs.state === 'no' && runs.failure === 'replaced') {
-    return { headline: 'Disabled', detail: runs.message ?? null, tone: 'disabled', nextStep: null }
-  }
 
   if (!enabled.effective) {
     return {

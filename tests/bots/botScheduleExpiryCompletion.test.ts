@@ -43,8 +43,6 @@ it.each([false, true])('an executing run reports after expiry without a wall car
   f.book.update(f.scheduler.getJob(schedule.jobId)!, { tellMe: 'needs_you' })
   await f.tickSchedules(new Date(T0 + 5 * MIN))
   const row = ownRun(), turn = await start(f, row.id)
-  const events: Array<{ message: { kind: string }; quiet?: true }> = []
-  f.bots.events.on('message', event => events.push(event))
   await f.tickSchedules(new Date(T0 + 8 * MIN))
   expect(f.store.activation(row.id)!.status).toBe('running')
   // A late schedule_done is harmless: expiry already ended it and owns the quiet line.
@@ -53,7 +51,8 @@ it.each([false, true])('an executing run reports after expiry without a wall car
   f.automationRuns.report({ threadId: '', activationId: row.id }, 'fyi', 'Checked.')
   await finish(f, turn.payload, 'completed', { text: 'Checked.' })
   expect(chatOf(f, botId).filter(message => message.activationId === row.id).some(message => message.ask)).toBe(false)
-  expect(chatOf(f, botId).some(message => message.kind === 'run_report' && message.text === 'Checked.')).toBe(true)
-  expect(events.find(event => event.message.kind === 'run_report')).toMatchObject({ quiet: true })
+  const report = chatOf(f, botId).find(message => message.kind === 'run_report' && message.text === 'Checked.')
+  expect(report).toBeDefined()
+  expect(f.store.message(report!.id)?.tell).toBe('later')
   expect(notices()).toEqual(['‘Inbox check’ ended, as planned.'])
 })

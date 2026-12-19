@@ -11,7 +11,6 @@ import { claudeSandboxStartFailure } from '../../bots/sandbox/claudeSupport'
 import { claudeHelperFolders } from '../../bots/sandbox/linuxHelpers'
 import { heldToolEnv } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
-import { canonicalToolCall } from '../../../shared/toolAliases'
 import { runtimeExpandedPath } from '../../bots/authority/botAuthority'
 import { mousseTempEntries } from '../../data/closedPlaces'
 import { neutralToolIdempotent, neutralToolsOf, type NativeToolTable, type NeutralTool } from '../../../shared/harness/tools'
@@ -843,11 +842,10 @@ export class ClaudeLockedGate {
       case 'unknown':
         return { ok: false, reason: wallMessage({ kind: 'tool', tool: toolName }) }
       case 'app': {
-        // The call as Mousse's server will run it: an old name is its new tool with that variant's arguments, and a tool
-        // of variants (`request_answer`) is the variant its request is, which the bot's grant names.
+        // The registry resolves the call's authorization variant from its arguments.
         const resolved = this.turn.resolveAppCall?.(classified.tool, args)
         if (resolved && 'refused' in resolved) return { ok: false, reason: readRefusal(resolved.refused.text)?.message ?? resolved.refused.text }
-        const call = resolved ?? { ...canonicalToolCall(classified.tool, withoutTransportFields(args)), variant: undefined }
+        const call = resolved ?? { name: classified.tool, args, variant: undefined }
         const refusal = botAppToolRefusal(authority, call.variant ?? call.name, withoutTransportFields(call.args))
         return refusal ? { ok: false, reason: refusal } : { ok: true, classified }
       }

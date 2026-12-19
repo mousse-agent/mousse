@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NO_COMPUTERS, refreshComputers, routedThreadsOn, useComputersStore } from '../../src/renderer/lib/computers'
+import { NO_COMPUTERS, refreshComputers, useComputersStore } from '../../src/renderer/lib/computers'
 import type { Device } from '../../src/renderer/lib/netDevices'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
@@ -17,18 +17,6 @@ const device = (patch: Partial<Device> = {}): Device => ({
   ...patch
 })
 
-describe('threads of other computers are routed', () => {
-  it('needs Bridge and the routing flag, and treats a daemon without the flag as off', () => {
-    const features = (netBridge: boolean, netBridgeThreads?: boolean) => ({ features: { netBridge, netSpaces: false, ...(netBridgeThreads === undefined ? {} : { netBridgeThreads }) } }) as never
-    expect(routedThreadsOn(features(true, true))).toBe(true)
-    expect(routedThreadsOn(features(true, false))).toBe(false)
-    expect(routedThreadsOn(features(false, true))).toBe(false)
-    expect(routedThreadsOn(features(true))).toBe(false)
-    expect(routedThreadsOn({} as never)).toBe(false)
-    expect(routedThreadsOn(undefined)).toBe(false)
-  })
-})
-
 describe('reading the computers', () => {
   const asked: string[] = []
   let status: Record<string, unknown>
@@ -37,7 +25,7 @@ describe('reading the computers', () => {
   beforeEach(() => {
     engine = undefined
     asked.length = 0
-    status = { enabled: true, self: { node: 'nod_self' }, keystore: 'unlocked', features: { netBridge: true, netSpaces: true, netBridgeThreads: true } }
+    status = { enabled: true, self: { node: 'nod_self' }, keystore: 'unlocked' }
     nodes = [device(), device({ node: 'nod_self' as Device['node'], self: true })]
     useComputersStore.setState(NO_COMPUTERS)
     ;(globalThis as { window?: unknown }).window = {

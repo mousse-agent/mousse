@@ -18,7 +18,6 @@ import { NetError, STORE_TXN_MAX_BYTES, STORE_TXN_MAX_ROWS } from '../../../shar
 import type { Clock } from '../contracts'
 import { systemClock } from '../clock'
 import { canonicalJson } from '../sync/codec'
-import { accessPreset } from '../../../shared/net/accessPresets'
 import { syncDirectory } from './directorySync'
 
 export type StoreFault = (point: string) => void
@@ -78,6 +77,27 @@ export function netDirectory(profileDir: string, create = true): string | undefi
   return directory
 }
 
+function assertDatabaseFile(path: string): void {
+  if (existsSync(path) && !lstatSync(path).isFile())
+    fail('forbidden', 'Net database is not an owned regular file.')
+}
+
+/** Keychain recovery may set the folder aside only after recognizing the database it holds. */
+export function assertNetSchemaBeforeMove(profileDir: string): void {
+  const directory = netDirectory(profileDir, false)
+  if (!directory) return
+  const path = join(directory, 'net.db')
+  if (!existsSync(path)) return
+  assertDatabaseFile(path)
+  const database = new DatabaseSync(path, { readOnly: true })
+  try {
+    database.exec('PRAGMA busy_timeout=5000; BEGIN')
+    checkSchema(database, existsSync(join(directory, 'ledger-established')))
+  } finally {
+    database.close()
+  }
+}
+
 /** One connection and one transaction boundary for every participating ledger. */
 export class NetDatabase {
   readonly database: DatabaseSync
@@ -104,53 +124,37 @@ export class NetDatabase {
         'Net storage encountered corruption; explicit ledger recovery is required.'
       )
     const established = join(this.directory, 'ledger-established')
-    if (!existsSync(this.path) && existsSync(established))
+    const wasEstablished = existsSync(established)
+    if (!existsSync(this.path) && wasEstablished)
       fail(
         'storage_corrupt',
         'An established net ledger is missing or quarantined; explicit recovery is required.'
       )
-    if (
-      existsSync(this.path) &&
-      (!lstatSync(this.path).isFile() || lstatSync(this.path).isSymbolicLink())
-    )
-      fail('forbidden', 'Net database is not an owned regular file.')
+    assertDatabaseFile(this.path)
     this.database = new DatabaseSync(this.path)
     try {
-      chmodSync(this.path, 0o600)
-      // A new database gives back the pages it frees (`reclaim`); this takes effect only before its first table, and
-      // an older one is set to it once by a rewrite (`rewriteToReclaim`).
-      this.database.exec(
-        'PRAGMA auto_vacuum=INCREMENTAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;'
-      )
-      const integrity = this.database.prepare('PRAGMA quick_check').all()
-      if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
-        fail('storage_corrupt', 'Net database failed its integrity check; recovery is required.')
-      const version = Number(this.database.prepare('PRAGMA user_version').get()!.user_version)
-      if (version > NET_SCHEMA_VERSION) fail('downgrade_unsupported', 'Net database has a newer schema.')
+      this.database.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
+      // SQLite needs this setting before the first write transaction on an empty database.
+      if (!wasEstablished && isEmptySchema(this.database))
+        this.database.exec('PRAGMA auto_vacuum=INCREMENTAL')
       this.database.exec('BEGIN IMMEDIATE')
       try {
-        // A store this transaction creates is born with every one-time step already done.
-        const created = !this.database
-          .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_schema_migrations'")
-          .get()
-        this.database.exec(SCHEMA)
-        this.addMissingColumns()
-        this.migrateBotLevels()
-        if (created)
-          for (const marker of BORN_MARKERS)
-            this.database
-              .prepare('INSERT OR IGNORE INTO net_local_markers VALUES(?,?)')
-              .run(marker, integer(this.clock.now()))
-        for (let step = 1; step <= NET_SCHEMA_VERSION; step++)
-          this.database
-            .prepare('INSERT OR IGNORE INTO net_schema_migrations VALUES(?,?)')
-            .run(step, integer(this.clock.now()))
-        this.checkpoint('database.migration.beforeCommit')
-        this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}; COMMIT`)
+        const initialize = checkSchema(this.database, wasEstablished)
+        const integrity = this.database.prepare('PRAGMA quick_check').all()
+        if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
+          fail('storage_corrupt', 'Net database failed its integrity check; recovery is required.')
+        if (initialize) {
+          this.database.exec(SCHEMA)
+          this.database.exec(`PRAGMA user_version=${NET_SCHEMA_VERSION}`)
+          this.checkpoint('database.initialize.beforeCommit')
+        }
+        this.database.exec('COMMIT')
       } catch (error) {
         this.database.exec('ROLLBACK')
         throw error
       }
+      chmodSync(this.path, 0o600)
+      this.database.exec('PRAGMA journal_mode=WAL')
       // A stage is never authority after a restart. Delete in bounded batches.
       for (;;) {
         const rows = this.database
@@ -194,72 +198,6 @@ export class NetDatabase {
       }
       throw translated
     }
-  }
-
-  /**
-   * Columns added after a table first shipped. Each is added only when the table lacks it, with a default
-   * that is the safe value, and `user_version` does not move: an older build still reads and writes the
-   * table (it names its columns, and the new one takes its default), so a profile can go back to it.
-   */
-  private addMissingColumns(): void {
-    const has = (table: string, column: string): boolean =>
-      this.database
-        .prepare(`PRAGMA table_info(${table})`)
-        .all()
-        .some((row) => row.name === column)
-    // "Editor connections from this device": off for every device that already has a row.
-    if (!has('net_node_policy', 'editor'))
-      this.database.exec(
-        'ALTER TABLE net_node_policy ADD COLUMN editor INTEGER NOT NULL DEFAULT 0 CHECK(editor IN (0,1))'
-      )
-    // "Bots on this computer" for each device, as builds before bot levels kept it: on for every device that already
-    // has a row, as before the switch. `migrateBotLevels` then turns it into a level.
-    if (!has('net_node_policy', 'bots'))
-      this.database.exec(
-        'ALTER TABLE net_node_policy ADD COLUMN bots INTEGER NOT NULL DEFAULT 1 CHECK(bots IN (0,1))'
-      )
-    // Which threads a device's agents may change here: the threads they started, for every device that already has a row.
-    if (!has('net_node_policy', 'agent_reach'))
-      this.database.exec(
-        "ALTER TABLE net_node_policy ADD COLUMN agent_reach TEXT NOT NULL DEFAULT 'launched'"
-      )
-    // "Work on threads from this device": on for every device that already has a row, as before the switch.
-    if (!has('net_node_policy', 'work'))
-      this.database.exec(
-        'ALTER TABLE net_node_policy ADD COLUMN work INTEGER NOT NULL DEFAULT 1 CHECK(work IN (0,1))'
-      )
-    // Who made a routed call: null for a person on the device, `agent` for a call marked as an agent's.
-    if (!has('bridge_audit', 'actor'))
-      this.database.exec('ALTER TABLE bridge_audit ADD COLUMN actor TEXT')
-  }
-
-  /**
-   * Schema 2: each device's bot access becomes a level (`off`, `use` or `full`) in place of the on/off "Bots on this
-   * computer" switch. Off stays off. On becomes Full for a device at Full control (`accessPresetOf`, which the bot level
-   * never decides) and Use for every other, so no device gains a right it did not have. A device with no row keeps the
-   * default, Use; one that "Share bots with other devices" off left out without a row is switched off by
-   * `NetService.keepBotsUnshared` at each start while its marker stays. The table is rebuilt in the open transaction,
-   * since SQLite can't change a column's type or check. Only while the column is still a number, so it runs once.
-   */
-  private migrateBotLevels(): void {
-    const column = this.database
-      .prepare('PRAGMA table_info(net_node_policy)')
-      .all()
-      .find((row) => row.name === 'bots')
-    if (!column || String(column.type).toUpperCase() !== 'INTEGER') return
-    const full = accessPreset('full').fields
-    this.database.exec(nodePolicyTable('net_node_policy_levels'))
-    this.database
-      .prepare(
-        'INSERT INTO net_node_policy_levels(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) ' +
-          "SELECT node,blocked,max_permission_mode,terminal,editor,CASE WHEN bots IS NOT 1 THEN 'off' " +
-          "WHEN work=? AND terminal=? AND editor=? AND max_permission_mode=? AND agent_reach=? THEN 'full' ELSE 'use' END," +
-          'agent_reach,work,created_at FROM net_node_policy'
-      )
-      .run(full.work ? 1 : 0, full.terminal ? 1 : 0, full.editor ? 1 : 0, full.maxPermissionMode, full.agentReach)
-    this.database.exec(
-      'DROP TABLE net_node_policy; ALTER TABLE net_node_policy_levels RENAME TO net_node_policy'
-    )
   }
 
   get inTransaction(): boolean {
@@ -494,62 +432,108 @@ export class NetDatabase {
   }
 }
 
-/**
- * One-time steps a store records as done in `net_local_markers`, kept out of `user_version` so an older build still
- * opens the store. A new store is born with all of them.
- */
-export const CONNECTIONS_MARKER = 'connections.v1'
-const BORN_MARKERS = [CONNECTIONS_MARKER]
-
-/**
- * The schema `user_version` this build writes; a database with a newer one is refused. 2: bot levels in
- * `net_node_policy` (`migrateBotLevels`).
- */
+/** Layout of the current Net tables, also used by databases that still hold retired metadata. */
 export const NET_SCHEMA_VERSION = 2
 
-/** What this computer lets each other device do here (`SqliteNodePolicy`), named so the bot level migration can rebuild it. */
-const nodePolicyTable = (name: string): string =>
-  `CREATE TABLE IF NOT EXISTS ${name}(node TEXT PRIMARY KEY, blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), max_permission_mode TEXT NOT NULL, terminal INTEGER NOT NULL CHECK(terminal IN (0,1)), editor INTEGER NOT NULL DEFAULT 0 CHECK(editor IN (0,1)), bots TEXT NOT NULL DEFAULT 'use' CHECK(bots IN ('off','use','full')), agent_reach TEXT NOT NULL DEFAULT 'launched', work INTEGER NOT NULL DEFAULT 1 CHECK(work IN (0,1)), created_at INTEGER NOT NULL) STRICT;`
-
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS net_schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_streams(id TEXT PRIMARY KEY, descriptor TEXT NOT NULL, space_id TEXT, kind TEXT NOT NULL, epoch INTEGER NOT NULL, head INTEGER NOT NULL, cursor INTEGER NOT NULL, retained INTEGER NOT NULL, active_generation TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_generations(id TEXT PRIMARY KEY, stream TEXT NOT NULL REFERENCES net_streams(id), state TEXT NOT NULL, epoch INTEGER NOT NULL, through_seq INTEGER NOT NULL, projection INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_snapshot_progress(generation TEXT PRIMARY KEY REFERENCES net_generations(id) ON DELETE CASCADE, progress TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_records(generation TEXT NOT NULL REFERENCES net_generations(id), epoch INTEGER NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, recv_ts INTEGER NOT NULL, envelope BLOB NOT NULL, sig BLOB NOT NULL, PRIMARY KEY(generation,epoch,seq), UNIQUE(generation,id)) STRICT;
-CREATE TABLE IF NOT EXISTS net_event_ids(stream TEXT NOT NULL REFERENCES net_streams(id), id TEXT NOT NULL, epoch INTEGER NOT NULL, seq INTEGER NOT NULL, recv_ts INTEGER NOT NULL, payload_hash TEXT NOT NULL, signature_hash TEXT NOT NULL, PRIMARY KEY(stream,id)) STRICT;
-CREATE INDEX IF NOT EXISTS net_event_positions ON net_event_ids(stream,epoch,seq);
-CREATE INDEX IF NOT EXISTS net_record_positions ON net_records(epoch,seq);
+CREATE TABLE net_streams(id TEXT PRIMARY KEY, descriptor TEXT NOT NULL, space_id TEXT, kind TEXT NOT NULL, epoch INTEGER NOT NULL, head INTEGER NOT NULL, cursor INTEGER NOT NULL, retained INTEGER NOT NULL, active_generation TEXT NOT NULL) STRICT;
+CREATE TABLE net_generations(id TEXT PRIMARY KEY, stream TEXT NOT NULL REFERENCES net_streams(id), state TEXT NOT NULL, epoch INTEGER NOT NULL, through_seq INTEGER NOT NULL, projection INTEGER NOT NULL) STRICT;
+CREATE TABLE net_snapshot_progress(generation TEXT PRIMARY KEY REFERENCES net_generations(id) ON DELETE CASCADE, progress TEXT NOT NULL) STRICT;
+CREATE TABLE net_records(generation TEXT NOT NULL REFERENCES net_generations(id), epoch INTEGER NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, recv_ts INTEGER NOT NULL, envelope BLOB NOT NULL, sig BLOB NOT NULL, PRIMARY KEY(generation,epoch,seq), UNIQUE(generation,id)) STRICT;
+CREATE TABLE net_event_ids(stream TEXT NOT NULL REFERENCES net_streams(id), id TEXT NOT NULL, epoch INTEGER NOT NULL, seq INTEGER NOT NULL, recv_ts INTEGER NOT NULL, payload_hash TEXT NOT NULL, signature_hash TEXT NOT NULL, PRIMARY KEY(stream,id)) STRICT;
+CREATE INDEX net_event_positions ON net_event_ids(stream,epoch,seq);
+CREATE INDEX net_record_positions ON net_records(epoch,seq);
 -- Its row id is a cursor handed to callers: the TEXT primary key keeps it across a VACUUM (see rewriteToReclaim).
-CREATE TABLE IF NOT EXISTS net_outbox(id TEXT PRIMARY KEY, stream TEXT NOT NULL, space_id TEXT, envelope BLOB NOT NULL, sig BLOB NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, created_at INTEGER NOT NULL, error TEXT, epoch INTEGER, seq INTEGER) STRICT;
-CREATE INDEX IF NOT EXISTS net_outbox_stream ON net_outbox(stream,created_at,id);
-CREATE TABLE IF NOT EXISTS net_executions(id TEXT PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, trigger TEXT NOT NULL, payload_hash TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, result TEXT, error TEXT, binding TEXT, UNIQUE(scope,target,trigger)) STRICT;
-CREATE TABLE IF NOT EXISTS net_budget_config(bot TEXT NOT NULL, space TEXT NOT NULL, units INTEGER NOT NULL, PRIMARY KEY(bot,space)) STRICT;
-CREATE TABLE IF NOT EXISTS net_budget_daily(bot TEXT NOT NULL, space TEXT NOT NULL, day INTEGER NOT NULL, units INTEGER NOT NULL, spent INTEGER NOT NULL, PRIMARY KEY(bot,space,day)) STRICT;
-CREATE TABLE IF NOT EXISTS net_budget_reservations(execution TEXT PRIMARY KEY REFERENCES net_executions(id), bot TEXT NOT NULL, space TEXT NOT NULL, day INTEGER NOT NULL, ceiling INTEGER NOT NULL, settled INTEGER) STRICT;
-CREATE TABLE IF NOT EXISTS net_budget_calls(execution TEXT NOT NULL REFERENCES net_budget_reservations(execution), id TEXT NOT NULL, maximum INTEGER NOT NULL, spent INTEGER, PRIMARY KEY(execution,id)) STRICT;
-CREATE TABLE IF NOT EXISTS net_blobs(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, sealed INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_blob_orphans(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_blob_gc(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_blob_refs(blob TEXT NOT NULL REFERENCES net_blobs(id), stream TEXT NOT NULL REFERENCES net_streams(id), event TEXT NOT NULL, PRIMARY KEY(blob,stream,event)) STRICT;
-CREATE TABLE IF NOT EXISTS net_uploads(id TEXT PRIMARY KEY, blob TEXT NOT NULL, bytes INTEGER NOT NULL, sealed INTEGER NOT NULL, offset INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_quota_config(scope TEXT PRIMARY KEY, units INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_quota_reservations(scope TEXT NOT NULL REFERENCES net_quota_config(scope), id TEXT NOT NULL, units INTEGER NOT NULL, released INTEGER NOT NULL, PRIMARY KEY(scope,id)) STRICT;
-CREATE TABLE IF NOT EXISTS net_rate_config(scope TEXT NOT NULL, principal TEXT NOT NULL, max_units INTEGER NOT NULL, window_ms INTEGER NOT NULL, last_now INTEGER NOT NULL, PRIMARY KEY(scope,principal)) STRICT;
-CREATE TABLE IF NOT EXISTS net_rate_charges(scope TEXT NOT NULL, principal TEXT NOT NULL, id TEXT NOT NULL, created_at INTEGER NOT NULL, units INTEGER NOT NULL, PRIMARY KEY(scope,principal,id), FOREIGN KEY(scope,principal) REFERENCES net_rate_config(scope,principal)) STRICT;
-CREATE INDEX IF NOT EXISTS net_rate_window ON net_rate_charges(scope,principal,created_at);
-${nodePolicyTable('net_node_policy')}
-CREATE TABLE IF NOT EXISTS bridge_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, node TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('change','refused')), method TEXT NOT NULL, thread TEXT, project TEXT, outcome TEXT NOT NULL, actor TEXT) STRICT;
-CREATE INDEX IF NOT EXISTS bridge_audit_node ON bridge_audit(node,kind,id);
-CREATE TABLE IF NOT EXISTS bridge_audit_reads(node TEXT NOT NULL, hour INTEGER NOT NULL, calls INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(node,hour)) STRICT;
-CREATE TABLE IF NOT EXISTS remote_thread_order(node TEXT NOT NULL, thread TEXT NOT NULL, position REAL NOT NULL, PRIMARY KEY(node,thread)) STRICT;
-CREATE TABLE IF NOT EXISTS remote_thread_opened(node TEXT NOT NULL, thread TEXT NOT NULL, opened_at INTEGER NOT NULL, PRIMARY KEY(node,thread)) STRICT;
-CREATE TABLE IF NOT EXISTS net_local_markers(name TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_connections(node TEXT PRIMARY KEY, state TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_lan_port(singleton INTEGER PRIMARY KEY CHECK(singleton=1), port INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_lan_last_address(node TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS remote_lists_cache(node TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, snapshot TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS net_update_rollout(singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL) STRICT;
--- What the account's authority last said each device is (\`AuthorityNodeKinds\`); an older build ignores it.
-CREATE TABLE IF NOT EXISTS net_authority_node_kinds(node TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('computer','phone')), authority TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE TABLE net_outbox(id TEXT PRIMARY KEY, stream TEXT NOT NULL, space_id TEXT, envelope BLOB NOT NULL, sig BLOB NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, created_at INTEGER NOT NULL, error TEXT, epoch INTEGER, seq INTEGER) STRICT;
+CREATE INDEX net_outbox_stream ON net_outbox(stream,created_at,id);
+CREATE TABLE net_executions(id TEXT PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, trigger TEXT NOT NULL, payload_hash TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, result TEXT, error TEXT, binding TEXT, UNIQUE(scope,target,trigger)) STRICT;
+CREATE TABLE net_budget_config(bot TEXT NOT NULL, space TEXT NOT NULL, units INTEGER NOT NULL, PRIMARY KEY(bot,space)) STRICT;
+CREATE TABLE net_budget_daily(bot TEXT NOT NULL, space TEXT NOT NULL, day INTEGER NOT NULL, units INTEGER NOT NULL, spent INTEGER NOT NULL, PRIMARY KEY(bot,space,day)) STRICT;
+CREATE TABLE net_budget_reservations(execution TEXT PRIMARY KEY REFERENCES net_executions(id), bot TEXT NOT NULL, space TEXT NOT NULL, day INTEGER NOT NULL, ceiling INTEGER NOT NULL, settled INTEGER) STRICT;
+CREATE TABLE net_budget_calls(execution TEXT NOT NULL REFERENCES net_budget_reservations(execution), id TEXT NOT NULL, maximum INTEGER NOT NULL, spent INTEGER, PRIMARY KEY(execution,id)) STRICT;
+CREATE TABLE net_blobs(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, sealed INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE net_blob_orphans(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE net_blob_gc(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL) STRICT;
+CREATE TABLE net_blob_refs(blob TEXT NOT NULL REFERENCES net_blobs(id), stream TEXT NOT NULL REFERENCES net_streams(id), event TEXT NOT NULL, PRIMARY KEY(blob,stream,event)) STRICT;
+CREATE TABLE net_uploads(id TEXT PRIMARY KEY, blob TEXT NOT NULL, bytes INTEGER NOT NULL, sealed INTEGER NOT NULL, offset INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE net_quota_config(scope TEXT PRIMARY KEY, units INTEGER NOT NULL) STRICT;
+CREATE TABLE net_quota_reservations(scope TEXT NOT NULL REFERENCES net_quota_config(scope), id TEXT NOT NULL, units INTEGER NOT NULL, released INTEGER NOT NULL, PRIMARY KEY(scope,id)) STRICT;
+CREATE TABLE net_rate_config(scope TEXT NOT NULL, principal TEXT NOT NULL, max_units INTEGER NOT NULL, window_ms INTEGER NOT NULL, last_now INTEGER NOT NULL, PRIMARY KEY(scope,principal)) STRICT;
+CREATE TABLE net_rate_charges(scope TEXT NOT NULL, principal TEXT NOT NULL, id TEXT NOT NULL, created_at INTEGER NOT NULL, units INTEGER NOT NULL, PRIMARY KEY(scope,principal,id), FOREIGN KEY(scope,principal) REFERENCES net_rate_config(scope,principal)) STRICT;
+CREATE INDEX net_rate_window ON net_rate_charges(scope,principal,created_at);
+CREATE TABLE net_node_policy(node TEXT PRIMARY KEY, blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), max_permission_mode TEXT NOT NULL, terminal INTEGER NOT NULL CHECK(terminal IN (0,1)), editor INTEGER NOT NULL DEFAULT 0 CHECK(editor IN (0,1)), bots TEXT NOT NULL DEFAULT 'use' CHECK(bots IN ('off','use','full')), agent_reach TEXT NOT NULL DEFAULT 'launched', work INTEGER NOT NULL DEFAULT 1 CHECK(work IN (0,1)), created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE bridge_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, node TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('change','refused')), method TEXT NOT NULL, thread TEXT, project TEXT, outcome TEXT NOT NULL, actor TEXT) STRICT;
+CREATE INDEX bridge_audit_node ON bridge_audit(node,kind,id);
+CREATE TABLE bridge_audit_reads(node TEXT NOT NULL, hour INTEGER NOT NULL, calls INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(node,hour)) STRICT;
+CREATE TABLE remote_thread_order(node TEXT NOT NULL, thread TEXT NOT NULL, position REAL NOT NULL, PRIMARY KEY(node,thread)) STRICT;
+CREATE TABLE remote_thread_opened(node TEXT NOT NULL, thread TEXT NOT NULL, opened_at INTEGER NOT NULL, PRIMARY KEY(node,thread)) STRICT;
+CREATE TABLE net_connections(node TEXT PRIMARY KEY, state TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE TABLE net_lan_port(singleton INTEGER PRIMARY KEY CHECK(singleton=1), port INTEGER NOT NULL) STRICT;
+CREATE TABLE net_lan_last_address(node TEXT PRIMARY KEY, address TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE TABLE remote_lists_cache(node TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, snapshot TEXT NOT NULL) STRICT;
+CREATE TABLE net_update_rollout(singleton INTEGER PRIMARY KEY CHECK(singleton=1), value TEXT NOT NULL) STRICT;
+-- What the account's authority last said each device is (\`AuthorityNodeKinds\`).
+CREATE TABLE net_authority_node_kinds(node TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('computer','phone')), authority TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 `
+
+function schemaVersion(database: DatabaseSync): number {
+  return Number(database.prepare('PRAGMA user_version').get()!.user_version)
+}
+
+function isEmptySchema(database: DatabaseSync): boolean {
+  return (
+    schemaVersion(database) === 0 &&
+    !database.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()
+  )
+}
+
+function schemaObjects(database: DatabaseSync) {
+  return database
+    .prepare('SELECT name, tbl_name, type, sql FROM sqlite_schema WHERE sql IS NOT NULL')
+    .all()
+}
+
+function schemaSql(sql: string): string {
+  // SQLite quotes a table name when ALTER TABLE renames it. The definition is otherwise the same.
+  return sql.replace(/^(CREATE TABLE )"([a-z_]+)"/, '$1$2')
+}
+
+let currentDefinitions: ReadonlyMap<string, string> | undefined
+function schemaDefinitions(): ReadonlyMap<string, string> {
+  if (!currentDefinitions) {
+    const reference = new DatabaseSync(':memory:')
+    try {
+      reference.exec(SCHEMA)
+      currentDefinitions = new Map(
+        schemaObjects(reference).map((row) => [String(row.name), String(row.sql)])
+      )
+    } finally {
+      reference.close()
+    }
+  }
+  return currentDefinitions
+}
+
+/** Returns true when the caller may create the schema in an empty file. */
+function checkSchema(database: DatabaseSync, established: boolean): boolean {
+  const version = schemaVersion(database)
+  if (version > NET_SCHEMA_VERSION) fail('downgrade_unsupported', 'Net database has a newer schema.')
+  if (!established && isEmptySchema(database)) return true
+  if (version !== NET_SCHEMA_VERSION)
+    fail('unsupported_version', 'Net database has an unsupported schema version.')
+
+  // Several services own additional tables in this file. Check the Net store's definitions without touching
+  // their tables or any retired metadata, and before startup recovery can remove any staging rows.
+  const definitions = schemaDefinitions()
+  const found = new Map<string, string>()
+  for (const row of schemaObjects(database)) {
+    const name = String(row.name)
+    if (definitions.has(name)) found.set(name, schemaSql(String(row.sql)))
+    else if (row.type === 'trigger' && definitions.has(String(row.tbl_name)))
+      fail('unsupported_version', `Net database has an unsupported definition for ${row.tbl_name}.`)
+  }
+  for (const [name, sql] of definitions)
+    if (found.get(name) !== sql)
+      fail('unsupported_version', `Net database has an unsupported definition for ${name}.`)
+  return false
+}

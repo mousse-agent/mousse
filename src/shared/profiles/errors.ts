@@ -7,10 +7,6 @@ export type ProfileErrorCode =
   | 'PROFILE_OWNERSHIP'
   | 'PROFILE_STATE'
   | 'INSTALLATION_UNINITIALIZED'
-  | 'MIGRATION_AMBIGUOUS'
-  | 'MIGRATION_VALIDATION'
-  | 'MIGRATION_FAULT'
-  | 'MIGRATION_LEASE'
 
 export class ProfileError extends Error {
   readonly code: ProfileErrorCode
@@ -60,19 +56,5 @@ export class ProfileOwnershipError extends ProfileError {
   constructor(message: string, details: Record<string, unknown> = {}) {
     super('PROFILE_OWNERSHIP', message, details)
     this.name = 'ProfileOwnershipError'
-  }
-}
-
-export class MigrationAmbiguityError extends ProfileError {
-  constructor(message: string, details: Record<string, unknown> = {}) {
-    super('MIGRATION_AMBIGUOUS', message, details)
-    this.name = 'MigrationAmbiguityError'
-  }
-}
-
-export class MigrationValidationError extends ProfileError {
-  constructor(message: string, details: Record<string, unknown> = {}) {
-    super('MIGRATION_VALIDATION', message, details)
-    this.name = 'MigrationValidationError'
   }
 }

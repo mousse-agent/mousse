@@ -118,7 +118,7 @@ it('cancels an admitted original request through its durable alias and bounds ac
 it('delivers the first turn of a remote thread when the hub attaches after the send has started', async () => {
   const f = await fixture()
   // The turn runs on the profile's default model, a pi instance over a scripted adapter.
-  f.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+  f.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
   scriptTurns(f.mms, async () => {
     await new Promise((resolve) => setTimeout(resolve, 400))
     return 'first reply'

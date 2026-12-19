@@ -53,20 +53,20 @@ describe('profiler settings', () => {
       const dir = home()
       // An earlier build: its notices switch under notifications, no profiler settings.
       writeFileSync(join(dir, 'mousse.conf'), JSON.stringify({ settings: { notifications: { threadCompletionSound: true, allRemoteThreads: false, ...(legacy === undefined ? {} : { memoryNotices: legacy }) } } }))
-      const store = new SettingsStore(MousseConfigStore.load(dir))
+      const store = new SettingsStore(MousseConfigStore.loadProfile(dir))
       expect(store.get().experimental.profiler).toEqual({ enabled: false })
       // Nothing shows while the profiler is off.
       expect(memoryNoticesEnabled(store.get())).toBe(false)
       // Turned on later, the notices follow the switch the person left.
       store.set({ experimental: { ...store.get().experimental, profiler: { ...store.get().experimental.profiler, enabled: true } } })
-      expect(memoryNoticesEnabled(new SettingsStore(MousseConfigStore.load(dir)).get())).toBe(noticesOnceOn)
+      expect(memoryNoticesEnabled(new SettingsStore(MousseConfigStore.loadProfile(dir)).get())).toBe(noticesOnceOn)
     }
   })
 })
 
 /** A service with one profile whose settings are a real store, and a protocol server that records its events. */
 function fakeService(dir: string) {
-  const settings = new SettingsStore(MousseConfigStore.load(dir))
+  const settings = new SettingsStore(MousseConfigStore.loadProfile(dir))
   const events: Array<{ type: string; data: unknown }> = []
   const domains = new DomainHandlerRegistry()
   const profile = {

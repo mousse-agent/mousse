@@ -42,7 +42,7 @@ export interface AgentEpisode {
   state: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted'
   createdAt: string
   completedAt?: string
-  result?: { receiptId?: string; resultSha?: string; nativeContextRevision?: number; reason?: string }
+  result?: { receiptId?: string; resultSha?: string; reason?: string }
 }
 
 export interface AgentEpisodeState {

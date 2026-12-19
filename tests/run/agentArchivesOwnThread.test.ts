@@ -24,7 +24,7 @@ import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
-const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
 /** What the scripted turn does after it called `thread_archive`. */
 type After = 'reply' | 'fail' | 'hold'
@@ -83,7 +83,7 @@ class ArchivingAdapter implements ProviderAdapter {
     }
     const text = `reply to ${input.prompt}`
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return { text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 

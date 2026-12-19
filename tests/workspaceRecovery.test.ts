@@ -187,8 +187,8 @@ describe('what a thread is waiting on', () => {
       const inFlight = liveCheckpointTest(f.thread)
       return describeRecovery(f.thread, await new ThreadWorkspaceManager(f.thread).verify(undefined, { inFlight }), { inFlight })
     }
-    const checkpointing = (state: 'prepared' | 'git_applied' | 'recovery_required', operationType = 'action-checkpoint') =>
-      new ThreadJournal(f.thread).append({ operationId: 'turn-end', operationType, state, ...(state === 'recovery_required' ? { details: { error: 'Error: snapshot failed' } } : {}) })
+    const checkpointing = (state: 'prepared' | 'git_applied' | 'recovery_required') =>
+      new ThreadJournal(f.thread).append({ operationId: 'turn-end', operationType: 'action-checkpoint', state, ...(state === 'recovery_required' ? { details: { error: 'Error: snapshot failed' } } : {}) })
 
     it('is not a pause while its turn holds the thread lease, in either in-flight state', async () => {
       await new ThreadWorkspaceManager(f.thread).provision('task', 'main', f.repo)
@@ -197,7 +197,7 @@ describe('what a thread is waiting on', () => {
         checkpointing('prepared')
         expect(await liveStatus()).toBeUndefined()
         expect((await new ThreadWorkspaceManager(f.thread).verify(undefined, { inFlight: liveCheckpointTest(f.thread) })).lifecycle).toBe('ready')
-        checkpointing('git_applied', 'change-checkpoint')
+        checkpointing('git_applied')
         expect(await liveStatus()).toBeUndefined()
         // Turn admission and recovery never pass the test: for them it is still waiting.
         expect(new ThreadWorkspaceManager(f.thread).hasPendingOperation()).toBe(true)
@@ -206,7 +206,7 @@ describe('what a thread is waiting on', () => {
         releaseExecutionLeaseHandle(lease)
       }
       // The lease is free and the record never finished: a leftover.
-      expect(await liveStatus()).toEqual({ kind: 'paused', reason: 'The change-checkpoint operation did not finish.', operationId: 'turn-end', operationType: 'change-checkpoint' })
+      expect(await liveStatus()).toEqual({ kind: 'paused', reason: 'The action-checkpoint operation did not finish.', operationId: 'turn-end', operationType: 'action-checkpoint' })
     })
 
     it('is a pause when the lease was left by an earlier instance of the daemon (a crash or a restart)', async () => {

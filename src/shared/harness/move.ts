@@ -1,5 +1,4 @@
 import type { HarnessDriverKind } from './types'
-import type { InstanceSnapshot } from './status'
 
 /**
  * Model APIs that now run as an agent (agent CLIs plan §5): a connected `pi:<provider>` entry offers
@@ -8,10 +7,7 @@ import type { InstanceSnapshot } from './status'
  */
 export const FOLDED_INTO_AGENT: Readonly<Record<string, HarnessDriverKind>> = Object.freeze({
   // Claude runs through Claude Code only: an Anthropic API key moves to Claude Code on that key.
-  anthropic: 'claude',
-  // Cursor's model API moves to Grok Build (the `cursor` kind).
-  cursor: 'cursor',
-  'openai-codex': 'codex'
+  anthropic: 'claude'
 })
 
 /** The agent a model API's provider id moves to, when it has one. */
@@ -53,35 +49,4 @@ export interface MoveResult {
   to: string
   /** Defaults that named the old entry and now name the new one ("Default model", "Project Foo"). */
   rewritten: string[]
-  /**
-   * What became of the old entry's sign-in (a retired entry): `removed`;
-   * `kept_shared` because another profile of the device still uses it; `remains` because it could
-   * not be deleted (the move stands, and the stale credential is not used).
-   */
-  oldSignIn?: 'removed' | 'kept_shared' | 'remains'
-}
-
-/** The persistent Move banner of an entry (its card, and every thread whose selection it is). */
-export interface MoveBanner {
-  instanceId: string
-  title: string
-  detail: string
-  label: string
-}
-
-/**
- * Whether a snapshot carries the Move prompt: generic, it reads only the snapshot's `nextStep`. A
- * retired entry (`harness/drivers/pi/retired.ts`) says `nextStep: move`, and its card and every thread
- * on it keep the banner until it moved. Only these entries need the new route ready before the move
- * happens, and drop their old sign-in with it.
- */
-export function moveBannerOf(snapshot: Pick<InstanceSnapshot, 'instanceId' | 'nextStep' | 'config'> | undefined): MoveBanner | null {
-  const step = snapshot?.nextStep
-  if (!snapshot || step?.action !== 'move' || snapshot.config?.movedTo) return null
-  return { instanceId: snapshot.instanceId, title: step.title ?? step.label, detail: step.detail ?? '', label: step.label }
-}
-
-/** The banner at the top of a thread whose selection is `instanceId`, from the instance snapshots. */
-export function threadMoveBanner(instanceId: string | undefined, snapshots: readonly InstanceSnapshot[] | undefined): MoveBanner | null {
-  return instanceId ? moveBannerOf(snapshots?.find((snapshot) => snapshot.instanceId === instanceId)) : null
 }

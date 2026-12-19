@@ -21,6 +21,7 @@ import {
   type ModelFamily
 } from '../../shared/modelVariants'
 import { findListedModel, modelLabelParts } from '../../shared/modelChoice'
+import { modelIdWithEffort, pickedSelection, type ModelPick } from '../../shared/modelSelection'
 import { shortModelName } from '../../shared/modelNames'
 import { resolveModelChoice } from '../lib/modelChoice'
 import { ProviderIcon, providerIconKey, providerMakerId } from '../lib/providerIcons'
@@ -30,7 +31,7 @@ import { listingKey, listingServes } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
 import { useCommandBindings, useCommandOverlay, useCommands } from '../commands/commandRegistry'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
-import { favoriteKey, useModelFavorites, type ModelFavoriteKey, type ModelFavorites } from '../lib/modelFavorites'
+import { useModelFavorites, type ModelFavorites } from '../lib/modelFavorites'
 import type { StatusDescription } from '../../shared/harness/status'
 import { formatBinding, type CommandId } from '../../shared/commands'
 
@@ -103,7 +104,7 @@ interface ModelFamilyMenuProps {
 }
 
 /** An offer of another computer: nothing of this computer's hides or stars its models. */
-const OFFERED_ELSEWHERE: ModelFavorites = { isFavorite: () => false, toggle: () => undefined, hiddenOf: () => undefined }
+const OFFERED_ELSEWHERE: ModelFavorites = { isFavorite: () => false, toggle: () => undefined, hiddenOf: () => undefined, canToggle: () => false }
 
 interface FlatModelEntry {
   providerId: string
@@ -130,7 +131,7 @@ interface FlatModelEntry {
   brandLabel: string
   /** The provider lists models from several makers (a multi-brand API). */
   multiBrand: boolean
-  key: ModelFavoriteKey
+  key: string
   /** Every model of the family is an older one (`LlmModelOption.older`), folded behind "Show more". */
   older: boolean
   /** The model a single request sends in its place (`TitleModelListing.runsAs`), for the row's tooltip. */
@@ -142,15 +143,11 @@ function getInitialVariantOptions(
   selectedModelId: string,
   preferredEffort?: string
 ): { context?: string; effort?: string; speed?: string } {
-  const { baseId, effort: effortFromId } = parseThinkingSuffixFromModelId(selectedModelId)
-  const selected =
-    family.variants.find((variant) => variant.id === selectedModelId) ??
-    family.variants.find((variant) => variant.id === baseId)
+  const selected = family.variants.find((variant) => variant.id === selectedModelId)
 
   // With no level chosen the model runs at its own default, so none is saved for it.
-  const effortCandidate = effortFromId ?? preferredEffort
   const effort =
-    (effortCandidate && family.efforts.includes(effortCandidate) ? effortCandidate : undefined) ??
+    (preferredEffort && family.efforts.includes(preferredEffort) ? preferredEffort : undefined) ??
     selected?.effort
 
   // Another model starts at its standard speed; Fast is chosen, never picked by alphabetical order.
@@ -217,14 +214,6 @@ function VariantPanel({
       )}
 
     </div>
-  )
-}
-
-function isFamilySelected(family: ModelFamily, selectedModelId: string): boolean {
-  const { baseId } = parseThinkingSuffixFromModelId(selectedModelId)
-  return (
-    family.variants.some((variant) => variant.id === selectedModelId) ||
-    family.variants.some((variant) => variant.id === baseId)
   )
 }
 
@@ -334,7 +323,7 @@ function ProfileModelFamilyMenu({
           brandId: family.brandId,
           brandLabel: family.brandLabel,
           multiBrand: Boolean(provider.multiBrand),
-          key: favoriteKey(provider.instanceId ?? provider.providerId, family.familyId),
+          key: JSON.stringify([provider.listing, family.familyId]),
           older: family.variants.every((variant) => provider.olderIds.has(variant.id) || provider.olderIds.has(parseThinkingSuffixFromModelId(variant.id).baseId)),
           ...(() => {
             const runsAs = family.variants.map((variant) => provider.runsAs.get(variant.id)).find(Boolean)
@@ -348,7 +337,7 @@ function ProfileModelFamilyMenu({
 
   const { isFavorite: isProviderFavorite } = favorites
   const isEntryFavorite = useCallback(
-    (entry: FlatModelEntry) => isProviderFavorite({ id: entry.providerId, instanceId: entry.instanceId }, entry.family),
+    (entry: FlatModelEntry) => isProviderFavorite(entry.instanceId, entry.family),
     [isProviderFavorite]
   )
 
@@ -386,7 +375,8 @@ function ProfileModelFamilyMenu({
   const listId = `${idPrefix}-models`
   const portaled = Boolean(anchorRef)
 
-  const preferredEffort = parseThinkingSuffixFromModelId(selectedModelId).effort
+  const selectedListingModels = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))?.models ?? []
+  const { model: selectedListedId, effort: preferredEffort } = pickedSelection(selectedModelId, selectedListingModels)
 
   const setShellNode = useCallback(
     (node: HTMLDivElement | null) => {
@@ -413,8 +403,8 @@ function ProfileModelFamilyMenu({
   const isEntrySelected = useCallback(
     (entry: FlatModelEntry) =>
       listingServes({ id: entry.providerId, instanceId: entry.instanceId }, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }) &&
-      isFamilySelected(entry.family, selectedModelId),
-    [selectedInstanceId, selectedProviderId, selectedModelId]
+      entry.family.variants.some((variant) => variant.id === selectedListedId),
+    [selectedInstanceId, selectedProviderId, selectedListedId]
   )
 
   // One provider's models at a time: the one picked on the rail, else the selected model's. Favorites
@@ -547,10 +537,10 @@ function ProfileModelFamilyMenu({
       const selected = isEntrySelected(entry)
       const modelId = selected && runSettings
         ? selectedModelId
-        : resolveModelVariant(entry.family, getInitialVariantOptions(entry.family, selectedModelId, preferredEffort))?.id
+        : resolveModelVariant(entry.family, getInitialVariantOptions(entry.family, selectedListedId, preferredEffort))?.id
       return modelId ? { providerId: entry.providerId, instanceId: entry.instanceId, modelId, label: entry.family.familyLabel, selected } : undefined
     },
-    [isEntrySelected, preferredEffort, runSettings, selectedModelId]
+    [isEntrySelected, preferredEffort, runSettings, selectedListedId, selectedModelId]
   )
 
   const selectEntry = useCallback(
@@ -587,7 +577,7 @@ function ProfileModelFamilyMenu({
   const handleToggleFavorite = (entry: FlatModelEntry, event: React.MouseEvent) => {
     event.preventDefault()
     event.stopPropagation()
-    favorites.toggle({ id: entry.providerId, instanceId: entry.instanceId }, entry.family)
+    favorites.toggle(entry.instanceId, entry.family)
   }
 
   const bindings = useCommandBindings()
@@ -786,7 +776,7 @@ function ProfileModelFamilyMenu({
             <ChevronRight size={12} className="model-picker-row-chevron" />
           ) : null}
         </button>
-        {offeredBy ? null : <button
+        {favorites.canToggle(entry.instanceId) ? <button
           type="button"
           className={`model-picker-star${isFavorite ? ' active' : ''}`}
           aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
@@ -794,7 +784,7 @@ function ProfileModelFamilyMenu({
           onClick={(event) => handleToggleFavorite(entry, event)}
         >
           <Star size={14} strokeWidth={2} fill={isFavorite ? 'currentColor' : 'none'} />
-        </button>}
+        </button> : null}
         {shortcut ? (
           <span
             className="model-picker-shortcut"
@@ -974,7 +964,7 @@ function ProfileModelFamilyMenu({
         >
           <VariantPanel
             family={activeFamily.family}
-            selectedModelId={selectedModelId}
+            selectedModelId={selectedListedId}
             preferredEffort={preferredEffort}
             onSelect={(modelId) => onSelect(activeFamily.entry.providerId, modelId, activeFamily.entry.instanceId)}
           />
@@ -1089,16 +1079,19 @@ export function sortPickerEntries<T extends { providerRank: number; familyRank: 
  */
 export function getGroupedModelButtonParts(
   providerId: string,
-  modelId: string,
+  pick: ModelPick,
   providers: LlmProviderOption[],
   includeEffort = true,
   /** The selection's instance: picks the right listing when one provider has several. */
   instanceId?: string
 ): string[] {
-  if (!providerId || !modelId) return ['Select model']
-  const choice = resolveModelChoice({ instanceId, provider: providerId, model: modelId }, providers)
+  if (!pick.model || (!providerId && !instanceId)) return ['Select model']
   const listing = providers.find((entry) => listingServes(entry, { instanceId, llmProvider: providerId }))
-  const listed = listing ? findListedModel(listing.models, modelId) : undefined
-  const effort = listing && listed && getEffortsForModel(providerId, modelId, listing.models).length > 0 ? getCurrentEffort(modelId, listing.models, providerId) : undefined
-  return modelLabelParts({ ...choice, effort: includeEffort ? effort : undefined }, { short: true })
+  const choice = resolveModelChoice({ instanceId, provider: providerId, ...pick }, providers)
+  const listed = listing ? findListedModel(listing.models, pick.model) : undefined
+  const modelId = modelIdWithEffort(pick)
+  const effort = includeEffort && listing && listed && getEffortsForModel(providerId, modelId, listing.models).length > 0
+    ? getCurrentEffort(modelId, listing.models, providerId)
+    : undefined
+  return modelLabelParts({ ...choice, effort }, { short: true })
 }

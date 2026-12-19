@@ -367,7 +367,7 @@ function groupFamilies(providerId: string, models: LlmModelOption[]): ModelFamil
   const byFamily = new Map<string, ParsedModelVariant[]>()
 
   // A local server's ids are its models as they are (`phi3:medium` is not `phi3` at medium): one family each.
-  const local = isLocalInstanceId(providerId)
+  const local = isLocalInstanceId(providerId) || providerId.startsWith('local-')
   for (const model of models) {
     const parsed = local
       ? { ...parseModelVariant(model), familyLabel: model.label, context: undefined, effort: undefined, speed: 'standard' }
@@ -588,7 +588,7 @@ export function getEffortsForModel(
   const family = findModelFamily(providerId, models, modelId)
   if (family?.efforts.length) return family.efforts
 
-  const { baseId, effort } = parseThinkingSuffixFromModelId(modelId)
+  const { baseId, effort } = parseListedModelId(modelId, (id) => models.some((entry) => entry.id === id))
   const model =
     models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
   if (!model) return effort ? [effort] : []
@@ -633,7 +633,7 @@ export interface ReasoningChoice {
  * as the agent runs it; the menu says so.
  */
 export function resolveReasoning(providerId: string, modelId: string, models: LlmModelOption[]): ReasoningChoice {
-  const { baseId, effort: saved } = parseThinkingSuffixFromModelId(modelId)
+  const { baseId, effort: saved } = parseListedModelId(modelId, (id) => models.some((entry) => entry.id === id))
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
   const efforts = getEffortsForModel(providerId, modelId, models)
   const known = model !== undefined && efforts.length > 0
@@ -644,7 +644,7 @@ export function resolveReasoning(providerId: string, modelId: string, models: Ll
   if (!known) {
     // Without the model's levels nothing is known to fall back to: the id's level stands.
     const family = providerId ? findModelFamily(providerId, models, modelId) : undefined
-    return { levels, current: saved ?? family?.efforts[0] ?? (model ? parseModelVariant(model).effort ?? model.efforts?.[0] : undefined), descriptions }
+    return { levels, current: saved ?? family?.efforts[0], descriptions }
   }
   // Ultracode is opted into, never fallen back to: a model that lists it as its only level runs at its
   // agent's default until Ultracode is picked, as the turn does (a bare id sends no level).

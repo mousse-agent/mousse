@@ -6,7 +6,7 @@ import { ModelFamilyMenu } from '../ModelFamilyMenu'
 import { ModelFamilySettingsFields } from '../ModelFamilySettingsFields'
 import { findModelInCatalog, fieldIdForPointer } from './editorIssues'
 import { agentModelLabel } from './agentModelLabel'
-import { pickedSelection, pickerModelId, upgradeSelection } from '../../../shared/modelSelection'
+import { modelIdWithEffort, pickedSelection } from '../../../shared/modelSelection'
 import type { AgentEditorCatalogs } from './client'
 
 export function AgentModelPicker({
@@ -27,11 +27,11 @@ export function AgentModelPicker({
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   // The menus show a level as part of the model's id; the ref keeps it in `effort`.
-  const pickerId = pickerModelId(upgradeSelection({ model: value.modelId, ...(value.effort ? { effort: value.effort } : {}) }))
+  const pickerId = modelIdWithEffort({ model: value.modelId, effort: value.effort })
   /** The ref with the model and level a menu's id names; no level is the model's default. */
-  const withPick = (ref: AgentModelRef, id: string): AgentModelRef => {
+  const withPick = (ref: AgentModelRef, id: string, models = provider?.models ?? []): AgentModelRef => {
     const { effort: _effort, ...rest } = ref
-    const pick = pickedSelection(id)
+    const pick = pickedSelection(id, models)
     return { ...rest, modelId: pick.model, ...(pick.effort ? { effort: pick.effort } : {}) }
   }
   const available = findModelInCatalog(catalogs, value.providerId, value.modelId, value.instanceId)
@@ -69,9 +69,9 @@ export function AgentModelPicker({
             selectedModelId={pickerId}
             anchorRef={buttonRef}
             onSelect={(providerId, modelId, instanceId) => {
-              // The whole selection: a listing without an instance drops the earlier one.
-              const next: AgentModelRef = { ...withPick(value, modelId), providerId, instanceId }
-              if (!instanceId) delete next.instanceId
+              if (!instanceId) return
+              const listed = catalogs.providers.find((option) => option.instanceId === instanceId)
+              const next: AgentModelRef = { ...withPick(value, modelId, listed?.models ?? []), providerId, instanceId }
               onChange(next)
               setOpen(false)
             }}

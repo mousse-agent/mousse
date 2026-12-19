@@ -43,8 +43,8 @@ import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGui
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError, type LocalMmsClient } from '../src/mms/protocol/client'
-import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
-import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
+import { readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
+import { FILE_WORKSPACE_BINDING_CAPABILITY } from '../src/mms/protocol/types'
 import { isQualifiedId, qualifyId } from '../src/shared/threadRef'
 import type { TurnState } from '../src/shared/types'
 import { useAppStore } from '../src/renderer/stores/appStore'
@@ -78,14 +78,12 @@ const snapshotThread = vi.fn(async (threadId: string) => {
 const presentation = new PresentationState()
 /** Services the handlers under test do not use: every method does nothing. */
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
-let legacyClient: LocalMmsClient | undefined
 /** The editor's reads and saves as `GuiMmsController` makes them, over a service that binds this computer's files. */
 const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as unknown as Pick<LocalMmsClient, 'hello' | 'request'>
 const guiMms = {
   request,
   readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
   writeThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => writeThreadEditorFile(editorClient, params, expectedRoot),
-  supports: async (method: string) => legacyClient ? daemonSupports(legacyClient, method) : true,
   snapshotThread,
   runWithSender: (_sender: unknown, run: () => unknown) => run(),
   getCurrentSenderId: () => null,
@@ -112,7 +110,7 @@ beforeAll(() => {
   registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
-afterEach(() => { legacyClient = undefined; vi.restoreAllMocks() })
+afterEach(() => { vi.restoreAllMocks() })
 
 it('forwards the selected bot and answer kind through the thread-create handler', async () => {
   const answeredAs = { botId: 'garden-helper', kind: 'quick_chat' }
@@ -1010,25 +1008,18 @@ describe('a window leaving a deleted thread', () => {
   })
 })
 
-it('connects to a service without git.heads and uses its existing workspace and Git reads', async () => {
-  request.mockReset()
-  const hello = { protocolVersion: MMS_PROTOCOL_VERSION }
-  legacyClient = {
-    connect: async () => hello,
-    request: async () => ({ ...hello, methods: GUI_REQUIRED_METHODS.filter((method) => String(method) !== 'git.heads') })
-  } as unknown as LocalMmsClient
-  await connectGuiClient(legacyClient, '/isolated')
-  expect(await invoke('git:heads', { threadIds: ['t1'], projectIds: ['p1'], attempt: 4 })).toMatchObject({
-    legacy: true,
-    projects: { p1: { branch: 'project-main' } },
-    threads: { t1: { branch: 'live-branch', folder: '/remote/worktree' } }
+it('reads card branches in one daemon request', async () => {
+  const heads = {
+    projects: { p1: { repo: true, branch: 'project-main' } },
+    threads: { t1: { own: true, branch: 'live-branch', generation: 2, lifecycle: 'ready' } }
+  }
+  const params = { threadIds: ['t1'], projectIds: ['p1'], attempt: 4 }
+  request.mockImplementationOnce(async (method, sent) => {
+    calls.push({ method, params: sent })
+    return heads
   })
-  await invoke('git:status', { projectId: 'p1', workspaceThreadId: 't1', workspaceGeneration: 2, attempt: 5 })
-  expect(calls).toEqual([
-    { method: 'git.status', params: { projectId: 'p1' } },
-    { method: 'workspace.getStatus', params: { threadId: 't1' } },
-    { method: 'git.status', params: { threadId: 't1' } }
-  ])
+  await expect(invoke('git:heads', params)).resolves.toEqual(heads)
+  expect(calls).toEqual([{ method: 'git.heads', params }])
 })
 
 it('routes a remote workspace and a Git read to the same qualified thread', async () => {
@@ -1350,6 +1341,14 @@ describe('the Files tab of a thread on another computer', () => {
   it("says a save too large for one request is not written, before sending it", async () => {
     await expect(invoke('fs:writeFile', 'big.txt', 'a'.repeat(5 * 1024 * 1024), undefined, REMOTE)).rejects.toThrow(/too large to save.*Nothing was written/)
     expect(calls).toEqual([])
+  })
+
+  it('writes directly to the selected browsed folder', async () => {
+    await invoke('fs:writeFile', 'notes.txt', 'changed', undefined, 'local-thread', '/other-folder')
+    expect(calls).toEqual([{
+      method: 'files.writeDirect',
+      params: { threadId: 'local-thread', path: 'notes.txt', root: '/other-folder', content: 'changed' }
+    }])
   })
 
   it("leaves a thread of this computer bound to the folder it opened, saving with files.writeDirect", async () => {

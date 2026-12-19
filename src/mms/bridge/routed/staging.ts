@@ -8,7 +8,6 @@ import {
   NetError,
   type BlobId,
   type NodeId,
-  type RpcArtifactRef
 } from '../../../shared/net'
 import {
   ROUTED_SEND_ACCEPTED_TTL_MS,
@@ -25,7 +24,7 @@ import {
 import { engineLimits } from '../../netEngine/limits'
 import type { StagedWrite } from '../../netEngine/session/host'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import type { BlobStore, Clock, RpcContext, StreamStore } from '../../net/contracts'
+import type { BlobStore, Clock, StreamStore } from '../../net/contracts'
 import type { NetDatabase } from '../../net/store/database'
 
 export interface RoutedStagingOptions {
@@ -35,8 +34,6 @@ export interface RoutedStagingOptions {
   /** The stream that carried an upload is emptied when its staged value is used or expires. */
   store: Pick<StreamStore, 'head' | 'truncate'>
   clock: Pick<Clock, 'now'>
-  /** Reads the bytes of an upload that belongs to this request (the request-bound artifact). */
-  readInput(ref: RpcArtifactRef, context: RpcContext): Uint8Array
   /**
    * Where values sent a part at a time (`routed.stage.part`) are written, one file each. Files and their progress are
    * kept across a restart, so the caller goes on from there; files nothing holds any more are removed in the
@@ -65,11 +62,8 @@ export interface RoutedStagingOptions {
 export interface StagePart {
   offset: number
   data: Buffer
-  /** The first part from a caller from before `routed.stage.open`: the whole value's size and digest. */
-  size?: number
-  blob?: BlobId
-  /** The id `routed.stage.open` (or that first part) was answered with. */
-  stage?: string
+  /** The id returned when the caller opened this value. */
+  stage: string
 }
 
 /**
@@ -301,8 +295,7 @@ const notHeld = (stage: string): DomainRpcError =>
 /**
  * Large values a computer sends ahead of the call that uses them (a long message, images, a file's
  * content), so that no request has to carry them. The caller sends the value a part at a time
- * (`routed.stage.open`, then `routed.stage.part`, kept in a file), or uploads it whole as a request
- * artifact of `routed.stage` (kept in the blob store); the owner checks it against its limits and
+ * (`routed.stage.open`, then `routed.stage.part`, kept in a file); the owner checks it against its limits and
  * answers an id that the call names in `stagedValues`.
  *
  * Limits: one value 25 MiB at most (a bot's file of a send larger: `openSend`'s `item`), 4 GiB per computer and 8 GiB
@@ -639,32 +632,6 @@ export class RoutedStaging {
     }
   }
 
-  /** Takes the upload `ref` names and keeps it for `caller`, or refuses it. A refusal is a result, not an unknown outcome. */
-  stage(ref: RpcArtifactRef, caller: NodeId, context: RpcContext): RoutedReply {
-    this.sweep()
-    // Reading also proves the upload belongs to this request and is what its record says.
-    const size = this.options.readInput(ref, context).length
-    const refuse = (code: string, message: string): RoutedReply => {
-      this.emptyStreams([{ stream: ref.stream }])
-      return refusal(code, message)
-    }
-    if (size === 0) return refuse('stage_empty', 'There is nothing to stage.')
-    const refused = this.admit(size, caller)
-    if (refused) {
-      this.emptyStreams([{ stream: ref.stream }])
-      return refused
-    }
-    const id = `stg_${randomUUID().replaceAll('-', '')}`
-    const now = this.options.clock.now()
-    this.options.db.transaction(() => {
-      this.options.db.charge(1)
-      this.options.db.database
-        .prepare('INSERT INTO routed_stage VALUES(?,?,?,?,?,?,?)')
-        .run(id, caller, ref.stream, ref.event, ref.blob, size, now)
-    })
-    return { ok: true, result: { stage: id, bytes: size, expiresAt: now + this.ttl } }
-  }
-
   /**
    * Starts or resumes a value sent a part at a time (`routed.stage.open`). The same value (size and digest) this caller
    * already has here, receiving or complete, is opened once more and answered with how much of it is in, so a send cut
@@ -700,26 +667,14 @@ export class RoutedStaging {
    * `ROUTED_STAGE_WINDOW_PARTS` ahead of the bytes held in order; a part already held (sent again after a lost answer,
    * or by a second send of the same value) is answered again, not written twice. Writes go in order, off the service's
    * own turn, and each part is fed into the value's running digest once the bytes before it are held, so the last byte
-   * is checked without reading the file again. The first part from a caller from before `routed.stage.open` names the
-   * size and digest instead of an id, and starts a new value. A refusal is a result.
+   * is checked without reading the file again.
    */
   async stagePart(part: StagePart, caller: NodeId): Promise<RoutedReply> {
     this.sweep()
-    let entry: Parted | undefined
-    if (part.stage === undefined) {
-      const size = part.size ?? 0
-      if (part.offset !== 0 || size < 1 || !part.blob)
-        return refusal('stage_bad_part', 'The first part of a value starts at its beginning.')
-      const refused = this.admit(size, caller)
-      if (refused) return refused
-      entry = this.createParted({ size, blob: part.blob }, caller, this.options.clock.now())
-      if (!entry) return this.unavailable()
-    } else {
-      const row = this.getParted(part.stage)
-      // Another computer's value is reported as missing, not as someone else's.
-      entry = row && row.caller === caller ? this.look(row) : undefined
-      if (!entry) return refusal('stage_not_found', 'That staged value is no longer held. Send it again.')
-    }
+    const row = this.getParted(part.stage)
+    // Another computer’s value is reported as missing.
+    const entry = row && row.caller === caller ? this.look(row) : undefined
+    if (!entry) return refusal('stage_not_found', 'That staged value is no longer held. Send it again.')
     const { state } = entry
     if (state.kind !== 'receiving') return this.progress(entry)
     const { offset } = part

@@ -96,10 +96,10 @@ export function SkillsMcpSettings({
     providers: options.llmProviders,
     get: (skillId) => {
       const value = integrations.skills.model[skillId]
-      return value?.llmProvider && value.model ? value : undefined
+      return value?.instanceId && value.model ? value : undefined
     },
     // Empty values mean "default model" (see resolveSkillModelSettings).
-    set: (skillId, value) => onUpdate(patch({ skills: { model: { [skillId]: value ?? { llmProvider: '', model: '' } } } }))
+    set: (skillId, value) => onUpdate(patch({ skills: { model: { [skillId]: value ?? { instanceId: '', llmProvider: '', model: '' } } } }))
   }), [integrations.skills.model, options.llmProviders, onUpdate])
 
   const changeScope = (next: string) => {

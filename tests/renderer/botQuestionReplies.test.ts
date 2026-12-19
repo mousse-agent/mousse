@@ -2,8 +2,7 @@
 /**
  * A bot's question in its chat (#1123), in the chat the owner uses: the question's bubble with its answers as quick
  * replies under it and "Other…", a tap that answers it and leaves a quiet line, "Other…" that replies to it from the
- * composer, buttons that stay (quieter) once the owner moved on, and the text alone from a service that has no
- * questions or whose answers can't be sent here.
+ * composer, and buttons that stay available after a failed answer.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -44,7 +43,6 @@ const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label || element.querySelector('.bot-question-label')?.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
-const answers = (scope: ParentNode = transcript()) => [...scope.querySelectorAll('.bot-question-replies button')].map((element) => element.textContent)
 
 async function open(rows: BotChatMessage[]) {
   fake.bots = [flats]
@@ -88,13 +86,15 @@ describe('a question in the bot chat', () => {
     expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
   })
 
-  it('a service that lacks the method: the buttons go, and the question shows its answers as text to reply to', async () => {
+  it('keeps a question answerable when a request fails', async () => {
     await open([bubble()])
-    fake.client.answerQuestion = vi.fn(async () => { throw Object.assign(new Error('Method not found'), { code: 'method_not_found' }) })
+    vi.mocked(fake.client.answerQuestion).mockRejectedValueOnce(Object.assign(new Error('Method not found'), { code: 'method_not_found' }))
     await click(button('Flat A'))
     await settle()
-    expect(answers()).toEqual([])
-    expect(transcript().querySelector('[data-message-id="qb"] .bot-bubble')?.textContent).toContain(PLAIN)
-    expect(host.querySelector('.bot-input-area .composer-notice[data-tone="error"]')).toBeNull()
+    expect(button('Flat A')?.disabled).toBe(false)
+    expect(host.querySelector('.bot-input-area .composer-notice[data-tone="error"]')?.textContent).toContain('Method not found')
+    await click(button('Flat B'))
+    await settle()
+    expect(transcript().querySelector('[role="note"]')?.textContent).toContain('Flat B')
   })
 })

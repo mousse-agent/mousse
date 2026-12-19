@@ -81,7 +81,8 @@ export function testHost(home: string, root: string): ProcessHost {
     account: {
       user: info.username,
       home,
-      shell: info.shell || '/bin/sh',
+      // The fixture commands use POSIX syntax ($$ and arithmetic expansion), even on a host running fish.
+      shell: '/bin/sh',
       ...(info.uid >= 0 ? { uid: info.uid } : {})
     },
     // No `/etc/environment` of this computer in the clean environment a test checks.

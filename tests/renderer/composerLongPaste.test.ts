@@ -291,7 +291,7 @@ describe('editing a sent message', () => {
     const mousse = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
     mousse.actions.list = async () => ({
       journalGeneration: 1, activeBranchId: 'main',
-      actions: [{ id: 'act-1', turnId: 'turn-1', conversationBranchId: 'main', scope: 'files', state: 'done', nativeContextStartBoundary: { safeBoundaryProof: true, fidelity: 'exact' } }]
+      actions: [{ id: 'act-1', turnId: 'turn-1', conversationBranchId: 'main', scope: 'files', state: 'done', conversationStartBoundary: { headEntryId: null } }]
     })
     mousse.actions.fork = fork
     await act(async () => { await shell.turnActions!.editPrompt!('m-1', 'turn-1', 'why did it exit with 137?') })
@@ -309,7 +309,7 @@ describe('editing a sent message', () => {
     const mousse = (window as unknown as { mousse: Record<string, Record<string, unknown>> }).mousse
     mousse.actions.list = async () => ({
       journalGeneration: 1, activeBranchId: 'main',
-      actions: [{ id: 'act-1', turnId: 'turn-1', conversationBranchId: 'main', scope: 'files', state: 'done', nativeContextStartBoundary: { safeBoundaryProof: true, fidelity: 'exact' } }]
+      actions: [{ id: 'act-1', turnId: 'turn-1', conversationBranchId: 'main', scope: 'files', state: 'done', conversationStartBoundary: { headEntryId: null } }]
     })
     mousse.actions.fork = vi.fn(async () => ({ branch: { id: 'branch-2' } }))
     await act(async () => { await shell.turnActions!.editPrompt!('m-1', 'turn-1', 'look again') })

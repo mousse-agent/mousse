@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { McpManager } from '../../src/mms/integrations/mcp/McpManager'
 import { TURN_TOKEN_KEY, ToolRegistry, userMcpProxy } from '../../src/mms/run/mcp/appTools/registry'
 import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
@@ -15,7 +16,7 @@ function setup() {
     settings.integrations.mcp.enableForMainAgent = true
     settings.integrations.mcp.enabledServers = ['inst-echo']
   })
-  const manager = new McpManager({ discover: async () => ({ servers: [testServerConfig()], sources: [], diagnostics: [] }) } as never, store as never, async () => {}, { clientFactory: injectedFactory() })
+  const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: [testServerConfig()], sources: [], diagnostics: [] }) }, store as never, async () => {}, { clientFactory: injectedFactory() })
   const turns = new AppToolTurns()
   const registry = new ToolRegistry({ activeRunId: () => 'r1', turns, userMcp: userMcpProxy(manager) })
   turns.register(appTurn({ threadId: 't1', runId: 'r1', turnToken: 'tt' }))

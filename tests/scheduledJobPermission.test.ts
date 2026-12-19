@@ -120,7 +120,7 @@ describe('workflow jobs take a permission mode like any job (#338)', () => {
   let home: string
   beforeEach(() => { home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-job-workflow-')) })
   afterEach(() => { rmSync(home, { recursive: true, force: true }) })
-  const open = () => new ScheduledJobStore(MousseConfigStore.load(home))
+  const open = () => new ScheduledJobStore(MousseConfigStore.loadProfile(home))
 
   it('keeps a mode on a prompt that starts with /, at creation and on an edit, held to its ceiling', () => {
     const store = open()
@@ -137,7 +137,7 @@ describe('the store keeps a job within its ceiling', () => {
   beforeEach(() => { home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-job-ceiling-store-')) })
   afterEach(() => { rmSync(home, { recursive: true, force: true }) })
 
-  const open = () => new ScheduledJobStore(MousseConfigStore.load(home))
+  const open = () => new ScheduledJobStore(MousseConfigStore.loadProfile(home))
   const input = { name: 'Job', prompt: 'work', schedule: { kind: 'manual' } as const }
 
   it('stores the mode and the ceiling and refuses a mode above the ceiling', () => {

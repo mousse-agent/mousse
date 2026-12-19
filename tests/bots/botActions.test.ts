@@ -1,4 +1,5 @@
 import { askProblem } from '../../src/shared/bots/personal/escalation'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import masterGrant from './fixtures/asksFirstMasterGrant.json'
 import { ACTION_HIDDEN_VALUE, actionDigest } from '../../src/mms/bots/actions/BotActions'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
@@ -54,7 +55,7 @@ async function setup(on: boolean, realServer = false, secondTool = false, thread
       settings.integrations.mcp.enableForMainAgent = true
       settings.integrations.mcp.enabledServers = ['mail']
     })
-    const live = new McpManager({ discover: async () => ({ servers: [config], sources: [], diagnostics: [] }) } as never, store as never, async () => {}, {
+    const live = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: [config], sources: [], diagnostics: [] }) }, store as never, async () => {}, {
       clientFactory: { connect: async () => ({
         listTools: async () => ({ tools: [{ name: 'send', inputSchema: descriptor.inputSchema }] }),
         callTool: async request => { calls.push(structuredClone(request.arguments)); return { content: [{ type: 'text', text: 'delivered' }] } },

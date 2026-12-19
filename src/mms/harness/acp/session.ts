@@ -16,6 +16,7 @@ import { compareVersions } from '../../../shared/net/version'
 import type { ContinuationInfo, LiveProcessHost } from '../driver'
 import { interruptWithDeadline, loadWithDeadline, SessionLoadTimeoutError } from '../supervise'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../idleCloseFromEnv'
+import { recordSessionReplaced } from '../sessionTelemetry'
 import { isAuthRequired } from './auth'
 import { initializeAgent, sessionCapability, type AcpAgentInfo } from './capabilities'
 import { ACP_TERMINAL_METHODS, closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
@@ -455,6 +456,27 @@ function steerImageBlocks(images: readonly ChatImageAttachment[]): Array<{ type:
  */
 export const PROMPT_SILENCE_MS = 15 * 60_000
 
+/**
+ * How long a prompt may stay quiet while the agent waits on a command of its own that is still running
+ * (`quirks.backgroundWork`). Antigravity holds `session/prompt` open, with no update at all, until a command it sent
+ * to the background ends (only an `IsDaemon` one lets the prompt end first), so a build or capture that runs past
+ * `PROMPT_SILENCE_MS` is not a hung agent. It still has to be finite: a command that never exits holds the turn.
+ */
+export const COMMAND_SILENCE_MS = 60 * 60_000
+
+/**
+ * The program a command line runs (`node`, `npm`), to name it in an error that is kept and shown: never its arguments,
+ * which may hold a credential. Leading `NAME=value` assignments are skipped; undefined when none is found.
+ */
+export function commandProgram(command: string): string | undefined {
+  for (const word of command.trim().split(/\s+/)) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue
+    const program = word.replace(/^["']|["']$/g, '').split(/[\\/]/).pop() ?? ''
+    return /^[\w.+-]{1,64}$/.test(program) ? program : undefined
+  }
+  return undefined
+}
+
 /** A prompt that is a slash command: the agent expands it only when it opens the first block. */
 const SLASH_COMMAND = /^\/([A-Za-z][\w:-]*)(\s|$)/
 
@@ -508,7 +530,7 @@ function attended(handlers: AcpClientHandlers, track: { begin(): void; end(): vo
 export interface SavedAcpSession {
   sessionId: string
   cwd: string
-  historyKey?: string
+  headEntryId?: string | null
   instanceId?: string
   /** Hash of the session instructions the session was given; changed ones are sent again on resume. */
   instructionsHash?: string
@@ -625,6 +647,7 @@ export interface AcpChatInput {
   prompt: string
   /** Prefixed to every prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
+  headEntryId?: string | null
   history?: string
   images?: ChatImageAttachment[]
   signal?: AbortSignal
@@ -715,6 +738,8 @@ export interface AcpSessionsOptions {
   loadIdleMs?: number
   /** Test seam: how long a prompt may get no sign of life before the turn fails (`PROMPT_SILENCE_MS`); 0 turns it off. */
   promptSilenceMs?: number
+  /** Test seam: how long a prompt may stay quiet while the agent waits on its own running command (`COMMAND_SILENCE_MS`). */
+  commandSilenceMs?: number
   /** Test seam: settle wait after `usage_update` in a reactive continuation (`CONTINUATION_SETTLE_MS`). */
   continuationSettleMs?: number
   /** Test seam: fallback quiet window in a reactive continuation (`CONTINUATION_QUIET_MS`). */
@@ -1523,33 +1548,26 @@ export class AcpSessions {
     return { models, modes: modes.modes }
   }
 
-  private historyKey(history: string): string {
-    return createHash('sha256').update(history).digest('hex')
-  }
-
-  /** Record only the canonical history that the owning turn durably committed. */
-  commitConversation(threadId: string, history: string): void {
+  /** Record the committed head entry cursor for the owning turn. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
     const saved = this.options.store.saved(threadId)
     const evicted = this.evictedForResume.get(threadId)
     this.evictedForResume.delete(threadId)
     if (!saved || !(this.sessions.has(threadId) || evicted === saved.sessionId)) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
   /**
-   * A turn that did not finish (stopped, failed, a usage limit) left its saved session resumable: `history` is the
-   * canonical history as that turn left it (its request included, no reply), which the next turn sends as its history,
-   * so that turn resumes the session and sends only its new message. Only a session `chat` marked for it (see
-   * `resumableAfterFailure`) is fingerprinted; anything else stays as it was, and the next turn hands its history to a
-   * new session.
+   * A turn that did not finish (stopped, failed, a usage limit) left its saved session resumable at
+   * `headEntryId`. Only a session `chat` marked for it is updated; anything else stays as it was.
    */
-  commitInterrupted(threadId: string, history: string): void {
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     const sessionId = this.interrupted.get(threadId)
     this.interrupted.delete(threadId)
     this.evictedForResume.delete(threadId)
     const saved = this.options.store.saved(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
+    this.options.store.setSaved(threadId, { ...saved, headEntryId })
   }
 
   /** Drops the saved session of `threadId`; its next turn starts a new one with the history in the prompt. */
@@ -1640,10 +1658,7 @@ export class AcpSessions {
     return null
   }
 
-  /**
-   * Resolves a requested model string (`gemini-4-neon:xhigh`, `gemini-4-neon`, or a legacy
-   * `gemini-4-neon-high` id) against the store's listed models, separating any reasoning level.
-   */
+  /** Resolves an exact model id or a model with an explicit reasoning level (`model:effort`). */
   private resolveListedModel(model: string): { modelId: string; effort?: string; listed?: LlmModelOption } {
     const listed = this.options.store.models()
     const exact = listed.find((entry) => entry.id === model)
@@ -1653,14 +1668,6 @@ export class AcpSessions {
     if (parsed.effort) {
       const byBase = listed.find((entry) => entry.id === parsed.baseId)
       if (byBase) return { modelId: byBase.id, effort: parsed.effort, listed: byBase }
-    }
-
-    // Legacy Antigravity selections stored the reasoning level in the model id (`gemini-4-neon-high`):
-    // map them onto the base model when the agent now lists base ids with separate `thought_level` efforts.
-    for (const entry of listed) {
-      if (!entry.efforts?.length || !model.startsWith(`${entry.id}-`)) continue
-      const suffix = model.slice(entry.id.length + 1)
-      if (entry.efforts.includes(suffix)) return { modelId: entry.id, effort: suffix, listed: entry }
     }
 
     return { modelId: parsed.baseId, ...(parsed.effort ? { effort: parsed.effort } : {}) }
@@ -1735,7 +1742,7 @@ export class AcpSessions {
     input.signal?.throwIfAborted()
     this.interrupted.delete(input.threadId)
     this.evictedForResume.delete(input.threadId)
-    const historyKey = this.historyKey(input.history ?? '')
+    const headNow = input.headEntryId ?? null
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
     const stored = store.saved(input.threadId)
@@ -1755,11 +1762,26 @@ export class AcpSessions {
     // A bot's session given other instructions is neither reused nor resumed (`AcpChatInput.bot`): a new one is opened.
     const opened = active ? active.instructionsHash : saved?.instructionsHash
     const botStale = input.bot === true && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash
-    if (botStale) saved = undefined
+    if (botStale) {
+      recordSessionReplaced({ provider: label, threadId: input.threadId, reason: 'bot_authority_changed', previousSessionId: saved?.sessionId })
+      saved = undefined
+    }
     const mcpToken = input.mcp?.token ?? null
     // A new relay catalogue reopens the session too: an agent reads its tool lists when the session opens.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    if (!claimedContinuation && active && (botStale || active.connection.signal.aborted || active.generation !== this.options.launchGeneration() || active.cwd !== input.cwd || saved?.historyKey !== historyKey || (active.mcpToken ?? null) !== mcpToken || (active.relayKey ?? null) !== relayKey || (active.instanceId ?? this.options.defaultInstanceId) !== instanceId)) {
+    const headMatches = headNow !== null && saved?.headEntryId === headNow
+    if (!claimedContinuation && !active && saved && !botStale && !headMatches) {
+      recordSessionReplaced({ provider: label, threadId: input.threadId, reason: 'head_mismatch', previousSessionId: saved.sessionId })
+    }
+    if (!claimedContinuation && active && (botStale || active.connection.signal.aborted || active.generation !== this.options.launchGeneration() || active.cwd !== input.cwd || !headMatches || (active.mcpToken ?? null) !== mcpToken || (active.relayKey ?? null) !== relayKey || (active.instanceId ?? this.options.defaultInstanceId) !== instanceId)) {
+      if (!botStale) {
+        const reason = !headMatches
+          ? 'head_mismatch'
+          : (active.instanceId ?? this.options.defaultInstanceId) !== instanceId
+            ? 'provider_switched'
+            : 'runtime_key_changed'
+        recordSessionReplaced({ provider: label, threadId: input.threadId, reason, previousSessionId: saved?.sessionId })
+      }
       this.clearBackgroundState(active)
       this.failContinuation(active, new Error(`${label} session replaced`))
       this.close(active)
@@ -1858,6 +1880,8 @@ export class AcpSessions {
       /** A bot's use_tool call: the tool its arguments name, once they are in. */
       useToolTarget?: string
       startedAt: number
+      /** The prompt of this turn it started in (`promptNumber`). */
+      prompt: number
       isDaemon: boolean
       isInvokeSubagent: boolean
       description: string
@@ -1914,12 +1938,56 @@ export class AcpSessions {
       for (const entry of [...carried.splice(0), ...unconfirmed, ...pendingSteers.splice(0)]) if (entry.token) input.returnSteer?.(entry.text, entry.token)
     }
     const silenceMs = this.options.promptSilenceMs ?? PROMPT_SILENCE_MS
+    const commandSilenceMs = Math.max(silenceMs, this.options.commandSilenceMs ?? COMMAND_SILENCE_MS)
     let silenceTimer: ReturnType<typeof setTimeout> | undefined
     let silenceFailure: Error | undefined
+    // When the agent last showed a sign of life: the silence is counted from it.
+    // A monotonic clock: a change of the system clock neither cuts nor stretches the window.
+    let heardAt = performance.now()
+    // Counts the prompts this turn sent fresh (a native steer that rides the running prompt is not one): a command only
+    // holds the prompt it started in, never the one sent after the agent answered or was cancelled.
+    let promptNumber = 0
+    /**
+     * A command of the prompt in flight the agent still waits on: an Antigravity `run_command` that has not ended (a
+     * daemon does not hold the prompt, so it does not count). Its program, or '' when its command line names none.
+     */
+    const runningCommand = (): string | undefined => {
+      if (quirks.backgroundWork !== true) return undefined
+      for (const tracked of openTools.values()) {
+        if (tracked.name !== 'run_command' || tracked.prompt !== promptNumber || tracked.isDaemon || isDaemonCommand(tracked.rawInput)) continue
+        return commandProgram(tracked.command ?? commandLine(tracked.rawInput)) ?? ''
+      }
+      return undefined
+    }
+    /** The agent was quiet for its whole window: the turn fails and its process ends, unless it is waiting on a person. */
+    const silenceExpired = () => {
+      silenceTimer = undefined
+      // A question may have been asked since the timer started: look again before giving up.
+      if ((current.openRequests ?? 0) > 0 || questions.listPendingForThread(input.threadId).length > 0) return watchSilence()
+      const command = runningCommand()
+      // A command it waits on gets the longer window, from the same last sign of life.
+      const left = command !== undefined ? heardAt + commandSilenceMs - performance.now() : 0
+      if (left > 0) {
+        silenceTimer = setTimeout(silenceExpired, Math.ceil(left))
+        silenceTimer.unref?.()
+        return
+      }
+      silenceFailure = harnessAppError({
+        code: 'timeout',
+        message: command !== undefined
+          ? `${label} was still waiting on a command it ran${command ? ` (\`${command}\`)` : ''} after ${describeDuration(commandSilenceMs)} with no update, so it was stopped. The command may not exit on its own (for example, a server or browser it started kept running): ask ${label} to make sure it ends, then send the message again.`
+          : `${label} did not answer: it sent no reply and no update for ${describeDuration(silenceMs)}, so it was stopped. Send the message again.`,
+        instanceId,
+        // The agent had the prompt the whole time and may have acted on it without saying so.
+        promptTaken: true
+      })
+      closeAcpConnection(current)
+    }
     /** Restarts the silence timer on a sign of life; it does not run while the agent waits on a request of its own. */
     const watchSilence = () => {
       clearTimeout(silenceTimer)
       silenceTimer = undefined
+      heardAt = performance.now()
       if (!prompting || !(silenceMs > 0) || (current.openRequests ?? 0) > 0) return
       // Mousse's own tools (`question_ask`, approvals) ask the user through the thread's
       // questions, not through the ACP connection, and may wait up to an hour: the agent is not
@@ -1929,18 +1997,7 @@ export class AcpSessions {
         silenceTimer.unref?.()
         return
       }
-      silenceTimer = setTimeout(() => {
-        // A question may have been asked since the timer started: look again before giving up.
-        if ((current.openRequests ?? 0) > 0 || questions.listPendingForThread(input.threadId).length > 0) return watchSilence()
-        silenceFailure = harnessAppError({
-          code: 'timeout',
-          message: `${label} did not answer: it sent no reply and no update for ${describeDuration(silenceMs)}, so it was stopped. Send the message again.`,
-          instanceId,
-          // The agent had the prompt the whole time and may have acted on it without saying so.
-          promptTaken: true
-        })
-        closeAcpConnection(current)
-      }, silenceMs)
+      silenceTimer = setTimeout(silenceExpired, silenceMs)
       silenceTimer.unref?.()
     }
     const onUpdate = (update: unknown, sessionId?: string) => {
@@ -2020,6 +2077,7 @@ export class AcpSessions {
           rawInput: event.rawInput,
           ...(useToolTarget ? { useToolTarget } : {}),
           startedAt: Date.now(),
+          prompt: promptNumber,
           isDaemon: isCommand && isDaemonCommand(event.rawInput),
           isInvokeSubagent,
           description,
@@ -2051,6 +2109,8 @@ export class AcpSessions {
           if (named) tracked.description = named
           const command = tracked.isInvokeSubagent ? undefined : providerTaskCommand(commandLine(event.rawInput))
           if (command) tracked.command = command
+          // A daemon flag may come after the command line: such a command does not hold the prompt.
+          if (isDaemonCommand(event.rawInput)) tracked.isDaemon = true
         } else if (launched) {
           const named = backgroundTaskName(event.rawInput, true)
           if (named) launched.description = named
@@ -2154,7 +2214,7 @@ export class AcpSessions {
           current.mcpToken = mcpToken
           current.relayKey = relayKey
           session = undefined
-          if (saved?.cwd === input.cwd && saved.historyKey === historyKey) {
+          if (saved?.cwd === input.cwd && headNow !== null && saved.headEntryId === headNow) {
             const reopenedId = saved.sessionId
             try {
               let reopened = true
@@ -2428,16 +2488,17 @@ export class AcpSessions {
             attachments = [...attachments, ...steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))]
           }
           prompting = true
+          promptNumber += 1
           // A boundary the previous prompt's end reported is over.
           input.onProviderTurn?.()
           cancelSent = false
           active.cancelRequested = false
           active.activity = watchSilence
           watchSilence()
-          // Any accepted prompt makes the old history fingerprint stale until commit.
+          // Any accepted prompt makes the old head cursor stale until commit.
           const accepted = store.saved(input.threadId)
           if (accepted) {
-            const { historyKey: _stale, ...rest } = accepted
+            const { headEntryId: _stale, ...rest } = accepted
             store.setSaved(input.threadId, rest)
           }
           promptSent = true

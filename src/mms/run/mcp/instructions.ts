@@ -1,5 +1,6 @@
 import { mcpDelegationInstructions } from '../delegation/guidance'
 import { THREAD_TAG_GUIDANCE } from '../../../shared/threadLink'
+import { SUBAGENT_OMITTED_UI_TOOLS } from './appTools/authority'
 
 /*
  * The one guidance text for agents that reach Mousse's tools over the Mousse MCP server (docs/run-engine/SPEC.md §15.3),
@@ -50,11 +51,11 @@ export const SECRETS_SENTENCES = {
 
 /**
  * The one guidance text for agents that reach Mousse's tools over the Mousse MCP server
- * (docs/run-engine/SPEC.md §15.3). It is part of the session instructions a turn's bridge carries
- * (`appTools/assemble.ts`), delivered where each runtime applies session text, and the server's
- * `initialize` instructions.
+ * (docs/run-engine/SPEC.md §15.3). Delivered once per adapter as session instructions
+ * (`appTools/assemble.ts`); subagent sessions omit user-UI guidance derived from
+ * `SUBAGENT_OMITTED_UI_TOOLS`.
  */
-export function mousseOrchestrationInstructions(): string {
+export function mousseOrchestrationInstructions(options?: { subagent?: boolean }): string {
   const send = THREAD_SEND_SENTENCES
   return [
     ORCHESTRATION_INTRO,
@@ -75,12 +76,23 @@ export function mousseOrchestrationInstructions(): string {
     QUEUES_BULLET,
     BACKGROUND_BULLET,
     WAKE_UPS_BULLET,
-    ...appToolGuidance(),
+    ...appToolGuidance(options),
     `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.how}`
   ].join('\n')
 }
 
-/** Guidance for Mousse's app tools: the browser, applets, skills and themes (PR 2 §2 "Orchestrator"). */
-export function appToolGuidance(): string[] {
-  return [BROWSER_BULLET, APPLETS_BULLET, IMAGES_BULLET, SKILLS_BULLET, RUNNING_COMMANDS_BULLET, THEMES_BULLET, VOICE_SETTINGS_BULLET, COMPUTER_USE_BULLET, TURN_USE_BULLET]
+/** Guidance for Mousse's app tools: derived from the same role policy as tool listing. */
+export function appToolGuidance(options?: { subagent?: boolean }): string[] {
+  const omit = (toolName: string) => options?.subagent === true && SUBAGENT_OMITTED_UI_TOOLS.has(toolName)
+  return [
+    BROWSER_BULLET,
+    ...(!omit('publish_applet') ? [APPLETS_BULLET] : []),
+    IMAGES_BULLET,
+    SKILLS_BULLET,
+    RUNNING_COMMANDS_BULLET,
+    ...(!omit('theme_read') ? [THEMES_BULLET] : []),
+    ...(!omit('voice_settings_read') ? [VOICE_SETTINGS_BULLET] : []),
+    COMPUTER_USE_BULLET,
+    TURN_USE_BULLET
+  ]
 }

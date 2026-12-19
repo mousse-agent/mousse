@@ -157,7 +157,7 @@ describe('usage', () => {
 
 describe('the draft tool in an ordinary chat', () => {
   function drafts() {
-    const store = new ScheduledJobStore(MousseConfigStore.load(home))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const scheduler = new ScheduledJobService({ runIsolated: async () => ({ text: 'Done.', silent: false }) }, store)
     const threads = new Map<string, Thread>([['chat', { id: 'chat', name: 'Fix flaky checkout test', projectId: 'p1' } as Thread]])
     return new AutomationDrafts({

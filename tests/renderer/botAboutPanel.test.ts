@@ -74,7 +74,7 @@ describe('About this bot', () => {
     let served: object = EMPTY
     const withRows = (slots: object, extra: object = {}) => {
       served = slots
-      vi.mocked(fake.client.model).mockImplementation(async () => ({ model: null, slots: served, models: [], providers: PROVIDERS, computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], ...extra }) as never)
+      vi.mocked(fake.client.model).mockImplementation(async () => ({ slots: served, providers: PROVIDERS, computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], ...extra }) as never)
     }
     const labels = () => [...host.querySelectorAll('.bot-model-row-label')].map((element) => element.textContent)
     const picker = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label^="Inbox helper's ${label} model"]`) ?? undefined

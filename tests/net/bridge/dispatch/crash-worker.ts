@@ -43,7 +43,6 @@ async function main() {
   }
   const threads = new ThreadDataStore(new ProjectManager(input.profile), input.profile, {
     profileId: 'test',
-    allowLegacyProjectData: false
   })
   const service = new DispatchService({
     db,

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { McpManager, type InjectedMcpClient } from '../src/mms/integrations/mcp/McpManager'
 import { McpRegistry } from '../src/mms/integrations/mcp/McpRegistry'
-import { createLegacySingleProfileContext } from '../src/mms/integrations/profileContext'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { getManagedMcpOAuthDir } from '../src/mms/integrations/nativePaths'
 import { assertOwnedPath } from '../src/mms/profiles/pathSafety'
 import {
@@ -60,7 +60,7 @@ function ownedFile(root: string, name: string): string {
 }
 
 function contextFor(root: string) {
-  return createLegacySingleProfileContext({
+  return testProfileContext({
     profileId: 'mcp-lifecycle',
     profileRoot: root,
     secrets: { resolveEnv: (value) => value }
@@ -84,7 +84,7 @@ function managerFor(
 ) {
   const profileRoot = root ?? ownedRoot()
   const manager = new McpManager(
-    registryFor(serversConfig),
+    { ...registryFor(serversConfig), context: contextFor(profileRoot) },
     settingsStore((settings) => {
       settings.integrations.mcp.enabled = true
       settings.integrations.mcp.enableForMainAgent = true
@@ -92,7 +92,6 @@ function managerFor(
     }) as never,
     async () => {},
     {
-      context: contextFor(profileRoot),
       ...(factory ? { clientFactory: factory } : {})
     }
   )
@@ -203,14 +202,13 @@ describe('injected deterministic timeout races', () => {
     let connects = 0
     const config = testServerConfig()
     const root = ownedRoot()
-    const manager = new McpManager({
+    const manager = new McpManager({ context: contextFor(root),
       async discover() {
         entered.resolve()
         await release.promise
         return { servers: [config], sources: [], diagnostics: [] }
       }
-    } as unknown as McpRegistry, settingsStore() as never, async () => {}, {
-      context: contextFor(root),
+    }, settingsStore() as never, async () => {}, {
       clientFactory: injectedFactory({ onConnect: () => { connects += 1 } })
     })
     managers.push(manager)
@@ -391,17 +389,16 @@ describe('OAuth callback and local HTTP I/O during shutdown', () => {
     void server
     const root = ownedRoot()
     const manager = new McpManager(
-      registryFor([
+      { ...registryFor([
         testServerConfig({
           transport: 'http',
           url,
           authMode: 'oauth',
           auth: { clientId: 'fixture-client' }
         })
-      ]),
+      ]), context: contextFor(root) },
       settingsStore() as never,
-      async () => { throw new Error('The default opener must not run for this attempt') },
-      { context: contextFor(root) }
+      async () => { throw new Error('The default opener must not run for this attempt') }
     )
     managers.push(manager)
     const pending = manager.authenticateServer('inst-echo', undefined, undefined, async url => {
@@ -483,14 +480,14 @@ describe('OAuth callback and local HTTP I/O during shutdown', () => {
       transport: 'http', url, authMode: 'oauth', auth: { clientId: 'fixture-client' }
     })
     const firstRoot = ownedRoot(), secondRoot = ownedRoot()
-    const first = new McpManager(registryFor([config]), settingsStore() as never, async () => {
+    const first = new McpManager({ ...registryFor([config]), context: contextFor(firstRoot) }, settingsStore() as never, async () => {
       firstRedirect.resolve()
-    }, { context: contextFor(firstRoot) })
-    const second = new McpManager(registryFor([config]), settingsStore() as never, async () => {
-      secondRedirects += 1
-    }, { context: createLegacySingleProfileContext({
+    })
+    const second = new McpManager({ ...registryFor([config]), context: testProfileContext({
       profileId: 'mcp-lifecycle-second', profileRoot: secondRoot, secrets: { resolveEnv: (value) => value }
-    }) })
+    }) }, settingsStore() as never, async () => {
+      secondRedirects += 1
+    })
     managers.push(first, second)
 
     const firstPending = first.authenticateServer('inst-echo')

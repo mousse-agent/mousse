@@ -75,7 +75,7 @@ describe('Settings › Appearance › Window', () => {
     const { applyAppearance } = await import('../../src/renderer/hooks/useTheme')
     const { MousseConfigStore } = await import('../../src/mms/config/MousseConfigStore')
     const { SettingsStore } = await import('../../src/mms/settings/SettingsStore')
-    const store = new SettingsStore(MousseConfigStore.load(home))
+    const store = new SettingsStore(MousseConfigStore.loadProfile(home))
     const draw = () => act(() => view.render(createElement(AppearanceSettings, {
       settings: store.get(),
       options: { themes: THEME_OPTIONS, accentColors: ACCENT_COLORS, llmProviders: [], agentTypes: [] },
@@ -115,7 +115,7 @@ describe('Settings › Appearance › Window', () => {
     expect(root().getAttribute('data-motion')).toBeNull()
     expect(root().style.getPropertyValue('--ui-motion-scale')).toBe('1.6')
 
-    const reloaded = new SettingsStore(MousseConfigStore.load(home))
+    const reloaded = new SettingsStore(MousseConfigStore.loadProfile(home))
     expect(reloaded.get().appearance.animationSpeed).toBe('slow')
   })
 })

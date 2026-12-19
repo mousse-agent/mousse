@@ -2,7 +2,8 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
-import { GitHubService, type ExecutableRunner } from '../src/mms/git/GitHubService'
+import { GitHubService } from '../src/mms/git/GitHubService'
+import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { userAction } from '../src/mms/git/gitPolicy'
 
 const USER = userAction('button', 'Test action')
