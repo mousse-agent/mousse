@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { maskInPlace, secretMasker } from '../../src/mms/secrets/secretMasking'
+import { MAX_CLEAN_CHARS, maskInPlace, rememberedCleanChars, secretMasker } from '../../src/mms/secrets/secretMasking'
 
 /**
  * Cost of masking a long thread on every save (the service's main thread was held 2-3 s per save). A thread of 4,000
@@ -97,5 +97,37 @@ describe('secret masking stays complete with the cache', () => {
     expect(after).not.toBe(before)
     expect(after('new-secret-value-123')).toBe('[secret NEW hidden]')
     expect(after(value)).toBe(hidden)
+  })
+})
+
+describe('clean-text memory is one budget for every masker', () => {
+  it('stays under the cap with many maskers and threads, and frees a dropped masker\'s share', () => {
+    // 40 sets of secrets (more than are kept built), each scanning its own thread of ~1 Mi characters.
+    for (let set = 0; set < 40; set++) {
+      const mask = secretMasker([{ name: 'K', value: `budget-secret-${set}-abcdefgh` }])!
+      for (let n = 0; n < 64; n++) mask(`thread ${set} message ${n} ${'z'.repeat(16 * 1024)}`)
+      expect(rememberedCleanChars()).toBeLessThanOrEqual(MAX_CLEAN_CHARS)
+    }
+    expect(rememberedCleanChars()).toBeGreaterThan(0)
+    // Every masker built here is dropped once 16 newer ones are built: none of their texts stay counted.
+    for (let set = 0; set < 16; set++) secretMasker([{ name: 'K', value: `fresh-secret-${set}-abcdefgh` }])
+    expect(rememberedCleanChars()).toBe(0)
+  })
+
+  it('a save after the first stays fast with many maskers sharing the budget', () => {
+    for (let set = 0; set < 12; set++) {
+      const mask = secretMasker([{ name: 'K', value: `other-secret-${set}-abcdefgh` }])!
+      for (let n = 0; n < 32; n++) mask(`other ${set} ${n} ${'q'.repeat(8 * 1024)}`)
+    }
+    const messages = thread()
+    const first = performance.now()
+    maskInPlace(messages, secretMasker(SECRETS)!)
+    const firstMs = performance.now() - first
+    const again = performance.now()
+    maskInPlace(messages, secretMasker(SECRETS)!)
+    const againMs = performance.now() - again
+    console.log(`[bench] shared budget: first ${firstMs.toFixed(1)} ms; later save ${againMs.toFixed(1)} ms`)
+    expect(againMs).toBeLessThan(firstMs / 10)
+    expect(rememberedCleanChars()).toBeLessThanOrEqual(MAX_CLEAN_CHARS)
   })
 })

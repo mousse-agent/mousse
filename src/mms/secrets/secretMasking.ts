@@ -116,7 +116,7 @@ function percentEchoPattern(value: string): RegExp {
 }
 
 /** Maskers kept by their set of secrets: callers ask for one on every save, and building one compiles many regexes. */
-const builtMaskers = new Map<string, SecretMasker | null>()
+const builtMaskers = new Map<string, { masker: SecretMasker; cache: CleanCache } | null>()
 const MAX_BUILT_MASKERS = 16
 
 /**
@@ -133,19 +133,69 @@ export function secretMasker(
     // Most recently used last: the oldest set is dropped first.
     builtMaskers.delete(key)
     builtMaskers.set(key, built)
-    return built ?? undefined
+    return built?.masker
   }
-  const masker = buildSecretMasker(secrets)
-  builtMaskers.set(key, masker ?? null)
-  if (builtMaskers.size > MAX_BUILT_MASKERS) builtMaskers.delete(builtMaskers.keys().next().value!)
+  const cache = new CleanCache()
+  const masker = buildSecretMasker(secrets, cache)
+  builtMaskers.set(key, masker ? { masker, cache } : null)
+  if (builtMaskers.size > MAX_BUILT_MASKERS) {
+    const oldest = builtMaskers.keys().next().value!
+    // A dropped masker's clean texts leave the shared budget with it.
+    builtMaskers.get(oldest)?.cache.clear()
+    builtMaskers.delete(oldest)
+  }
   return masker
 }
 
-/** How many characters of clean texts one masker remembers; the oldest are forgotten first. */
-const MAX_CLEAN_CHARS = 16 * 1024 * 1024
+/** How many characters of clean texts all maskers together remember; the oldest are forgotten first. */
+export const MAX_CLEAN_CHARS = 16 * 1024 * 1024
+/** The caches holding clean texts, least recently added to first, and their characters in all. */
+const cleanCaches = new Set<CleanCache>()
+let cleanChars = 0
+
+/** Characters of clean texts remembered by every masker together (never above `MAX_CLEAN_CHARS`). */
+export function rememberedCleanChars(): number {
+  return cleanChars
+}
+
+/** One masker's texts known to hold none of its secrets, counted against the budget all maskers share. */
+class CleanCache {
+  private readonly texts = new Set<string>()
+
+  has(text: string): boolean {
+    return this.texts.has(text)
+  }
+
+  add(text: string): void {
+    if (text.length > MAX_CLEAN_CHARS / 8 || this.texts.has(text)) return
+    this.texts.add(text)
+    cleanChars += text.length
+    cleanCaches.delete(this)
+    cleanCaches.add(this)
+    // Forget the oldest texts of the cache added to longest ago (the one just added to is last).
+    while (cleanChars > MAX_CLEAN_CHARS) {
+      const cache = cleanCaches.values().next().value!
+      const oldest = cache.texts.values().next().value
+      if (oldest === undefined) {
+        cleanCaches.delete(cache)
+        continue
+      }
+      cache.texts.delete(oldest)
+      cleanChars -= oldest.length
+      if (!cache.texts.size) cleanCaches.delete(cache)
+    }
+  }
+
+  clear(): void {
+    for (const text of this.texts) cleanChars -= text.length
+    this.texts.clear()
+    cleanCaches.delete(this)
+  }
+}
 
 function buildSecretMasker(
-  secrets: ReadonlyArray<{ name: string; value: string }>
+  secrets: ReadonlyArray<{ name: string; value: string }>,
+  clean: CleanCache
 ): SecretMasker | undefined {
   const pairs = secrets.flatMap(({ name, value }) =>
     [...secretForms(value), ...secretLines(value)].map((form) => ({ form, mask: secretMask(name) }))
@@ -171,23 +221,13 @@ function buildSecretMasker(
     }
     return out
   }
-  // Texts known to hold no secret. A set of strings, not of objects: a message
-  // changed in place holds a new string, which is not in it and is scanned.
-  const clean = new Set<string>()
-  let cleanChars = 0
+  // Texts known to hold no secret: strings, not objects, so a message changed in place holds a new string and is scanned.
   return (text) => {
     if (text.length < shortest) return text
     if (clean.has(text)) return text
     const out = mask(text)
     // Only a text found clean as it was is remembered; a masked one is checked again next time.
-    if (out !== text || text.length > MAX_CLEAN_CHARS / 8) return out
-    clean.add(text)
-    cleanChars += text.length
-    while (cleanChars > MAX_CLEAN_CHARS) {
-      const oldest = clean.values().next().value!
-      clean.delete(oldest)
-      cleanChars -= oldest.length
-    }
+    if (out === text) clean.add(text)
     return out
   }
 }
