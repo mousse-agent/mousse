@@ -5,12 +5,7 @@ import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { enqueueMessage, listPendingQueue } from '../src/mms/queue/ThreadMessageQueue'
-import {
-  claimNextNormalDurable,
-  mutateDurableQueue,
-  reclaimAbandonedClaimsDurable
-} from '../src/mms/queue/durableQueue'
+import { listPendingQueue } from '../src/mms/queue/ThreadMessageQueue'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { piAdapter } from './run/phase6Fixture'
@@ -242,7 +237,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     })
     expect(result.queued).toBe(true)
     expect(result.queueItem?.source).toBe('cli-peer')
-    expect(store.loadMessageQueue(thread.id).map((i) => i.content)).toContain('from-peer')
+    expect(orch.queueSnapshot(thread.id).items.map((i) => i.content)).toContain('from-peer')
   })
 
   it('persists external steer intent for the active owner and drops it once', () => {
@@ -269,7 +264,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     vi.spyOn(orch, 'isThreadLeaseHeldExternally').mockReturnValue(true)
 
     expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
-    expect(store.loadMessageQueue(thread.id)).toEqual([
+    expect(orch.queueSnapshot(thread.id).items).toEqual([
       expect.objectContaining({
         id: item.id,
         content: 'change direction',
@@ -297,7 +292,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(chatCalls).toBe(1)
   })
 
-  it('queue drain claims FIFO and emits diagnostics instead of system messages on failure', async () => {
+  it('a transcript write that fails after the message was consumed emits a diagnostic, keeps the message once and never queues it again', async () => {
     const thread = store.createThread('Drain claim')
     orch.bindThread(thread.id, [], undefined, [])
     orch.enqueueForThread(thread.id, 'queued-1')
@@ -306,9 +301,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const failures: Array<{ threadId: string; error: string }> = []
     orch.on('queue-drain-failed', (payload) => failures.push(payload))
 
-    // Fail during durable acceptance so executeTurn rejects and scheduleQueueDrain catches it.
+    // The turn's save fails after the claim was consumed in the run database (`markConsumed` comes first).
     orch.setPersistCallback(() => {
-      throw new Error('simulated pre-accept failure')
+      throw new Error('simulated transcript write failure')
     })
 
     orch.recoverAndDrainPendingQueues()
@@ -317,44 +312,16 @@ describe('OrchestratorService concurrent threads and queue', () => {
       expect(failures.length).toBeGreaterThan(0)
     })
 
-    expect(failures[0].error).toMatch(/pre-accept failure/i)
+    expect(failures[0].error).toMatch(/transcript write failure/i)
     expect(
       orch.getMessages(thread.id).some((m) => m.role === 'system' && /queue drain failed/i.test(m.content))
     ).toBe(false)
 
-    // Pre-accept failure rolls back in-memory user message (no sticky duplicate).
-    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toHaveLength(0)
-
-    // Claim was released back to pending at original head (no replacement UUID at tail).
-    const pending = listPendingQueue(store.loadMessageQueue(thread.id))
-    expect(pending.map((i) => i.content)).toEqual(['queued-1', 'queued-2'])
+    // Consumed first, so kept: shown once, and never put back in the queue to run a second time.
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user' && m.content === 'queued-1')).toHaveLength(1)
+    expect(listPendingQueue(orch.queueSnapshot(thread.id).items).map((i) => i.content)).not.toContain('queued-1')
   })
 
-  it('pre-accept crash side: abandoned claim returns to pending at original order', () => {
-    const thread = store.createThread('Pre-accept crash')
-    mutateDurableQueue(store, thread.id, (items) => {
-      let next = enqueueMessage(items, { threadId: thread.id, content: 'must-retry' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'after' }).items
-      return next
-    })
-    const claimedItem = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_031,
-      ownerToken: 'dead-pre-accept',
-      source: 'crashed'
-    })
-    expect(claimedItem?.content).toBe('must-retry')
-    const originalOrder = claimedItem!.order
-
-    // No transcript provenance → reclaim releases to pending at original order.
-    orch.reclaimAbandonedClaimsForThread(thread.id)
-    const queue = store.loadMessageQueue(thread.id)
-    const restored = queue.find((i) => i.id === claimedItem!.id)
-    expect(restored?.state).toBe('pending')
-    expect(restored?.order).toBe(originalOrder)
-    expect(listPendingQueue(queue).map((i) => i.content)).toEqual(['must-retry', 'after'])
-  })
-
-  // Before #3078 the refusal stopped the service; kept running, it must not stall the threads queued behind it.
   it('skips a queued thread its lifecycle refuses at startup, and starts the next one', () => {
     const o = orch as unknown as {
       startupDrainSpacingMs: number
@@ -378,118 +345,5 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(opened).toEqual([fenced.id, next.id])
     expect(o.startupDrainScheduled.has(fenced.id)).toBe(false)
     expect(o.startupDrainPending).toEqual([])
-  })
-
-  it('durable claim complete failure does not invent a session-only success', () => {
-    const thread = store.createThread('Claim lie guard')
-    orch.bindThread(thread.id, [], undefined, [])
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'held' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: process.pid,
-      ownerToken: 'tok'
-    })!
-
-    store.saveThreadData(thread.id, {
-      messages: [
-        {
-          id: 'u',
-          role: 'user',
-          content: 'held',
-          timestamp: new Date().toISOString(),
-          queueItemId: claimed.id
-        }
-      ],
-      agents: [],
-      tasks: [],
-      llmContext: {
-        version: 2,
-        messages: [{ role: 'user', content: 'held', timestamp: Date.now() }],
-        fidelity: 'native',
-        activeStartIndex: 0,
-        acceptedQueueItemIds: [claimed.id]
-      }
-    })
-
-    const realSave = store.saveMessageQueue.bind(store)
-    const saveSpy = vi.spyOn(store, 'saveMessageQueue').mockImplementation(() => {
-      throw new Error('disk full on complete')
-    })
-
-    // reclaimAbandonedClaimsDurable uses mutateDurableQueue → saveMessageQueue; failure must throw,
-    // not report a successful in-memory-only complete.
-    expect(() => orch.reclaimAbandonedClaimsForThread(thread.id)).toThrow(/disk full/i)
-
-    saveSpy.mockImplementation(realSave)
-    // Disk still has the claim for recovery.
-    expect(store.loadMessageQueue(thread.id).find((i) => i.id === claimed.id)?.state).toBe(
-      'claimed'
-    )
-    saveSpy.mockRestore()
-  })
-
-  it('presentation-only queue provenance is ambiguous and never re-executed', () => {
-    const thread = store.createThread('Torn queue provenance')
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'maybe-accepted' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_071,
-      ownerToken: 'dead-owner'
-    })!
-    store.saveThreadData(thread.id, {
-      messages: [{
-        id: 'presentation-only',
-        role: 'user',
-        content: 'maybe-accepted',
-        timestamp: new Date().toISOString(),
-        queueItemId: claimed.id
-      }],
-      agents: [],
-      tasks: []
-    })
-
-    expect(() => orch.reclaimAbandonedClaimsForThread(thread.id)).toThrow(/QUEUE_PROVENANCE_UNAVAILABLE/)
-    expect(store.loadMessageQueue(thread.id).find((item) => item.id === claimed.id)?.state).toBe('claimed')
-  })
-
-  it('pre-accept failure with unreadable provenance does not release the claim', async () => {
-    const thread = store.createThread('Unavailable release guard')
-    orch.bindThread(thread.id, [], undefined, [])
-    orch.enqueueForThread(thread.id, 'must-stay-claimed-on-unreadable')
-
-    const failures: Array<{ error: string; queueItemId?: string }> = []
-    orch.on('queue-drain-failed', (payload) => failures.push(payload))
-
-    orch.setPersistCallback(() => {
-      throw new Error('persist boom')
-    })
-
-    // After claim, make provenance reads fail closed during settleClaimAfterFailure.
-    const realLoad = store.loadThreadData.bind(store)
-    const loadSpy = vi.spyOn(store, 'loadThreadData').mockImplementation((id) => {
-      // Allow initial reclaim/drain setup loads that happen before claim turn...
-      // Once a claim exists, fail closed.
-      const queue = store.loadMessageQueue(id)
-      if (queue.some((i) => i.state === 'claimed')) {
-        throw new Error('EIO: cannot verify provenance')
-      }
-      return realLoad(id)
-    })
-
-    orch.recoverAndDrainPendingQueues()
-    await vi.waitFor(() => {
-      expect(failures.some((f) => /unreadable|provenance|persist boom/i.test(f.error))).toBe(true)
-    })
-
-    loadSpy.mockRestore()
-    const still = store.loadMessageQueue(thread.id)
-    // Fail-closed: claim not released back to pending (would re-execute).
-    // It may still be claimed (preferred) or pending only if never claimed — assert not re-enqueued at tail with new id.
-    const byContent = still.filter((i) => i.content === 'must-stay-claimed-on-unreadable')
-    expect(byContent).toHaveLength(1)
-    // Unavailable provenance must leave the claim claimed, never release or complete it.
-    expect(byContent[0].state).toBe('claimed')
   })
 })

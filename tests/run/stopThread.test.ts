@@ -608,7 +608,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       const internal = orch.enqueueForThread(s.childThreadId, { content: 'internal follow-up' }, { source: 'steer-followup', internal: true })
       const nameless = orch.enqueueForThread(s.childThreadId, { content: 'no run' }, { source: 'remote' })
       const external = orch.enqueueExternalSteer(s.childThreadId, 'steer text', { source: 'protocol-steer' })
-      const ids = () => s.d.store.loadMessageQueue(s.childThreadId).map((item) => item.id).sort()
+      const ids = () => s.d.engine.queue.list(s.childThreadId).map((item) => item.id).sort()
       expect(ids()).toEqual([typed.queueItem!.id, late.id, internal.id, nameless.id, external.id].sort())
       await s.d.orch.stopThread(s.parentId, 'user')
       expect(ids()).toEqual([typed.queueItem!.id, internal.id, nameless.id, external.id].sort())
@@ -647,7 +647,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       const { s, followUp } = await heldBySteer()
       expect(s.task(s.delegation.delegationId).status).toBe('running')
       // The process died after the run was written and before the entry was saved.
-      s.d.store.saveMessageQueue(s.childThreadId, [])
+      s.d.engine.queue.mutate(s.childThreadId, () => [])
       const homeDir = home!
       await s.d.crash()
       const reborn = phase6Daemon(homeDir, [s.adapter])

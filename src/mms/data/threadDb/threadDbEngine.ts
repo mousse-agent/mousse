@@ -16,7 +16,8 @@ import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
 import { estimateMessage, withoutMissingImages, type MessageEstimate } from '../../orchestrator/contextEstimate'
 import type { Message } from '../../../shared/transcript'
-import { collectBlobs, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { skeletonOf } from './jsonSkeleton'
 
 export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
@@ -512,6 +513,52 @@ export class ThreadDbEngine {
     const visible = this.statement(connection, "SELECT 1 FROM items WHERE coll = 'm' AND hidden = 0 AND msg_id = ? LIMIT 1")
     const removed = [...gone].filter((id) => !visible.get(id))
     return { info: changes.info, reset: false, messages, removed }
+  }
+
+  /**
+   * Appends a consumed queued message's transcript rows (`m`) and model-context rows (`c:a`, when the thread has a
+   * model context), once. When a transcript row with `msgId` is already there (the save that wrote it committed before
+   * a crash), nothing is written: `items_msg` lets an id repeat, so the check is made here, in the same transaction as
+   * the insert.
+   */
+  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[]; context: unknown[]; contextHeader?: unknown }): { written: boolean; info: DbInfo } {
+    const connection = this.open(dir)
+    const { db } = connection
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const info = readInfo(db)
+      if (this.statement(connection, "SELECT 1 AS found FROM items WHERE coll = 'm' AND msg_id = ? LIMIT 1").get(request.msgId)) {
+        db.exec('ROLLBACK')
+        return { written: false, info }
+      }
+      const seq = info.seq + 1
+      const insert = this.statement(connection, 'INSERT INTO items(coll, ord, msg_id, role, kind, ts, hidden, changed_seq, payload, blob_paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      const lastOrd = this.statement(connection, 'SELECT max(ord) AS o FROM items WHERE coll = ?')
+      const append = (coll: string, values: unknown[]): void => {
+        let ord = Number((lastOrd.get(coll) as { o: number | null }).o ?? 0)
+        for (const value of values) {
+          ord += ORD_STEP
+          const fields = rowFields(coll, value)
+          const encoded = encodeRow(skeletonOf(value) ?? null)
+          for (const blob of encoded.blobs) writeBlob(dir, blob)
+          insert.run(coll, ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
+        }
+      }
+      append('m', request.transcript)
+      if (request.context.length) {
+        // A thread's first message has no model context yet: its header is written with its rows, in this transaction.
+        const hasHeader = Boolean(this.statement(connection, "SELECT 1 AS found FROM state WHERE key = 'context'").get())
+        if (!hasHeader && request.contextHeader === undefined) throw new Error('A consumed message has context rows but the thread has no model context and none was given.')
+        if (!hasHeader) this.statement(connection, 'INSERT INTO state(key, changed_seq, payload) VALUES (?, ?, ?)').run('context', seq, JSON.stringify(skeletonOf(request.contextHeader) ?? null))
+        append('c:a', request.context)
+      }
+      this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('seq', String(seq))
+      db.exec('COMMIT')
+      return { written: true, info: { ...info, seq } }
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   /** One transcript message, whole (images included), by id; its last occurrence when an id repeats. */

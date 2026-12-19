@@ -16,7 +16,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -151,7 +150,7 @@ describe('idle threads are released from memory and reload exactly as they were'
     }
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
-    const queue = () => readDurableQueue(d.store, thread.id)
+    const queue = () => d.engine.queue.list(thread.id)
     const pending = () => d.orch.listQueue(thread.id).map((item) => item.content)
     const loaded = () => d.orch.hasSession(thread.id)
     const hold = () => d.orch.releaseHoldReason(thread.id)
@@ -332,8 +331,8 @@ describe('idle threads are released from memory and reload exactly as they were'
         return () => { session.messages.pop() }
       }],
       ['queue on disk', () => {
-        w.d.store.saveMessageQueue(w.thread.id, [{ id: 'q1', threadId: w.thread.id, content: 'queued', createdAt: new Date().toISOString(), state: 'pending', intent: 'normal' } as never])
-        return () => w.d.store.saveMessageQueue(w.thread.id, [])
+        w.d.engine.queue.mutate(w.thread.id, () => [{ id: 'q1', threadId: w.thread.id, content: 'queued', createdAt: new Date().toISOString(), state: 'pending', intent: 'normal' } as never])
+        return () => w.d.engine.queue.mutate(w.thread.id, () => [])
       }],
       ['compaction', () => { (orch.compactions as Map<string, unknown>).set(w.thread.id, new AbortController()); return () => { (orch.compactions as Map<string, unknown>).delete(w.thread.id) } }],
       ['title work', () => { (orch.titleWork as Map<string, unknown>).set(w.thread.id, Promise.resolve()); return () => { (orch.titleWork as Map<string, unknown>).delete(w.thread.id) } }],

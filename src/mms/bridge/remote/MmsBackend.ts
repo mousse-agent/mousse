@@ -815,7 +815,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       ? { messages: page.messages, ...(page.earlier ? { earlier: page.earlier } : {}) }
       : newestForSnapshot(s.orchestrator.getMessages(threadId), limits)
     const queue = page
-      ? listPendingQueue(s.threads.loadMessageQueue(threadId)).filter((item) => !item.internal)
+      ? listPendingQueue(s.runEngine.queue.list(threadId)).filter((item) => !item.internal)
       : s.orchestrator.listQueue(threadId)
     return mmsJson(
       {

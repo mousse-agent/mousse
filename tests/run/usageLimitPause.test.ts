@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formatPullRequestNotice } from '../../src/mms/git/pullRequestWatch'
 import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
 import { BRIDGE_THREAD_EVENT_TYPES } from '../../src/shared/net/envelope'
@@ -88,7 +87,7 @@ describe('a usage limit pauses the run', () => {
   const runsOf = (d: Phase6Daemon, threadId: string): RunRecord[] => [...d.engine.listRuns(threadId)].sort((a, b) => a.ordinal - b.ordinal)
   const effectsOf = (d: Phase6Daemon, runId: string, kind: string): EffectRecord[] => d.engine.outbox.listForRun(runId).filter((effect) => effect.kind === kind)
   const systemLines = (d: Phase6Daemon, threadId: string): string[] => d.orch.getMessages(threadId).filter((message) => message.role === 'system').map((message) => message.content)
-  const queueOf = (d: Phase6Daemon, threadId: string) => readDurableQueue(d.store, threadId)
+  const queueOf = (d: Phase6Daemon, threadId: string) => d.engine.queue.list(threadId)
   const settled = (d: Phase6Daemon, threadId: string) => runsOf(d, threadId).every((run) => ['completed', 'failed', 'cancelled', 'interrupted', 'uncertain'].includes(run.status))
 
   /** What `thread_send` does: another thread's agent writes to `threadId`. */
@@ -465,29 +464,6 @@ describe('a usage limit pauses the run', () => {
       expectOneContinuation(second, pi, thread.id)
     })
 
-    it('a restart at resume.afterItem with the startup drain claiming the item first: the replay marks nothing, later rows stay pending', async () => {
-      const home = newHome()
-      const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
-      const { state, fault } = crashOnce('resume.afterItem')
-      const { d: first, thread, run } = await pausedWithRow(home, pi, fault)
-      await waitFor(() => state.fired, 'the crash')
-      await first.crash()
-
-      const second = boot(home, [pi], { pid: 2 })
-      // The item is on the disk queue, its rows not marked yet; the startup drain runs before the effect's replay.
-      second.orch.recoverAndDrainPendingQueues()
-      await waitFor(() => runsOf(second, thread.id).length === 2 && settled(second, thread.id), 'the continuation to finish')
-      // The hand-over cancelled the retrying timer (a pending timer of a pause that ended is never run); nothing is left to replay.
-      expect(effectsOf(second, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['cancelled'])
-
-      // The continue turn ran with the fixed text alone; the row was never owned by the item, so it is still pending for rule 4.
-      expect(pi.turns).toHaveLength(2)
-      expect(pi.turns[1].prompt).toBe(CONTINUE_TEXT)
-      expect(second.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: 'pending' })
-      expect(second.engine.inbox.listDeliveredByQueue()).toEqual([])
-      expect(queueOf(second, thread.id)).toEqual([])
-    })
-
     it('a crash between the continuation\'s admission and its turn.start: the queue re-drains the item, one run', async () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
@@ -575,12 +551,12 @@ describe('a usage limit pauses the run', () => {
     it('a continue item already on disk is not run more than a day after the reset: startup recovery retires it, Resume now still continues', async () => {
       const home = newHome()
       const pi = scripted([{ fail: () => limit({ ms: 1500 }) }])
-      let crashed = false
-      // The timer's executor writes the item and then dies, for good.
-      const first = boot(home, [pi], { pid: 1, fault: (point) => { if (point === 'resume.afterItem') { crashed = true; throw new Error('crash at resume.afterItem') } } })
+      // The timer's executor writes the item (with its rows, in one transaction), and the daemon dies before it drains.
+      const first = boot(home, [pi], { pid: 1 })
+      vi.spyOn(first.orch as any, 'scheduleQueueDrain').mockImplementation(() => undefined)
       const { thread, run } = await paused(first, pi)
       first.engine.inbox.append({ inboxId: rowId(thread.id), threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
-      await waitFor(() => crashed && queueOf(first, thread.id).length === 1, 'the item to be on disk')
+      await waitFor(() => queueOf(first, thread.id).length === 1, 'the item to be on disk')
       await first.crash()
 
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2 * 24 * 3_600_000 })

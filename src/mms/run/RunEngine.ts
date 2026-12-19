@@ -22,8 +22,8 @@ import { EffectOutbox } from './EffectOutbox'
 import { HandoffService } from './handoff/HandoffService'
 import { ContextTransfers } from './handoff/Transfers'
 import { Inbox } from './Inbox'
-import { QueueCommands } from './QueueCommands'
-import { enqueueMessage, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
+import { MessageQueue } from './MessageQueue'
+import { enqueueMessage, holdQueueAfterStop, insertQueuedMessage, markSteerNow, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
 import type { Answerer } from './approvalRights'
 import { DEFAULT_HEARTBEAT_MS } from './Reconciler'
 import type { RestartNote } from './restartNote'
@@ -183,9 +183,6 @@ export type RunCommand =
       holdGeneration: number
       itemIds: string[]
     }
-
-/** The queue journal key of a Send now request. */
-export const steerNowCommandKey = (threadId: string, clientRequestId: string): string => `steer-now:${threadId}:${clientRequestId}`
 
 /** The delegation row a follow-up `send` writes with its run (the child thread is the command's). */
 export interface SendDelegation {
@@ -562,7 +559,7 @@ const ACTIVE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
  *
  * Events: `event` (every ThreadEvent appended to the store, including outbox, tool-ledger and
  * reconciler events, after its commit and in `seq` order), `stop-requested` and `steer-accepted`
- * (`{threadId, runId}`, after the accepting commit).
+ * (`{threadId, runId}`, after the accepting commit), and `steer-now-stale` (a Send now that marked nothing).
  */
 export class RunEngine extends EventEmitter {
   readonly store: RunStore
@@ -578,6 +575,13 @@ export class RunEngine extends EventEmitter {
   /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
   private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
+  /** Every thread's queued and steered messages (`queue_messages`). */
+  readonly queue: MessageQueue
+  /**
+   * Called inside the transaction of a Send now that named no message still held for its run: true when the run's own
+   * process forces the hold from memory (held text with no queue row), so the request is not stale.
+   */
+  private steerNowLocal: ((request: { threadId: string; runId: string; holdGeneration: number; requestId: string }) => boolean) | null = null
   readonly delegations: Delegations
   /** Remote subagents' tasks and the runs on other computers that do them (issue #469). */
   readonly remoteSubagents: RemoteSubagentRecords
@@ -630,6 +634,7 @@ un_time_limits). */
     this.tools = opts.tools ?? new ToolInvocations(opts.store)
     this.daemonEpochs = new DaemonEpoch(opts.store)
     this.inbox = new Inbox(opts.store)
+    this.queue = new MessageQueue(opts.store.db)
     this.delegations = new Delegations(opts.store, this.inbox)
     this.remoteSubagents = new RemoteSubagentRecords(opts.store)
     this.remoteExpiry = new RemoteExpiryRecords(opts.store)
@@ -1442,6 +1447,13 @@ un_time_limits). */
           this.outbox.enqueue({ threadId: run.threadId, runId: run.runId, kind: 'turn.interrupt', payload: { runId: run.runId, threadId: run.threadId } })
         activeRuns.push({ threadId: run.threadId, runId: run.runId })
       }
+
+      // The queue holds commit with the Stop: a crash before the orchestrator acts on it never leaves a message the Stop
+      // ended dispatchable. A thread whose turn this Stop ends holds everything waiting in it; every thread of the
+      // subtree holds its admitted steers (`steerOnStart`), which were sent to join a turn the Stop ends.
+      const stoppedTurns = new Set(activeRuns.map((run) => run.threadId))
+      for (const id of threads)
+        this.queue.mutate(id, (items) => holdQueueAfterStop(items, stoppedTurns.has(id) ? undefined : (item) => Boolean(item.steerOnStart)))
 
       const stopped: StopResult = {
         status: 'stopped',
@@ -2452,14 +2464,8 @@ un_time_limits). */
         clientRequestId: command.clientRequestId,
         steerOnStart: { runId: command.steer.runId }
       }).item
-      if (steerItem) {
-        // The database is profile-local, and the queue lock and stable item id protect replay within the thread.
-        new QueueCommands(store.db).insertPending(JSON.stringify(['enqueue_steer', command.threadId, command.clientRequestId]), {
-          op: 'enqueue_steer', threadId: command.threadId, itemId: steerItem.id, item: steerItem,
-          admissionStopGeneration: currentStopGeneration(store, command.threadId),
-          cancelRunIds: [], releaseInboxIds: []
-        })
-      }
+      // The steer's queue row commits with its run and receipt: a crash leaves both or neither.
+      if (steerItem) this.queue.mutate(command.threadId, (items) => items.some((item) => item.id === steerItem.id) ? items : insertQueuedMessage(items, steerItem).items)
       const sequence = store.maxSeq(command.threadId)
       this.putReceipt(command, 'accepted', {
         runId: run.runId,
@@ -2591,10 +2597,15 @@ un_time_limits). */
     })
   }
 
+  /** The hook a Send now that marks nothing asks first (`steerNowLocal`); null removes it. */
+  setSteerNowLocal(hook: ((request: { threadId: string; runId: string; holdGeneration: number; requestId: string }) => boolean) | null): void {
+    this.steerNowLocal = hook
+  }
+
   /**
-   * Send now's intent, in one transaction: the receipt, the `steer_now` queue journal entry and the
-   * `steer.now_requested` event. The caller then applies the entry to the queue file under the queue lock
-   * (`recoverQueueJournal`); a crash before that is finished by the next queue change, boot repair or the owner's poll.
+   * Send now, in one transaction: the receipt, the `steerNow` field on each named message still held for the run
+   * (`queue_messages`) and the `steer.now_requested` event. A request that marks nothing, and that the run's own process
+   * does not force from memory, is stale: its `steer.now_stale` event commits with it.
    */
   private commitSteerNow(command: Extract<RunCommand, { kind: 'steer_now' }>): CommandResult {
     const { store } = this
@@ -2615,15 +2626,18 @@ un_time_limits). */
         return { status: 'ignored', reason, runId, activeRunId, sequence }
       }
       const request = { runId, holdGeneration: command.holdGeneration, itemIds: [...command.itemIds], requestId: command.clientRequestId }
-      new QueueCommands(store.db).insertPending(steerNowCommandKey(threadId, command.clientRequestId), {
-        op: 'steer_now',
-        threadId,
-        itemId: command.itemIds[0] ?? '',
-        cancelRunIds: [],
-        releaseInboxIds: [],
-        steerNow: request
+      let applied: string[] = []
+      this.queue.mutate(threadId, (items) => {
+        const marked = markSteerNow(items, request, activeRunId)
+        applied = marked.applied
+        return marked.items
       })
       store.appendEvent({ threadId, runId, type: 'steer.now_requested', payload: { ...request, itemIds: request.itemIds.join(','), now: true } })
+      const stale = { threadId, runId, holdGeneration: command.holdGeneration, requestId: command.clientRequestId }
+      if (!applied.length && !this.steerNowLocal?.(stale)) {
+        store.appendEvent({ threadId, runId, type: 'steer.now_stale', payload: { runId, holdGeneration: command.holdGeneration, requestId: command.clientRequestId } })
+        store.db.afterCommit(() => this.emit('steer-now-stale', stale))
+      }
       // The audit record of a person's action on the run (agents cannot Send now): it ended the command the run waited for.
       store.appendEvent({ threadId, runId, type: 'person.action', payload: { action: 'steered_run', runId, now: true, requestId: command.clientRequestId } })
       const sequence = store.maxSeq(threadId)

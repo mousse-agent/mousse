@@ -13,12 +13,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
-import { mutateDurableQueue, readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { markSteerNow, promoteQueuedMessageToSteer } from '../../src/mms/queue/ThreadMessageQueue'
 import { STEER_SETTLE_MS, type SteerDelivery } from '../../src/mms/run/CommandPolicy'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
-import { QueueCommands } from '../../src/mms/run/QueueCommands'
-import { RunEngine, steerNowCommandKey } from '../../src/mms/run/RunEngine'
+import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { ActivityPatch } from '../../src/shared/agentActivity'
 import type { ChatImageAttachment, ChatMessage, QueuedMessage } from '../../src/shared/types'
@@ -197,7 +195,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     d.orch.setThreadModelOverride(thread.id, MODEL)
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
-    const queue = () => readDurableQueue(d.store, thread.id)
+    const queue = () => d.engine.queue.list(thread.id)
     const pending = () => d.orch.listQueue(thread.id).map((item) => item.content)
     const userMessages = () => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user').map((message) => message.content)
     /** The person's messages as the transcript shows them (hidden copies left out). */
@@ -389,7 +387,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     w.adapter.takeSteers = false
     const { first, c } = await w.queuedBehindTurn()
     const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
+    w.d.engine.queue.mutate(w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
     // On disk, C's id is saved as accepted (the other process's write); this process's memory never saw it.
     const load = w.d.store.loadThreadData.bind(w.d.store)
     vi.spyOn(w.d.store, 'loadThreadData').mockImplementation((threadId: string) => {
@@ -416,7 +414,7 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     w.adapter.takeSteers = false
     const { first, c } = await w.queuedBehindTurn()
     const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
+    w.d.engine.queue.mutate(w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
     const failures: Array<{ threadId: string; error: string }> = []
     w.d.orch.on('queue-drain-failed', (event: { threadId: string; error: string }) => void failures.push(event))
     // The queue lock times out, a read fails, or a save throws.
@@ -546,33 +544,23 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       expectEachOnce(w.adapter, ['first', 'Earlier' + NL + 'Later'])
     })
 
-    it('recovers a saved Steer held by a Stop committed before the journal marker', async () => {
+    it('holds a saved Steer when a Stop commits and the daemon dies before the orchestrator acts on it', async () => {
       const w = world(false)
       holdTurnStarts(w.d.engine, w.thread.id)
       const { runId } = await w.d.orch.send('first', false, {
         threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
       })
-      const commands = w.d.store.getQueueJournal()!.commands
-      const mark = vi.spyOn(commands, 'markApplied').mockImplementationOnce(() => {
-        // The queue write finished. Commit Stop in the engine and cut power before either queue write can follow.
-        expect(w.d.store.loadMessageQueue(w.thread.id)).toEqual([expect.objectContaining({ content: 'S', steerOnStart: { runId } })])
-        expect(w.d.engine.stopSubtree({ threadId: w.thread.id, reason: 'user' }).status).toBe('stopped')
-        throw new Error('interrupted before journal marker')
-      })
-      try {
-        await expect(fromWindow(w, { content: 'S', clientRequestId: 'steer-s', steer: true, steerRunId: runId }))
-          .resolves.toMatchObject({ accepted: true })
-        expect(w.d.store.loadMessageQueue(w.thread.id)[0]?.heldAfterStop).toBeUndefined()
-        expect(commands.listUnfinished(w.thread.id)).toHaveLength(1)
-      } finally {
-        mark.mockRestore()
-      }
+      await expect(fromWindow(w, { content: 'S', clientRequestId: 'steer-s', steer: true, steerRunId: runId }))
+        .resolves.toMatchObject({ queued: true, queueItem: { content: 'S' } })
+      expect(w.d.engine.queue.list(w.thread.id)).toEqual([expect.objectContaining({ content: 'S', steerOnStart: { runId } })])
+      // The Stop commits in the run database alone; the daemon dies before the orchestrator holds anything.
+      expect(w.d.engine.stopSubtree({ threadId: w.thread.id, reason: 'user' }).status).toBe('stopped')
+      expect(w.d.engine.queue.list(w.thread.id)[0]).toMatchObject({ content: 'S', heldAfterStop: true })
 
       await w.d.crash()
       const adapter = new SteeringAdapter()
       const restarted = phase6Daemon(home!, [adapter], { orchestratorBoot: true })
       daemon = restarted
-      restarted.orch.recoverQueueCommandsOnBoot()
       await restarted.orch.recoverStartupQueues()
       expect(restarted.orch.queueSnapshot(w.thread.id).items).toEqual([
         expect.objectContaining({ content: 'S', heldAfterStop: true, steerMissed: true })
@@ -622,7 +610,8 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       try {
         await expect(fromWindow(w, request)).rejects.toThrow('interrupted after admission')
         expect(w.d.engine.store.getReceipt('steer-s')).toMatchObject({ status: 'accepted' })
-        expect(w.queue()).toEqual([])
+        // The message's queue row committed with its run.
+        expect(w.queue()).toEqual([expect.objectContaining({ content: 'S', steerOnStart: { runId } })])
       } finally {
         cut.mockRestore()
       }
@@ -641,7 +630,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
         const adapter = new SteeringAdapter()
         const restarted = phase6Daemon(home!, [adapter], { orchestratorBoot: true })
         daemon = restarted
-        restarted.orch.recoverQueueCommandsOnBoot()
         expect(restarted.orch.queueSnapshot(w.thread.id).items).toEqual([
           expect.objectContaining({ content: 'S', images: [expect.objectContaining(shot)], steerOnStart: { runId } })
         ])
@@ -878,13 +866,13 @@ describe('A steer is accepted by its own drain token', () => {
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
     /** The durable queue as `[content, state]`. */
-    const queue = () => readDurableQueue(d.store, thread.id).map((item) => [item.content, item.state])
+    const queue = () => d.engine.queue.list(thread.id).map((item) => [item.content, item.state])
     const shownUserMessages = () => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)
     /** How many times `text` is a user message of the model's context. */
     const inContext = (text: string) => d.orch.getNativeContext(thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message).includes(JSON.stringify(text))).length
     const acceptedIds = () => d.orch.getNativeContext(thread.id).acceptedSteerItemIds ?? []
     const idle = async (label: string): Promise<void> => {
-      await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && readDurableQueue(d.store, thread.id).length === 0 && d.engine.getActiveRun(thread.id) === null, label)
+      await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && d.engine.queue.list(thread.id).length === 0 && d.engine.getActiveRun(thread.id) === null, label)
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
     /** A held turn `prompt` with `texts` queued behind it. */
@@ -1225,7 +1213,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     const finish = async () => {
       adapter.end()
       await first
-      await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && d.engine.getActiveRun(thread.id) === null && readDurableQueue(d.store, thread.id).length === 0, 'idle')
+      await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && d.engine.getActiveRun(thread.id) === null && d.engine.queue.list(thread.id).length === 0, 'idle')
       await sleep(80)
     }
     return { d, adapter, thread, runId, first, send, steer, agentSteer, held, holding, delivered, inContext, events, finish }
@@ -1360,44 +1348,20 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.inContext('once')).toBe(1)
   })
 
-  it('a crash between the database commit and the queue file write: the owner\'s poll finishes it', async () => {
+  it('a Send now another process commits marks the held row in the same transaction: the owner\'s poll forces it', async () => {
     const w = await world()
     w.adapter.compacting(true)
     const item = await w.steer('recovered')
     await waitFor(() => w.held() !== undefined, 'held')
-    // The other process committed its intent and died before it touched the queue file.
+    // The other process commits the request and its mark on the row together.
     const otherEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home! })), pid: 2 })
     extra.push(() => otherEngine.store.db.close())
     await otherEngine.dispatch({ kind: 'steer_now', threadId: w.thread.id, clientRequestId: 'crashed', runId: w.runId, holdGeneration: w.held()!.holdGeneration, itemIds: [item] })
-    expect(readDurableQueue(w.d.store, w.thread.id).some((entry) => entry.steerNow)).toBe(false)
+    expect(w.d.engine.queue.list(w.thread.id).some((entry) => entry.steerNow?.requestId === 'crashed')).toBe(true)
     await waitFor(() => w.delivered().length > 0, 'forced by the owner\'s poll')
     expect(w.adapter.log).toEqual(['compaction:start', 'forced:recovered'])
-    expect(new QueueCommands(w.d.engine.store.db).get(steerNowCommandKey(w.thread.id, 'crashed'))?.status).toBe('applied')
     w.adapter.compacting(false)
     await w.finish()
-  })
-
-  it('a crash after the queue file write and before the applied mark: finished once, never written twice', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const item = await w.steer('half done')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const generation = w.held()!.holdGeneration
-    const otherEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home! })), pid: 2 })
-    extra.push(() => otherEngine.store.db.close())
-    // The other process wrote the field and died before marking the entry applied. The owner may not have polled yet.
-    const pause = vi.spyOn(w.d.store, 'getQueueJournal').mockReturnValue(undefined)
-    await otherEngine.dispatch({ kind: 'steer_now', threadId: w.thread.id, clientRequestId: 'half', runId: w.runId, holdGeneration: generation, itemIds: [item] })
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => markSteerNow(items, { runId: w.runId, holdGeneration: generation, requestId: 'half', itemIds: [item] }, w.runId).items)
-    pause.mockRestore()
-    await waitFor(() => w.delivered().length > 0, 'forced')
-    expect(w.adapter.log).toEqual(['compaction:start', 'forced:half done'])
-    await waitFor(() => new QueueCommands(w.d.engine.store.db).get(steerNowCommandKey(w.thread.id, 'half'))?.status === 'applied', 'entry finished')
-    await sleep(100)
-    expect(w.events('steer.now_applied')).toHaveLength(1)
-    w.adapter.compacting(false)
-    await w.finish()
-    expect(w.inContext('half done')).toBe(1)
   })
 
   // -------- An agent's steer: hold and release --------

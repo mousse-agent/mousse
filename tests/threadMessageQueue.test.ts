@@ -21,7 +21,6 @@ import {
   QueueConflictError,
   queueRevision,
   QueueValidationError,
-  reclaimAbandonedClaims,
   releaseClaim,
   releaseStopHold,
   removeQueuedMessage,
@@ -338,56 +337,6 @@ describe('ThreadMessageQueue domain', () => {
     ['a face that is not a look', { ...sender, bot: { ...bot, look: 'teal' } }, bot],
     ['a bot with no id', { ...sender, bot: { name: 'Alpha' } }, undefined]
   ]
-
-  it('reclaims only abandoned claims; protects live unaccepted owners', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'dead-owner' }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'live-owner' }).items
-    items = enqueueMessage(items, { threadId: 't1', content: 'accepted-dead' }).items
-
-    const dead = claimNextNormal(items, {
-      ownerPid: 2_147_000_010,
-      ownerToken: 'dead'
-    })
-    items = dead.items
-    const live = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 'live'
-    })
-    items = live.items
-    const accepted = claimNextNormal(items, {
-      ownerPid: 2_147_000_011,
-      ownerToken: 'accepted-dead'
-    })
-    items = accepted.items
-
-    const acceptedId = accepted.claimed!.id
-    const result = reclaimAbandonedClaims(items, {
-      isOwnerLive: (claim) => claim.ownerToken === 'live',
-      isAccepted: (item) => item.id === acceptedId
-    })
-
-    expect(result.released.map((i) => i.content)).toEqual(['dead-owner'])
-    expect(result.completed.map((i) => i.id)).toEqual([acceptedId])
-    expect(result.items.find((i) => i.id === live.claimed!.id)?.state).toBe('claimed')
-    expect(result.items.find((i) => i.content === 'dead-owner')?.state).toBe('pending')
-    expect(result.items.find((i) => i.id === acceptedId)).toBeUndefined()
-  })
-
-  it('completes accepted provenance before owner liveness (live owner safe to remove)', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'accepted-live' }).items
-    const claimed = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 'still-alive'
-    })
-    items = claimed.items
-    const result = reclaimAbandonedClaims(items, {
-      isOwnerLive: () => true,
-      isAccepted: (item) => item.id === claimed.claimed!.id
-    })
-    expect(result.completed.map((i) => i.id)).toEqual([claimed.claimed!.id])
-    expect(result.released).toHaveLength(0)
-    expect(result.items).toHaveLength(0)
-  })
 })
 
 describe('ThreadMessageQueue fixed ids and the front of the queue (the continue message of a paused run)', () => {

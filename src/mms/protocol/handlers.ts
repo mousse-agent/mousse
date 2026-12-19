@@ -73,7 +73,6 @@ import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
 import { listClaimedQueue, listPendingQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
-import { readDurableQueue } from '../queue/durableQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
@@ -905,9 +904,6 @@ function saveConversationState(
       // A boundary owns its compaction: one from before the first compaction has none, and the summary made later
       // (of the turns cut off) must not come along. Without a boundary the conversation is saved as it is.
       compaction: boundary ? (boundary.compaction ? structuredClone(boundary.compaction) : undefined) : nativeContext.compaction,
-      acceptedQueueItemIds: boundary?.acceptedQueueItemIds
-        ? structuredClone(boundary.acceptedQueueItemIds)
-        : nativeContext.acceptedQueueItemIds,
       acceptedSteerItemIds: boundary?.acceptedSteerItemIds
         ? structuredClone(boundary.acceptedSteerItemIds)
         : nativeContext.acceptedSteerItemIds,
@@ -2499,7 +2495,7 @@ function nextMeetingNotesSendKey(ctx: HandlerContext, meetingId: string, threadI
     )) return undefined
     if (runEngine.outbox.listForRun(runId).some(effect =>
       effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running')
-    ) || readDurableQueue(threads, threadId).some(item => item.runId === runId)) return undefined
+    ) || runEngine.queue.list(threadId).some(item => item.runId === runId)) return undefined
 
     // Send admission commits before scheduling. A receipt without a delivery must use a fresh key:
     // replaying that receipt just returns the old run, even though nothing will start it.
@@ -3349,7 +3345,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (pageOnly) {
         // Masked as a loaded thread's messages are: a value registered as a secret after a message was saved too.
         if (page) ctx.mms.orchestrator.maskThreadMessages(threadId, page.messages)
-        const items = ctx.mms.threads.loadMessageQueue(threadId)
+        const items = ctx.mms.runEngine.queue.list(threadId)
         return {
           ...common,
           messages: withNewestImages(page?.messages ?? []),
@@ -3442,7 +3438,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ? await ctx.mms.threads.readMessage(threadId, messageId)
           : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
         : unloaded
-          ? ctx.mms.threads.loadMessageQueue(threadId).find((item) => item.id === queueItemId)
+          ? ctx.mms.runEngine.queue.list(threadId).find((item) => item.id === queueItemId)
           : ctx.mms.orchestrator.listQueue(threadId).find((item) => item.id === queueItemId)
       const image = imageAt(owner, index)
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
