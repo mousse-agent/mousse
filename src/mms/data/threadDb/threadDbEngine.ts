@@ -90,6 +90,7 @@ CREATE TABLE items(
   blob_paths TEXT
 );
 CREATE INDEX items_order ON items(coll, ord, rid);
+CREATE INDEX items_visible_order ON items(coll, ord, rid) WHERE hidden = 0;
 CREATE INDEX items_changed ON items(changed_seq);
 CREATE INDEX items_msg ON items(coll, msg_id);
 CREATE TABLE state(key TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 1, changed_seq INTEGER NOT NULL, payload TEXT NOT NULL);
@@ -136,6 +137,18 @@ function createSchema(db: DatabaseSync): void {
 function assertThreadDbFormat(db: DatabaseSync, path: string): void {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
   if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
+}
+
+/** Adds `items_visible_order` once to existing format-2 databases so `page()` counts stay index-only. */
+function ensureVisibleOrderIndex(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'items_visible_order'").get()) return
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS items_visible_order ON items(coll, ord, rid) WHERE hidden = 0')
+  } catch (error) {
+    // A read-only database or contended open still serves pages through `items_order`.
+    const message = error instanceof Error ? error.message : String(error)
+    if (!/readonly|locked|busy/i.test(message)) throw error
+  }
 }
 
 function readInfo(db: DatabaseSync): DbInfo {
@@ -225,6 +238,7 @@ export class ThreadDbEngine {
         db.exec('PRAGMA busy_timeout=5000')
         assertThreadDbFormat(db, path)
         db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
+        ensureVisibleOrderIndex(db)
       } catch (error) {
         db.close()
         throw error
@@ -455,9 +469,9 @@ export class ThreadDbEngine {
         if (!cursor) return { info, messages: [], missing: true }
       }
       const forward = request.after !== undefined
-      const where = cursor ? (forward ? 'AND (ord > ? OR (ord = ? AND rid > ?))' : 'AND (ord < ? OR (ord = ? AND rid < ?))') : ''
+      const where = cursor ? (forward ? 'AND (ord, rid) > (?, ?)' : 'AND (ord, rid) < (?, ?)') : ''
       const order = forward ? 'ORDER BY ord ASC, rid ASC' : 'ORDER BY ord DESC, rid DESC'
-      const args = cursor ? [cursor.ord, cursor.ord, cursor.rid] : []
+      const args = cursor ? [cursor.ord, cursor.rid] : []
       const statement = db.prepare(`SELECT rid, coll, ord, msg_id, payload, blob_paths FROM items WHERE coll = 'm' AND hidden = 0 ${where} ${order} LIMIT ?`)
       const kept: Array<DbRow & { msg_id: string | null }> = []
       let bytes = 0
@@ -480,8 +494,11 @@ export class ThreadDbEngine {
       if (kept.length) {
         const first = kept[0]!
         const last = kept[kept.length - 1]!
-        const before = db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord < ? OR (ord = ? AND rid < ?))").get(first.ord, first.ord, first.rid) as { n: number }
-        const after = db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord > ? OR (ord = ? AND rid > ?))").get(last.ord, last.ord, last.rid) as { n: number }
+        const before = db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) < (?, ?)").get(first.ord, first.rid) as { n: number }
+        // A newest-page read (`!forward && !cursor`) starts at the maximum visible `(ord, rid)` in this snapshot, so no visible rows follow `last`.
+        const after = !forward && !cursor
+          ? { n: 0 }
+          : (db.prepare("SELECT count(*) AS n FROM items WHERE coll = 'm' AND hidden = 0 AND (ord, rid) > (?, ?)").get(last.ord, last.rid) as { n: number })
         if (Number(before.n) > 0) out.earlier = { before: rowCursor(db, first), count: Number(before.n) }
         if (Number(after.n) > 0) out.later = { after: rowCursor(db, last), count: Number(after.n) }
       }
