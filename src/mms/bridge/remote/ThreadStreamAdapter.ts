@@ -215,6 +215,11 @@ export interface ThreadStreamOptions {
   sweepMs?: number
   /** Minimum spacing between delta flushes per stream (default 100 ms). */
   deltaIntervalMs?: number
+  /**
+   * Durable display records that arrive this close together are stored in one transaction (one disk flush), each as
+   * its own record, and published after it commits. Unset or 0: each is stored when it arrives.
+   */
+  eventBatchMs?: number
   /** `key` names what the delta replaces: one streaming message, or the pending questions. */
   onDelta?(stream: StreamId, data: unknown, key: string): void
   /** Deltas already handed to `onDelta` whose key matches are superseded by a durable record. */
@@ -589,6 +594,14 @@ export class ThreadStreamAdapter {
         thread.spec.kind === 'thread' &&
         thread.spec.subject === threadId
       ) {
+        // Records still waiting to be stored count: the head covers everything the thread has said. A flush that fails
+        // has dropped them, so the stream ends, as a failed timed flush ends it.
+        try {
+          this.flushBatch(thread)
+        } catch (error) {
+          this.failThread(thread, error)
+          throw error
+        }
         const head = this.options.store.head(thread.stream)
         return { stream: thread.stream, ...head }
       }
@@ -857,11 +870,14 @@ export class ThreadStreamAdapter {
         if (thread.spec?.kind === 'terminal' && event.type === 'pty.data' && !event.ephemeral) {
           const size = wireSize(body)
           if (size !== undefined && size <= 48 * 1024) {
-            this.queueBatch(thread, body, size)
+            this.queueBatch(thread, body, size, BATCH_MS)
             return
           }
         }
-        this.flushBatch(thread)
+        // With `eventBatchMs`, a durable record joins the waiting ones (a snapshot stores them first), and a delta does
+        // not hurry them: it is sent later than they are stored (`deltaIntervalMs`). A terminal's output still goes
+        // before a delta, as without it.
+        if (!this.options.eventBatchMs || (event.ephemeral && thread.spec?.kind === 'terminal')) this.flushBatch(thread)
         if (event.ephemeral) {
           if (!deltaTypes.includes(event.type)) throw new NetError('bad_request')
           // A delta is never stored: a reader that opens the stream later is given a fresh snapshot that has it. A
@@ -903,6 +919,7 @@ export class ThreadStreamAdapter {
         // more nodes than a record may carry counts as oversized too: it would fail the stream when stored.
         const size = wireSize(body)
         if (size === undefined || size > 48 * 1024) this.startRefresh(thread, undefined, () => this.trim(thread))
+        else if (this.options.eventBatchMs) this.queueBatch(thread, body, size, this.options.eventBatchMs)
         else {
           this.append(thread, 'thread.event', body)
           this.trim(thread)
@@ -938,6 +955,7 @@ export class ThreadStreamAdapter {
       // Progress is small; one that is not is dropped rather than turned into a snapshot.
       const size = wireSize(body)
       if (size === undefined || size > 48 * 1024) return
+      this.flushBatch(thread)
       this.append(thread, 'thread.event', body)
       this.trim(thread)
     } catch (error) {
@@ -946,7 +964,7 @@ export class ThreadStreamAdapter {
     }
   }
   /** Keeps one record of a terminal's output to be stored with the ones around it (see `BATCH_MS`). */
-  private queueBatch(thread: ActiveThread, body: unknown, size: number): void {
+  private queueBatch(thread: ActiveThread, body: unknown, size: number, waitMs: number): void {
     const batch = (thread.batch ??= { bodies: [], bytes: 0 })
     batch.bodies.push(body)
     batch.bytes += size
@@ -960,7 +978,7 @@ export class ThreadStreamAdapter {
         this.deactivate(thread.threadId)
         this.options.onError?.(thread.threadId, error, thread.stream)
       }
-    }, BATCH_MS)
+    }, waitMs)
   }
   /** Stores what a terminal's stream is holding back, in the order it arrived. */
   private flushBatch(thread: ActiveThread): void {

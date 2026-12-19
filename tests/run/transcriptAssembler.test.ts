@@ -149,7 +149,8 @@ describe('TranscriptAssembler', () => {
     assembler.thinking({ phase: 'complete', content: 'Considered' })
     expect(messages[0].thinking).toEqual({ content: 'Considered', status: 'complete' })
     expect(state.activeThinkingMessageId).toBeNull()
-    expect(log.at(-1)).toBe('persist!')
+    // Saved with the turn's next timed save, not at once: a busy turn thinks many times.
+    expect(log.at(-1)).toBe('persist')
     assembler.thinking({ phase: 'delta', content: 'ignored' })
     expect(messages[0].thinking?.content).toBe('Considered')
   })
@@ -439,7 +440,8 @@ describe('TranscriptAssembler typed activity', () => {
 
     const lengthBefore = log.length
     assembler.tool(piResult('c1', 'bash', 'done'))
-    expect(log.slice(lengthBefore)).toEqual(['updated:mcp_tool_call', 'persist!'])
+    // A finished call is saved with the turn's next timed save, not at once.
+    expect(log.slice(lengthBefore)).toEqual(['updated:mcp_tool_call', 'persist'])
     // The pending trailing emit is gone once the call completed.
     vi.advanceTimersByTime(1000)
     expect(log.length).toBe(lengthBefore + 2)

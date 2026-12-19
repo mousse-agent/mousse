@@ -84,6 +84,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
 - Google sign-in pages now offer to restart sign-in in your default browser.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
+- Threads open from another computer no longer slow the app down while a reply streams.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
 - A phone on your Mousse ID account asks before it can use a computer. Allow it there, or let phones in without asking.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
