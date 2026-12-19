@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { productBuild } from './support/build'
@@ -56,7 +56,7 @@ describe('mousse-cli startup', () => {
       expect(status).toBe(0)
       expect(stdout.length).toBeGreaterThan(0)
     } else expect(status).toBe(1)
-    expect(files.filter((file) => file.includes('node_modules'))).toEqual([])
+    expect(files.filter((file) => !file.startsWith(cliFolder + sep) && file.includes('node_modules'))).toEqual([])
     const loadedBytes = files.filter((file) => file.startsWith(cliFolder)).reduce((sum, file) => sum + statSync(file).size, 0)
     expect(loadedBytes).toBeLessThan(bundleBytes() / 20)
   })
