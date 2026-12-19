@@ -970,5 +970,12 @@ ALTER TABLE delegations ADD COLUMN effort TEXT;
 ALTER TABLE remote_subagents ADD COLUMN effort TEXT;
 ALTER TABLE remote_launches ADD COLUMN effort TEXT;
 `
+  },
+  {
+    // Index for EffectOutbox.listForRun (`WHERE run_id = ? ORDER BY rowid`), avoiding full table scans on effects.
+    version: 38,
+    sql: `
+CREATE INDEX IF NOT EXISTS effects_run ON effects(run_id);
+`
   }
 ]

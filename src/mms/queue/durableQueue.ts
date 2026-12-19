@@ -41,7 +41,9 @@ export function mutateDurableQueue(
   return withQueueMutationLock(threadDir, () => {
     const current = recoverQueueJournal(store, threadId, store.loadMessageQueue(threadId))
     const next = normalizeQueuedMessages(mutator(current), threadId)
-    store.saveMessageQueue(threadId, next)
+    if (next.length !== current.length || JSON.stringify(next) !== JSON.stringify(current)) {
+      store.saveMessageQueue(threadId, next)
+    }
     options?.afterSave?.(next)
     return next
   })
