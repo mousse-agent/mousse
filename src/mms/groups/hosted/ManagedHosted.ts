@@ -443,11 +443,21 @@ export class ManagedHosted {
    * node decide whether that key may join or open; the child checks the pass against its journaled operation.
    */
   private async supplyMember(event: PassNeeded): Promise<void> {
-    const { purpose, spaceId, devicePublicKey, joinOpId, inviteId } = event
+    const { spaceId, devicePublicKey, joinOpId, inviteId } = event
+    let purpose = event.purpose
     if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
       throw new SpacesTransportError('invalid')
     if (purpose === 'join' && (!joinOpId || !inviteId)) throw new SpacesTransportError('invalid')
-    const pass = await this.resolve(spaceId, devicePublicKey, purpose, undefined, purpose === 'join' ? inviteId : undefined)
+    let pass: Pass
+    try {
+      pass = await this.resolve(spaceId, devicePublicKey, purpose, undefined, purpose === 'join' ? inviteId : undefined)
+    } catch (error) {
+      // Plus answers `conflict` when the applicant already belongs (approval committed before a lost reply):
+      // an `open` pass proves that approval under the same join operation (mousse-spaces `managed.rs`).
+      if (purpose !== 'join' || (error as { code?: unknown })?.code !== 'conflict') throw error
+      purpose = 'open'
+      pass = await this.resolve(spaceId, devicePublicKey, 'open')
+    }
     const supply = () =>
       this.call('groups.pass.supply', {
         spaceId,
