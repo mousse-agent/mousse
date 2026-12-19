@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
 - Reading aloud with another computer's voice starts the next sentence sooner and keeps natural pauses.
 - Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
 - Selecting text shows only Read aloud and Reply, Review with… in a message footer is now an icon button, and message timestamps and actions always sit below their message.
