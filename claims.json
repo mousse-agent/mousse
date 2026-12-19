@@ -292,6 +292,20 @@
       "expiresAt": "2026-12-18T21:31:40.729Z"
     },
     {
+      "task": "sidebar-project-filter-toggle",
+      "session": "animatrix-k-4bd87a",
+      "machine": "animatrix-k",
+      "branch": "sidebar-project-filter-toggle",
+      "paths": [
+        "src/renderer/components/sidebar/ThreadFilterBar.tsx",
+        "src/renderer/stores/threadFilterStore.ts",
+        "src/renderer/lib/threadFilter.ts",
+        "src/renderer/components/ThreadsSidebar.tsx"
+      ],
+      "claimedAt": "2026-12-19T11:16:11.936Z",
+      "expiresAt": "2026-12-19T13:16:11.936Z"
+    },
+    {
       "task": "spaces-on-by-default",
       "session": "animatrix-k-ff6034",
       "machine": "animatrix-k",
