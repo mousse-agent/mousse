@@ -1,0 +1,473 @@
+import { randomUUID } from 'node:crypto'
+import type { ChatImageAttachment, QueuedMessage, SteerToolRef, SteerWaitReason, SteerWaitState } from '../../shared/types'
+import type { DeliveryBatch, DeliveryMessage, DeliveryTrigger, OwnedDelivery, ProviderCapabilities, TurnDelivery, TurnDeliveryPort } from '../harness/adapter'
+import type { BotTurnSteer } from '../bots/activation/dispatcher'
+import type { MessageQueue, SteerRow } from '../run/MessageQueue'
+import { withSpokenSteerPreamble } from '../run/spokenReply'
+
+/**
+ * One live turn's delivery of queued messages (steers, agent notes, notices): the single path between the thread's
+ * queue (`queue_messages`) and the provider. It decides, from what the turn does now, whether its steer rows may be
+ * offered to the adapter, claims them under one dispatch token per batch, offers them (`TurnDelivery.offer`), and
+ * records each ownership change the adapter reports by that token.
+ *
+ * It is woken only by events: a commit that changed the thread's queue (`MessageQueue.onChange`), a bot turn's steer
+ * changing (`BotTurnSteer.onChange`), a question asked or answered in the thread (`subscribe`), and what the turn
+ * reports (`wake`: tools, approvals, compaction, boundaries).
+ * There is no timer. What waits, and why, is published as `SteerWaitState` (`publish`).
+ *
+ * Safety rules:
+ * - While the turn waits for a person's answer (an approval, a question) or compacts its context, nothing goes in and
+ *   nothing is interrupted.
+ * - A person's message follows the provider's `humanSteerMode`: `native` goes in mid-turn at once (the provider waits
+ *   for a running tool itself), `cut_on_announce` once no foreground tool runs, `turn_end` at the provider's turn end.
+ * - An agent's note or a notice follows `agentNoticeDelivery`: `native_background` at once, `tool_boundary` once no
+ *   foreground tool runs. A `turn_end` provider takes nothing mid-turn.
+ * - One offer at a time: the next waits until the adapter reported the last one's token. Messages the provider owns
+ *   stay `provider_owned` meanwhile and travel with the next offer (`DeliveryBatch.owned`).
+ */
+
+export interface DeliveryControllerOptions {
+  runId: string
+  threadId: string
+  caps: Pick<ProviderCapabilities, 'humanSteerMode' | 'agentNoticeDelivery' | 'interrupt'>
+  queue: MessageQueue
+  /** The turn's own foreground calls now (a nested subagent's calls and calls a person is asked about left out). */
+  foreground(): SteerToolRef[]
+  /** The turn waits for a person's answer: a provider's approval or question, or Mousse's own (`question_ask`). */
+  asking(): boolean
+  /**
+   * Whether a queued steer row may join this turn at all (its mode limit allows the run's, it is not an answer the
+   * thread refuses as a steer). A row refused here is handed back to the orchestrator (`refuse`).
+   */
+  admits?(item: QueuedMessage): boolean
+  /** Rows `admits` refused: the orchestrator makes them ordinary queued messages. */
+  refuse?(items: QueuedMessage[]): void
+  /** Whether a row counts as a person's message (a person, an owner's bot note, a person's answer to a question). */
+  isPerson?(item: QueuedMessage): boolean
+  /** The bot turn's own notes, an in-process source next to the queue. */
+  bot?: BotTurnSteer
+  /**
+   * Other events that change what the turn waits for (a question asked or answered in the thread): calls `wake` on
+   * each, and returns the unsubscribe.
+   */
+  subscribe?(wake: () => void): () => void
+  /**
+   * The provider read these messages under `token`: write them into the transcript, once (`markConsumed`, then the
+   * thread's data, then `finishConsumed`). Bot notes are accepted by the controller itself.
+   */
+  consume(items: QueuedMessage[], token: string): void
+  /** What waits now, and why; undefined once nothing waits. */
+  publish(state: SteerWaitState | undefined): void
+  now?: () => number
+  /** A new batch's token (a random UUID by default). */
+  newToken?: () => string
+}
+
+interface Pending {
+  token: string
+  trigger: DeliveryTrigger
+  rows: QueuedMessage[]
+  bot: Array<{ token: string; text: string; spoken?: true }>
+  /** The adapter reported this token (or the offer failed): the dispatch lock is released. */
+  settled: boolean
+  /** Reported read (`consumed`) or owned (`providerOwned`): an `atBoundary` that offered it gets true. */
+  accepted?: boolean
+  done: Promise<void>
+  resolve: () => void
+}
+
+const BOT_PREFIX = 'bot:'
+
+export class DeliveryController implements TurnDeliveryPort {
+  private delivery: TurnDelivery | undefined
+  private closed = false
+  private compacting = false
+  /** The provider refused a mid-turn offer for good: nothing more goes in mid-turn until its turn ends. */
+  private midTurnClosed = false
+  /** The offer whose token the adapter has not reported yet (the dispatch lock). */
+  private inflight: Pending | undefined
+  /** Every token of this turn not yet read, refused or settled for good (provider-owned ones included). */
+  private readonly batches = new Map<string, Pending>()
+  private state: SteerWaitState | undefined
+  private waitKey = ''
+  private waitRev = 0
+  private evaluating = false
+  private offered = false
+  private again = false
+  private readonly unsubscribe: Array<() => void> = []
+  private readonly now: () => number
+
+  constructor(private readonly options: DeliveryControllerOptions) {
+    this.now = options.now ?? Date.now
+    this.unsubscribe.push(options.queue.onChange((threadId) => {
+      if (threadId === options.threadId) this.wake()
+    }))
+    const botChange = options.bot?.onChange?.(() => this.wake())
+    if (botChange) this.unsubscribe.push(botChange)
+    const other = options.subscribe?.(() => this.wake())
+    if (other) this.unsubscribe.push(other)
+  }
+
+  get runId(): string {
+    return this.options.runId
+  }
+
+  /** Something was offered to the provider in this turn: a retry of its request is no longer a clean one. */
+  get anyOffered(): boolean {
+    return this.offered
+  }
+
+  /** What waits now (the last state published). */
+  get waitState(): SteerWaitState | undefined {
+    return this.state
+  }
+
+  // ---- TurnDeliveryPort (the adapter's side) ----
+
+  register(delivery: TurnDelivery): () => void {
+    this.delivery = delivery
+    this.options.bot?.attached()
+    this.wake()
+    return () => {
+      if (this.delivery === delivery) this.delivery = undefined
+    }
+  }
+
+  async atBoundary(): Promise<boolean> {
+    // The provider's next turn may take what a refusal kept for its end.
+    this.midTurnClosed = false
+    if (this.closed) return false
+    // An offer on its way is answered first: the boundary takes whatever it leaves.
+    while (this.inflight && !this.closed) await this.inflight.done
+    if (this.closed || !this.delivery) return false
+    const pending = this.claimAndOffer('boundary')
+    if (!pending) {
+      this.wake()
+      return false
+    }
+    await pending.done
+    this.wake()
+    return pending.accepted === true
+  }
+
+  providerOwned(token: string): void {
+    const pending = this.batches.get(token)
+    if (!pending) return
+    for (const item of pending.rows) this.options.queue.markProviderOwned(item.id, token)
+    pending.accepted = true
+    this.settle(pending)
+  }
+
+  consumed(token: string): void {
+    const pending = this.batches.get(token)
+    if (!pending) return
+    this.batches.delete(token)
+    if (pending.rows.length) {
+      try {
+        this.options.consume(pending.rows, token)
+      } catch (error) {
+        console.warn('a delivered message could not be written to its thread; it stays consumed and is written at the next start', {
+          threadId: this.options.threadId,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
+    for (const note of pending.bot) this.options.bot?.accepted(note.token)
+    pending.accepted = true
+    this.settle(pending)
+  }
+
+  rejected(token: string, opts?: { until?: 'turn_end' }): void {
+    const pending = this.batches.get(token)
+    if (!pending) return
+    this.batches.delete(token)
+    // A refusal while the offer could still go ahead is the provider's own: re-offering it would be refused again.
+    if (opts?.until === 'turn_end' || (pending.trigger === 'mid_turn' && this.allows('mid_turn', this.personIn(pending)))) this.midTurnClosed = true
+    for (const item of pending.rows) this.options.queue.requeue(item.id, token)
+    for (const note of pending.bot) this.options.bot?.handedBack(note.token)
+    this.settle(pending)
+  }
+
+  uncertain(token: string): void {
+    const pending = this.batches.get(token)
+    if (!pending) return
+    this.batches.delete(token)
+    for (const item of pending.rows) this.options.queue.markUncertain(item.id, token)
+    // A bot note is the bot's own: it waits for its dispatch's end there, never twice in this turn.
+    for (const note of pending.bot) this.options.bot?.handedBack(note.token)
+    this.settle(pending)
+  }
+
+  held(token: string): void {
+    const pending = this.batches.get(token)
+    if (!pending) return
+    this.batches.delete(token)
+    for (const item of pending.rows) this.options.queue.hold(item.id, token)
+    for (const note of pending.bot) this.options.bot?.handedBack(note.token)
+    this.settle(pending)
+  }
+
+  // ---- The orchestrator's side ----
+
+  /** The provider compacts the turn's context (`true`) or finished: nothing goes in meanwhile. */
+  setCompacting(active: boolean): void {
+    if (this.compacting === active) return
+    this.compacting = active
+    this.wake()
+  }
+
+  /**
+   * Interrupt & send (a person's click, `queue.interrupt`): checked synchronously against the wait it was shown for.
+   * Stale (another wait since, nothing interruptible, an offer on its way, the turn over): nothing happens.
+   */
+  interrupt(waitRev: number): { ok: true } | { ok: false; reason: 'stale' | 'not_interruptible' } {
+    if (this.closed || !this.delivery) return { ok: false, reason: 'stale' }
+    this.evaluate()
+    const state = this.state
+    if (!state || state.waitRev !== waitRev || this.inflight) return { ok: false, reason: 'stale' }
+    if (!state.reason.interruptible) return { ok: false, reason: 'not_interruptible' }
+    const pending = this.claimAndOffer('interrupt')
+    if (!pending) return { ok: false, reason: 'stale' }
+    return { ok: true }
+  }
+
+  /** Something the turn does changed (a tool, a question, output): what waits is decided again. */
+  wake(): void {
+    if (this.closed) return
+    if (this.evaluating) {
+      this.again = true
+      return
+    }
+    this.evaluating = true
+    try {
+      do {
+        this.again = false
+        this.evaluate()
+      } while (this.again && !this.closed)
+    } finally {
+      this.evaluating = false
+    }
+  }
+
+  /**
+   * The turn is over (ended, stopped or failed). A batch the adapter never settled is uncertain: whether the provider
+   * read it cannot be known. Rows still `queued` for the run are left for the orchestrator (a follow-up turn, or the
+   * Stop's hold). Idempotent.
+   */
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    for (const off of this.unsubscribe.splice(0)) off()
+    for (const token of [...this.batches.keys()]) this.uncertain(token)
+    this.delivery = undefined
+    this.publishState(undefined)
+  }
+
+  // ---- Deciding ----
+
+  private evaluate(): void {
+    if (this.closed) return
+    const rows = this.rows()
+    const queued = rows.filter((row) => row.state === 'queued').map((row) => row.item)
+    if (!this.inflight && this.delivery && (queued.length || this.botWaits())) {
+      const person = queued.some((item) => this.isPerson(item))
+      if (this.allows('mid_turn', person)) this.claimAndOffer('mid_turn')
+    }
+    this.publishState(this.computeState())
+  }
+
+  /** The thread's steer rows bound to this run, minus those it may not take (handed to the orchestrator). */
+  private rows(): SteerRow[] {
+    const all = this.options.queue.steersOf(this.options.threadId, this.options.runId)
+    const admits = this.options.admits
+    if (!admits) return all
+    const refused = all.filter((row) => row.state === 'queued' && !admits(row.item)).map((row) => row.item)
+    if (refused.length) {
+      this.options.refuse?.(refused)
+      const ids = new Set(refused.map((item) => item.id))
+      return all.filter((row) => !ids.has(row.item.id))
+    }
+    return all
+  }
+
+  private botWaits(): boolean {
+    try {
+      return Boolean(this.options.bot?.peek()?.trim())
+    } catch {
+      return false
+    }
+  }
+
+  private isPerson(item: QueuedMessage): boolean {
+    if (this.options.isPerson) return this.options.isPerson(item)
+    return !item.origin || (item.origin.kind === 'agent' && item.origin.asOwner === true)
+  }
+
+  private personIn(pending: Pending): boolean {
+    return pending.rows.some((item) => this.isPerson(item))
+  }
+
+  /** Whether an offer with `trigger` may go ahead now, for a batch with (`person`) or without a person's message. */
+  private allows(trigger: DeliveryTrigger, person: boolean): boolean {
+    if (this.closed) return false
+    if (trigger === 'boundary') return true
+    if (this.options.asking() || this.compacting) return false
+    if (trigger === 'interrupt') return true
+    const caps = this.options.caps
+    if (this.midTurnClosed || caps.humanSteerMode === 'turn_end') return false
+    if (person) return caps.humanSteerMode === 'native' || this.options.foreground().length === 0
+    return caps.agentNoticeDelivery === 'native_background' || this.options.foreground().length === 0
+  }
+
+  /** Claims the queued rows (and the bot's note) under one token and offers them. Undefined when nothing was claimed. */
+  private claimAndOffer(trigger: DeliveryTrigger): Pending | undefined {
+    const delivery = this.delivery
+    if (!delivery || this.inflight || this.closed) return undefined
+    const owned = this.ownedNow()
+    const queued = this.rows().filter((row) => row.state === 'queued')
+    if (!queued.length && !this.botWaits() && !(trigger === 'interrupt' && owned.length)) return undefined
+    const token = this.options.newToken?.() ?? randomUUID()
+    let resolve!: () => void
+    const done = new Promise<void>((r) => (resolve = r))
+    const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve }
+    // Held from the first claim: a wake that a claim's own commit causes offers nothing beside it.
+    this.inflight = pending
+    for (const row of queued) {
+      if (this.options.queue.dispatch(row.item.id, token)) pending.rows.push(row.item)
+    }
+    try {
+      const taken = this.options.bot?.take()
+      if (taken?.text.trim()) pending.bot.push(taken)
+    } catch (error) {
+      console.warn('a bot turn note could not be taken', { threadId: this.options.threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+    const { rows, bot } = pending
+    if (!rows.length && !bot.length && !(trigger === 'interrupt' && owned.length)) {
+      this.inflight = undefined
+      return undefined
+    }
+    this.batches.set(token, pending)
+    this.offered = true
+    const messages: DeliveryMessage[] = [
+      ...rows.map((item) => toMessage(item, this.isPerson(item))),
+      ...bot.map((note) => ({ messageId: BOT_PREFIX + note.token, text: note.text.trim(), person: false }))
+    ]
+    const spoken = rows.some((item) => item.spoken) || bot.some((note) => note.spoken)
+    const joined = messages.map((message) => message.text).join('\n').trim()
+    const batch: DeliveryBatch = {
+      token,
+      messages,
+      text: spoken ? withSpokenSteerPreamble(joined) : joined,
+      images: messages.flatMap((message) => message.images ?? []),
+      person: messages.some((message) => message.person),
+      owned,
+      canProceed: () => this.canProceed(pending)
+    }
+    try {
+      const result = delivery.offer(batch, trigger)
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        ;(result as Promise<void>).catch((error) => this.offerFailed(pending, error))
+      }
+    } catch (error) {
+      this.offerFailed(pending, error)
+    }
+    return pending
+  }
+
+  private offerFailed(pending: Pending, error: unknown): void {
+    if (pending.settled) return
+    console.warn('an offer of queued messages failed; they are queued again', { threadId: this.options.threadId, error: error instanceof Error ? error.message : String(error) })
+    this.rejected(pending.token)
+  }
+
+  /** Batches the provider owns and has not read, oldest first. */
+  private ownedNow(): OwnedDelivery[] {
+    const out: OwnedDelivery[] = []
+    for (const pending of this.batches.values()) {
+      if (!pending.settled || pending.accepted !== true) continue
+      out.push({ token: pending.token, messages: [...pending.rows.map((item) => toMessage(item, this.isPerson(item))), ...pending.bot.map((note) => ({ messageId: BOT_PREFIX + note.token, text: note.text.trim(), person: false }))] })
+    }
+    return out
+  }
+
+  private canProceed(pending: Pending): boolean {
+    if (this.closed || !this.batches.has(pending.token)) return false
+    for (const item of pending.rows) {
+      const row = this.options.queue.ownership(item.id)
+      if (!row || row.dispatchToken !== pending.token || (row.state !== 'dispatched' && row.state !== 'provider_owned')) return false
+    }
+    return this.allows(pending.trigger, this.personIn(pending))
+  }
+
+  /** The adapter reported `pending` (or its offer failed): the lock is released and the next offer may go. */
+  private settle(pending: Pending): void {
+    if (!pending.settled) {
+      pending.settled = true
+      if (this.inflight === pending) this.inflight = undefined
+      pending.resolve()
+    }
+    this.wake()
+  }
+
+  private computeState(): SteerWaitState | undefined {
+    const unread = this.rows().filter((row) => row.state === 'queued' || row.state === 'dispatched' || row.state === 'provider_owned')
+    if (!unread.length) return undefined
+    const person = unread.some((row) => this.isPerson(row.item))
+    // While an offer is on its way nothing can be interrupted for it: the click would be refused as stale.
+    const interruptible = person && this.options.caps.interrupt && !this.inflight
+    let reason: SteerWaitReason
+    if (this.options.asking()) reason = { kind: 'approval', interruptible: false }
+    else if (this.compacting) reason = { kind: 'compaction', interruptible: false }
+    else {
+      const calls = this.options.foreground()
+      if (calls.length) reason = { kind: 'tool', calls, interruptible }
+      // Only an offer on its way, and nothing runs: it is about to be read, not waiting.
+      else if (unread.every((row) => row.state === 'dispatched')) return undefined
+      else reason = { kind: 'turn_end', interruptible }
+    }
+    const messageIds = unread.map((row) => row.item.id)
+    const calls = reason.kind === 'tool' ? reason.calls.map((call) => call.callId).sort() : []
+    const key = JSON.stringify([reason.kind, messageIds, calls])
+    // The wait goes on while its reason or messages change: it began when the first of them started waiting.
+    const since = this.state?.since ?? new Date(this.now()).toISOString()
+    if (key !== this.waitKey) {
+      this.waitKey = key
+      this.waitRev++
+    }
+    return { runId: this.options.runId, waitRev: this.waitRev, messageIds, reason, since }
+  }
+
+  private publishState(state: SteerWaitState | undefined): void {
+    if (!state) this.waitKey = ''
+    if (JSON.stringify(state) === JSON.stringify(this.state)) return
+    this.state = state
+    try {
+      this.options.publish(state)
+    } catch (error) {
+      console.warn('what a steer waits for could not be shown', { threadId: this.options.threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+function toMessage(item: QueuedMessage, person: boolean): DeliveryMessage {
+  return { messageId: item.id, text: item.content.trim(), ...(item.images?.length ? { images: item.images as ChatImageAttachment[] } : {}), person }
+}
+
+/** Whether `messageId` (a `DeliveryMessage`'s) names a bot turn's note rather than a queued message. */
+export function isBotNote(messageId: string): boolean {
+  return messageId.startsWith(BOT_PREFIX)
+}
+
+/** The delivery of a turn nothing is ever steered into (a one-shot run): it offers nothing and holds no token. */
+export function noDelivery(): TurnDeliveryPort {
+  return {
+    register: () => () => {},
+    atBoundary: async () => false,
+    providerOwned: () => {},
+    consumed: () => {},
+    rejected: () => {},
+    uncertain: () => {},
+    held: () => {}
+  }
+}

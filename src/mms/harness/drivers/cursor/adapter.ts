@@ -7,14 +7,13 @@ import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/
  * Cursor runs its own agent loop and tools in the project workspace (weak containment) through
  * the Cursor SDK in a host process. It streams text, thinking and tool calls (rich events),
  * approves its tools itself, and keeps its own agent per thread, resumed while the history
- * fingerprint matches. Steers cancel the run and are sent as the next one.
+ * fingerprint matches. A steer's text goes into the running run (`Run.steer`, SDK 1.6); a steer
+ * with images goes as the next run.
  */
 export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // Cursor reports a tool when it starts. Its gaps were never measured (it needs an account), so a held steer waits
-  // for the run to end, or Send now (strict release).
-  steerBoundary: 'start',
-  steerSettleMs: null,
+  humanSteerMode: 'native',
+  // An agent's note or a notice waits for a running tool to end before it goes in.
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',
@@ -86,28 +85,18 @@ export class CursorAdapter implements ProviderAdapter {
       ...(host.bridge?.sessionInstructions ? { orchestrationInstructions: host.bridge.sessionInstructions } : {}),
       ...(host.bot ? { bot: true as const } : {}),
       ...(input.child && !host.bot ? { delegated: true as const } : {}),
-      drainSteer: () => ctl.drainSteer(),
-      // Per drain, with its token (docs/design/steer-and-interruptions.md §2.6, §2.7): read only once the run that
-      // carries it started, handed back otherwise.
-      ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => ctl.drainSteerEntry!(opts) } : {}),
+      // Queued messages: text into the running run (`Run.steer`), or the next run.
+      delivery: ctl.delivery,
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold: offered only for a turn on it.
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      onBoundary: () => sink.boundary?.(),
       onProviderTurn: () => {
-        sink.providerTurn?.()
         // The run was sent to the agent: the turn is no longer starting, and the model is next.
         sink.status?.('waiting')
       },
-      onSteer: (steer, token) => {
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(steer, token)
       },
       onText: (content) => {
         progress()

@@ -1576,8 +1576,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.host.monotonic?.() ?? performance.now()
   }
 
+  /** Live bot turns' steers listening for what waits to change (`BotTurnSteer.onChange`). */
+  private readonly steerListeners = new Set<() => void>()
+
+  private onSteerChange(listener: () => void): () => void {
+    this.steerListeners.add(listener)
+    return () => this.steerListeners.delete(listener)
+  }
+
+  /** What a live turn's steer offers may have changed: each listening turn decides again. */
+  private steerChanged(): void {
+    for (const listener of [...this.steerListeners]) {
+      try {
+        listener()
+      } catch {
+        /* A turn's delivery decides again at its next event. */
+      }
+    }
+  }
+
   private changed(event: { botId?: string; activationId?: string }): void {
     this.alone?.cleanPending(event.botId)
+    if (this.steerListeners.size) this.store.db.afterCommit(() => this.steerChanged())
     // The thread tree's projection of the bot's work follows bots.db once it committed: this change's work, the bot's
     // standing work, and work still projected as running.
     this.store.db.afterCommit(() => {
@@ -4340,9 +4360,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.pumpLater(row.botId)
         }
       },
+      onChange: (listener) => this.onSteerChange(listener),
       compacted: () => {
         const live = liveNow()
         if (live) live.compactions += 1
+        // The pack and the job's brief go in again: the turn's delivery offers them at its next safe point.
+        queueMicrotask(() => this.steerChanged())
         try { this.store.turnCompacted(row.id, n) } catch { /* a measurement only */ }
         // The runtime rewrote the chat's conversation: the next chat turn starts a new epoch from the journal.
         if (row.lane === 'chat') {
@@ -9236,6 +9259,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const notes = this.subagentNotes.get(record.turns.at(-1)!.delegation.childRunId)
     if (!notes?.attached) return { refused: `"${record.spec.title}" is still working and can't take a message until it finishes. Wait for it (thread_wait), or stop it and send it what changed.` }
     notes.waiting.push(message)
+    this.steerChanged()
     return { sent: { subagent: record.spec.title, model: record.spec.model, state: 'running' }, note: SUBAGENT_NOTE_SENT }
   }
 
@@ -9288,6 +9312,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         own.taken.delete(token)
         own.waiting.unshift(...back)
       },
+      onChange: (listener) => this.onSteerChange(listener),
       compacted: () => {}
     }
   }

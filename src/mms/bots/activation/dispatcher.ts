@@ -136,6 +136,8 @@ export interface BotTurnSteer {
   compacted(): void
   /** The runtime starts (`true`) or ends compacting the turn's context: a note waits for it (`work_note` says so). */
   compacting?(active: boolean): void
+  /** Calls `listener` whenever what waits may have changed (a note came, a compaction asks for the pack again). */
+  onChange?(listener: () => void): () => void
 }
 
 /** A bot turn's browser: its trusted binding, and the runtime that holds it to the bot's own browser. */

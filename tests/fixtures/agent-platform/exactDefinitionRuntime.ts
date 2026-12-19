@@ -94,7 +94,7 @@ export function installExactDefinitionRuntime(options: ExactRuntimeOptions): Exa
 
   const adapter: ProviderAdapter = {
     driver: 'pi',
-    capabilities: { steer: 'none', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
+    capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
     configured: () => true,
     async startTurn(input: TurnInput, sink: TurnSink, _ctl, host: AdapterHost): Promise<TurnResult> {
       turns.push({ input, host })

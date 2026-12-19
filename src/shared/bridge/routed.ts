@@ -643,9 +643,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 2,
     since: { [ROUTED_AGENT_KEY]: 2 }
   }),
-  // Send now on a held steer: the run and hold the click was shown for, and the held queue items.
-  'orchestrator.steerNow': chat('thread', ['threadId', 'runId', 'holdGeneration', 'itemIds', 'clientRequestId'], KEYS, {
-    required: ['runId', 'holdGeneration', 'itemIds'],
+  // Interrupt & send on a live turn's waiting steers: the run and the wait the click was shown for.
+  'queue.interrupt': chat('thread', ['threadId', 'runId', 'waitRev'], KEYS, {
+    required: ['runId', 'waitRev'],
     owned: { runId: 'run' }
   }),
   'orchestrator.retry': chat('thread', ['threadId'], KEYS),
@@ -699,6 +699,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       required: ['itemId']
     }
   ),
+  // A person's answer to a queued message whose delivery is uncertain: send it again, or dismiss it.
+  'queue.resolveUncertain': chat('thread', ['threadId', 'itemId', 'action', 'clientRequestId'], TRANSCRIPT, {
+    required: ['itemId', 'action', 'clientRequestId']
+  }),
   // `ifRevision` (version 2): applied only while the thread's settings revision is that one. An owner from before it is
   // never sent the call without it: the caller refuses it as outdated (`RoutedClient.unsupportedKey`).
   // Version 3: `agent` (`ROUTED_AGENT_KEY`). Version 4 keeps the profile default on a marked call.

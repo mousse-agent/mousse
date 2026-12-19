@@ -108,7 +108,6 @@ export const GIT_ACCESS = {
   'computers.threadFiles': 'none',
   'orchestrator.abort': 'owned',
   'orchestrator.steer': 'owned',
-  'orchestrator.steerNow': 'owned',
   'orchestrator.retry': 'owned',
   'orchestrator.retrySetup': 'owned',
   // Adds the folder Git refused to the person's global `safe.directory`, for their Trust this folder.
@@ -143,6 +142,8 @@ export const GIT_ACCESS = {
   'queue.reorder': 'none',
   'queue.remove': 'none',
   'queue.promoteToSteer': 'owned',
+  'queue.interrupt': 'owned',
+  'queue.resolveUncertain': 'owned',
   'agents.list': 'none',
   'agents.stop': 'owned',
   'workspace.getStatus': 'owned',

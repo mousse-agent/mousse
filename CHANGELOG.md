@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
 - A bot's picture saved again under the same name now shows the new version instead of the old one.
 - The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
 - The sidebar keeps the list you picked (Projects or Threads) after a project path, a bot's "See all" or a thread link shows another one.

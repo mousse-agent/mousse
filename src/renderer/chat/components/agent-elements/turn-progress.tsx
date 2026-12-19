@@ -36,9 +36,8 @@ export type TurnProgressState = {
   startedAt?: string;
   updatedAt?: string;
   /**
-   * A person's steer is held (`TurnState.heldSteer`): the line's tooltip says when it goes in. `turn_end`: strict
-   * release keeps it until the agent's turn ends, and no call of the turn runs (`HeldSteer.untilTurnEnd`), so a tool
-   * the line shows (a subagent's, a background call) is not what it waits for.
+   * A steer waits for the turn (`TurnState.steerWait`): the line's tooltip says when it goes in. `turn_end`: it waits
+   * for the agent's turn to end, so a tool the line shows (a subagent's, a background call) is not what it waits for.
    */
   steerHeld?: boolean | "turn_end";
 };

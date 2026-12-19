@@ -1,13 +1,13 @@
 /**
  * Live check: a person's steer on the real Claude Code. Sent from the composer during a command, it waits for the
  * command's result (the command is never cancelled, so its result is never "The user doesn't want…"), then reaches the
- * model; Send now cuts in at once and stops it; during a long reply either cuts in at once. Each shows once, and the turn
+ * model; Interrupt & send cuts in at once and stops it; during a long reply either cuts in at once. Each shows once, and the turn
  * goes on with it to an answer. The real `claude` runs
  * through the Agent SDK under a real orchestrator, run engine and Claude adapter, with a throwaway `CLAUDE_CONFIG_DIR`,
  * against a fake Messages endpoint in this process (fake key, no sign-in). Runs only with MOUSSE_LIVE_CLAUDE=1;
  * MOUSSE_CLAUDE_BINARY may name the executable (default: the Agent SDK's own).
  *
- * Inputs: the steer's entry (the composer's Steer, a queued message's Send now) x what the turn does when it lands
+ * Inputs: the steer's entry (the composer's Steer, a queued message's Interrupt & send) x what the turn does when it lands
  * (a foreground Bash that sleeps, a reply that streams for a long time).
  */
 import { createServer, type Server, type ServerResponse } from 'node:http'
@@ -154,7 +154,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
   }
 
   // [entry, what the turn does when the steer lands, how long after it began]. From the composer, a steer during the
-  // command waits for its result. With Send now, a command younger than about 3 s has no task Claude Code named yet, so
+  // command waits for its result. With Interrupt & send, a command younger than about 3 s has no task Claude Code named yet, so
   // it is stopped with an interrupt; an older one by its task.
   const CASES: Array<['composer' | 'send-now', 'tool' | 'reply', number]> = [
     ['composer', 'tool', 1_000],
@@ -182,11 +182,11 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     else {
       const queued = await w.send(STEER)
       expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toMatchObject({ ok: true })
-      // During a command the steer waits (shown, with Send now); during a reply it is already in.
+      // During a command the steer waits (shown, with Interrupt & send); during a reply it is already in.
       if (what === 'tool') {
-        await waitFor(() => w.d.orch.getTurnState(w.thread.id).heldSteer !== undefined, 'the steer to wait for the command', 10_000)
-        const held = w.d.orch.getTurnState(w.thread.id).heldSteer!
-        expect(await w.d.orch.steerNow({ threadId: w.thread.id, runId: held.runId!, holdGeneration: held.holdGeneration, itemIds: held.itemIds, clientRequestId: `now-${label}` })).toMatchObject({ status: 'accepted' })
+        await waitFor(() => w.d.orch.getTurnState(w.thread.id).steerWait?.reason.interruptible === true, 'the steer to wait for the command', 10_000)
+        const wait = w.d.orch.getTurnState(w.thread.id).steerWait!
+        expect(w.d.orch.interruptSteer({ threadId: w.thread.id, runId: wait.runId, waitRev: wait.waitRev })).toMatchObject({ ok: true })
       }
     }
     await waitFor(() => requests.some((request) => request.steer), 'the model to get the steer', 60_000)
@@ -210,7 +210,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
       expect(steered.toolText).toContain('slept')
       expect(latency).toBeLessThan(15_000)
     } else expect(latency).toBeLessThan(5_000)
-    // Send now stopped the command: the model is told it was stopped for the message, not declined.
+    // Interrupt & send stopped the command: the model is told it was stopped for the message, not declined.
     if (entry === 'send-now' && what === 'tool') expect(steered.noted).toBe(true)
   }, 180_000)
 })

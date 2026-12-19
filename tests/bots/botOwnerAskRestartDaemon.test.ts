@@ -40,7 +40,7 @@ type Reply = string | { hold: true }
 class ScriptedRuntime implements ProviderAdapter {
   readonly driver = 'pi' as const
   // As Pi's engine runs under Mousse: Mousse runs and contains every tool, so a bot's turn may run on it.
-  readonly capabilities: ProviderAdapter['capabilities'] = { steer: 'none', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' }
+  readonly capabilities: ProviderAdapter['capabilities'] = { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' }
 
   constructor(private readonly script: (input: TurnInput, mcp: Mcp) => Promise<Reply>) {}
 

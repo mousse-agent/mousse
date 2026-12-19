@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
@@ -25,6 +25,8 @@ import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/persona
 import { NEUTRAL_TOOLS, type NeutralTool } from '../../src/shared/harness/tools'
 import type { RunPolicy } from '../../src/shared/harness/types'
 import { fakeOpencodeServer, type FakeOpencode } from './fakeOpencodeServer'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
+import { fakeDelivery } from '../support/deliveryControl'
 
 const dirs: string[] = []
 const cleanups: Array<() => Promise<void> | void> = []
@@ -175,8 +177,8 @@ describe('a bot’s turn on OpenCode', () => {
         model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask',
         prompt, messages: [], cwd, nativeHistory: history, signal: new AbortController().signal
       } as never,
-      { text: () => {}, thinking: () => {}, tool: (event: { phase: string; activity?: { output?: string } }) => tools.push(event), progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { text: () => {}, thinking: () => {}, tool: (event: { phase: string; activity?: { output?: string } }) => tools.push(event), progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
       {
         tools: {},
         bot,
@@ -212,13 +214,46 @@ describe('a bot’s turn on OpenCode', () => {
     const asked: string[] = []
     await runtime.adapter.startTurn(
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b2', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
-      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
       { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
     )
     const [session] = [...fake.sessions.values()]
     expect(session!.permissions).toEqual(botSessionRules(mousseServerName('thread:bot:b2')))
     expect(asked).toEqual([])
+  })
+  it('a queued message goes into the running run with `delivery: steer`, and is read only when OpenCode delivers it from the inbox', async () => {
+    const { fake, runtime, files } = await setup()
+    const { bot } = botFor(files)
+    const delivery = fakeDelivery()
+    let session: { id: string } | undefined
+    fake.onPrompt = (prompted, body) => {
+      // The steer's prompt: OpenCode keeps it in the session's inbox until its loop reads it.
+      if (body.delivery === 'steer') return fake.emit('session.inbox.enqueued', { sessionID: prompted.id, inboxID: 'inbox_1' })
+      session = prompted
+      fake.emit('session.execution.started', { sessionID: prompted.id })
+      fake.emit('session.tool.input.started', { sessionID: prompted.id, assistantMessageID: 'm', id: 'call_1', name: 'read' })
+    }
+    const turn = runtime.adapter.startTurn(
+      { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b3', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'read the notes', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {}, compaction: () => {} } as never,
+      { delivery: delivery.port, heartbeat: () => {} } as never,
+      { tools: {}, bot, bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async () => 'once' } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+    )
+    await vi.waitFor(() => expect(session).toBeDefined())
+    await vi.waitFor(() => expect(delivery.registered()).toBe(true))
+    // Offered while a tool runs: it goes in at once, and OpenCode waits for the tool itself.
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token]]))
+    const steerPrompt = fake.calls.find((call) => call.path.endsWith('/prompt') && call.body?.delivery === 'steer')
+    expect(steerPrompt?.body).toMatchObject({ text: 'use pnpm', delivery: 'steer' })
+    // Owned is not read: only the inbox's delivery is.
+    fake.emit('session.inbox.delivered', { sessionID: session!.id, inboxID: 'inbox_1' })
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]]))
+    fake.emit('session.tool.success', { sessionID: session!.id, assistantMessageID: 'm', id: 'call_1', content: [{ type: 'text', text: 'hello' }], executed: true })
+    fake.reply(session!.id, 'Using pnpm.')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(fake.calls.filter((call) => call.path.endsWith('/interrupt'))).toEqual([])
   })
 })
 
@@ -254,7 +289,7 @@ describe('the gateway holds a bot on any runtime that says it can', () => {
   })
 
   it('a runtime registered with bot approvals holds a bot whatever it is called; one that approves tools itself does not', () => {
-    const adapter = { driver: 'acp', capabilities: { steer: 'none', steerBoundary: 'none', steerSettleMs: null, interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
+    const adapter = { driver: 'acp', capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
     const holds: HarnessDriver = { ...adapterDriver(adapter, { toolControl: 'approval_only' }), botAuthority: () => true, botApprovals: () => true }
     let stored: unknown = { 'acp:example': { driver: 'acp', enabled: true } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })

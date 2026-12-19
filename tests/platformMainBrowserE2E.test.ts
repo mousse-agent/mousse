@@ -179,7 +179,7 @@ describe('main-agent existing in-app browser pipeline', () => {
     const session: Message[] = []
     const piAgent: ProviderAdapter = {
       driver: 'pi',
-      capabilities: { steer: 'none', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
+      capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' },
       configured: () => true,
       async startTurn(input, sink, _ctl, host): Promise<TurnResult> {
         const ref = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }

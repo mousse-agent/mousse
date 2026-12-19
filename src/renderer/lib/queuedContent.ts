@@ -48,10 +48,9 @@ export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.s
  */
 export function nextSteerableQueueItem(
   items: readonly QueuedMessage[],
-  busyIds: Readonly<Record<string, boolean>>,
-  sendingNext: ReadonlySet<string>
+  busyIds: Readonly<Record<string, boolean>>
 ): QueuedMessage | undefined {
-  return items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer' && !busyIds[item.id] && !item.sendsNext && (!sendingNext.has(item.id) || item.steerMissed))
+  return items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer' && !busyIds[item.id])
 }
 
 /**

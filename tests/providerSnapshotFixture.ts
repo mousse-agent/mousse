@@ -20,7 +20,7 @@ export function snapshot(overrides: SnapshotOverrides = {}): InstanceSnapshot {
     compatibility: { state: 'tested' },
     binary: { path: '/usr/local/bin/claude', version: '2.1.0', source: 'path', owner: 'npm' },
     caps: {
-      steer: 'native', interrupt: true, rollback: 'none', fork: 'native', events: 'rich',
+      humanSteerMode: 'native', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'native', events: 'rich',
       containment: 'weak', mcp: true, childPolicy: 'enforced', contextUsage: 'reported'
     },
     models: { entries: [], source: 'live' },

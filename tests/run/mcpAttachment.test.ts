@@ -25,6 +25,7 @@ import { ClaudeSubscriptionAdapter, type ClaudeSubscriptionClient } from '../../
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { acpMcpServers, claudeMcpServers, MOUSSE_MCP_TOKEN_ENV, stdioBridgeCli } from '../../src/mms/run/mcp/attachment'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const homes: string[] = []
@@ -48,7 +49,7 @@ const input = (overrides: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: '/work', instanceId: 'claude-subscription', model: 'sonnet', llmProvider: 'claude-subscription',
   modelPinned: true, mode: 'agent', prompt: 'hello', messages: [], signal: new AbortController().signal, ...overrides
 })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 describe('Claude subscription attachment', () => {
   it('the Claude adapter passes the server, its turn token and the session text only when the bridge attaches one, and leaves AGENTS.md to Claude Code', async () => {

@@ -41,7 +41,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
 
     // Simulate an active turn without invoking the LLM.
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
 
     const result = await orch.send('hello while busy', false, { threadId: thread.id })
     expect(result.queued).toBe(true)
@@ -70,7 +70,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
       content: 'thread-one',
       timestamp: new Date().toISOString()
     })
-    s1.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    s1.activeTurn = { abort: new AbortController() }
 
     orch.enqueueForThread(t1.id, 'q1')
     orch.enqueueForThread(t2.id, 'q2')
@@ -91,33 +91,21 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const thread = store.createThread('Steer')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
 
     const item = orch.enqueueForThread(thread.id, 'please prefer tests')
     expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
-    expect(session.activeTurn.pendingSteer).toEqual([expect.objectContaining({ text: 'please prefer tests', itemId: item.id })])
-    // The promoted item stays visible as `steering` until the turn's steer
-    // drain consumes its content, so abort-before-drain can't lose it and
-    // the queue pill can show sticky "Steering" state.
-    const retained = orch.listQueue(thread.id).find((i) => i.id === item.id)
-    expect(retained?.state).toBe('steering')
-    const drained = (orch as unknown as { drainSteerForSession: (s: unknown, t: unknown) => { entries: Array<{ text: string; itemId?: string }> } | undefined }).drainSteerForSession(session, session.activeTurn)
-    expect(drained?.entries).toEqual([expect.objectContaining({ text: 'please prefer tests', itemId: item.id })])
-    // Drain alone is not an acknowledgement: a crash here must leave the steer
-    // recoverable. It is removed only after durable steer acceptance is persisted.
-    expect(orch.listQueue(thread.id).find((i) => i.id === item.id)?.state).toBe('steering')
-    session.messages.push({ id: 'steer-accepted', role: 'user', content: 'please prefer tests', timestamp: new Date().toISOString(), steered: true, steerItemId: item.id, steerAccepted: true })
-    store.mutateThreadData(thread.id, () => ({ messages: session.messages }))
-    const internals = orch as unknown as { acknowledgeDrainedSteers: (s: unknown) => void }
-    internals.acknowledgeDrainedSteers(session)
-    expect(orch.listQueue(thread.id).find((i) => i.id === item.id)).toBeUndefined()
+    // The row is the steer: it waits as `steering` until the turn's delivery takes it, never drained as a later turn,
+    // and the transcript gets its row only once the turn reads it.
+    expect(orch.listQueue(thread.id).find((i) => i.id === item.id)).toMatchObject({ intent: 'steer', state: 'steering' })
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
   it('does not execute work for a deleted thread and clears its queue', async () => {
     const thread = store.createThread('Delete')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     orch.enqueueForThread(thread.id, 'should-not-run')
 
     orch.markThreadDeleted(thread.id)
@@ -133,7 +121,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const thread = store.createThread('Stop')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     orch.enqueueForThread(thread.id, 'keep-me')
 
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
@@ -144,7 +132,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const thread = store.createThread('Stopping')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController() }
     session.turnAdmitted = true
     orch.enqueueForThread(thread.id, 'resume')
     const later = orch.enqueueForThread(thread.id, 'carry on')
@@ -163,68 +151,55 @@ describe('OrchestratorService concurrent threads and queue', () => {
     drain.mockRestore()
   })
 
-  it('Send now while the turn is still being set up puts the message first and joins the turn once it runs', () => {
+  it('Send now while the turn is still being set up binds the message to that run; a second click changes nothing', () => {
     const thread = store.createThread('Setting up')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     // Admitted, still setting up: no active turn yet.
     session.turnAdmitted = true
+    session.admissionRunId = 'run-setup'
     orch.enqueueForThread(thread.id, 'A')
     orch.enqueueForThread(thread.id, 'B')
     const c = orch.enqueueForThread(thread.id, 'C')
 
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state])).toEqual([['C', 'pending'], ['A', 'pending'], ['B', 'pending']])
-    // A second click changes nothing; nothing waits for the turn's end.
+    expect(orch.listQueue(thread.id).find((item) => item.id === c.id)).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-setup' })
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    expect(session.steerOnStart).toEqual([c.id])
+    // Nothing waits for the turn's end: the turn takes it once it runs.
     expect(session.drainAfterSettle).toBe(false)
-
-    // The turn runs: C joins it at once, shown as sent inside it.
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    ;(orch as unknown as { deliverSteersOnStart: (s: unknown) => void }).deliverSteersOnStart(session)
-    expect(session.activeTurn.pendingSteer).toEqual([expect.objectContaining({ text: 'C', itemId: c.id })])
-    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state])).toEqual([['C', 'steering'], ['A', 'pending'], ['B', 'pending']])
-    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user').map((m) => [m.content, m.steered])).toEqual([['C', true]])
-    expect(session.steerOnStart).toEqual([])
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
-  it('a Stop during setup keeps the order of messages sent now: they wait first as sent, nothing joins the stopped turn or runs after it', () => {
+  it("a setup that ends without running its turn puts the messages sent now first, in the order sent; after a Stop nothing runs them", () => {
     const thread = store.createThread('Stop during setup')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.turnAdmitted = true
+    session.admissionRunId = 'run-setup'
     orch.enqueueForThread(thread.id, 'A')
     const b = orch.enqueueForThread(thread.id, 'B')
     const c = orch.enqueueForThread(thread.id, 'C')
     expect(orch.promoteQueueItem(thread.id, b.id)).toEqual({ ok: true })
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    expect(orch.listQueue(thread.id).map((item) => item.content)).toEqual(['B', 'C', 'A'])
-    // Stop lands while the turn is still set up; the turn then starts aborted.
-    session.abortRequested = true
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    session.activeTurn.abort.abort()
-    ;(orch as unknown as { deliverSteersOnStart: (s: unknown) => void }).deliverSteersOnStart(session)
-    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state])).toEqual([['B', 'pending'], ['C', 'pending'], ['A', 'pending']])
-    // As after a Stop of a running turn: nothing runs them until the person sends again.
+    ;(orch as unknown as { clearTurnAdmission: (s: unknown, runId: string, stopped: boolean) => void }).clearTurnAdmission(session, 'run-setup', true)
+    expect(orch.listQueue(thread.id).map((item) => [item.content, item.state, item.intent])).toEqual([['B', 'pending', 'normal'], ['C', 'pending', 'normal'], ['A', 'pending', 'normal']])
     expect(session.drainAfterSettle).toBe(false)
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
-  it('a Stop hides the copy of a sent-now message the turn never read, which then runs once as its own turn', () => {
+  it("a stopped turn's unread steer goes back first in the queue, as an ordinary message", () => {
     const thread = store.createThread('Stop unread')
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
-    const c = orch.enqueueForThread(thread.id, 'C')
-    expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
-    const shown = () => orch.getMessages(thread.id).filter((m) => m.role === 'user' && !m.hidden).map((m) => m.content)
-    expect(shown()).toEqual(['C'])
-
+    const turn = { abort: new AbortController(), runId: 'run-live' }
+    session.activeTurn = turn
+    orch.enqueueForThread(thread.id, 'A')
+    const c = orch.enqueueForThread(thread.id, 'C', { steerRunId: 'run-live' })
+    expect(orch.listQueue(thread.id).find((item) => item.id === c.id)?.state).toBe('steering')
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
-    expect(shown()).toEqual([])
-    // Still queued, to go first.
-    expect(orch.listQueue(thread.id).map((item) => item.content)).toEqual(['C'])
+    ;(orch as unknown as { handOffUnreadSteers: (s: unknown, t: unknown, aborted: boolean) => boolean }).handOffUnreadSteers(session, turn, true)
+    expect(orch.listQueue(thread.id).map((item) => [item.content, item.intent])).toEqual([['C', 'normal'], ['A', 'normal']])
+    expect(session.drainAfterSettle).toBe(false)
   })
 
   it('queues a forced send durably with its source label', async () => {
@@ -249,12 +224,12 @@ describe('OrchestratorService concurrent threads and queue', () => {
     expect(item!.intent).toBe('steer')
     expect(orch.listQueue(thread.id).find((i) => i.id === item!.id)?.intent).toBe('steer')
 
-    // Active local turn drains external steers via promote/drop path.
+    // A local turn's steer is a steer row bound to its run, with no transcript copy until the turn reads it.
     const session = orch.getOrCreateSession(thread.id)
-    session.activeTurn = { abort: new AbortController(), pendingSteer: [] }
+    session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
     expect(orch.steerThread(thread.id, 'local-fast')).toBe(true)
-    expect(session.activeTurn.pendingSteer).toEqual([expect.objectContaining({ text: 'local-fast' })])
-    expect(session.activeTurn.pendingSteer[0]!.itemId).toBeUndefined()
+    expect(orch.listQueue(thread.id).find((i) => i.content === 'local-fast')).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-live' })
+    expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
 
   it('promotes a queued GUI item for a live external owner', () => {

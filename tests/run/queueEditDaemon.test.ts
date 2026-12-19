@@ -372,10 +372,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.events(fullTarget.id, 'agent.action')).toEqual([])
       // The accepted one is steering, bound to the run it was checked against, and its text reached that run.
       expect(w.queue(askTarget.id)).toEqual([expect.objectContaining({ id: ids.typedAsk, state: 'steering', intent: 'steer', steerRunId: askRun.runId })])
-      const ctl = w.adapter.controls.get(askRun.runId)!
-      const drained = ctl.drainSteerEntry?.()
-      expect(drained?.text).toBe('typed for the ask run')
-      expect(w.d.orch.getOrCreateSession(askTarget.id).drainedExternalSteerIds.has(ids.typedAsk)).toBe(true)
       // The person's own promotion of the agent-written message is held to the same limit.
       expect(() => w.d.orch.promoteQueueItemToSteer(fullTarget.id, ids.agentWritten)).toThrow(expect.objectContaining({ code: 'ceiling_exceeded', details: expect.objectContaining({ callerMode: 'ask', targetMode: 'full' }) }))
       r.release.resolve()
@@ -472,14 +468,12 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
       expect(verdict(seen.promote)).toBe('ok')
       const session = w.d.orch.getOrCreateSession(w.other.id)
-      // The entry carries what the message was, for the case the item is gone when the turn ends.
-      expect(session.activeTurn!.pendingSteer).toEqual([expect.objectContaining({ itemId: ids.item, mode: 'build', images: [image], byAgent: true })])
-      const entry = session.activeTurn!.pendingSteer[0]
-      const settle = (w.d.orch as unknown as { settleUnreadItems(session: unknown, entries: unknown[], mode: string): void }).settleUnreadItems
-      // An acknowledgement dropped the item while its drain was out: the entry queues it again.
-      w.d.orch.removeQueuedItem(w.other.id, ids.item)
-      settle.call(w.d.orch, session, [entry], 'agent')
-      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ content: 'tidy the cleanup', mode: 'build', images: [image], state: 'pending' })])
+      const runId = session.activeTurn!.runId!
+      // The row is the steer, bound to the run, with its own chat mode and images.
+      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ id: ids.item, intent: 'steer', state: 'steering', steerRunId: runId, mode: 'build', images: [image] })])
+      // The turn never reads it: it comes back as the message it was.
+      ;(w.d.orch as unknown as { returnRunSteers(session: unknown, runId: string): boolean }).returnRunSteers(session, runId)
+      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ id: ids.item, content: 'tidy the cleanup', mode: 'build', images: [image], state: 'pending', intent: 'normal' })])
       release.resolve()
     })
 

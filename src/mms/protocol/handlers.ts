@@ -72,7 +72,7 @@ import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
-import { listClaimedQueue, listPendingQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { listClaimedQueue, listShownQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
@@ -3342,7 +3342,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listPendingQueue(items).filter((item) => !item.internal)) : [],
+          queue: withTranscript ? withImageBudget(listShownQueue(items)) : [],
           claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
@@ -3848,25 +3848,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (result.steered || result.queued) showWrittenThread(ctx, threadId)
       return { ok: result.steered || result.queued, steered: result.steered, queued: result.queued }
     }
-    case 'orchestrator.steerNow': {
-      // Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the hold the click was shown for. Only a
-      // person sends it: a window on this computer, or one on another of the user's computers (a routed call). The CLI
-      // and agents have no Send now: it ends a command another caller's turn runs.
-      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Send now is only for a person at a Mousse window')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'runId', 'holdGeneration', 'itemIds', 'clientRequestId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const runId = asString(p.runId, 'runId', 256)
-      const holdGeneration = asOptionalBoundedInt(p.holdGeneration, 'holdGeneration', { min: 1, max: Number.MAX_SAFE_INTEGER })
-      if (holdGeneration === undefined) throw new DomainRpcError('invalid_params', 'holdGeneration is required')
-      if (!Array.isArray(p.itemIds) || p.itemIds.length > 100) throw new DomainRpcError('invalid_params', 'itemIds must be a list of at most 100 ids')
-      const itemIds = p.itemIds.map((id, index) => asString(id, `itemIds[${index}]`, 256))
-      const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-      await ctx.mms.orchestrator.unarchiveOnSend(threadId)
-      ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
-      const result = await ctx.mms.orchestrator.steerNow({ threadId, runId, holdGeneration, itemIds, clientRequestId })
-      return { ...runCommandResponse(result, runId), clientRequestId }
-    }
     case 'orchestrator.retrySetup': {
       // Retry on a thread whose worktree could not be set up (`Thread.setupFailure`): its kept message, sent once.
       const p = isObject(params) ? params : {}
@@ -4072,8 +4053,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // the revision is checked against. `open` is false while a merge-back keeps the queue from taking messages.
       const snapshot = ctx.mms.orchestrator.queueSnapshot(threadId)
       return {
-        items: withImageBudget(snapshot.items),
-        claimed: withImageBudget(snapshot.claimed),
+        // A live turn's steers and messages whose delivery is uncertain show with the queue (inline in the turn).
+        items: withImageBudget(listShownQueue([...snapshot.items, ...snapshot.claimed.filter((item) => item.intent === 'steer'), ...(snapshot.uncertain ?? [])])),
+        claimed: withImageBudget(snapshot.claimed.filter((item) => item.intent !== 'steer')),
         revision: snapshot.revision,
         open: snapshot.open,
         ...(snapshot.blockedReason ? { blockedReason: snapshot.blockedReason } : {})
@@ -4164,6 +4146,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
       })
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+    }
+    case 'queue.interrupt': {
+      // Interrupt & send on a live turn's waiting steers: the wait the click was shown for (`SteerWaitState.waitRev`).
+      // Only a person sends it: a window on this computer, or one on another of the user's computers (a routed call).
+      // The CLI and agents have no Interrupt & send: it ends what another caller's turn runs.
+      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Interrupt & send is only for a person at a Mousse window')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'runId', 'waitRev'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const runId = asString(p.runId, 'runId', 256)
+      const waitRev = asOptionalBoundedInt(p.waitRev, 'waitRev', { min: 1, max: Number.MAX_SAFE_INTEGER })
+      if (waitRev === undefined) throw new DomainRpcError('invalid_params', 'waitRev is required')
+      ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
+      return ctx.mms.orchestrator.interruptSteer({ threadId, runId, waitRev })
+    }
+    case 'queue.resolveUncertain': {
+      // A person's answer to a queued message whose delivery is uncertain (`QueuedMessage.state` `uncertain`).
+      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Only a person decides what becomes of a message that may have been delivered')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'itemId', 'action', 'clientRequestId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const itemId = asString(p.itemId, 'itemId', 256)
+      if (p.action !== 'resend' && p.action !== 'dismiss') throw new DomainRpcError('invalid_params', 'action must be resend or dismiss')
+      const action = p.action
+      const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
+      const result = queueRpc(() => ctx.mms.orchestrator.resolveUncertainQueueItem(threadId, itemId, action, clientRequestId))
+      return { ...result, items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'orchestrator.contextUsage': {
       const p = isObject(params) ? params : {}

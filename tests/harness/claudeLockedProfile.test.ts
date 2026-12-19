@@ -43,6 +43,7 @@ import type { NeutralTool } from '../../src/shared/harness/tools'
 import type { BotCommandSandbox } from '../../src/shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const repoRoot = resolve(__dirname, '..', '..')
 const dirs: string[] = []
@@ -1049,7 +1050,7 @@ function sink() {
   return new Proxy({}, { get: () => () => undefined }) as never
 }
 function control() {
-  return { heartbeat: () => undefined, drainSteer: () => undefined } as never
+  return { heartbeat: () => undefined, delivery: noDelivery() } as never
 }
 function host(extra: Record<string, unknown>) {
   return {
