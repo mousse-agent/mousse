@@ -11,7 +11,7 @@ import { build as viteBuild } from 'vite'
 type View = { rowsInView: number; reserve: number; live: number | null; clientHeight: number; windowed: boolean; promptFolded: boolean }
 type ShortStage = { bottom: number | null; top: number | null; width: number | null; distEnd: number; unfilled: boolean }
 type Reopened = { left: number; windowed: boolean; samples: { top: number | null; distEnd: number }[] }
-type Evidence = { opens: Record<string, View[]>; reopened: Record<'windowed' | 'short' | 'loading', Reopened>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
+type Evidence = { opens: Record<string, View[]>; reopened: Record<'windowed' | 'short' | 'loading' | 'strict' | 'strictShort', Reopened>; newestPart: View[]; newestPartOpening: View[]; subagent: View[]; shortEarlier: { initial: ShortStage; afterMid: ShortStage; afterFull: ShortStage; plainShort: ShortStage }; pageErrors: string[]; rendererErrors: string[] }
 
 it('shows the end of a running thread when it opens, never a blank view', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-thread-open-blank-'))

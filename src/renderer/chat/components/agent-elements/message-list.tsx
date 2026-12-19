@@ -45,7 +45,6 @@ import {
 } from "../../../utils/assistantMessageActions";
 import { takeLiveRunFocus, ToolOpenContext } from "./tools/tool-open-state";
 import { threadOpenMemory, type ThreadOpenMemory } from "./thread-open-memory";
-import { noteReadingPosition, readingPositionOf } from "./thread-reading-position";
 import { Collapse } from "../../../components/ui/Collapse";
 import { ToolRenderer as DefaultToolRenderer } from "./tools/tool-renderer";
 import { ToolCallsGroup } from "./tools/tool-calls-group";
@@ -1591,11 +1590,11 @@ export const MessageList = memo(function MessageList({
   const [openMemory] = useState(() => threadOpenMemory(threadId));
   const toolOpenStore = openMemory.tools;
   // Where the thread opens when it was read up from its end: where the warm start showed it (`takeWarmScroll`, taken
-  // once per list), else where the person left it last time (`thread-reading-position.ts`). Null opens at the end and
+  // once per list), else where the person left it last time (`openMemory.position`). Null opens at the end and
   // follows it. The position waits (`restoreRef`) until its turn is in the transcript, and is dropped once the person
   // scrolls, jumps or sends meanwhile.
   const [openAt] = useState(() => {
-    const at = takeWarmScroll(threadId) ?? readingPositionOf(threadId);
+    const at = takeWarmScroll(threadId) ?? openMemory.position;
     return at && !at.pinned && at.turnKey !== undefined ? { key: at.turnKey, offset: at.offset ?? 0 } : null;
   });
   const restoreRef = useRef(openAt);
@@ -1913,7 +1912,7 @@ export const MessageList = memo(function MessageList({
     [],
   );
 
-  // Where the person reads this thread, kept for when they switch back to it (`thread-reading-position.ts`): after
+  // Where the person reads this thread, kept for when they switch back to it (`openMemory.position`): after
   // their own scrolls and when the list goes. Not while the transcript is empty (still loading) or while its own
   // reading position is still waiting to be shown, so a loading frame never replaces the place it was left at.
   const turnCountRef = useRef(0);
@@ -1923,11 +1922,11 @@ export const MessageList = memo(function MessageList({
     const container = chatContainerRef.current;
     if (!threadId || restoreRef.current || turnCountRef.current === 0 || !container || container.clientHeight === 0) return;
     if (followModeRef.current === "following-end") {
-      noteReadingPosition(threadId, { pinned: true });
+      openMemory.position = { pinned: true };
       return;
     }
     const { pinned, turnKey, offset } = readWarmScroll(threadId, container);
-    noteReadingPosition(threadId, turnKey === undefined ? { pinned } : { pinned, turnKey, offset: offset ?? 0 });
+    openMemory.position = turnKey === undefined || pinned ? { pinned } : { pinned, turnKey, offset: offset ?? 0 };
   };
   useLayoutEffect(() => () => {
     cancelAnimationFrame(savePositionFrameRef.current);
@@ -1990,16 +1989,19 @@ export const MessageList = memo(function MessageList({
     if (!container || !contentWrapper) return;
 
     // A thread reopened up in its history waits at its end, not following it, until its reading position is shown
-    // (the layout effect after `useTurnWindow`).
-    const restoring = restoreRef.current !== null;
-    const initial: "top" | "bottom" = initialScrollBehavior === "top" || restoring ? "top" : "bottom";
-    programmaticScrollAtRef.current = performance.now();
-    container.scrollTop = initial === "top" && !restoring ? 0 : container.scrollHeight;
-    followModeRef.current = reduceFollow(followModeRef.current, {
-      type: "thread-open",
-      initial,
-    });
-    container.toggleAttribute("data-following-end", followModeRef.current === "following-end");
+    // (the layout effect after `useTurnWindow`). Once shown (or dropped for what the person did), the open is over:
+    // Strict Mode's second run of this effect leaves the view and the follow mode as they are.
+    const restoring = openAt !== null;
+    if (!restoring || restoreRef.current) {
+      const initial: "top" | "bottom" = initialScrollBehavior === "top" || restoring ? "top" : "bottom";
+      programmaticScrollAtRef.current = performance.now();
+      container.scrollTop = initial === "top" && !restoring ? 0 : container.scrollHeight;
+      followModeRef.current = reduceFollow(followModeRef.current, {
+        type: "thread-open",
+        initial,
+      });
+      container.toggleAttribute("data-following-end", followModeRef.current === "following-end");
+    }
 
     // The one writer that follows the end: the transcript grew (a streamed
     // delta, an image, a tool card opening, the reply gap) or the viewport
