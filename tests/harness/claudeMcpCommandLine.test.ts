@@ -157,9 +157,16 @@ async function anthropicMock(plans: Record<string, Json[]>) {
             if (block.type === 'tool_result') results.push(textOf(block.content))
           }
       const tools = (body.tools ?? []).map((tool) => tool.name)
-      // The MCP tools the model is offered in this request: in the tool list, or named to it as tools it can load
-      // (Claude Code's tool search lists them in the turn's own prompt).
-      const offered = [...new Set([...tools, ...JSON.stringify(body.messages.slice(at)).match(/mcp__[A-Za-z0-9_-]+/g) ?? []].filter((name) => name.startsWith('mcp__')))].sort()
+      // The MCP tools the model is offered in this request: in the tool list, or named to it as tools it can load.
+      // Claude Code's tool search announces those in the conversation as they come, and names the ones no longer
+      // available in a paragraph of their own (a resumed process announces only what changed).
+      const announced = new Set<string>()
+      for (const paragraph of body.messages.flatMap((message) => textOf(message.content).split(/\n\s*\n/)))
+        for (const name of paragraph.match(/mcp__[A-Za-z0-9_-]+/g) ?? []) {
+          if (/no longer available/.test(paragraph)) announced.delete(name)
+          else announced.add(name)
+        }
+      const offered = [...new Set([...tools.filter((name) => name.startsWith('mcp__')), ...announced])].sort()
       requests.push({ ...(plan ? { plan } : {}), tools, offered, results, auth: String(req.headers.authorization ?? req.headers['x-api-key'] ?? ''), system: textOf(body.system) })
       const steps = plan ? plans[plan] ?? [] : []
       const block: Json = body.tools?.length && calls < steps.length ? { type: 'tool_use', id: `toolu_${++ids}`, ...steps[calls] } : { type: 'text', text: 'done' }
@@ -584,9 +591,9 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(found(run.notices.join('\n'))).toEqual([])
   }, 120_000)
 
-  it.skipIf(!hasBinary)(`a token renewed on a running process: Claude Code reconnects with it, and the server's new tools are added but a tool it dropped is still offered${NO_BINARY}`, async () => {
-    // Why a change of access level or policy needs a new process (the next test): on the same process, Mousse's server
-    // listing other tools under the new token leaves the model offered one it no longer lists.
+  it.skipIf(!hasBinary)(`a token renewed on a running process: Claude Code reconnects with it, adds the server's new tools and withdraws a tool it dropped${NO_BINARY}`, async () => {
+    // On the same process, Mousse's server listing other tools under the new token: Claude Code announces the new tool
+    // and names the dropped one as no longer available (2.1.353; earlier ones kept offering it).
     const run = await rig({ first: [{ name: 'mcp__mousse__ping', input: {} }], second: [{ name: 'mcp__mousse__ping', input: {} }] })
     expect(await personTurn(run, 'PLAN:first', TOKEN, { integrations: undefined })).toContain('done')
     run.service.commitConversation('thread', '')
@@ -594,7 +601,7 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
     expect(run.started).toHaveLength(1)
     expect(run.mcp.calls.filter((call) => call.path === '/mcp' && call.method === 'tools/call').map((call) => call.credential)).toEqual(['first', 'second'])
     const second = run.anthropic.requests.filter((request) => request.plan === 'second')[0]!
-    expect(second.offered).toEqual(expect.arrayContaining(['mcp__mousse__gained', 'mcp__mousse__secret']))
+    expect(second.offered).toEqual(['mcp__mousse__gained', 'mcp__mousse__ping'])
   }, 120_000)
 
   it.skipIf(!hasBinary)(`an access-level change starts a new process, so the model is offered exactly the new level's tools${NO_BINARY}`, async () => {
