@@ -2250,7 +2250,7 @@ export class ThreadDataStore extends EventEmitter {
   appendConsumed(id: string, write: ConsumedWrite): boolean {
     const threadDir = this.getThreadDir(id)
     return withThreadDataMutationLock(threadDir, () => {
-      const result = this.threadDb().client.callSync('appendConsumed', threadDir, { msgId: write.msgId, transcript: write.transcript, context: write.context })
+      const result = this.threadDb().client.callSync('appendConsumed', threadDir, { msgId: write.msgId, transcript: write.transcript, context: write.context, ...(write.contextHeader !== undefined ? { contextHeader: write.contextHeader } : {}) })
       if (result.written) {
         this.threadDb().forget(threadDir)
         this.noteIndexChange(id, threadDir)

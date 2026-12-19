@@ -46,6 +46,11 @@ export interface ConsumedWrite {
   transcript: unknown[]
   /** Model-context rows appended to the thread's active context, in order. */
   context: unknown[]
+  /**
+   * The thread's model-context header (`collections.ts` state `context`) as it is with `context` appended: written
+   * when the thread has no model context yet (its first message), so the rows are never left without a header.
+   */
+  contextHeader?: unknown
 }
 
 export interface ConsumedRow {
@@ -263,8 +268,10 @@ export class MessageQueue {
       let stored = item
       let files: Set<string> | undefined
       if (item.images?.length) {
-        if (!dir) throw new Error(`The folder of thread ${threadId} is not known; its queued images cannot be saved.`)
-        const written = storeMessageImages(dir, item)
+        // Images already in their files (named by `dataFile`) need no folder; new image data does.
+        const hasData = item.images.some((image) => typeof image.data === 'string' && image.data.length > 0)
+        if (hasData && !dir) throw new Error(`The folder of thread ${threadId} is not known; its queued images cannot be saved.`)
+        const written = dir ? storeMessageImages(dir, item) : { item, files: new Set<string>() }
         stored = written.item
         files = written.files
       }
@@ -460,17 +467,27 @@ export class MessageQueue {
   }
 
   /**
-   * A person's answer to an uncertain message: `resend` queues it again (a fresh attempt; a steer goes as a turn of
-   * its own, since the turn it was meant for may be gone), `dismiss` deletes it. Recorded with its receipt.
+   * A person's answer to an uncertain message: `resend` queues it again (a fresh attempt with a fresh run; a steer goes
+   * as a turn of its own, since the turn it was meant for may be gone), `dismiss` deletes it. Recorded with its
+   * receipt. `effects` runs inside the same transaction with the message as it was: the side effects of the answer
+   * (the run it owned, the notice rows it holds, a workflow command it was), so they commit with it or not at all.
    */
-  resolveUncertain(threadId: string, messageId: string, action: 'resend' | 'dismiss', clientRequestId: string): { result: { outcome: 'resent' | 'dismissed'; itemId: string }; replayed: boolean; items: QueuedMessage[] } {
+  resolveUncertain(
+    threadId: string,
+    messageId: string,
+    action: 'resend' | 'dismiss',
+    clientRequestId: string,
+    effects?: (item: QueuedMessage, action: 'resend' | 'dismiss') => void
+  ): { result: { outcome: 'resent' | 'dismissed'; itemId: string }; replayed: boolean; items: QueuedMessage[] } {
     const fingerprint = createHash('sha256').update(JSON.stringify([messageId, action])).digest('hex').slice(0, 16)
     return this.command<{ outcome: 'resent' | 'dismissed'; itemId: string }>(threadId, { clientRequestId, kind: 'queue_resolve_uncertain', fingerprint }, (items) => {
       const item = items.find((entry) => entry.id === messageId)
       if (!item) throw new QueueConflictError('queue_item_not_found', `Queue item ${messageId} is not in the queue.`, { itemId: messageId })
       if (item.state !== 'uncertain') throw new QueueConflictError('item_not_uncertain', `Queue item ${messageId} is not waiting for a decision.`, { itemId: messageId })
+      effects?.(item, action)
       if (action === 'dismiss') return { items: items.filter((entry) => entry.id !== messageId), result: { outcome: 'dismissed' as const, itemId: messageId } }
-      const { steerRunId: _run, steerNow: _now, promotedWithCopyId: _copy, steerOnStart: _start, ...rest } = item
+      // The run of the earlier attempt is not this one's: a fresh run is made when it drains.
+      const { steerRunId: _run, steerNow: _now, promotedWithCopyId: _copy, steerOnStart: _start, runId: _attemptRun, ...rest } = item
       const resent: QueuedMessage = { ...rest, intent: 'normal', state: 'pending' }
       return { items: items.map((entry) => (entry.id === messageId ? resent : entry)), result: { outcome: 'resent' as const, itemId: messageId } }
     })

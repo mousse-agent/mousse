@@ -33,7 +33,9 @@ import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { MessageQueue, type QueueOwnership } from '../../src/mms/run/MessageQueue'
 import { QUEUE_IMAGES_DIR, queueImageFileName } from '../../src/mms/queue/queueImageFiles'
-import { claimNextNormal, editQueuedMessage, enqueueMessage, removeQueuedMessage, reorderQueuedMessages } from '../../src/mms/queue/ThreadMessageQueue'
+import { claimNextNormal, clearPendingQueue, demoteSteerItems, dropSteerItems, editQueuedMessage, enqueueMessage, insertQueuedMessage, removeQueuedMessage, reorderQueuedMessages } from '../../src/mms/queue/ThreadMessageQueue'
+import { decompose } from '../../src/mms/data/threadDb/collections'
+import { createNativeContext, userMessage } from '../../src/mms/orchestrator/nativeContext'
 import type { ChatMessage, QueuedMessage } from '../../src/shared/types'
 import { createOrchestrator } from './testOrchestrator'
 
@@ -376,5 +378,133 @@ describe('a compaction holds the queue through its run', () => {
     finish()
     await running
     expect(holds(f.thread.id)).toBe(false)
+  })
+})
+
+/** A row left `uncertain` (dispatched, then the daemon stopped); returns the message and the token it was sent under. */
+function uncertain(f: Fixture, content: string, extra: Partial<Parameters<typeof enqueueMessage>[1]> = {}): { item: QueuedMessage; token: string } {
+  const added = enqueue(f, content, extra)
+  // Handed to a provider (a steer by its turn's drain, a message by the claim), then the daemon stopped.
+  const token = randomUUID()
+  f.queue.mutate(f.thread.id, (items) => items.map((item) => item.id === added.id ? { ...item, state: 'claimed' as const, claim: { ownerPid: 999_999_999, ownerToken: token, claimedAt: new Date().toISOString() } } : item))
+  expect(rowOf(f, added.id)).toEqual({ state: 'dispatched', dispatch_token: token })
+  expect(f.queue.markUncertain(added.id, token)).toBe(true)
+  return { item: added, token }
+}
+
+describe('an uncertain row is changed only by a person\'s resend or dismiss', () => {
+  // Every change to the waiting messages that rewrites the queue: none may delete an uncertain row or make it deliverable.
+  const changes: Array<{ name: string; change: (f: Fixture, uncertainId: string) => (items: QueuedMessage[]) => QueuedMessage[] }> = [
+    { name: 'reorder the waiting messages', change: () => (items) => reorderQueuedMessages(items, items.filter((item) => item.state === 'pending').map((item) => item.id).reverse()) },
+    { name: 'a new steer joins a run being set up (its insert reorders)', change: (f) => (items) => insertQueuedMessage(items, enqueueMessage([], { threadId: f.thread.id, content: 'steer', steerOnStart: { runId: 'run-x' } }).item).items },
+    { name: 'demote every steer', change: () => (items) => demoteSteerItems(items, undefined, { toFront: true }) },
+    { name: 'drop accepted steers naming it', change: (_f, id) => (items) => dropSteerItems(items, [id]) },
+    { name: 'clear the pending queue', change: () => (items) => clearPendingQueue(items) },
+    { name: 'remove it as a pending message', change: (_f, id) => (items) => removeQueuedMessage(items, id).items }
+  ]
+
+  for (const entry of changes) {
+    it(`${entry.name} keeps it uncertain`, () => {
+      const f = fixture()
+      const { item, token } = uncertain(f, 'sent before the crash', { intent: 'steer' })
+      enqueue(f, 'first waiting')
+      enqueue(f, 'second waiting')
+      f.queue.mutate(f.thread.id, entry.change(f, item.id))
+      expect(rowOf(f, item.id)).toEqual({ state: 'uncertain', dispatch_token: token })
+      const listed = f.queue.list(f.thread.id).find((entry) => entry.id === item.id)
+      expect(listed).toMatchObject({ state: 'uncertain', intent: 'steer' })
+      // Never deliverable on its own: no claim takes it.
+      f.queue.mutate(f.thread.id, (items) => {
+        expect(claimNextNormal(items.filter((entry) => entry.id === item.id), { ownerPid: 1, ownerToken: 't' }).claimed).toBeNull()
+        return items
+      })
+    })
+  }
+})
+
+describe('a consumed first message of a thread with no model context yet', () => {
+  it('is written with a model-context header, so the thread can take its next message', () => {
+    const f = fixture()
+    expect(f.store.loadThreadData(f.thread.id).llmContext).toBeUndefined()
+    enqueue(f, 'first')
+    const { item, token } = claim(f)
+    const message = userRow(randomUUID(), 'first')
+    const context = [userMessage('first')]
+    const contextHeader = decompose({ messages: [], agents: [], tasks: [], llmContext: createNativeContext(context) }).state.get('context')
+    expect(f.queue.markConsumed(item.id, token, { msgId: message.id, transcript: [message], context, contextHeader })).toBe(true)
+
+    f.orch.recoverQueueOnBoot()
+    const data = f.store.loadThreadData(f.thread.id)
+    expect(data.messages.filter((entry) => entry.id === message.id)).toHaveLength(1)
+    expect(data.llmContext?.messages).toEqual([expect.objectContaining({ role: 'user' })])
+    expect(f.orch.getOrCreateSession(f.thread.id).nativeContextIfAvailable).toBeTruthy()
+    expect(rowOf(f, item.id)).toBeUndefined()
+  })
+})
+
+describe('a consumed message\'s run is never left queued', () => {
+  it('is marked starting in the transaction that consumes the message, so a crash before the turn starts leaves no queued run', async () => {
+    const f = fixture()
+    const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'consumed-run', source: 'gui', prompt: 'run me' })
+    if (sent.status !== 'accepted') throw new Error('not accepted')
+    expect(f.engine.getRun(sent.runId)?.status).toBe('queued')
+    f.store.mutateThreadData(f.thread.id, () => ({ llmContext: createNativeContext([userMessage('seed')]) }))
+    enqueue(f, 'run me', { runId: sent.runId })
+    const { item, token } = claim(f)
+    // The transcript write fails as a crash would leave it: after the consume, before the turn starts.
+    f.orch.setPersistCallback(() => { throw new Error('the daemon died here') })
+    const session = f.orch.getOrCreateSession(f.thread.id)
+    const internal = f.orch as unknown as {
+      sessionAls: { run: <T>(session: unknown, fn: () => T) => T }
+      acceptTurnUserInput: (...args: unknown[]) => void
+    }
+    expect(() => internal.sessionAls.run(session, () =>
+      internal.acceptTurnUserInput(session, 'run me', undefined, true, sent.runId, item.id, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, token)
+    )).toThrow('the daemon died here')
+    expect(rowOf(f, item.id)?.state).toBe('consumed')
+    expect(f.engine.getRun(sent.runId)?.status).toBe('starting')
+  })
+})
+
+describe('a Stop holds the queue in its own transaction', () => {
+  it('holds an admitted steer and leaves an ordinary waiting message of an idle thread alone', () => {
+    const f = fixture()
+    const steer = enqueue(f, 'join the turn', { steerOnStart: { runId: 'run-being-set-up' } })
+    const waiting = enqueue(f, 'next turn')
+    expect(f.engine.stopSubtree({ threadId: f.thread.id, reason: 'user' }).status).toBe('stopped')
+    // Committed with the Stop: no orchestrator step is needed for the steer to wait for the person after a crash.
+    expect(rowOf(f, steer.id)?.state).toBe('held')
+    expect(rowOf(f, waiting.id)?.state).toBe('queued')
+  })
+})
+
+describe('dismissing an uncertain message', () => {
+  it('cancels its queued run, gives back the notice rows it holds and cancels its workflow command, with its receipt', async () => {
+    const f = fixture()
+    const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'dismissed-run', source: 'gui', prompt: '/workflow ship' })
+    if (sent.status !== 'accepted') throw new Error('not accepted')
+    const row = f.engine.inbox.append({ threadId: f.thread.id, kind: 'reconcile_notice', payload: { text: 'a notice' } })
+    const invocationId = randomUUID()
+    const { item } = uncertain(f, '/workflow ship', { runId: sent.runId, inboxIds: [row.inboxId], workflowInvocationId: invocationId })
+    f.engine.inbox.markDelivered([row.inboxId], `queue:${item.id}`)
+
+    expect(f.orch.resolveUncertainQueueItem(f.thread.id, item.id, 'dismiss', 'dismiss-1')).toEqual({ outcome: 'dismissed', replayed: false })
+    expect(rowOf(f, item.id)).toBeUndefined()
+    expect(f.engine.getRun(sent.runId)?.status).toBe('cancelled')
+    expect(f.engine.inbox.get(row.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
+    expect(f.queue.workflowCancelled(invocationId)).toBe(true)
+  })
+
+  it('changes nothing when its side effects fail', async () => {
+    const f = fixture()
+    const sent = await f.engine.dispatch({ kind: 'send', threadId: f.thread.id, clientRequestId: 'kept-run', source: 'gui', prompt: 'kept' })
+    if (sent.status !== 'accepted') throw new Error('not accepted')
+    const { item, token } = uncertain(f, 'kept', { runId: sent.runId })
+    const cancel = f.engine.markTerminal.bind(f.engine)
+    f.engine.markTerminal = () => { throw new Error('cannot cancel') }
+    expect(() => f.orch.resolveUncertainQueueItem(f.thread.id, item.id, 'dismiss', 'dismiss-2')).toThrow('cannot cancel')
+    f.engine.markTerminal = cancel
+    expect(rowOf(f, item.id)).toEqual({ state: 'uncertain', dispatch_token: token })
+    expect(f.engine.getRun(sent.runId)?.status).toBe('queued')
   })
 })

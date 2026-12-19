@@ -140,6 +140,7 @@ import { botMessage } from '../run/mcp/appTools/agentMessage'
 type BotSender = { botId: string; name: string; look?: BotLook; activationId: string; limit?: PermissionMode }
 import { createHash, randomUUID } from 'node:crypto'
 import type { MessageQueue } from '../run/MessageQueue'
+import { decompose } from '../data/threadDb/collections'
 import { QUEUE_IMAGES_DIR } from '../queue/queueImageFiles'
 import { AgentMessageHeld, chainIdOf, chainNudgeNote, holdOutcomeNote, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
 import { postNote } from '../run/mcp/appTools/threadNotes'
@@ -11768,9 +11769,14 @@ export class OrchestratorService extends EventEmitter {
    * already ended or is held elsewhere, so the turn must not run. The run keeps whatever state it
    * has; the caller's settlement records nothing over a terminal run.
    */
+  /** Runs marked starting in the transaction that consumed their queued message (`acceptTurnUserInput`). */
+  private readonly startedWithConsumption = new Set<string>()
+
   private markRunStarting(runId: string | undefined): void {
     const engine = this.runEngine
     if (!runId) return
+    // Marked starting already, in the transaction that consumed its queued message.
+    if (this.startedWithConsumption.delete(runId)) return
     try {
       engine.markStarting(runId)
     } catch (error) {
@@ -13978,7 +13984,11 @@ export class OrchestratorService extends EventEmitter {
   resolveUncertainQueueItem(threadId: string, itemId: string, action: 'resend' | 'dismiss', clientRequestId: string): { outcome: 'resent' | 'dismissed'; replayed: boolean } {
     const queue = this.queueStore
     if (!queue) throw new QueueValidationError('Queued messages with an uncertain delivery need the run engine.')
-    const outcome = queue.resolveUncertain(threadId, itemId, action, clientRequestId)
+    // Dismissed, it goes with its side effects as a removal does; resent, the run of its earlier attempt ends.
+    const outcome = queue.resolveUncertain(threadId, itemId, action, clientRequestId, (item, answer) =>
+      this.queueEffects(this.runEngine, answer === 'dismiss'
+        ? { threadId, itemId: item.id, cancelRunIds: [item.runId], releaseInboxIds: item.inboxIds, workflowInvocationId: item.workflowInvocationId }
+        : { threadId, itemId: item.id, cancelRunIds: [item.runId] }))
     const session = this.getOrCreateSession(threadId)
     session.queue = outcome.items
     this.emitQueueUpdated(threadId, session.queue)
@@ -15584,12 +15594,23 @@ export class OrchestratorService extends EventEmitter {
       ...(workflowMessage ? [userMessage('[Mousse workflow admission]\n' + workflowMessage.content)] : [])
     ]
     // A queued message is consumed in the run database before its transcript is written: a crash in between finishes
-    // the write at boot (by the message's id, once), and the message never runs again.
+    // the write at boot (by the message's id, once), and the message never runs again. Its run is marked starting in
+    // the same transaction, so a crash never leaves a consumed message's run queued with nothing left to start it
+    // (boot interrupts a starting run).
     const queue = queueItemId ? this.queueStore : undefined
     if (queue && queueItemId) {
       const token = claimToken ?? queue.ownership(queueItemId)?.dispatchToken ?? undefined
-      if (!token || !queue.markConsumed(queueItemId, token, { msgId: addedMessage.id, transcript, context }))
-        throw new Error(`Queue item ${queueItemId} is no longer this turn's to deliver.`)
+      // The model-context header as it is after this message: written with the rows if the thread has none yet.
+      const contextHeader = decompose({ messages: [], agents: [], tasks: [], llmContext: [...context].reduce(appendNativeMessage, this.nativeContext) }).state.get('context')
+      const engine = this.runEngine
+      engine.store.db.transaction(() => {
+        if (!token || !queue.markConsumed(queueItemId, token, { msgId: addedMessage.id, transcript, context, contextHeader }))
+          throw new Error(`Queue item ${queueItemId} is no longer this turn's to deliver.`)
+        if (runId && engine.getRun(runId)?.status === 'queued') {
+          engine.markStarting(runId)
+          this.startedWithConsumption.add(runId)
+        }
+      })
     }
     for (const message of transcript) this.messages.push(message)
     for (const message of context) this.nativeContext = appendNativeMessage(this.nativeContext, message)

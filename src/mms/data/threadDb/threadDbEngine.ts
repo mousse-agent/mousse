@@ -521,7 +521,7 @@ export class ThreadDbEngine {
    * a crash), nothing is written: `items_msg` lets an id repeat, so the check is made here, in the same transaction as
    * the insert.
    */
-  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[]; context: unknown[] }): { written: boolean; info: DbInfo } {
+  appendConsumed(dir: string, request: { msgId: string; transcript: unknown[]; context: unknown[]; contextHeader?: unknown }): { written: boolean; info: DbInfo } {
     const connection = this.open(dir)
     const { db } = connection
     db.exec('BEGIN IMMEDIATE')
@@ -545,7 +545,13 @@ export class ThreadDbEngine {
         }
       }
       append('m', request.transcript)
-      if (request.context.length && this.statement(connection, "SELECT 1 AS found FROM state WHERE key = 'context'").get()) append('c:a', request.context)
+      if (request.context.length) {
+        // A thread's first message has no model context yet: its header is written with its rows, in this transaction.
+        const hasHeader = Boolean(this.statement(connection, "SELECT 1 AS found FROM state WHERE key = 'context'").get())
+        if (!hasHeader && request.contextHeader === undefined) throw new Error('A consumed message has context rows but the thread has no model context and none was given.')
+        if (!hasHeader) this.statement(connection, 'INSERT INTO state(key, changed_seq, payload) VALUES (?, ?, ?)').run('context', seq, JSON.stringify(skeletonOf(request.contextHeader) ?? null))
+        append('c:a', request.context)
+      }
       this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('seq', String(seq))
       db.exec('COMMIT')
       return { written: true, info: { ...info, seq } }

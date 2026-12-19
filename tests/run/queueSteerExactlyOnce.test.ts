@@ -544,6 +544,37 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       expectEachOnce(w.adapter, ['first', 'Earlier' + NL + 'Later'])
     })
 
+    it('holds a saved Steer when a Stop commits and the daemon dies before the orchestrator acts on it', async () => {
+      const w = world(false)
+      holdTurnStarts(w.d.engine, w.thread.id)
+      const { runId } = await w.d.orch.send('first', false, {
+        threadId: w.thread.id, clientRequestId: 'first', awaitMode: 'ack'
+      })
+      await expect(fromWindow(w, { content: 'S', clientRequestId: 'steer-s', steer: true, steerRunId: runId }))
+        .resolves.toMatchObject({ queued: true, queueItem: { content: 'S' } })
+      expect(w.d.engine.queue.list(w.thread.id)).toEqual([expect.objectContaining({ content: 'S', steerOnStart: { runId } })])
+      // The Stop commits in the run database alone; the daemon dies before the orchestrator holds anything.
+      expect(w.d.engine.stopSubtree({ threadId: w.thread.id, reason: 'user' }).status).toBe('stopped')
+      expect(w.d.engine.queue.list(w.thread.id)[0]).toMatchObject({ content: 'S', heldAfterStop: true })
+
+      await w.d.crash()
+      const adapter = new SteeringAdapter()
+      const restarted = phase6Daemon(home!, [adapter], { orchestratorBoot: true })
+      daemon = restarted
+      await restarted.orch.recoverStartupQueues()
+      expect(restarted.orch.queueSnapshot(w.thread.id).items).toEqual([
+        expect.objectContaining({ content: 'S', heldAfterStop: true, steerMissed: true })
+      ])
+      expect(adapter.prompts).toEqual([])
+      expect(adapter.steers).toEqual([])
+
+      restarted.orch.setThreadModelOverride(w.thread.id, MODEL)
+      await restarted.orch.send('Continue', false, { threadId: w.thread.id, clientRequestId: 'continue' })
+      await waitFor(() => restarted.orch.queueSnapshot(w.thread.id).items.length === 0 &&
+        !restarted.orch.isActiveTurnRunning(w.thread.id), 'the held steer ran after Continue')
+      expect(adapter.prompts).toEqual(['Continue', 'S'])
+    })
+
     it('replays a delivered Steer after its queue row is consumed and the acknowledgement was lost', async () => {
       const w = world(false)
       const { first, runId, release } = await settingUp(w)

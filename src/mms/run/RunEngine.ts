@@ -23,7 +23,7 @@ import { HandoffService } from './handoff/HandoffService'
 import { ContextTransfers } from './handoff/Transfers'
 import { Inbox } from './Inbox'
 import { MessageQueue } from './MessageQueue'
-import { enqueueMessage, insertQueuedMessage, markSteerNow, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
+import { enqueueMessage, holdQueueAfterStop, insertQueuedMessage, markSteerNow, type EnqueueMessageInput } from '../queue/ThreadMessageQueue'
 import type { Answerer } from './approvalRights'
 import { DEFAULT_HEARTBEAT_MS } from './Reconciler'
 import type { RestartNote } from './restartNote'
@@ -1447,6 +1447,13 @@ un_time_limits). */
           this.outbox.enqueue({ threadId: run.threadId, runId: run.runId, kind: 'turn.interrupt', payload: { runId: run.runId, threadId: run.threadId } })
         activeRuns.push({ threadId: run.threadId, runId: run.runId })
       }
+
+      // The queue holds commit with the Stop: a crash before the orchestrator acts on it never leaves a message the Stop
+      // ended dispatchable. A thread whose turn this Stop ends holds everything waiting in it; every thread of the
+      // subtree holds its admitted steers (`steerOnStart`), which were sent to join a turn the Stop ends.
+      const stoppedTurns = new Set(activeRuns.map((run) => run.threadId))
+      for (const id of threads)
+        this.queue.mutate(id, (items) => holdQueueAfterStop(items, stoppedTurns.has(id) ? undefined : (item) => Boolean(item.steerOnStart)))
 
       const stopped: StopResult = {
         status: 'stopped',

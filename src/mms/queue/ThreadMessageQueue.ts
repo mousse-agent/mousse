@@ -457,8 +457,9 @@ export function removeQueuedMessage(
   const index = items.findIndex((item) => item.id === id)
   if (index === -1) return { items, removed: null }
   const removed = items[index]
-  // Claimed and internal items are not user-mutable pending work.
-  if (removed.state === 'claimed' || removed.internal) {
+  // Claimed and internal items are not user-mutable pending work; an uncertain one is resolved only explicitly
+  // (`MessageQueue.resolveUncertain`).
+  if (removed.state === 'claimed' || removed.state === 'uncertain' || removed.internal) {
     return { items, removed: null }
   }
   return {
@@ -498,7 +499,8 @@ export function reorderQueuedMessages(
     ...byId.get(id)!,
     order: orderSlots[index]!
   }))
-  const preserved = items.filter((item) => item.state === 'claimed' || item.internal)
+  // Everything that is not reordered pending work keeps its slot: claimed, internal and uncertain items alike.
+  const preserved = items.filter((item) => !byId.has(item.id))
   return sortQueue([...preserved, ...reordered])
 }
 
@@ -757,7 +759,7 @@ export function drainNextNormal(
 export function dropSteerItems(items: QueuedMessage[], ids: readonly string[]): QueuedMessage[] {
   if (ids.length === 0) return items
   const drop = new Set(ids)
-  return items.filter((item) => !(item.intent === 'steer' && drop.has(item.id)))
+  return items.filter((item) => !(item.intent === 'steer' && item.state !== 'uncertain' && drop.has(item.id)))
 }
 
 /**
@@ -774,7 +776,8 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
   const demotedIds = new Set<string>()
   const demoted = sortQueue(
     items.map((item) => {
-      if (item.intent !== 'steer' || item.state === 'claimed' || (only && !only.has(item.id))) return item
+      // Only waiting steers: a claimed one is in flight, and an uncertain one waits for a person's resend or dismiss.
+      if (item.intent !== 'steer' || (item.state !== 'pending' && item.state !== 'steering') || (only && !only.has(item.id))) return item
       // A Send now request belongs to the run the steer was held in: it never follows the item out of `steering`.
       const { steerRunId: _steerRunId, promotedWithCopyId: _promotedWithCopyId, steerNow: _steerNow, ...rest } = item
       demotedIds.add(item.id)
@@ -800,12 +803,14 @@ export function demoteSteerItems(items: QueuedMessage[], ids?: readonly string[]
 
 /**
  * A Stop holds the queue: every item still waiting (pending, or steering into the stopped turn and about to be
- * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too.
+ * handed back) is marked `heldAfterStop`, so a restart leaves them for the person too. `only` limits it to the
+ * items it accepts.
  */
-export function holdQueueAfterStop(items: QueuedMessage[]): QueuedMessage[] {
-  if (!items.some((item) => (item.state === 'pending' || item.state === 'steering') && (!item.heldAfterStop || item.waitsForLease))) return items
+export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedMessage) => boolean): QueuedMessage[] {
+  const holds = (item: QueuedMessage): boolean => (item.state === 'pending' || item.state === 'steering') && (!only || only(item))
+  if (!items.some((item) => holds(item) && (!item.heldAfterStop || item.waitsForLease))) return items
   return items.map((item) => {
-    if (item.state !== 'pending' && item.state !== 'steering') return item
+    if (!holds(item)) return item
     if (item.heldAfterStop && !item.waitsForLease) return item
     // Held, it waits for the person, not for the lease.
     const { waitsForLease: _waits, ...rest } = item
@@ -921,8 +926,9 @@ export function isQueueHeldByStop(items: QueuedMessage[]): boolean {
 
 /**
  * Clear user-mutable pending work only.
- * Claimed entries are always retained so in-flight ownership is not clobbered.
+ * Claimed entries are always retained so in-flight ownership is not clobbered, and uncertain ones wait for a person's
+ * explicit resend or dismiss.
  */
 export function clearPendingQueue(items: QueuedMessage[]): QueuedMessage[] {
-  return sortQueue(items.filter((item) => item.state === 'claimed' || item.internal))
+  return sortQueue(items.filter((item) => item.state === 'claimed' || item.state === 'uncertain' || item.internal))
 }
