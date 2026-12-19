@@ -273,6 +273,17 @@
       ],
       "claimedAt": "2026-12-18T14:31:26.661Z",
       "expiresAt": "2026-12-18T16:31:26.661Z"
+    },
+    {
+      "task": "steer-pr1-queue-storage",
+      "session": "animatrix-k-2ec38b",
+      "machine": "animatrix-k",
+      "branch": "steer-pr1-queue-storage",
+      "paths": [
+        "src/mms/queue"
+      ],
+      "claimedAt": "2026-12-19T04:49:23.434Z",
+      "expiresAt": "2026-12-19T06:49:23.434Z"
     }
   ]
 }
