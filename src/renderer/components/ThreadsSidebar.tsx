@@ -2242,7 +2242,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projectIds={filterProjectIds} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedGroupByStatus(on)} />
+        <ThreadFilterBar view={contentView} projectIds={filterProjectIds} projectGroupOf={groupOf} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedGroupByStatus(on)} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>

@@ -4,7 +4,7 @@ import type { BotLook } from '../../../shared/bots/personal/look'
 import { Archive, ArrowLeftRight, Bot, Check, ChevronRight, EyeOff, Folder, Laptop, Server, X } from '../../lib/icons'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
 import { focusInitialMenuItem, menuItems, nextMenuIndex, useMenuKeyboard } from '../../hooks/useMenuKeyboard'
-import { filterSuggestions, orderOptions, pickProjects, SHOW_LABELS, type FilterOption, type FilterSuggestion, type ThreadShow } from '../../lib/threadFilter'
+import { filterSuggestions, keepPickedIds, orderOptions, pickProjects, SHOW_LABELS, type FilterOption, type FilterSuggestion, type ThreadShow } from '../../lib/threadFilter'
 import { useThreadFilterStore } from '../../stores/threadFilterStore'
 import { useBotsStore } from '../../stores/botsStore'
 import { ProjectIcon } from '../ProjectIcon'
@@ -71,10 +71,12 @@ const EMPTY_COMPUTERS: readonly ComputerOption[] = []
  *
  * The swap button after it switches the Threads tab between the Projects tree and the list of cards (`onSwapView`).
  */
-export function ThreadFilterBar({ view, projectIds, projects, bots, computers = EMPTY_COMPUTERS, onSwapView, byStatus = false, onByStatusChange }: {
+export function ThreadFilterBar({ view, projectIds, projectGroupOf, projects, bots, computers = EMPTY_COMPUTERS, onSwapView, byStatus = false, onByStatusChange }: {
   view: 'projects' | 'threads'
   /** The Threads tab's projects (`null`: all); null in the Projects tab, which has its own unticked projects. */
   projectIds: readonly string[] | null
+  /** The group of each project, by its own id: `projectIds` are groups, the store keeps the ids they were picked by. */
+  projectGroupOf?: ReadonlyMap<string, string>
   projects: readonly ProjectOption[]
   bots: readonly BotOption[]
   computers?: readonly ComputerOption[]
@@ -105,8 +107,12 @@ export function ThreadFilterBar({ view, projectIds, projects, bots, computers = 
   )
   useEffect(() => setActive(0), [filter.query])
 
+  // Picks are worked out by group (what the menu shows), then stored by the ids each group was picked by.
+  const setProjects = (picked: readonly string[] | null) =>
+    filter.setProjects(keepPickedIds(picked, filter.projectIds, (id) => projectGroupOf?.get(id) ?? id))
+
   const pick = (suggestion: FilterSuggestion) => {
-    if (suggestion.kind === 'project') filter.setProjects(pickProjects(projectIds, suggestion.id, allProjectIds, true))
+    if (suggestion.kind === 'project') setProjects(pickProjects(projectIds, suggestion.id, allProjectIds, true))
     else if (suggestion.kind === 'bot') filter.addBot(suggestion.id)
     else filter.addComputer(suggestion.id)
     filter.setQuery('')
@@ -256,6 +262,7 @@ export function ThreadFilterBar({ view, projectIds, projects, bots, computers = 
           bots={bots}
           computers={computers}
           projectIds={projectIds}
+          setProjects={setProjects}
           byStatus={listOptions ? byStatus : undefined}
           onByStatusChange={onByStatusChange}
           onClose={(refocus) => {
@@ -286,7 +293,7 @@ type SubKind = 'project' | 'shown' | 'bot' | 'computer'
 /** The Projects tab's menu ticks this many projects in place; with more, they move into "Projects ›". */
 const INLINE_PROJECTS = 5
 
-function FilterMenu({ view, anchorRef, projects, bots, computers, projectIds, byStatus, onByStatusChange, onClose }: {
+function FilterMenu({ view, anchorRef, projects, bots, computers, projectIds, setProjects, byStatus, onByStatusChange, onClose }: {
   byStatus?: boolean
   onByStatusChange?: (on: boolean) => void
   view: 'projects' | 'threads'
@@ -295,6 +302,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectIds, by
   bots: readonly BotOption[]
   computers: readonly ComputerOption[]
   projectIds: readonly string[] | null
+  setProjects(picked: readonly string[] | null): void
   onClose(refocus: boolean): void
 }) {
   const filter = useThreadFilterStore()
@@ -351,7 +359,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectIds, by
       // Ticked only while every project is kept: none kept ([]) must not read as all.
       anyChecked: projectIds === null || (projects.length > 0 && keptProjectIds.length === projects.length),
       mark: (option) => <ProjectMark option={option as ProjectOption} />,
-      pick: (id) => filter.setProjects(pickProjects(projectIds, id, allProjectIds))
+      pick: (id) => setProjects(pickProjects(projectIds, id, allProjectIds))
     },
     shown: {
       anyLabel: 'All projects',

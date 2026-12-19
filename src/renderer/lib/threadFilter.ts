@@ -131,6 +131,22 @@ export function pickProjects(
   return allProjectIds.length > 0 && allProjectIds.every((id) => next.includes(id)) ? null : next
 }
 
+/**
+ * `picked` (groups, from `pickProjects`) as the ids to keep: a group that stays picked keeps the ids it was picked by, so
+ * a project of another computer is still picked when the checkout here that named its group goes again.
+ */
+export function keepPickedIds(
+  picked: readonly string[] | null,
+  stored: readonly string[] | null,
+  groupOf: (projectId: string) => string
+): readonly string[] | null {
+  if (picked === null || stored === null) return picked
+  return picked.flatMap((group) => {
+    const kept = stored.filter((id) => groupOf(id) === group)
+    return kept.length ? kept : [group]
+  })
+}
+
 /** Whether anything narrows the list beyond the default (My threads, nothing typed). */
 export function filterNarrows(filter: ThreadFilter): boolean {
   return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectIds !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0

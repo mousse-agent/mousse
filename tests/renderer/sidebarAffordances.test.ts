@@ -290,6 +290,29 @@ describe('the filter\'s projects', () => {
     expect(row('one')).not.toBeNull()
   })
 
+  it('in the Threads tab keeps a picked project of another computer through a tick while its group changes and changes back', () => {
+    const origin = `origin_${'b'.repeat(64)}`
+    const remote = { ...project('r1', 'Shared'), node: 'node-far', repositoryOrigin: origin }
+    const local = { ...project('l1', 'Shared'), repositoryOrigin: origin }
+    const shared = [thread('one', 'Fix tests'), thread('two', 'Shopping list', { projectId: 'p2' }), thread('far', 'Far work', { projectId: 'r1', node: 'node-far' })]
+    show(shared, { projects: [...projects, remote], view: 'threads' })
+    act(() => useThreadFilterStore.setState({ projectIds: ['r1'] }))
+    show(shared, { projects: [...projects, remote, local], view: 'threads' })
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    click(menuCheckbox('Notes')!)
+    click(byLabel('Filter threads')!)
+    // The local checkout goes; the project of the other computer names its group again and is still picked.
+    show(shared, { projects: [...projects, remote], view: 'threads' })
+    expect(row('far')).not.toBeNull()
+    expect(row('two')).not.toBeNull()
+    expect(row('one')).toBeNull()
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    expect(menuCheckbox('Shared')!.getAttribute('aria-checked')).toBe('true')
+    expect(menuCheckbox('Notes')!.getAttribute('aria-checked')).toBe('true')
+  })
+
   it('in the Threads tab never hides the Projects tree, its Archived or its search, and the Projects tab\'s unticked ones never narrow Threads', () => {
     const withArchived = [...threads, thread('old', 'Old notes', { projectId: 'p2', archivedAt: at })]
     show(withArchived, { projects })
