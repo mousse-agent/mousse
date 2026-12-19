@@ -33,7 +33,7 @@ const digest = (bytes: Uint8Array) => `blb_${createHash('sha256').update(bytes).
 /** A caller and an owner over an in-memory link; the owner's sends are held by a real `RoutedStaging`. */
 function pair(
   wrap?: (write: StagedWrite) => StagedWrite,
-  options: { stagedWrite?: boolean; unread?: boolean; slowMs?: number; refuse?: () => boolean; now?: () => number; limits?: { item?: number; caller?: number; total?: number; saveBytes?: number } } = {}
+  options: { stagedWrite?: boolean; unread?: boolean; slowMs?: number; refuse?: () => boolean; monotonic?: () => number; limits?: { item?: number; caller?: number; total?: number; saveBytes?: number } } = {}
 ) {
   // One chunk a part, so the saves fall where the test says.
   engineLimits().blobChunkBytes = P
@@ -48,7 +48,7 @@ function pair(
     db,
     blobs: {} as never,
     store: {} as never,
-    clock: { now: options.now ?? Date.now },
+    clock: { now: Date.now, monotonic: options.monotonic ?? (() => performance.now()) },
     folder: join(dir, 'staging'),
     limits: { saveBytes: 2 * P, ...options.limits }
   })
@@ -109,7 +109,7 @@ function pair(
 describe('a value sent with a message, on the bulk lane', () => {
   it('saves the first part at once, batches fast writes and reports slow progress before the next batch fills', async () => {
     let now = 1000
-    const { staging, caller, open, restart } = pair(undefined, { now: () => now, limits: { saveBytes: undefined } })
+    const { staging, caller, open, restart } = pair(undefined, { monotonic: () => now, limits: { saveBytes: undefined } })
     const bytes = Buffer.alloc(3 * 1024 * 1024, 8)
     const { stage } = open(bytes)
     const held: number[] = []
@@ -134,7 +134,7 @@ describe('a value sent with a message, on the bulk lane', () => {
   })
 
   it('arrives whole on mousse.put, saved as it goes, and is complete at the end', async () => {
-    const { client, staging, caller, open, crossed } = pair(undefined, { now: () => 1000 })
+    const { client, staging, caller, open, crossed } = pair(undefined, { monotonic: () => 1000 })
     const bytes = Buffer.from(Array.from({ length: 7 * P + 300 }, (_, i) => (i * 13) % 251))
     const { stage } = open(bytes)
     const held: number[] = []
@@ -146,7 +146,7 @@ describe('a value sent with a message, on the bulk lane', () => {
   })
 
   it('resumes from a whole part without hashing the abandoned tail of a 48 KiB frame', async () => {
-    const { staging, caller, open } = pair(undefined, { now: () => 1000, limits: { saveBytes: 8 * P } })
+    const { staging, caller, open } = pair(undefined, { monotonic: () => 1000, limits: { saveBytes: 8 * P } })
     const bytes = Buffer.alloc(5 * P + 17, 4)
     const { stage } = open(bytes)
     const write = staging.beginWrite(caller, stage, 0, bytes.length)
@@ -165,7 +165,7 @@ describe('a value sent with a message, on the bulk lane', () => {
   })
 
   it('goes on from what the owner holds, and is refused from another offset', async () => {
-    const { client, staging, caller, open } = pair(undefined, { now: () => 1000 })
+    const { client, staging, caller, open } = pair(undefined, { monotonic: () => 1000 })
     const bytes = Buffer.alloc(5 * P, 3)
     const { stage } = open(bytes)
     const held: number[] = []

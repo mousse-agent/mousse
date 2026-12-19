@@ -33,7 +33,8 @@ export interface RoutedStagingOptions {
   blobs: BlobStore
   /** The stream that carried an upload is emptied when its staged value is used or expires. */
   store: Pick<StreamStore, 'head' | 'truncate'>
-  clock: Pick<Clock, 'now'>
+  /** `now` stamps saved rows; `monotonic` times progress saves, so a wall-clock step can't stall them. */
+  clock: Pick<Clock, 'now' | 'monotonic'>
   /**
    * Where values sent a part at a time (`routed.stage.part`) are written, one file each. Files and their progress are
    * kept across a restart, so the caller goes on from there; files nothing holds any more are removed in the
@@ -524,7 +525,7 @@ export class RoutedStaging {
     let queued = offset
     let written = offset
     let saved = offset
-    let savedAt = this.options.clock.now()
+    let savedAt = this.options.clock.monotonic()
     const batch = this.saveBytes
     // Keep a digest for this writer. Only a checkpoint's copy survives an interrupted write.
     let digest: Hash | undefined
@@ -565,7 +566,7 @@ export class RoutedStaging {
       }
       this.advance(fresh, { kind: 'held', received, ...(matches === undefined ? {} : { matches }) })
       saved = received
-      savedAt = this.options.clock.now()
+      savedAt = this.options.clock.monotonic()
       if ((fresh.state as PartedState).kind === 'failed') throw writeRefused('stage_corrupt')
       events.held?.(received)
     }
@@ -594,7 +595,7 @@ export class RoutedStaging {
           // Each save commits the ledger synchronously. Acknowledge the first part promptly, then combine
           // fast writes until a batch boundary. A slow sender still hears about the bytes actually saved.
           const checkpoint = saved === 0 || received === size || Math.floor(received / batch) > Math.floor(saved / batch)
-            || this.options.clock.now() - savedAt >= UPLOAD_PROGRESS_MS
+            || this.options.clock.monotonic() - savedAt >= UPLOAD_PROGRESS_MS
           if (received > start && checkpoint) {
             // A frame can straddle a part boundary. Exclude the unsaved tail from the resumable digest.
             digest.update(chunk.subarray(0, received - start))
