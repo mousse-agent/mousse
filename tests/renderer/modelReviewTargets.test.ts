@@ -244,6 +244,16 @@ describe('provider entries as accounts', () => {
     })
   }
 
+  it('reviews on an entry that cannot hold a subagent read-only run isolated; on one that can, read-only', () => {
+    const entries = { entries: [snapshotModel(OPUS.id, { label: OPUS.label })], source: 'live' as const }
+    const pickOn = (childPolicy: 'enforced' | 'isolated_only') => {
+      const [model] = collectReviewModels({ instances: reviewInstancesFromSnapshots([snapshot({ caps: { childPolicy }, models: entries })]) })
+      return reviewPickOf({ model: model! }).isolated ?? false
+    }
+    expect(pickOn('isolated_only')).toBe(true)
+    expect(pickOn('enforced')).toBe(false)
+  })
+
   it('never picks an expired or not-installed account while a ready one offers the model', () => {
     const entries = { entries: [snapshotModel(NEON.id, { label: NEON.label })], source: 'live' as const }
     const models = collectReviewModels({

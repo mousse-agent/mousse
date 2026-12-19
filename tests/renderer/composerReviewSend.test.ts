@@ -2,7 +2,8 @@
 /**
  * A review named by its chip (issue #3496), through the chat a person uses (OrchestratorChat with its real composer, the
  * bridge stubbed): the model tagged with `@` and the level picked beside it reach `subagents.fork`, and the chip itself
- * is not part of what the model is asked.
+ * is not part of what the model is asked. A model on an agent Mousse cannot hold read-only (`childPolicy:
+ * 'isolated_only'`) says so and starts isolated at once, never refused for read-only.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -21,6 +22,13 @@ const SNAPSHOTS = [
   snapshot({
     instanceId: 'claude',
     models: { entries: [model('claude-opus-5-5', { label: 'Claude Opus 5.5', capabilities: { efforts: OPUS_LEVELS, defaultEffort: 'high', images: true } })], source: 'live' }
+  }),
+  snapshot({
+    instanceId: 'opencode',
+    driver: 'opencode',
+    displayName: 'OpenCode',
+    caps: { childPolicy: 'isolated_only' },
+    models: { entries: [model('kimi-k3', { label: 'Kimi K3' })], source: 'live' }
   })
 ]
 vi.mock('../../src/renderer/lib/providerSnapshots', async (importOriginal) => ({
@@ -141,5 +149,21 @@ describe('a review named by its chip', () => {
     expect(forks[0]).toMatchObject({ threadId: 'thread-a', instanceId: 'claude', model: 'claude-opus-5-5', effort: 'max', prompt: 'hey check the cache key', readOnly: true })
     expect(composer().value).toBe('')
     expect(host.querySelector('.composer-review')).toBeNull()
+  })
+
+  it('on an agent that cannot be held read-only, says it reviews isolated and starts that way on the first Enter', async () => {
+    stubBridge()
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    await act(async () => root.render(createElement(OrchestratorChat)))
+    await settle()
+    await type('@kimi')
+    await press('Enter')
+    await settle()
+    expect(host.querySelector('.composer-review-note')?.textContent).toBe('Isolated review')
+    await type(`${composer().value}look at the cache`)
+    await press('Enter')
+    await settle()
+    expect(forks).toHaveLength(1)
+    expect(forks[0]).toMatchObject({ instanceId: 'opencode', model: 'kimi-k3', prompt: 'look at the cache', readOnly: false })
   })
 })

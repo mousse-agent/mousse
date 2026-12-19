@@ -28,9 +28,11 @@ export const ANTIGRAVITY_NATIVE_STEER_FROM = '1.5.0'
  * `agy` folds a prompt sent during a running one into that work without cancelling its tools
  * (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`). An older agent, or one that refused such a prompt, takes it at the prompt's
  * end instead (the session refuses the offer until then). An agent's note or a notice waits for a tool boundary, so a
- * subagent's prompt is never pushed into a running tool.
+ * subagent's prompt is never pushed into a running tool. A read-only child is held read-only (`enforced`): `agy` asks
+ * Mousse before every tool and sends its file writes through Mousse, and a read-only subagent's turn answers those
+ * itself (`acp/readOnlyChild.ts`), whatever the thread's permission mode.
  */
-export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = Object.freeze({ ...ACP_BASE_CAPABILITIES, humanSteerMode: 'native' })
+export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = Object.freeze({ ...ACP_BASE_CAPABILITIES, humanSteerMode: 'native', childPolicy: 'enforced' })
 
 /**
  * Client fs with the workspace check, `session/resume` for saved sessions, its exact protocol

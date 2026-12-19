@@ -15,7 +15,10 @@ export interface ComposerReviewTarget extends ReviewPick {
   excerpt?: { text: string; messageId?: string }
   /** Why the last try did not start, with what can be done about it. */
   refusal?: ComposerReviewRefusal
-  /** Set when the person chose to run it without read-only (a thread with no folder cannot hold it read-only). */
+  /**
+   * Set when the person chose to run it without read-only (a thread with no folder, or an agent this computer cannot
+   * hold read-only): it stays chosen when another model, account or level is picked.
+   */
   readOnly?: false
   /**
    * The id of a try whose answer never came, with what that try asked (`reviewRequestSignature`): a retry of the same
@@ -70,7 +73,8 @@ export function targetPick(target: ComposerReviewTarget): ReviewPick {
     model: target.model,
     modelLabel: target.modelLabel,
     ...(target.accountLabel ? { accountLabel: target.accountLabel } : {}),
-    ...(target.effort ? { effort: target.effort } : {})
+    ...(target.effort ? { effort: target.effort } : {}),
+    ...(target.isolated ? { isolated: true as const } : {})
   }
 }
 
@@ -78,7 +82,7 @@ export function targetPick(target: ComposerReviewTarget): ReviewPick {
 export function pickComposerReviewTarget(threadId: string, pick: ReviewPick, anchor?: Pick<ComposerReviewTarget, 'anchor' | 'excerpt'>): void {
   const current = targets.get(threadId)
   const kept = anchor ?? { ...(current?.anchor ? { anchor: current.anchor } : {}), ...(current?.excerpt ? { excerpt: current.excerpt } : {}) }
-  setComposerReviewTarget(threadId, { ...pick, ...kept })
+  setComposerReviewTarget(threadId, { ...pick, ...kept, ...(current?.readOnly === false ? { readOnly: false as const } : {}) })
 }
 
 function subscribe(listener: () => void): () => void {
@@ -209,7 +213,7 @@ export function hasFinishedReply(
 
 /** A refusal's remedy beyond switching account from the chip, which every refusal allows. */
 function remedyFor(code: SubagentForkRefusalCode): ComposerReviewRemedy {
-  return code === 'read_only_needs_folder' ? 'without_read_only' : null
+  return code === 'read_only_needs_folder' || code === 'shared_unsupported_for_provider' ? 'without_read_only' : null
 }
 
 /** What a request asks, without its id: two tries with the same signature are the same request. */
@@ -246,7 +250,8 @@ export async function sendComposerReview(input: {
     ...(target.effort ? { effort: target.effort } : {}),
     ...(target.anchor ? { headEntryId: target.anchor.messageId } : {}),
     ...(excerpt ? { excerpt: { text: excerpt.slice(0, SUBAGENT_FORK_EXCERPT_MAX_CHARS), ...(target.excerpt?.messageId ? { messageId: target.excerpt.messageId } : {}) } } : {}),
-    readOnly: target.readOnly ?? true
+    // An agent that cannot be held read-only reviews in a workspace of its own (`ReviewPick.isolated`).
+    readOnly: target.readOnly !== false && !target.isolated
   }
   const signature = reviewRequestSignature(asked)
   const clientRequestId = target.pendingRequestId && target.pendingSignature === signature

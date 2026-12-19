@@ -118,6 +118,12 @@ export interface ComposerReviewBarProps {
   onRunWithoutReadOnly: () => void
 }
 
+/** What the review starts, said on hover. */
+function reviewLineTitle(target: ComposerReviewTarget): string {
+  if (target.isolated) return `${target.modelLabel} cannot be held read-only here, so it reviews in a workspace of its own, with a copy of this conversation`
+  return target.readOnly === false ? 'Starts a subagent with a copy of this conversation' : 'Starts a read-only subagent with a copy of this conversation'
+}
+
 /**
  * The review the next message starts, above the composer's text box (issues #3456, #3496). The model is the chip in the
  * text, where it was tagged; this line holds what is chosen beside it: the account (when several offer the model) and
@@ -130,9 +136,9 @@ export function ComposerReviewBar({ target, models, onPick, onRemove, onRemoveAn
   const pick = targetPick(target)
   return (
     <div className="composer-review" data-find-ignore>
-      <div className="composer-review-line" title={target.readOnly === false ? 'Starts a subagent with a copy of this conversation' : 'Starts a read-only subagent with a copy of this conversation'}>
+      <div className="composer-review-line" title={reviewLineTitle(target)}>
         <span className="sr-only">Review with {target.modelLabel}</span>
-        <span className="composer-review-note">{target.readOnly === false ? 'Review' : 'Read-only review'}</span>
+        <span className="composer-review-note">{target.isolated ? 'Isolated review' : target.readOnly === false ? 'Review' : 'Read-only review'}</span>
         <AccountSwitch models={models} pick={pick} onPick={onPick} />
         <EffortSwitch models={models} pick={pick} onPick={onPick} />
         <span className="composer-review-spacer" />

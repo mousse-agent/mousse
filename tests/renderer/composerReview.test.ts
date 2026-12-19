@@ -1,5 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_REVIEW_PROMPT, hasFinishedReply, parseAskDraft, reviewEligible, sendComposerReview, type ComposerReviewTarget } from '../../src/renderer/lib/composerReview'
+import {
+  composerReviewTargetFor,
+  DEFAULT_REVIEW_PROMPT,
+  hasFinishedReply,
+  parseAskDraft,
+  pickComposerReviewTarget,
+  resetComposerReviewTargetsForTest,
+  reviewEligible,
+  sendComposerReview,
+  setComposerReviewTarget,
+  type ComposerReviewTarget
+} from '../../src/renderer/lib/composerReview'
 import { REVIEW_CHIP_HEAD, plainReviewChips, stripReviewChips } from '../../src/renderer/lib/composerReviewChips'
 import { collectReviewModels, resetReviewTargetsForTest, reviewLimitAt, reviewPickOf, startedReviews, type ReviewInstanceInput } from '../../src/renderer/lib/modelReviewTargets'
 import type { SubagentForkRequest, SubagentForkResult } from '../../src/shared/subagents'
@@ -10,7 +21,8 @@ import type { SubagentForkRequest, SubagentForkResult } from '../../src/shared/s
  *   the verb later in the sentence, a level after the name (offered, not offered), `model:level`
  * - the review chip in the prompt: alone, at the start, between words, at the end, twice
  * - fork answer: started, refused (usage limit, no folder for read-only), no answer at all
- * - target: anchored at a reply, with an excerpt, empty prompt, read-only turned off
+ * - target: anchored at a reply, with an excerpt, empty prompt, read-only turned off, on an agent that cannot be held
+ *   read-only (isolated)
  */
 
 const NEON = { id: 'gemini-neon', label: 'Gemini Neon' }
@@ -137,6 +149,26 @@ describe('starting a review', () => {
     const neon = collectReviewModels({ instances: INSTANCES, limit: reviewLimitAt(1_000) }).find((model) => model.model === NEON.id)!
     expect(neon.accounts.find((account) => account.instanceId === 'antigravity-2')?.status).toBe('limited')
     expect(reviewPickOf({ model: neon }).instanceId).toBe('antigravity')
+  })
+
+  it('an agent that cannot be held read-only reviews isolated, never refused for read-only', async () => {
+    const { fork, requests } = forkAnswering(STARTED)
+    await sendComposerReview({ threadId: 'thread-1', prompt: 'look', target: target({ isolated: true }), fork })
+    expect(requests[0]!.readOnly).toBe(false)
+  })
+
+  it('an agent this computer cannot hold read-only after all offers running without read-only', async () => {
+    const { fork } = forkAnswering({ started: false, code: 'shared_unsupported_for_provider', message: 'Codex cannot run a read-only subagent here.' })
+    const outcome = await sendComposerReview({ threadId: 'thread-1', prompt: 'look', target: target(), fork })
+    if (outcome.started) throw new Error('should not start')
+    expect(outcome.target.refusal?.remedy).toBe('without_read_only')
+  })
+
+  it('running without read-only, once chosen, stays chosen when another model or account is picked', () => {
+    resetComposerReviewTargetsForTest()
+    setComposerReviewTarget('thread-1', target({ readOnly: false }))
+    pickComposerReviewTarget('thread-1', { instanceId: 'claude', model: OPUS.id, modelLabel: OPUS.label })
+    expect(composerReviewTargetFor('thread-1')).toMatchObject({ instanceId: 'claude', readOnly: false })
   })
 
   it('a thread with no folder offers running without read-only, which the next try sends', async () => {

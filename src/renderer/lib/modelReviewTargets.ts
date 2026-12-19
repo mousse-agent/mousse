@@ -28,6 +28,8 @@ export interface ReviewInstanceInput {
   status: ReviewAccountStatus
   /** Why it is not ready, in a few words ("Signed out"). */
   statusText?: string
+  /** Set when the entry cannot hold a review read-only (`childPolicy: 'isolated_only'`): its reviews run isolated. */
+  readOnly?: false
   models: ReadonlyArray<{ id: string; label: string; favorite?: boolean; older?: boolean; efforts?: readonly string[]; defaultEffort?: string }>
 }
 
@@ -44,6 +46,8 @@ export interface ReviewAccount {
   efforts: string[]
   /** The level its agent runs the model at when none is asked for, when it says. */
   defaultEffort?: string
+  /** Whether its agent can be held read-only; when not, a review on it runs in a workspace of its own instead. */
+  supportsReadOnly: boolean
 }
 
 export type ReviewModelRank = 'favorite' | 'recent' | 'catalog'
@@ -73,6 +77,8 @@ export interface ReviewPick {
   accountLabel?: string
   /** The reasoning level, one the account offers for the model; absent: the model's own default. */
   effort?: string
+  /** The account cannot hold a review read-only, so the review runs in a workspace of its own (`Isolated review`). */
+  isolated?: true
 }
 
 /** A model last used on an account at a time: a thread's model, or a review started with it. */
@@ -176,7 +182,8 @@ export function collectReviewModels(input: {
         favorite: Boolean(entry.favorite),
         ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
         efforts: [...(entry.efforts ?? [])],
-        ...(entry.defaultEffort && entry.efforts?.includes(entry.defaultEffort) ? { defaultEffort: entry.defaultEffort } : {})
+        ...(entry.defaultEffort && entry.efforts?.includes(entry.defaultEffort) ? { defaultEffort: entry.defaultEffort } : {}),
+        supportsReadOnly: instance.readOnly !== false
       })
     }
   }
@@ -305,7 +312,10 @@ export function findReviewModel(models: readonly ReviewModel[], word: string): R
   return named ? { model, ...named } : null
 }
 
-/** What a pick of `match` runs on: the account named, else the model's default account, at its level (`reviewEffortFor`). */
+/**
+ * What a pick of `match` runs on: the account named, else the model's default account, at its level
+ * (`reviewEffortFor`), isolated when that account cannot be held read-only.
+ */
 export function reviewPickOf(match: ReviewMatch): ReviewPick {
   const account = match.account ?? match.model.defaultAccount
   const effort = reviewEffortFor(account, match.model.model, match.effort)
@@ -314,7 +324,8 @@ export function reviewPickOf(match: ReviewMatch): ReviewPick {
     model: match.model.model,
     modelLabel: match.model.label,
     ...(match.model.accounts.length > 1 ? { accountLabel: account.label } : {}),
-    ...(effort ? { effort } : {})
+    ...(effort ? { effort } : {}),
+    ...(account.supportsReadOnly ? {} : { isolated: true as const })
   }
 }
 
@@ -365,6 +376,7 @@ export function reviewInstancesFromSnapshots(snapshots: readonly InstanceSnapsho
       label: snapshot.displayName,
       status,
       ...(statusText ? { statusText } : {}),
+      ...(snapshot.caps?.childPolicy === 'isolated_only' ? { readOnly: false as const } : {}),
       models: models.map((model) => ({
         id: model.id,
         label: model.label,
