@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
+- A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
+- A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
+- Creating a Group no longer warns you to check its status when setup just takes a little longer.
 - Joining a Group no longer fails when your computer's clock runs a little behind the Group's server.
 - The title bar has one pencil: rest on it for Thread, Quick chat (Ctrl/Cmd+Alt+N) and New project…, and click it to start a thread.
 - A long message sent into a running reply no longer leaves the chat on blank space when it folds.
