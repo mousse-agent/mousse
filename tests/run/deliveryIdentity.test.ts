@@ -99,18 +99,18 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: wake.effectId })
     })
 
-    it('a crash between releasing the rows and saving the removal is harmless: the item finds no rows it owns and is skipped', async () => {
+    it('a removal and the release of its rows commit together: one that fails changes neither', async () => {
       const w = await queuedWithRow()
-      const save = vi.spyOn(w.d.store, 'saveMessageQueue').mockImplementation(() => { throw new Error('crash before the removal is saved') })
-      expect(() => w.d.orch.removeQueuedItem(w.parent.id, w.item.id)).toThrow('crash before the removal is saved')
-      save.mockRestore()
-      // The rows were released first; the item is still queued.
-      expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
+      const release = vi.spyOn(w.d.engine.inbox, 'release').mockImplementation(() => { throw new Error('failed in the removal\'s transaction') })
+      expect(() => w.d.orch.removeQueuedItem(w.parent.id, w.item.id)).toThrow('failed in the removal')
+      release.mockRestore()
+      // Nothing changed: the item is still queued and still owns its rows.
+      expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })
       expect(w.d.orch.listQueue(w.parent.id).map((item) => item.id)).toEqual([w.item.id])
+      w.d.orch.removeQueuedItem(w.parent.id, w.item.id)
+      expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
+      expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
       w.session.turnAdmitted = false
-      ;(w.d.orch as any).scheduleQueueDrain(w.session)
-      await waitFor(() => w.d.orch.listQueue(w.parent.id).length === 0, 'the queue to be drained')
-      expect(w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt === 'x')).toEqual([])
       // Rule 4 delivers the row, once.
       const wakeRunId = w.reconciler.runOnce().wakes.wakes[0]
       await waitFor(() => w.d.engine.getRun(wakeRunId)?.status === 'completed', 'the wake')

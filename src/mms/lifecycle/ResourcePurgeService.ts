@@ -45,7 +45,7 @@ const active = new Set<string>()
 // These names belong to the message and attachment stores within one thread's managed directory.
 const CHAT_STORE_ENTRIES = new Set<string>([
   THREAD_DB_FILE, THREAD_DB_FILE + '-wal', THREAD_DB_FILE + '-shm', THREAD_DB_FILE + '-journal', 'blobs',
-  'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, 'queue.json', QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
+  'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
 ])
 // The DB publisher can leave two names for the same inode after an interrupted import.
 const CHAT_WALK_OPTIONS = { otherLinks: true, limits: { fileBytes: Number.MAX_SAFE_INTEGER, bytes: Number.MAX_SAFE_INTEGER } }

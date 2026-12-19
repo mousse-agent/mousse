@@ -3256,6 +3256,19 @@ export class ClaudeSubscriptionProviderService {
    * not the thread's. A `null` effort is the model's default; Ultracode runs at it with `ultracode` on, and leaving
    * Ultracode turns it off, since only a change of level does that by itself. Fast is turned on and off the same way.
    */
+  /**
+   * Switches a live process to the turn's permission mode. One that refuses, or names another mode as the one in effect,
+   * runs in a mode nobody chose: it is closed, so the turn fails and the next one starts a process in the mode asked for.
+   */
+  private async switchLivePermissionMode(live: LiveSession<TurnContext>, mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
+    try {
+      await live.setPermissionMode(mode)
+    } catch (error) {
+      this.closeLiveSession(live.threadId, live)
+      throw error
+    }
+  }
+
   private async switchLiveFlags(live: LiveSession<TurnContext>, flags: LiveFlags): Promise<boolean> {
     const previous = live.meta.flags as LiveFlags | undefined
     const settings: Parameters<Query['applyFlagSettings']>[0] = {
@@ -4302,7 +4315,7 @@ export class ClaudeSubscriptionProviderService {
         // The user may have changed the thread's mode since the turn that left this work running: the
         // process must not carry on in the wider one. If it cannot be switched, the turn fails.
         if (live.meta.permissionMode !== permissionMode) {
-          await live.setPermissionMode(permissionMode)
+          await this.switchLivePermissionMode(live, permissionMode)
           live.meta.permissionMode = permissionMode
         }
         // The same for a model or effort changed since: the turn runs on the thread's current choice. Claude's own turn
@@ -4377,7 +4390,7 @@ export class ClaudeSubscriptionProviderService {
             live.current = turn
             // The permission mode follows the composer: a live query switches it for this turn.
             if (live.meta.permissionMode !== permissionMode) {
-              await live.setPermissionMode(permissionMode)
+              await this.switchLivePermissionMode(live, permissionMode)
               live.meta.permissionMode = permissionMode
               controller.signal.throwIfAborted()
             }
