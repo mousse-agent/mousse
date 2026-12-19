@@ -86,7 +86,10 @@ export interface SubagentSummary {
   /** The most recent task, oldest-first `tasks` last entry. */
   latestDelegationId: string
   unread: boolean
-  /** Provider instance id the child was asked to run on; null when it inherited the parent's. */
+  /**
+   * Provider instance id the child runs on: the one it was asked for, else the parent's it inherited at launch (from
+   * its own first run on older subagents). Null when unknown, as for a remote subagent on its computer's default.
+   */
   provider: string | null
   model: string | null
   effort?: string
