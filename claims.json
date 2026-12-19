@@ -14,6 +14,20 @@
       "expiresAt": "2026-12-19T07:02:37.466Z"
     },
     {
+      "task": "attempt-checkpoints-transfers-slicer",
+      "session": "animatrix-k-2f288c",
+      "machine": "animatrix-k",
+      "branch": "attempt-checkpoints-transfers-slicer",
+      "paths": [
+        "src/mms/run/types.ts",
+        "src/mms/run/RunEngine.ts",
+        "src/mms/run/handoff/Transfers.ts",
+        "src/mms/orchestrator/sliceRecentExchanges.ts"
+      ],
+      "claimedAt": "2026-12-19T06:03:12.001Z",
+      "expiresAt": "2026-12-19T08:03:12.001Z"
+    },
+    {
       "task": "bump-claude-sdk-0.3.353",
       "session": "animatrix-k-eb1cc4",
       "machine": "animatrix-k",
