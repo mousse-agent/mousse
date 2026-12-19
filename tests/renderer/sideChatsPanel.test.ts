@@ -13,6 +13,7 @@ import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
+import { OrchestratorChat } from '../../src/renderer/components/OrchestratorChat'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
 import { useBotsStore } from '../../src/renderer/stores/botsStore'
@@ -269,6 +270,65 @@ it('recovers parent and side queued edits in their own composers', async () => {
   expect(recoverParent).toHaveBeenCalledExactlyOnceWith('parent', expect.objectContaining({ text: 'Edited parent', images: [parentImage] }))
   expect(useAppStore.getState().composerDrafts.mine).toBe('Edited side')
   expect(host.textContent).not.toContain('parent.png')
+})
+
+describe('/sidechat in the thread\'s composer', () => {
+  const mainComposer = () => [...host.querySelectorAll<HTMLTextAreaElement>('textarea.composer-input')].find((node) => !node.closest('[data-side-chat]'))!
+  const sideComposer = () => host.querySelector<HTMLTextAreaElement>('[data-side-chat] textarea.composer-input')
+  const press = (key: string) => act(async () => { mainComposer().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+  // Typed and sent with Enter; Escape first closes the `/` list a bare command opens.
+  const send = async (value: string) => {
+    await act(async () => {
+      const node = mainComposer()
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(node, value)
+      node.setSelectionRange(value.length, value.length)
+      node.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await press('Escape')
+    await press('Enter')
+  }
+  // The new side chat reaches the thread list after it is made, as it does from the service.
+  const listed = () => act(async () => useAppStore.setState((state) => ({ threads: [...state.threads, thread('fresh', 'New chat', sideOf('parent'))] })))
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView ??= () => undefined
+    getMessages.mockResolvedValue([])
+    newSideChat.mockResolvedValue({ threadId: 'fresh' })
+    useAppStore.setState({ openedSurfaceKinds: [], mainView: 'files', mainAreaOpen: false })
+  })
+
+  const mount = () => act(async () => root.render(createElement(Fragment, null, createElement(OrchestratorChat), createElement(SideChatsPanel))))
+
+  it('opens a new side chat in the panel with the question sent as its first message, and sends nothing to the thread', async () => {
+    await mount()
+    await send('/sidechat what does X mean?')
+    expect(newSideChat).toHaveBeenCalledExactlyOnceWith('parent')
+    await listed()
+    await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledWith('fresh', expect.objectContaining({ content: 'what does X mean?' })))
+    expect(sendToThread).toHaveBeenCalledTimes(1)
+    expect(useAppStore.getState()).toMatchObject({ mainView: 'sideChats', mainAreaOpen: true, activeThreadId: 'parent', messages: [ASKED] })
+    expect(mainComposer().value).toBe('')
+    expect(document.activeElement).toBe(sideComposer())
+  })
+
+  it('opens an empty side chat with its box focused when no question is given', async () => {
+    await mount()
+    await send('/sidechat')
+    await listed()
+    await vi.waitFor(() => expect(document.activeElement).toBe(sideComposer()))
+    expect(sideComposer()!.value).toBe('')
+    expect(sendToThread).not.toHaveBeenCalled()
+  })
+
+  it('keeps the typed text and says why when the thread has nothing to fork yet', async () => {
+    newSideChat.mockRejectedValue(Object.assign(new Error('no run'), { code: 'no_forkable_run' }))
+    await mount()
+    await send('/sidechat why?')
+    expect(host.textContent).toContain('Nothing to fork yet: send this thread a message first.')
+    expect(mainComposer().value).toBe('/sidechat why?')
+    expect(sideComposer()).toBeNull()
+    expect(sendToThread).not.toHaveBeenCalled()
+  })
 })
 
 describe('the Side chats panel of a thread on another computer', () => {

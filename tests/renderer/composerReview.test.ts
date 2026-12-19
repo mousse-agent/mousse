@@ -1,18 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_REVIEW_PROMPT, hasFinishedReply, parseAskDraft, reviewEligible, sendComposerReview, type ComposerReviewTarget } from '../../src/renderer/lib/composerReview'
+import {
+  composerReviewTargetFor,
+  DEFAULT_REVIEW_PROMPT,
+  hasFinishedReply,
+  parseAskDraft,
+  pickComposerReviewTarget,
+  resetComposerReviewTargetsForTest,
+  reviewEligible,
+  sendComposerReview,
+  setComposerReviewTarget,
+  type ComposerReviewTarget
+} from '../../src/renderer/lib/composerReview'
+import { REVIEW_CHIP_HEAD, plainReviewChips, stripReviewChips } from '../../src/renderer/lib/composerReviewChips'
 import { collectReviewModels, resetReviewTargetsForTest, reviewLimitAt, reviewPickOf, startedReviews, type ReviewInstanceInput } from '../../src/renderer/lib/modelReviewTargets'
 import type { SubagentForkRequest, SubagentForkResult } from '../../src/shared/subagents'
 
 /**
  * "ask <model> …" drafts and starting a direct review (issue #3456). Inputs that change the outcome:
  * - draft: opens with ask/have + exact model name, + `model:account`, + `@`, a prefix of a name, a non-model word,
- *   the verb later in the sentence
+ *   the verb later in the sentence, a level after the name (offered, not offered), `model:level`
+ * - the review chip in the prompt: alone, at the start, between words, at the end, twice
  * - fork answer: started, refused (usage limit, no folder for read-only), no answer at all
- * - target: anchored at a reply, with an excerpt, empty prompt, read-only turned off
+ * - target: anchored at a reply, with an excerpt, empty prompt, read-only turned off, on an agent that cannot be held
+ *   read-only (isolated)
  */
 
 const NEON = { id: 'gemini-neon', label: 'Gemini Neon' }
-const OPUS = { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' }
+const OPUS = { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], defaultEffort: 'high' }
 const INSTANCES: ReviewInstanceInput[] = [
   { instanceId: 'claude', driver: 'claude', label: 'Claude Code', status: 'ready', models: [OPUS] },
   { instanceId: 'antigravity', driver: 'antigravity', label: 'agy1', status: 'ready', models: [NEON] },
@@ -36,21 +50,27 @@ describe('"ask <model> …" drafts', () => {
     expect(parseAskDraft('ask neon to check this', unready)?.pick.instanceId).toBe('antigravity')
   })
 
-  const rows: Array<{ draft: string; pick: string | null; rest?: string }> = [
+  const rows: Array<{ draft: string; pick: string | null; rest?: string; effort?: string }> = [
     { draft: 'ask neon to review this plan', pick: 'antigravity/gemini-neon', rest: 'review this plan' },
-    { draft: 'Have @opus check the migration', pick: 'claude/claude-opus-5-5', rest: 'check the migration' },
+    { draft: 'Have @opus check the migration', pick: 'claude/claude-opus-5-5', rest: 'check the migration', effort: 'high' },
     { draft: 'ask neon:agy2 whether this is safe', pick: 'antigravity-2/gemini-neon', rest: 'whether this is safe' },
     { draft: 'ask neon', pick: 'antigravity/gemini-neon', rest: '' },
     { draft: 'ask him to review this', pick: null },
     { draft: 'ask ne to review this', pick: null },
     { draft: 'please ask neon to review this', pick: null },
-    { draft: 'ask neon:agy9 to look', pick: null }
+    { draft: 'ask neon:agy9 to look', pick: null },
+    { draft: 'ask opus xhigh to review this', pick: 'claude/claude-opus-5-5', rest: 'review this', effort: 'xhigh' },
+    { draft: 'ask opus:max look at this', pick: 'claude/claude-opus-5-5', rest: 'look at this', effort: 'max' },
+    { draft: 'ask opus to check the high score', pick: 'claude/claude-opus-5-5', rest: 'check the high score', effort: 'high' },
+    { draft: 'ask neon xhigh to look', pick: 'antigravity/gemini-neon', rest: 'xhigh to look' },
+    { draft: 'ask opus:turbo to look', pick: null }
   ]
   for (const row of rows) {
-    it(`${JSON.stringify(row.draft)} → ${row.pick ?? 'no offer'}`, () => {
+    it(`${JSON.stringify(row.draft)} → ${row.pick ?? 'no offer'}${row.effort ? ` at ${row.effort}` : ''}`, () => {
       const parsed = parseAskDraft(row.draft, models())
       expect(parsed ? `${parsed.pick.instanceId}/${parsed.pick.model}` : null).toBe(row.pick)
       if (row.rest !== undefined) expect(parsed?.rest).toBe(row.rest)
+      if (parsed) expect(parsed.pick.effort).toBe(row.effort)
     })
   }
 })
@@ -131,6 +151,26 @@ describe('starting a review', () => {
     expect(reviewPickOf({ model: neon }).instanceId).toBe('antigravity')
   })
 
+  it('an agent that cannot be held read-only reviews isolated, never refused for read-only', async () => {
+    const { fork, requests } = forkAnswering(STARTED)
+    await sendComposerReview({ threadId: 'thread-1', prompt: 'look', target: target({ isolated: true }), fork })
+    expect(requests[0]!.readOnly).toBe(false)
+  })
+
+  it('an agent this computer cannot hold read-only after all offers running without read-only', async () => {
+    const { fork } = forkAnswering({ started: false, code: 'shared_unsupported_for_provider', message: 'Codex cannot run a read-only subagent here.' })
+    const outcome = await sendComposerReview({ threadId: 'thread-1', prompt: 'look', target: target(), fork })
+    if (outcome.started) throw new Error('should not start')
+    expect(outcome.target.refusal?.remedy).toBe('without_read_only')
+  })
+
+  it('running without read-only, once chosen, stays chosen when another model or account is picked', () => {
+    resetComposerReviewTargetsForTest()
+    setComposerReviewTarget('thread-1', target({ readOnly: false }))
+    pickComposerReviewTarget('thread-1', { instanceId: 'claude', model: OPUS.id, modelLabel: OPUS.label })
+    expect(composerReviewTargetFor('thread-1')).toMatchObject({ instanceId: 'claude', readOnly: false })
+  })
+
   it('a thread with no folder offers running without read-only, which the next try sends', async () => {
     const { fork, requests } = forkAnswering(
       { started: false, code: 'read_only_needs_folder', message: 'This thread has no folder, so a read-only review could not be held read-only here.' },
@@ -174,7 +214,8 @@ describe('starting a review', () => {
       ['prompt edited', (lost) => ({ prompt: 'look closer', target: lost }), 'req-2'],
       ['account switched', (lost) => ({ prompt: 'look', target: { ...lost, instanceId: 'antigravity', accountLabel: 'agy1' } }), 'req-2'],
       ['anchor moved', (lost) => ({ prompt: 'look', target: { ...lost, anchor: { messageId: 'm2', text: 'other' } } }), 'req-2'],
-      ['read-only turned off', (lost) => ({ prompt: 'look', target: { ...lost, readOnly: false } }), 'req-2']
+      ['read-only turned off', (lost) => ({ prompt: 'look', target: { ...lost, readOnly: false } }), 'req-2'],
+      ['level changed', (lost) => ({ prompt: 'look', target: { ...lost, effort: 'high' } }), 'req-2']
     ]
     for (const [name, retry, id] of retries) {
       const { prompt, target: next } = retry(await lostOnce())
@@ -182,6 +223,35 @@ describe('starting a review', () => {
       await sendComposerReview({ threadId: 'thread-1', prompt, target: next, fork, newRequestId: () => 'req-2' })
       expect(requests[0]!.clientRequestId, name).toBe(id)
     }
+  })
+})
+
+describe('the review chip in what is sent', () => {
+  // A chip token as the composer writes it: its marks, then the words it shows.
+  const chip = (words: string) => `${REVIEW_CHIP_HEAD}${words.replace(/ /g, '\u00a0')}\u2069`
+  const OPUS_CHIP = chip('@Claude Opus 5.5')
+  const rows: Array<[string, string, string]> = [
+    ['alone', `${OPUS_CHIP} `, ''],
+    ['at the start', `${OPUS_CHIP} is the cache key right?`, 'is the cache key right?'],
+    ['between words', `hey ${OPUS_CHIP} check this`, 'hey check this'],
+    ['at the end', `check this ${OPUS_CHIP}`, 'check this'],
+    ['right against a word', `see${OPUS_CHIP}this`, 'seethis'],
+    ['twice, with a code block kept as written', `${OPUS_CHIP} run\n    two  spaces ${chip('@Gemini Neon · agy2')}`, 'run\n    two  spaces']
+  ]
+  for (const [name, draft, prompt] of rows) {
+    it(`leaves it out of a review's prompt: ${name}`, () => {
+      expect(stripReviewChips(draft).trim()).toBe(prompt)
+    })
+  }
+
+  it('gives its words, without its marks, to anything else that reads the text', () => {
+    expect(plainReviewChips(`hey ${chip('@Gemini Neon · agy2')} look`)).toBe('hey @Gemini Neon · agy2 look')
+  })
+
+  it('asks for a review when the chip was all there was', async () => {
+    const { fork, requests } = forkAnswering(STARTED)
+    await sendComposerReview({ threadId: 'thread-1', prompt: stripReviewChips(`${OPUS_CHIP} `), target: target(), fork })
+    expect(requests[0]!.prompt).toBe(DEFAULT_REVIEW_PROMPT)
   })
 })
 

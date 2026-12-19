@@ -211,6 +211,8 @@ export type SubagentForkRefusalCode =
   | 'entry_not_found'
   | 'entry_not_forkable'
   | 'read_only_needs_folder'
+  /** The agent cannot be held read-only (or this computer's setup keeps it from being): it can run without read-only. */
+  | 'shared_unsupported_for_provider'
   | 'title_taken'
   | 'reserved_title'
   | 'bot_subagent_nesting'

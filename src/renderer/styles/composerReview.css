@@ -31,7 +31,6 @@
 }
 
 .composer-review-icon { flex: none; color: var(--text-secondary); }
-.composer-review-model { flex: none; font-weight: 500; }
 .composer-review-sep { flex: none; color: var(--text-secondary); }
 .composer-review-spacer { flex: 1 1 auto; }
 
@@ -120,6 +119,12 @@
 }
 
 .composer-review-remedy:hover { background: var(--ui-hover); }
+
+/* The list of a review model's levels: as narrow as its words. */
+.review-menu.review-effort-menu {
+  width: auto;
+  min-width: 132px;
+}
 
 /* "Ask <Model> directly · account ▾ … Tab": one muted line, above the box, that never blocks Enter. */
 .composer-ask-hint {
