@@ -42,6 +42,16 @@ describe('two lanes', () => {
     expect(chatOf(f, botId).slice(-2)).toMatchObject([{ kind: 'text', text: 'Halfway.' }, { kind: 'run_report', text: 'Notes tidied.', activationId: run.id }])
   })
 
+  // The turn's logged wait counts from the owner's message (`PreparedBotTurn.askedAt`), not from when it was dispatched.
+  it("an owner's chat turn carries when their message was taken; a run's turn does not", async () => {
+    const sent = await f.bots.service.chatSend({ botId, text: 'How is it going?', clientRequestId: 'm1' })
+    f.clock.now += 90_000
+    const chat = await start(f, sent.message.activationId!)
+    expect(chat.prepared.askedAt).toBe(sent.message.at)
+    const run = await f.bots.activate({ botId, input: 'Tidy the notes', clientRequestId: 'r1' })
+    expect((await start(f, run.id)).prepared.askedAt).toBeUndefined()
+  })
+
   // The chat's turns start their runtime with the same scratch, and the `TMPDIR` in it on macOS and Linux, so the
   // process kept warm for the chat is reused; nothing a turn left there reaches the next one.
   it("a bot's chat turns share one scratch folder, emptied between them; a run has its own", async () => {

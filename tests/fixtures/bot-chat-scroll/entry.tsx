@@ -1,0 +1,134 @@
+import { events } from './preload'
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import type { BotChatMessage, BotSummary } from '../../../src/shared/bots/personal/chat'
+import type { PersonalBotsClient } from '../../../src/renderer/services/personalBotsClient'
+import { BotChatView } from '../../../src/renderer/components/bots/BotChatView'
+import { setBotsClient, useBotsStore } from '../../../src/renderer/stores/botsStore'
+import { openBotMessage } from '../../../src/renderer/lib/botMessageLink'
+import { setAnimationSpeed } from '../../../src/renderer/lib/motion'
+import '../../../src/renderer/styles/app.css'
+import '../../../src/renderer/styles/chats.css'
+import '../../../src/renderer/styles/bots.css'
+
+const AT = '2026-11-07T09:00:00.000Z'
+// Working on a chat turn in its home thread: what that thread writes is the reply streaming into the chat.
+const working: BotSummary = { id: 'alpha', name: 'alpha', description: 'Looks after my PC.', look: { colour: 'green', accessory: 'beret' }, state: 'working', stateText: 'Working…', unread: 0, createdAt: AT, homeThreadId: 'home1', chat: { activationId: 'act1' } }
+const idle: BotSummary = { ...working, state: 'idle', stateText: '', chat: undefined }
+const WORDS = 'the drive check finished and the backup folder is smaller than last week so nothing needs moving today'.split(' ')
+const prose = (seed: number, length: number) => { let text = ''; for (let index = seed; text.length < length; index++) text += `${WORDS[(index * 7) % WORDS.length]} `; return text.trim() }
+/** 160 messages: the chat loads the newest 50 first, and older pages as the reader reaches the top. */
+const MESSAGES: BotChatMessage[] = Array.from({ length: 160 }, (_, index) => {
+  const seq = index + 1
+  return { seq, id: `m${seq}`, at: AT, author: seq % 2 ? 'owner' : 'bot', kind: 'text', text: `${prose(seq, 80 + (seq * 37) % 300)}.`, chips: [] }
+})
+
+/** Older pages wait here while `holding`, until `release`. */
+let holding = false
+const held: Array<() => void> = []
+const client = new Proxy({
+  list: async () => [working],
+  get: async () => ({ summary: working, permissions: [], runs: [] }),
+  messages: async (_botId: string, page: { beforeSeq?: number; limit?: number } = {}) => {
+    const before = page.beforeSeq === undefined ? MESSAGES : MESSAGES.filter((message) => message.seq < page.beforeSeq!)
+    if (page.beforeSeq !== undefined && holding) await new Promise<void>((done) => held.push(done))
+    return { messages: before.slice(-(page.limit ?? 50)) }
+  },
+  markRead: async () => undefined
+} as Record<string, unknown>, { get: (target, key: string) => target[key] ?? (async () => { throw new Error(`${key} is not in the fixture`) }) }) as unknown as PersonalBotsClient
+
+const root = createRoot(document.getElementById('root')!)
+const errors: string[] = []
+window.addEventListener('error', (event) => errors.push(event.message))
+window.addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)))
+const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
+const transcript = () => document.querySelector<HTMLElement>('.bot-conversation .chat-transcript')!
+const render = (bot: BotSummary) => flushSync(() => root.render(<div className="chat-workspace" style={{ display: 'flex', width: 1000, height: 720 }}><BotChatView bot={bot} /></div>))
+const top = (element: Element | null | undefined) => (element ? Math.round(element.getBoundingClientRect().top - transcript().getBoundingClientRect().top) : null)
+const post = (message: BotChatMessage) => { for (const listener of events.posted) listener({ botId: 'alpha', message } as never) }
+let streamed = ''
+let streaming: ReturnType<typeof setInterval> | undefined
+/** The live bubble as it was drawn while streaming: the posted reply must be this same element. */
+let live: Element | null = null
+
+;(window as unknown as { qa: unknown }).qa = {
+  load: async () => {
+    setBotsClient(client)
+    useBotsStore.getState().activate('profile')
+    await useBotsStore.getState().refresh()
+    await useBotsStore.getState().loadChat('alpha')
+    render(working)
+  },
+  ready: () => Boolean(document.querySelector('[data-message-id="m160"]')),
+  frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
+  /** The reply streams in the home thread, many words every 30 ms, until it is far taller than the chat. */
+  stream: () => {
+    for (const listener of events.added) listener({ threadId: 'home1', message: { id: 'u1', role: 'user', content: 'Check the drives.', timestamp: AT } } as never)
+    let words = 0
+    streaming = setInterval(() => {
+      for (let index = 0; index < 6; index++) {
+        words += 1
+        streamed += `checking drive ${words} for free space${words % 10 === 0 ? '.\n\n' : ' '}`
+      }
+      for (const listener of events.updated) listener({ threadId: 'home1', message: { id: 'r1', role: 'assistant', content: streamed, timestamp: AT, streaming: true } } as never)
+      if (words > 900) clearInterval(streaming)
+    }, 30)
+  },
+  /** The live reply's bubble: its height, and its top below the chat's top. */
+  live: () => {
+    const article = document.querySelector('.bot-conversation article.bot-turn')
+    if (article && !live) live = article
+    return { height: Math.round(article?.getBoundingClientRect().height ?? 0), top: top(article) }
+  },
+  /** The reply is posted as the turn's message and the turn ends. */
+  post: () => {
+    clearInterval(streaming)
+    for (const listener of events.updated) listener({ threadId: 'home1', message: { id: 'r1', role: 'assistant', content: streamed, timestamp: AT, streaming: false } } as never)
+    post({ seq: 161, id: 'm161', at: AT, author: 'bot', kind: 'text', text: streamed.trim(), chips: [], activationId: 'act1' })
+    render(idle)
+  },
+  /** The posted reply: whether it is the live bubble's own element, and its top. */
+  posted: () => {
+    const article = document.querySelector('[data-message-id="m161"]')?.closest('article')
+    return { same: Boolean(article) && article === live, top: top(article) }
+  },
+  /** A button's centre, in page pixels, for a real click. */
+  point: (selector: string) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } },
+  /** The middle of the chat, for a real wheel. */
+  middle: () => { const box = transcript().getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } },
+  scroll: (to: number) => { transcript().scrollTop = to },
+  /** Scrolls so `id`'s Show less sits 300 px below the chat's top. */
+  toToggle: (id: string) => { transcript().scrollTop += (top(document.querySelector(`[data-turn-key="${id}"] .bot-message-fold-toggle`)) ?? 0) - 300 },
+  /** The first row that shows: its message id and its top. */
+  anchor: () => {
+    const laneTop = transcript().getBoundingClientRect().top
+    const row = Array.from(transcript().querySelectorAll<HTMLElement>(':scope > [data-turn-key]')).find((element) => element.getBoundingClientRect().bottom > laneTop + 1)
+    return row ? { id: row.dataset.turnKey!, top: top(row) } : null
+  },
+  topOf: (id: string) => top(document.querySelector(`[data-turn-key="${id}"]`)),
+  holdOlder: () => { holding = true },
+  /** The older page and a new reply arrive together. */
+  appendAndRelease: () => {
+    post({ seq: 162, id: 'm162', at: AT, author: 'bot', kind: 'text', text: 'One more thing: the drive is fine.', chips: [] })
+    holding = false
+    for (const done of held.splice(0)) done()
+  },
+  open: (id: string) => { void openBotMessage('alpha', id) },
+  /** A new reply from the bot, a few lines long. */
+  reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  speed: (speed: 'off' | 'normal') => setAnimationSpeed(speed),
+  /** Where the chat is: its scroll, how far from its end, the Go to latest button's words, rows drawn and the lit message. */
+  view: () => {
+    const lane = transcript()
+    return {
+      top: Math.round(lane.scrollTop),
+      fromEnd: Math.round(lane.scrollHeight - lane.scrollTop - lane.clientHeight),
+      jump: document.querySelector('.bot-jump')?.textContent ?? null,
+      rows: lane.querySelectorAll(':scope > [data-turn-key]').length,
+      lit: Array.from(lane.querySelectorAll('.is-shown')).map((element) => element.getAttribute('data-turn-key'))
+    }
+  },
+  errors: () => errors,
+  unmount: () => { clearInterval(streaming); root.unmount() }
+}

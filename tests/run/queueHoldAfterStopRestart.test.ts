@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
-import { mutateDurableQueue } from '../../src/mms/queue/durableQueue'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -73,7 +72,7 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
   }
 
   const idle = (d: Phase6Daemon, threadId: string, label: string) =>
-    waitFor(() => !d.orch.isActiveTurnRunning(threadId) && d.store.loadMessageQueue(threadId).length === 0 && d.engine.getActiveRun(threadId) === null, label)
+    waitFor(() => !d.orch.isActiveTurnRunning(threadId) && d.engine.queue.list(threadId).length === 0 && d.engine.getActiveRun(threadId) === null, label)
 
   /** A running first turn with A and B queued behind it. */
   const queuedBehindTurn = async (w: ReturnType<typeof setup>) => {
@@ -102,7 +101,7 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     const { d, adapter } = await restart(w.dir, w.d)
     // So does the restarted one: the hold was saved on the items.
     expect(prompts(adapter)).toEqual([])
-    expect(d.store.loadMessageQueue(w.thread.id).map((item) => [item.content, item.heldAfterStop])).toEqual([['A', true], ['B', true]])
+    expect(d.engine.queue.list(w.thread.id).map((item) => [item.content, item.heldAfterStop])).toEqual([['A', true], ['B', true]])
 
     expect(d.orch.promoteQueueItem(w.thread.id, a.id)).toEqual({ ok: true })
     await idle(d, w.thread.id, 'the queue to drain')
@@ -111,13 +110,13 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
   })
 
   /** Marks `id` in the saved queue as queued by the owner's bot b1. */
-  const queuedByBot = (w: ReturnType<typeof setup>, id: string) => mutateDurableQueue(w.d.store, w.thread.id, (items) => items.map((item) => item.id === id
+  const queuedByBot = (w: ReturnType<typeof setup>, id: string) => w.d.engine.queue.mutate(w.thread.id, (items) => items.map((item) => item.id === id
     ? { ...item, origin: { kind: 'agent' as const, threadId: 'bot-chat', runId: 'bot-run', bot: { id: 'b1', name: 'alpha' } } }
     : item))
   const botStop = (w: ReturnType<typeof setup>) =>
     w.d.orch.stopThread(w.thread.id, 'agent', { actor: { kind: 'agent', threadId: 'bot-chat', runId: 'bot-run', toolCallId: 'stop-1' }, releaseQueuedOfBot: 'b1' })
   const saved = (d: Phase6Daemon, threadId: string) =>
-    d.store.loadMessageQueue(threadId).map((item) => [item.content, Boolean(item.heldAfterStop), Boolean(item.waitsForLease)])
+    d.engine.queue.list(threadId).map((item) => [item.content, Boolean(item.heldAfterStop), Boolean(item.waitsForLease)])
 
   it('a bot\'s own Stop saves what that bot queued as released and first, and the rest held; it runs once the stopped turn ends', async () => {
     const w = setup(['first'], { slowStop: true })

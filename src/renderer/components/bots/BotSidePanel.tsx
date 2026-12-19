@@ -182,7 +182,7 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
   const paneOpen = useBotBrowserStore((s) => s.pane === botId)
   const nextId = useRef(1)
   const wasPane = useRef(paneOpen)
-  // How many times the bot's browser was asked for from elsewhere (the chat preview's Expand): it shows the bot's own.
+  // How many times the bot's browser was asked for (the chat preview's Expand, a web link in the chat): it shows the bot's own.
   const [ownBrowserAsked, setOwnBrowserAsked] = useState(0)
   const [side, setSide] = useState<SideState>(() => {
     const view: BotSideView | null = aboutOpen ? 'settings' : paneOpen ? 'browser' : null
@@ -208,6 +208,8 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
 
   const show = useCallback((view: BotSideView) => {
     const state = current.current
+    // Asked for, the Browser shows the bot's own browser, not a started thread's the owner was looking at.
+    if (view === 'browser') setOwnBrowserAsked((count) => count + 1)
     const found = state.tabs.find((tab) => tab.view === view)
     if (found) return apply({ ...state, open: true, active: found.id })
     if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
@@ -343,10 +345,7 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
     const was = wasPane.current
     wasPane.current = paneOpen
     const state = current.current
-    if (paneOpen && !was) {
-      setOwnBrowserAsked((count) => count + 1)
-      show('browser')
-    }
+    if (paneOpen && !was) show('browser')
     else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
   }, [paneOpen, show, closeTab])
 

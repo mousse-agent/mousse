@@ -250,7 +250,7 @@ describe('the chat of a bot of another computer', () => {
   it('holds its chat stream while it shows, by its qualified id, and lets go when it closes', async () => {
     await open(remote())
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
-    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', { limit: 50 }])
+    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', {}])
     expect(transcript().textContent).toContain('Three new invoices.')
     act(() => root.unmount())
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', false])
@@ -453,10 +453,11 @@ describe('the chat of a bot of another computer', () => {
     expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
-  it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {
+  it('sends words, files and the quoted message to it by its qualified id, and none of this computer\'s threads', async () => {
     await open(remote())
     // A thread of this computer held for it some other way than its composer: never sent there.
     await act(async () => {
+      useBotsStore.getState().setReplyingTo('n_laptop:b_inbox', { id: 'm1', author: 'bot', text: 'Three new invoices.' })
       useBotsStore.getState().setAttachments('n_laptop:b_inbox', [{ id: 'f1', file: new File(['x'], 'notes.txt', { type: 'text/plain' }) }])
       useBotsStore.getState().addReference('n_laptop:b_inbox', { id: 'r1', kind: 'thread', threadId: 't_local', title: 'Local thread' } as never)
     })
@@ -467,9 +468,13 @@ describe('the chat of a bot of another computer', () => {
     expect(sent.slice(0, 2)).toEqual(['send', 'n_laptop:b_inbox'])
     expect(sent[2]).toBe('Clear the old drafts')
     expect(sent[4]).toEqual([{ name: 'notes.txt', path: '/home/me/Desktop/notes.txt' }])
+    expect(sent[5]).toBe('m1')
     // The sent message names the file by its place there; it is no path to read here, and not a picture to fetch.
     const shown = useBotsStore.getState().chats['n_laptop:b_inbox']!.messages.at(-1)!
     expect(shown.attachments).toEqual([{ name: 'notes.txt', path: '', remote: 'attachments/2026-11-08/notes.txt' }])
+    // Sent right under the message it answers, it still shows its quote.
+    expect(shown.replyTo?.id).toBe('m1')
+    expect(transcript().querySelector(`article[data-message-id="${shown.id}"] .bot-reply-quote`)).not.toBeNull()
     expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
   })
 
@@ -739,10 +744,133 @@ describe('a bot whose computer is offline', () => {
     fake.calls.length = 0
     await act(async () => fake.emit.remote())
     await settle()
-    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', { limit: 50 }])
+    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', {}])
     expect(transcript().textContent).toContain('Came while it was away.')
     expect(fake.calls).toContainEqual(['markRead', 'n_laptop:b_inbox', 3])
     expect(box()).not.toBeNull()
+  })
+  it('never calls a message gone from the copy kept here, which may lack it; once the chat is read from the bot, it can', async () => {
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
+    await open(away(), [message(1), message(2)])
+    const store = useBotsStore.getState
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ loaded: true, stale: true })
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('failed')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+    vi.mocked(fake.client.messages).mockImplementation(original)
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false })
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
+  })
+  it('finds an older message in the copy kept here past its newest page', async () => {
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
+    await open(away(), Array.from({ length: 70 }, (_, index) => message(index + 1)))
+    expect(await useBotsStore.getState().findMessage('n_laptop:b_inbox', 'm5')).toBe('found')
+  })
+})
+
+describe('a page of its chat cut short to fit one reply', () => {
+  it('reads on past a short page, and calls a message gone only once a page brings nothing older', async () => {
+    // Long replies fill the reply before a page of messages does: each page holds only the newest three.
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const answer = await original(botId, page)
+      return { ...answer, messages: answer.messages.slice(-3) }
+    })
+    await open(remote(), Array.from({ length: 10 }, (_, index) => message(index + 1)))
+    const store = useBotsStore.getState
+    expect(await store().findMessage('n_laptop:b_inbox', 'm1')).toBe('found')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
+  })
+
+  it('a cut-short newest page that does not reach what is held starts the chat over, so the messages between are still read', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const answer = await original(botId, page)
+      return { ...answer, messages: answer.messages.slice(-3) }
+    })
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
+  })
+
+  it('an older page answered after the chat started over is dropped, and the next one is asked for from where the chat now starts', async () => {
+    await open(remote(), [message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    let answer!: () => void
+    let holding = true
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      if (holding && page?.beforeSeq !== undefined) {
+        holding = false
+        await new Promise<void>((resolve) => { answer = resolve })
+      }
+      const read = await original(botId, page)
+      return { ...read, messages: read.messages.slice(-3) }
+    })
+    const store = useBotsStore.getState
+    const older = store().loadOlder('n_laptop:b_inbox')
+    // The bot went on to message 13: the chat is read again, and starts over from its newest page.
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    answer()
+    expect(await older).toBe('loaded')
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([8, 9, 10, 11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+  })
+
+  it('a newest page from the copy keeps the messages held, and the next page read from the bot starts the chat over', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    // Its computer stops answering: the copy here already holds 11-13.
+    vi.mocked(fake.client.messages).mockImplementation(async (_botId, page) => ({ messages: page?.beforeSeq === undefined ? [message(11), message(12), message(13)] : [], stale: true as const }))
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([1, 2, 3, 11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+    // It answers again, a page at a time: the chat starts over from it, and the messages between are read.
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const read = await original(botId, page)
+      return { ...read, messages: read.messages.slice(-3) }
+    })
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false, hasMore: true })
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
+  })
+
+  it('a newest page from the copy holds all the copy has, so a quote of its oldest message still lands', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    // Its computer stops answering: the copy here holds 21-70 and 71, which quotes 21, as BotRouter answers from it.
+    const copy = [...Array.from({ length: 50 }, (_, index) => message(index + 21)), message(71, { author: 'owner', replyTo: { id: 'm21', author: 'bot', text: 'Message 21' } })]
+    vi.mocked(fake.client.messages).mockImplementation(async (_botId, page = {}) => {
+      let messages = page.beforeSeq === undefined ? copy : copy.filter((row) => row.seq < page.beforeSeq!)
+      if (page.limit !== undefined) messages = messages.slice(-page.limit)
+      return { messages, stale: true as const }
+    })
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(fake.client.messages).toHaveBeenLastCalledWith('n_laptop:b_inbox', {})
+    expect(await store().findMessage('n_laptop:b_inbox', 'm21')).toBe('found')
+  })
+
+  it('an older page answered from a copy with nothing older leaves older history to ask for again', async () => {
+    await open(remote(), Array.from({ length: 120 }, (_, index) => message(index + 1)))
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => (page?.beforeSeq === undefined ? original(botId, page) : { messages: [], stale: true as const }))
+    const store = useBotsStore.getState
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
+    expect(store().chats['n_laptop:b_inbox']!.hasMore).toBe(true)
+    // Its computer answers again: the older page is read.
+    vi.mocked(fake.client.messages).mockImplementation(original)
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('loaded')
+    expect(store().chats['n_laptop:b_inbox']!.messages[0]!.seq).toBe(1)
   })
 })
 

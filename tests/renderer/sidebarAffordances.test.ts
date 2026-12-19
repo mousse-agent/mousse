@@ -32,6 +32,8 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { useSidebarShowMoreStore } = await import('../../src/renderer/lib/sidebarShowMore')
+const { showProjectInSidebar } = await import('../../src/renderer/lib/sidebarReveal')
+const { showBotThreads } = await import('../../src/renderer/lib/showBotThreads')
 const { hasMoreBelow, revealDelta } = await import('../../src/renderer/lib/sidebarScroll')
 const { startRenderCounts, stopRenderCounts } = await import('../../src/renderer/chat/components/agent-elements/render-counts')
 const { ARCHIVED_FIRST_ROWS } = await import('../../src/renderer/components/sidebar/ArchivedList')
@@ -62,7 +64,7 @@ function preload(): unknown {
   })
 }
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'composerDrafts', 'composerWorkspaceDrafts'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'lastThreadListView', 'threadsSidebarOpen', 'sidebarMode', 'composerDrafts', 'composerWorkspaceDrafts'] as const
 const appInitial = useAppStore.getInitialState()
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
 
@@ -85,6 +87,8 @@ afterEach(() => {
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
   useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
+  // Show and the unticked projects are saved per profile; one test's must not reach the next.
+  localStorage.clear()
   // Show more outlives a sidebar mount; one test's expanded project must not open the next test's.
   useSidebarShowMoreStore.setState({ groups: new Set() })
   vi.clearAllMocks()
@@ -223,5 +227,158 @@ describe('the Projects tree', () => {
     expect(row('unticked')).toBeNull()
     show(threads, { projects, view: 'threads' })
     expect(row('unticked')).not.toBeNull()
+  })
+
+  it.each([
+    ['showing a project in the sidebar', 'threads', () => showProjectInSidebar('p1'), 'projects'],
+    ["a bot's See all", 'projects', () => showBotThreads('bot-1'), 'threads']
+  ] as const)('keeps the picked list view after %s, through later updates and a trip to Chats', (_, picked, reveal, revealed) => {
+    show([thread('a', 'Fix tests')])
+    act(() => useAppStore.getState().setThreadsSidebarView(picked))
+    act(() => useAppStore.getState().setThreadsSidebarOpen(false))
+    act(() => reveal())
+    expect(useAppStore.getState()).toMatchObject({ threadsSidebarOpen: true, threadsSidebarView: revealed, lastThreadListView: picked })
+    // Any later update, such as a thread's activity, leaves the picked view alone.
+    act(() => useAppStore.setState({ threadActivity: {} }))
+    expect(useAppStore.getState().lastThreadListView).toBe(picked)
+    const tab = (label: string) => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((entry) => entry.textContent?.includes(label))!
+    click(tab('Chats'))
+    expect(useAppStore.getState().threadsSidebarView).toBe('chats')
+    click(tab('Threads'))
+    expect(useAppStore.getState()).toMatchObject({ threadsSidebarView: picked, lastThreadListView: picked })
+  })
+})
+
+describe('the filter\'s projects', () => {
+  const projects = [project('p1', 'Mousse'), project('p2', 'Notes')]
+  const threads = [thread('one', 'Fix tests'), thread('two', 'Shopping list', { projectId: 'p2' }), thread('loose', 'Loose', { projectId: undefined })]
+  const openMenu = () => click(byLabel('Filter threads')!)
+  const menuCheckbox = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === label)
+  const chips = () => [...host.querySelectorAll('.thread-filter-chip-label')].map((chip) => chip.textContent)
+  const listed = () => ['one', 'two', 'loose'].filter((id) => row(id))
+  const type = (text: string) => act(() => {
+    const field = byLabel('Search threads') as HTMLInputElement
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  it('in the Threads tab ticks several, "All projects" unticks all and ticks all again, and the menu stays open', () => {
+    show(threads, { projects, view: 'threads' })
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    click(menuCheckbox('All projects')!)
+    expect(listed()).toEqual([])
+    expect(chips()).toEqual(['No projects'])
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('false')
+    click(menuCheckbox('All projects')!)
+    expect(listed()).toEqual(['one', 'two', 'loose'])
+    expect(chips()).toEqual([])
+    // Unticking one keeps the other project; threads in no project are left out while some projects are chosen.
+    click(menuCheckbox('Notes')!)
+    expect(listed()).toEqual(['one'])
+    expect(chips()).toEqual(['Mousse'])
+    // Ticking it again is all projects once more, so the loose thread is back and nothing narrows.
+    click(menuCheckbox('Notes')!)
+    expect(listed()).toEqual(['one', 'two', 'loose'])
+    expect(chips()).toEqual([])
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('true')
+    expect(useThreadFilterStore.getState().projectIds).toBeNull()
+  })
+
+  it('in the Threads tab unticks and clears a project whose group changed after it was picked', () => {
+    // A project of another computer, picked; then this computer opens a checkout of the same repository, which names the group.
+    const origin = `origin_${'a'.repeat(64)}`
+    const remote = { ...project('r1', 'Shared'), node: 'node-far', repositoryOrigin: origin }
+    const local = { ...project('l1', 'Shared'), repositoryOrigin: origin }
+    const shared = [thread('one', 'Fix tests'), thread('far', 'Far work', { projectId: 'r1', node: 'node-far' })]
+    show(shared, { projects: [project('p1', 'Mousse'), remote], view: 'threads' })
+    act(() => useThreadFilterStore.setState({ projectIds: ['r1'] }))
+    show(shared, { projects: [project('p1', 'Mousse'), remote, local], view: 'threads' })
+    expect(listed()).toEqual([])
+    expect(row('far')).not.toBeNull()
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    expect([...document.querySelectorAll('[role="menuitemcheckbox"]')].filter((item) => item.textContent === 'Shared')).toHaveLength(1)
+    expect(menuCheckbox('Shared')!.getAttribute('aria-checked')).toBe('true')
+    click(menuCheckbox('Shared')!)
+    expect(menuCheckbox('Shared')!.getAttribute('aria-checked')).toBe('false')
+    expect(chips()).toEqual(['No projects'])
+    click(menuCheckbox('Shared')!)
+    act(() => useThreadFilterStore.setState({ projectIds: ['r1'] }))
+    expect(chips()).toEqual(['Shared'])
+    click(byLabel('Clear project filter: Shared')!)
+    expect(useThreadFilterStore.getState().projectIds).toBeNull()
+    expect(row('one')).not.toBeNull()
+  })
+
+  it('in the Threads tab keeps a picked project of another computer through a tick while its group changes and changes back', () => {
+    const origin = `origin_${'b'.repeat(64)}`
+    const remote = { ...project('r1', 'Shared'), node: 'node-far', repositoryOrigin: origin }
+    const local = { ...project('l1', 'Shared'), repositoryOrigin: origin }
+    const shared = [thread('one', 'Fix tests'), thread('two', 'Shopping list', { projectId: 'p2' }), thread('far', 'Far work', { projectId: 'r1', node: 'node-far' })]
+    show(shared, { projects: [...projects, remote], view: 'threads' })
+    act(() => useThreadFilterStore.setState({ projectIds: ['r1'] }))
+    show(shared, { projects: [...projects, remote, local], view: 'threads' })
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    click(menuCheckbox('Notes')!)
+    click(byLabel('Filter threads')!)
+    // The local checkout goes; the project of the other computer names its group again and is still picked.
+    show(shared, { projects: [...projects, remote], view: 'threads' })
+    expect(row('far')).not.toBeNull()
+    expect(row('two')).not.toBeNull()
+    expect(row('one')).toBeNull()
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    expect(menuCheckbox('Shared')!.getAttribute('aria-checked')).toBe('true')
+    expect(menuCheckbox('Notes')!.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('in the Threads tab never hides the Projects tree, its Archived or its search, and the Projects tab\'s unticked ones never narrow Threads', () => {
+    const withArchived = [...threads, thread('old', 'Old notes', { projectId: 'p2', archivedAt: at })]
+    show(withArchived, { projects })
+    act(() => useThreadFilterStore.setState({ projectIds: [] }))
+    const groups = () => [...host.querySelectorAll<HTMLElement>('[data-project-id]')].map((group) => group.dataset.projectId)
+    expect(groups()).toEqual(['p1', 'p2', expect.any(String)])
+    expect(chips()).toEqual([])
+    const toggle = host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!
+    if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    expect(row('old')).not.toBeNull()
+    // The Projects tab's search does not offer projects; the Threads tab's does.
+    type('Not')
+    expect(document.querySelector('.thread-filter-suggestion-kind')?.textContent).not.toBe('Project:')
+    type('')
+    act(() => useThreadFilterStore.setState({ projectIds: null }))
+    act(() => useThreadFilterStore.getState().setProjectHidden('p2', true))
+    show(withArchived, { projects, view: 'threads' })
+    expect(listed()).toEqual(['one', 'two', 'loose'])
+    type('Not')
+    expect([...document.querySelectorAll('.thread-filter-suggestion-kind')].map((kind) => kind.textContent)).toContain('Project:')
+  })
+
+  it('in the Projects tab offers "All projects" above its ticks, and none with no project', () => {
+    show(threads, { projects })
+    openMenu()
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('true')
+    click(menuCheckbox('All projects')!)
+    expect(useThreadFilterStore.getState().hiddenProjects).toEqual(['p1', 'p2'])
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('false')
+    click(menuCheckbox('All projects')!)
+    expect(useThreadFilterStore.getState().hiddenProjects).toEqual([])
+    click(byLabel('Filter threads')!)
+    show([thread('loose', 'Loose', { projectId: undefined })], { projects: [] })
+    openMenu()
+    expect(menuCheckbox('All projects')).toBeUndefined()
+  })
+
+  it('ticks no Show while a bot is chosen, and the saved Show again once the bot is cleared', () => {
+    show(threads, { projects, view: 'threads' })
+    act(() => useThreadFilterStore.setState({ show: 'all', botIds: ['bot-1'] }))
+    openMenu()
+    const radios = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+    expect(radios()).toHaveLength(3)
+    expect(radios().filter((radio) => radio.getAttribute('aria-checked') === 'true')).toEqual([])
+    act(() => useThreadFilterStore.getState().clearBots())
+    expect(radios().filter((radio) => radio.getAttribute('aria-checked') === 'true').map((radio) => radio.textContent)).toEqual(['All'])
   })
 })
