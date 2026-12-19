@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
 - Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
 - A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.

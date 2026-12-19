@@ -18,6 +18,11 @@ import { claudeActivityComplete, claudeActivityStart, claudeCallContext } from '
 export const WORKFLOW_AGENT_LOG_BYTES = 4 * 1024 * 1024
 const REPORT_CHARS = 8000
 const TASK_CHARS = 8000
+const NOTE_CHARS = 4000
+/** The most notes a log returns: its latest. */
+const NOTES_KEPT = 200
+
+const clipped = (text: string, chars: number) => (text.length > chars ? `${text.slice(0, chars - 1)}…` : text)
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
@@ -57,7 +62,32 @@ export async function readWorkflowAgentLogFile(path: string, rootId: string): Pr
     return null
   }
   if (!isWorkflowRunDir(dir)) return null
-  const file = join(dir, basename(path))
+  return await readLogTail(join(dir, basename(path)), rootId)
+}
+
+/** A runtime's id of a background agent, as its task output file and its transcript name it. */
+const NATIVE_AGENT_ID = /^[A-Za-z0-9_-]{1,80}$/
+
+/**
+ * Reads a background native subagent's transcript through its task output file (`…/tasks/<agent id>.output`), which
+ * Claude Code links to the transcript it writes as the agent works (`…/subagents/agent-<agent id>.jsonl`). Null for a
+ * path or id that cannot name one, a link that leads anywhere else, or a file that is not on this computer.
+ */
+export async function readNativeAgentLogFile(outputFile: unknown, agentId: unknown, rootId: string): Promise<WorkflowAgentLog | null> {
+  if (typeof outputFile !== 'string' || !outputFile || outputFile.includes('\0') || typeof agentId !== 'string' || !NATIVE_AGENT_ID.test(agentId)) return null
+  const parts = outputFile.split(/[\\/]+/)
+  if (parts.includes('..') || parts.at(-1) !== `${agentId}.output` || parts.at(-2) !== 'tasks') return null
+  let target: string
+  try {
+    target = await realpath(outputFile)
+  } catch {
+    return null
+  }
+  if (basename(target) !== `agent-${agentId}.jsonl` || basename(dirname(target)) !== 'subagents') return null
+  return await readLogTail(target, rootId)
+}
+
+async function readLogTail(file: string, rootId: string): Promise<WorkflowAgentLog> {
   const empty = (): WorkflowAgentLog => ({ ...workflowAgentLog('', rootId), updatedAt: null })
   let handle: FileHandle | undefined
   try {
@@ -90,6 +120,8 @@ export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog
   let model: string | null = null
   let firstAt: string | null = null
   let lastAt: string | null = null
+  const notes: NonNullable<WorkflowAgentLog['notes']> = []
+  let lastCall: string | null = null
   for (const raw of text.split('\n')) {
     const trimmed = raw.trim()
     if (!trimmed) continue
@@ -135,7 +167,10 @@ export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog
     for (const raw of content) {
       const block = record(raw)
       if (!block) continue
-      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) lastWords = block.text.trim()
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        lastWords = block.text.trim()
+        notes.push({ text: clipped(lastWords, NOTE_CHARS), at, after: lastCall })
+      }
       if (block.type !== 'tool_use' || typeof block.id !== 'string' || typeof block.name !== 'string') continue
       const name = block.name
       const input = record(block.input)
@@ -147,6 +182,7 @@ export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog
       const start = claudeActivityStart(name, input, true) ?? { kind: 'generic' as const }
       contexts.set(block.id, claudeCallContext(name, input, true))
       const kept = input ? capRecord(input) : undefined
+      lastCall = `${rootId}-${block.id}`
       rows.set(block.id, {
         id: `${rootId}-${block.id}`,
         role: 'assistant',
@@ -183,6 +219,7 @@ export function workflowAgentLog(text: string, rootId: string): WorkflowAgentLog
     task,
     report: report ? (report.length > REPORT_CHARS ? `${report.slice(0, REPORT_CHARS - 1)}…` : report) : null,
     rows: [root, ...calls],
+    notes: notes.slice(-NOTES_KEPT),
     open,
     model
   }

@@ -156,6 +156,11 @@ export interface AgentWorkflowAgentLog {
   report: string | null
   /** A root row standing for the agent first, then each call it made under it, in order. */
   rows: import('./types').ChatMessage[]
+  /**
+   * What the agent wrote between its calls (its notes on the way, and its last words), in order. `after` is the id of
+   * the row of the call it followed, null before its first call.
+   */
+  notes?: Array<{ text: string; at: string; after: string | null }>
   /** Its last call has no result yet. */
   open: boolean
   /** The model it ran on, when the log says. */

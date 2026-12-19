@@ -661,6 +661,13 @@ const api = {
     /** One agent's log of a runtime workflow run on this computer (`dir`, the run's folder); null for a folder or id that is not one. */
     agentLog: (dir: string, agentId: string): Promise<AgentWorkflowAgentLog | null> => invoke('agentWorkflows:agentLog', dir, agentId)
   },
+  nativeSubagents: {
+    /**
+     * A background native subagent's transcript on this computer, read through the task output file its launch named;
+     * its rows nest under `rootId`, the call that started it. Null for a path or id that is not one.
+     */
+    log: (outputFile: string, agentId: string, rootId: string): Promise<AgentWorkflowAgentLog | null> => invoke('nativeSubagents:log', outputFile, agentId, rootId)
+  },
   subagents: {
     list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),
     stopAll: (threadId: string): Promise<boolean> => invoke('subagents:stopAll', threadId),
