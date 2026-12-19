@@ -328,9 +328,50 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
 }
 
 export function GroupWorkspace() {
-  const { view, panel, show, error, online, chat, invitations } = useGroupsStore()
-  if (!view)
-    return <main className="chat-workspace" aria-label="Chats workspace" aria-busy="true" />
+  const { view, panel, show, error, channelError, channelRetrying, online, chat, invitations, target, groups, open } =
+    useGroupsStore()
+  if (!view) {
+    const selectedGroup = target ? groups.find((g) => g.groupId === target.groupId) : undefined
+    const selectedChannel = selectedGroup?.channels.find((c) => c.channelId === target?.channelId)
+    const Icon = !selectedChannel || selectedChannel.isGeneral ? Hash : Lock
+    return (
+      <main
+        className="chat-workspace group-workspace settings-scope"
+        aria-label="Chats workspace"
+        aria-busy={(!channelError && !error) || undefined}
+      >
+        <section className="chat-conversation">
+          {selectedGroup && (
+            <header className="chat-conversation-header">
+              <span className="group-symbol">
+                <Icon size={16} />
+              </span>
+              <div>
+                <h1>#{selectedChannel?.name ?? 'general'}</h1>
+                <span>{selectedGroup.name}</span>
+              </div>
+            </header>
+          )}
+          {channelError && target && (
+            <div className="chat-workspace-empty group-identity">
+              <span className="group-symbol">
+                <Icon size={24} />
+              </span>
+              <h2>#{selectedChannel?.name ?? 'general'}</h2>
+              <p role={channelRetrying ? 'status' : 'alert'}>{channelError}</p>
+              {channelRetrying && <p role="status">Retrying…</p>}
+              <button
+                className="settings-btn"
+                onClick={() => void open(target.groupId, target.channelId, panel)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+        </section>
+      </main>
+    )
+  }
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
   const whole = panel === 'group' || panel === 'manage'

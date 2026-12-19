@@ -82,7 +82,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
       },
       (error) => {
         if (!live || useGroupsStore.getState().view !== view) return
-        if (error?.code === 'access_denied' || error?.code === 'trust_failed') {
+        if (error?.code === 'access_denied') {
           chat.forgetDrafts(group, channel.channelId)
           const groups = useGroupsStore.getState()
           groups.leave()
