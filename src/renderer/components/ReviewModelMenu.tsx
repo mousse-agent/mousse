@@ -3,6 +3,7 @@ import { Check, ChevronDown, ChevronRight, Search } from '../lib/icons'
 import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../lib/floatingLayer'
 import { ProviderIcon } from '../lib/providerIcons'
 import { matchReviewModels, reviewPickOf, useReviewModels, type ReviewAccount, type ReviewMatch, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
+import { formatEffortLabel } from '../../shared/modelVariants'
 import { MarkedText, markQuery } from './ComposerSuggestionList'
 import '../styles/composerReview.css'
 
@@ -59,13 +60,17 @@ function readyCount(model: ReviewModel): number {
   return model.accounts.filter((account) => account.status === 'ready').length
 }
 
-/** The quiet line under a model's name: its account, and how many of its accounts are ready when it has several. */
+/**
+ * The quiet line under a model's name: its account, how many of its accounts are ready when it has several, and the
+ * level the query named.
+ */
 export function reviewModelDetail(match: ReviewMatch): string {
   const { model } = match
   const account = match.account ?? model.defaultAccount
-  if (model.accounts.length === 1) return account.status === 'ready' ? account.label : `${account.label} · ${account.statusText}`
+  const level = match.effort ? ` · ${formatEffortLabel(match.effort)}` : ''
+  if (model.accounts.length === 1) return account.status === 'ready' ? `${account.label}${level}` : `${account.label} · ${account.statusText}`
   const ready = readyCount(model)
-  return ready === 0 ? `No account ready · ${model.accounts.length} accounts` : `${account.label} · ${ready} of ${model.accounts.length} ready`
+  return ready === 0 ? `No account ready · ${model.accounts.length} accounts` : `${account.label} · ${ready} of ${model.accounts.length} ready${level}`
 }
 
 /** A model row: its provider's logo, its name with the query marked, and its account line. */
@@ -290,6 +295,98 @@ export function ReviewModelMenu({ anchorRef, models, accountsOf, selected, onPic
             )
           })}
         </div>
+      </div>
+    </FloatingPortal>
+  )
+}
+
+export interface ReviewEffortMenuProps {
+  anchorRef: RefObject<HTMLElement | null>
+  /** The levels to choose from, lowest first. */
+  levels: readonly string[]
+  /** The level chosen now, checked in the list. */
+  selected?: string
+  onPick: (effort: string) => void
+  onClose: () => void
+  label: string
+}
+
+/**
+ * The floating list of a review model's reasoning levels, beside the review's account: Up and Down move, Enter picks,
+ * Escape closes. It opens on the chosen level.
+ */
+export function ReviewEffortMenu({ anchorRef, levels, selected, onPick, onClose, label }: ReviewEffortMenuProps) {
+  const panelRef = useRef<HTMLDivElement>(null)
+  const [active, setActive] = useState(() => Math.max(0, selected ? levels.indexOf(selected) : 0))
+  const style = useFloatingPosition({ open: true, anchorRef, contentRef: panelRef, placement: 'above-start', gap: 4, deps: [levels.length] })
+
+  useEffect(() => {
+    panelRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    const pointer = (event: MouseEvent) => {
+      const target = event.target as Node
+      if (!panelRef.current?.contains(target) && !anchorRef.current?.contains(target)) onClose()
+    }
+    document.addEventListener('mousedown', pointer)
+    return () => document.removeEventListener('mousedown', pointer)
+  }, [anchorRef, onClose])
+
+  const onKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setActive((index) => (index + step + levels.length) % levels.length)
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault()
+      setActive(event.key === 'Home' ? 0 : levels.length - 1)
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      const level = levels[active]
+      if (level) onPick(level)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+      anchorRef.current?.focus?.()
+    } else if (event.key === 'Tab') {
+      onClose()
+    }
+  }
+
+  return (
+    <FloatingPortal>
+      <div
+        ref={panelRef}
+        className="review-menu review-effort-menu"
+        role="listbox"
+        aria-label={label}
+        aria-activedescendant={levels[active] ? `review-effort-${levels[active]}` : undefined}
+        tabIndex={-1}
+        style={style}
+        onKeyDown={onKeyDown}
+        onMouseDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {levels.map((level, index) => (
+          <div
+            key={level}
+            id={`review-effort-${level}`}
+            role="option"
+            aria-selected={index === active}
+            className={`composer-command-suggestion review-menu-row${index === active ? ' selected' : ''}`}
+            onMouseMove={() => { if (index !== active) setActive(index) }}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onPick(level)}
+          >
+            <span className="review-account-row">
+              <span className="review-account-name">{formatEffortLabel(level)}</span>
+              {level === selected ? <Check size={14} className="review-account-check" aria-label="Chosen" /> : null}
+            </span>
+          </div>
+        ))}
       </div>
     </FloatingPortal>
   )

@@ -1,16 +1,20 @@
 import { useRef, useState } from 'react'
-import { AtSign, ChevronDown, Reply, X } from '../lib/icons'
-import type { ComposerReviewTarget } from '../lib/composerReview'
-import type { ReviewModel, ReviewPick } from '../lib/modelReviewTargets'
-import { ReviewModelMenu } from './ReviewModelMenu'
+import { ChevronDown, Reply, X } from '../lib/icons'
+import { targetPick, type ComposerReviewTarget } from '../lib/composerReview'
+import { noteReviewEffort, reviewAccountOf, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
+import { formatEffortLabel } from '../../shared/modelVariants'
+import { ReviewEffortMenu, ReviewModelMenu } from './ReviewModelMenu'
 import '../styles/composerReview.css'
 
 /** The model of `pick` among `models`: the one its account offers. */
 export function reviewModelOf(models: readonly ReviewModel[], pick: Pick<ReviewPick, 'instanceId' | 'model'>): ReviewModel | undefined {
-  return models.find((model) => model.model === pick.model && model.accounts.some((account) => account.instanceId === pick.instanceId))
+  return reviewAccountOf(models, pick)?.model
 }
 
-/** The account name beside a model, with a dropdown of its other accounts when it has several. */
+/**
+ * The account name of a model several accounts offer, with a dropdown of the others. The level picked stays when the
+ * other account offers it too.
+ */
 function AccountSwitch({ models, pick, onPick, label }: { models: readonly ReviewModel[]; pick: ReviewPick; onPick: (pick: ReviewPick) => void; label?: string }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -46,7 +50,54 @@ function AccountSwitch({ models, pick, onPick, label }: { models: readonly Revie
           onClose={() => setOpen(false)}
           onPick={(next) => {
             setOpen(false)
-            onPick(next)
+            const kept = pick.effort && reviewAccountOf(models, next)?.account.efforts.includes(pick.effort)
+            onPick(kept ? { ...next, effort: pick.effort } : next)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/**
+ * The reasoning level a review runs at, with a dropdown of the others its account offers for the model: shown only when
+ * it offers some. A level picked is the one the next review of this model and account starts at too.
+ */
+function EffortSwitch({ models, pick, onPick }: { models: readonly ReviewModel[]; pick: ReviewPick; onPick: (pick: ReviewPick) => void }) {
+  const [open, setOpen] = useState(false)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const account = reviewAccountOf(models, pick)?.account
+  if (!account?.efforts.length) return null
+  const current = pick.effort && account.efforts.includes(pick.effort) ? pick.effort : account.defaultEffort
+  const label = current ? formatEffortLabel(current) : 'Default'
+  return (
+    <>
+      <span className="composer-review-sep" aria-hidden>·</span>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="composer-review-account composer-review-effort"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Effort ${label}, change effort`}
+        title="Change effort"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span>{label}</span>
+        <ChevronDown size={12} aria-hidden />
+      </button>
+      {open && (
+        <ReviewEffortMenu
+          anchorRef={buttonRef}
+          levels={account.efforts}
+          {...(current ? { selected: current } : {})}
+          label="Effort"
+          onClose={() => setOpen(false)}
+          onPick={(effort) => {
+            setOpen(false)
+            noteReviewEffort(pick.instanceId, pick.model, effort)
+            onPick({ ...pick, effort })
           }}
         />
       )}
@@ -57,7 +108,7 @@ function AccountSwitch({ models, pick, onPick, label }: { models: readonly Revie
 export interface ComposerReviewBarProps {
   target: ComposerReviewTarget
   models: readonly ReviewModel[]
-  /** Another account (or model) for the target; its anchor and excerpt stay. */
+  /** Another account or level for the target; its anchor and excerpt stay. */
   onPick: (pick: ReviewPick) => void
   /** × on the target: the next message goes to the thread again. */
   onRemove: () => void
@@ -68,22 +119,23 @@ export interface ComposerReviewBarProps {
 }
 
 /**
- * The review the next message starts, above the composer's text box (issue #3456): `@Model · account`, the reply or
- * text it reviews, and why the last try was refused with what can be done. The model and account shown are exactly the
- * ones it runs on.
+ * The review the next message starts, above the composer's text box (issues #3456, #3496). The model is the chip in the
+ * text, where it was tagged; this line holds what is chosen beside it: the account (when several offer the model) and
+ * the reasoning level (when it offers levels), then the reply or text it reviews, and why the last try was refused with
+ * what can be done.
  */
 export function ComposerReviewBar({ target, models, onPick, onRemove, onRemoveAnchor, onRunWithoutReadOnly }: ComposerReviewBarProps) {
   const anchorText = target.excerpt?.text ?? target.anchor?.text
   const refusal = target.refusal
+  const pick = targetPick(target)
   return (
     <div className="composer-review" data-find-ignore>
       <div className="composer-review-line" title={target.readOnly === false ? 'Starts a subagent with a copy of this conversation' : 'Starts a read-only subagent with a copy of this conversation'}>
-        <AtSign size={13} strokeWidth={2} className="composer-review-icon" aria-hidden />
-        <span className="sr-only">Review with </span>
-        <span className="composer-review-model">{target.modelLabel}</span>
-        <AccountSwitch models={models} pick={target} onPick={onPick} />
-        <span className="composer-review-spacer" />
+        <span className="sr-only">Review with {target.modelLabel}</span>
         <span className="composer-review-note">{target.readOnly === false ? 'Review' : 'Read-only review'}</span>
+        <AccountSwitch models={models} pick={pick} onPick={onPick} />
+        <EffortSwitch models={models} pick={pick} onPick={onPick} />
+        <span className="composer-review-spacer" />
         <button type="button" className="composer-review-remove" aria-label={`Remove ${target.modelLabel}`} title="Send to this thread instead" onClick={onRemove}>
           <X size={14} strokeWidth={2} aria-hidden />
         </button>
@@ -117,17 +169,19 @@ export interface ComposerAskHintProps {
   onAccept: () => void
   /** Another account for the hint's model. */
   onPickAccount: (pick: ReviewPick) => void
+  /** A level the draft names (`ask opus xhigh …`), said beside the model. */
+  effort?: string
 }
 
 /**
  * One muted line above the composer while the draft opens with "ask <model> …": the model and account a direct review
  * would run on, and Tab to make it one. Enter without Tab sends the draft to the thread as written.
  */
-export function ComposerAskHint({ pick, models, onAccept, onPickAccount }: ComposerAskHintProps) {
+export function ComposerAskHint({ pick, models, onAccept, onPickAccount, effort }: ComposerAskHintProps) {
   return (
     <div className="composer-ask-hint" data-find-ignore>
       <button type="button" className="composer-ask-main" title="Ask directly (Tab)" onMouseDown={(event) => event.preventDefault()} onClick={onAccept}>
-        Ask <span className="composer-ask-model">{pick.modelLabel}</span> directly
+        Ask <span className="composer-ask-model">{pick.modelLabel}{effort ? ` · ${formatEffortLabel(effort)}` : ''}</span> directly
       </button>
       <AccountSwitch models={models} pick={pick} onPick={onPickAccount} />
       <span className="composer-review-spacer" />
