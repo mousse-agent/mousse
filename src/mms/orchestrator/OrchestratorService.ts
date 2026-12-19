@@ -44,16 +44,13 @@ import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../s
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
 import {
+  contextCompactionPoint,
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
-  normalizeContextSettings,
-  type ContextSettings,
   normalizeExperimentalSettings,
   normalizeGuardrailSettings,
   normalizeRunSettings,
-  resolveContextCompactionTokens,
   resolveModelForMode,
-  settingCompactionPoint,
   type AgentAccessLevel
 } from '../../shared/settings'
 import { TitleModelCache, titleEffortFor, type TitleModelSource } from './TitleModelIndex'
@@ -505,11 +502,6 @@ interface TurnHandoff {
  * What a turn's runtime is told of the Compact context setting: off, or the size it compacts at when the user chose
  * one (absent for the model's maximum, where the runtime keeps its own default).
  */
-function compactionHostContext(settings: ContextSettings): Pick<AdapterHost['context'], 'compactionTokens' | 'compactionOff'> {
-  if (!settings.compactionEnabled) return { compactionOff: true }
-  return typeof settings.compactionTokens === 'number' ? { compactionTokens: settings.compactionTokens } : {}
-}
-
 function withoutTurnNotes(context: WorkspaceExecutionContext): WorkspaceExecutionContext {
   const { startNote: _start, workspaceNote: _note, ...rest } = context
   return rest
@@ -2349,8 +2341,6 @@ export class OrchestratorService extends EventEmitter {
         context: {
           recoverOverflow: () => null,
           prepareNativeContext: () => null,
-          // The Compact context setting holds for a definition's turn too (Pi clears and compacts by it).
-          ...compactionHostContext(normalizeContextSettings(this.settingsStore.get().context)),
           nativeHistoryAfterTurn: () => preamble,
           nativeHistoryNow: () => preamble
         }
@@ -15282,7 +15272,8 @@ export class OrchestratorService extends EventEmitter {
       } catch {
         caps = undefined
       }
-      if (!caps || !this.session.nativeContextIfAvailable) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
+      const canCompact = instanceId ? this.harness.canCompactConversation(instanceId) : false
+      if (!caps || !this.session.nativeContextIfAvailable) return { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [], canCompact }
       const prefix = `${selectedModel.llmProvider}:`
       const measured = (model: string | undefined) => model === selectedModel.model
       // The cache of the history as it is now, on the instance and model the composer would send to (another
@@ -15308,7 +15299,7 @@ export class OrchestratorService extends EventEmitter {
               providerContext: { instanceId: report.instanceId, turnId: report.turnId }
             }
           : { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
-        if (!cached) return usage
+        if (!cached) return { ...usage, canCompact }
         const history = computeContextUsage({
           ...activeHistory, draftInput: '', contextLimit: 0, modelName: selectedModel.model,
           lastMeasuredInput: null, lastMeasuredCacheRead: null, lastMeasuredCacheWrite: null,
@@ -15316,6 +15307,7 @@ export class OrchestratorService extends EventEmitter {
         }).used
         return {
           ...usage,
+          canCompact,
           promptCache: { lastRequestAt: cache.lastRequestAt, ...(cache.ttlMs ? { ttlMs: cache.ttlMs } : {}) },
           ...(history > 0 ? { historyEstimate: history } : {})
         }
@@ -15347,6 +15339,7 @@ export class OrchestratorService extends EventEmitter {
         : undefined
       return {
         ...usage, limit, modelLimit: limit, percent: limit > 0 ? usage.percent : 0, processedTokens: latestResponse?.responseMetadata?.tokensUsed,
+        canCompact,
         // A runtime that compacts its own session near the window gets only the on/off; the other
         // runtimes reporting context go through `prepareNativeContext` and the Compact context size.
         ...(compactsNearWindow ? { compactedByRuntime: true } : {}),
@@ -18361,7 +18354,6 @@ export class OrchestratorService extends EventEmitter {
       // after them).
       if (session.activeTurn === turn && this.limitedSteerWaits(session, engineRunId)) this.deliverSteersOnStart(session)
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
-      const contextSettings = normalizeContextSettings(this.settingsStore.get().context)
       // Every thread turn is admitted to its task tree's browser grant, so a subagent on another runtime still finds the
       // tree its own runs came from; runtimes with their own loop get the browser through Mousse's MCP server.
       const treeBrowser = opts?.bot ? undefined : this.mainBrowserFactory?.({ threadId: session.threadId, turnId, runId: engineRunId, source: opts?.source, ...(opts?.sentFrom ? { fromAnotherComputer: true } : {}), mode })
@@ -18953,7 +18945,7 @@ export class OrchestratorService extends EventEmitter {
         // The runtime asks these from inside its turn and needs their answers: never dropped.
         context: this.inTurn<AdapterHost['context']>(session, turn, turnId, 'context', {
           recoverOverflow: () => {
-            if (conversationToolsUsed || providerProgress || !contextSettings.compactionEnabled) return null
+            if (conversationToolsUsed || providerProgress) return null
             onCompaction('start')
             return compactTranscript() ? compactedContext() : null
           },
@@ -18964,15 +18956,12 @@ export class OrchestratorService extends EventEmitter {
               ? (session.lastMeasuredInput ?? 0) + (session.lastMeasuredCacheRead ?? 0) + (session.lastMeasuredCacheWrite ?? 0)
               : 0
             const activeTokens = Math.max(previous, estimateActiveContextTokens(getActiveMessages(this.nativeContext), getCompactionSummary(this.nativeContext)))
-            // When the runtime has not reported capacity yet, a numeric Mousse threshold
-            // still applies; model-max waits for an actual provider window.
-            const compactsAt = settingCompactionPoint(contextSettings, knownLimit)
-            if (compactsAt === undefined || !Number.isFinite(activeTokens) || activeTokens < compactsAt) return null
+            const compactsAt = knownLimit ? contextCompactionPoint(knownLimit) : undefined
+            if (compactsAt === undefined || !Number.isFinite(compactsAt) || !Number.isFinite(activeTokens) || activeTokens < compactsAt) return null
             onCompaction('start')
             const recovered = compactTranscript() ? compactedContext() : null
             return recovered && handoffs?.replaceHistory ? { ...recovered, nativeHistory: '' } : recovered
           },
-          ...compactionHostContext(contextSettings),
           nativeHistoryAfterTurn: (text) => {
             commitPromptTurn(text)
             return nativeAgentHistory(this.nativeContext)
@@ -21152,6 +21141,10 @@ export class OrchestratorService extends EventEmitter {
     const session = this.getOrCreateSession(threadId)
     const refusal = this.compactionRefusal(threadId)
     if (refusal) throw new Error(refusal)
+    const targetInstanceId = this.turnSelection(session, DEFAULT_CHAT_MODE).instanceId
+    if (!targetInstanceId || !this.harness.canCompactConversation(targetInstanceId)) {
+      throw new Error('Compaction is not supported for this provider.')
+    }
     if (this.compactions.has(threadId)) throw new Error('The context is already being compacted.')
     // Check the context before taking the queue hold. A result taken but not saved is undone to it.
     const original = session.nativeContext
@@ -21192,7 +21185,7 @@ export class OrchestratorService extends EventEmitter {
         this.persist(true)
       })
       native = false
-      instanceId = this.turnSelection(session, DEFAULT_CHAT_MODE).instanceId
+      instanceId = targetInstanceId
       if (instanceId) {
         // Cold only when the cache record is this instance's and its lifetime ran out; with no such record nothing is
         // known, and the runtime keeps caching (a warm history read uncached costs ten times its cached read).
@@ -21206,8 +21199,7 @@ export class OrchestratorService extends EventEmitter {
             signal: stop.signal
           })
         } catch (error) {
-          if (!stop.signal.aborted)
-            console.warn('[orchestrator] native compaction failed; compacting Mousse\'s copy', { threadId, error: error instanceof Error ? error.message : String(error) })
+          if (!stop.signal.aborted) throw error
         }
       }
       // Stopped or out of time before the runtime finished: nothing is cut.
@@ -21224,12 +21216,7 @@ export class OrchestratorService extends EventEmitter {
         return 'stopped'
       }
       taken = true
-      const outcome = native ? 'native' as const : this.sessionAls.run(session, () => {
-        const compacted = compactNativeContext(this.nativeContext, undefined, focus)
-        if (compacted === this.nativeContext) return 'unchanged' as const
-        this.nativeContext = compacted
-        return 'compacted' as const
-      })
+      const outcome = native ? 'native' as const : 'unchanged' as const
       if (outcome !== 'unchanged') this.sessionAls.run(session, () => {
         // The measured size is the context before compaction, and the provider's cache held that context.
         this.clearLastTurnUsage()
@@ -21238,12 +21225,9 @@ export class OrchestratorService extends EventEmitter {
           this.nativeContext = rest
         }
       })
-      const sizes = outcome === 'compacted' ? session.nativeContext.compaction : undefined
       finish(outcome === 'unchanged'
-        ? 'Context checked — no older messages to compact'
-        : sizes?.tokensAfter !== undefined
-          ? `Context compacted · ${shortTokenCount(sizes.tokensBefore)} → ${shortTokenCount(sizes.tokensAfter)}`
-          : 'Context compacted')
+        ? 'Context checked — no active session to compact yet'
+        : 'Context compacted')
       return outcome
     } catch (error) {
       // The row says why; the queue then goes on with the full history. A result taken but not saved is undone:

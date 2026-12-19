@@ -284,8 +284,6 @@ export type ClaudeSubscriptionChatInput = {
   mcpTurnToken?: string
   /** Mousse's own instructions, appended to Claude Code's system prompt. */
   systemPromptAppend?: string
-  /** Claude Code compacts its session just below this many tokens (`claudeAutoCompactEnv`); absent keeps its default. */
-  autoCompactTokens?: number
   /** The user's choice to keep the prompt cache for an hour on this entry (`promptCacheHourOn`); absent: the automatic default. */
   promptCacheHour?: boolean
   /**
@@ -945,21 +943,6 @@ function isAnthropicApi(baseUrl: string): boolean {
   } catch {
     return false
   }
-}
-
-/** Claude Code accepts an auto-compact window from 100K to 1M tokens. */
-const CLAUDE_AUTO_COMPACT_MIN = 100_000
-const CLAUDE_AUTO_COMPACT_MAX = 1_000_000
-
-/**
- * The user's compaction threshold, as the window Claude Code's own auto-compact measures against
- * (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Claude Code compacts a little below it to leave room for the
- * reply, and never above the model's own window.
- */
-export function claudeAutoCompactEnv(tokens: number | undefined): Record<string, string> {
-  if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return {}
-  const window = Math.min(CLAUDE_AUTO_COMPACT_MAX, Math.max(CLAUDE_AUTO_COMPACT_MIN, Math.round(tokens)))
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) }
 }
 
 /** Claude Code's launch args that add text to its system prompt. */
@@ -3680,7 +3663,7 @@ export class ClaudeSubscriptionProviderService {
     // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
-    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked)) }
+    const compaction = this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked))
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()

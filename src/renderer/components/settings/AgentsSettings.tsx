@@ -2,23 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { findListedModel, modelLabel } from '../../../shared/modelChoice'
 import { TITLE_PROMPT_MAX } from '../../../shared/threadTitleText'
 import { resolveModelChoice } from '../../lib/modelChoice'
-import type { IdleCompactionSetting, LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsOptions, TitleListing, TitleOptions } from '../../../shared/settings'
+import type { LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsOptions, TitleListing, TitleOptions } from '../../../shared/settings'
 import type { UnavailableModelProvider } from '../ModelFamilyMenu'
-import { normalizeContextSettings, normalizeExperimentalSettings } from '../../../shared/settings'
+import { normalizeExperimentalSettings } from '../../../shared/settings'
 import { Select, type SelectOption } from '../ui/Select'
 import { AgentAccessSettings } from './AgentAccessSettings'
 import { SecretsSettings } from './SecretsSettings'
-import { compactionModelOf, ContextCompactionControl } from './ContextCompactionControl'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { SettingsModelPicker } from './SettingsModelPicker'
-import { Brain, Layers, RotateCcw } from '../../lib/icons'
+import { Brain, RotateCcw } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { DEVICE_SCOPE, useProviderSnapshots } from '../../lib/providerSnapshots'
-
-const IDLE_COMPACTION_OPTIONS: SelectOption<IdleCompactionSetting>[] = [
-  { value: 'suggest', label: 'Suggest compacting' },
-  { value: 'off', label: "Don't suggest" }
-]
 
 /**
  * The optional title prompt under Thread titles: a dimmed row with Add while empty; the text box shows
@@ -143,8 +137,6 @@ export function AgentsSettings({
     provider.instanceId === botInstance &&
     Boolean(findListedModel(provider.models, botModel)))
 
-  const context = normalizeContextSettings(settings.context)
-  const compactionModel = compactionModelOf(providers, settings.provider)
   const experimental = normalizeExperimentalSettings(settings.experimental)
 
   return (
@@ -250,35 +242,6 @@ export function AgentsSettings({
               onSelect={(llmProvider, pick, instanceId) => {
                 if (instanceId) void updateSettings({ botModel: { instanceId, llmProvider, model: pick.model } })
               }}
-            />
-          }
-        />
-      </SettingsGroup>
-
-      <SettingsGroup title="Context" icon={Layers} anchor="agents-context">
-        <SettingsRow
-          title="Compact context"
-          anchor="agents-context-compaction"
-          htmlFor="agents-context-compaction"
-          description="Summarizes earlier messages when the active context reaches this size."
-          control={
-            <ContextCompactionControl
-              context={context}
-              model={compactionModel}
-              onSave={(next) => void updateSettings({ context: next })}
-            />
-          }
-        />
-        <SettingsRow
-          title="When the cache expires"
-          anchor="agents-idle-compaction"
-          description="After a pause, the next message re-reads the whole thread."
-          control={
-            <Select
-              ariaLabel="When the cache expires"
-              value={context.idleCompaction}
-              onChange={(idleCompaction) => void updateSettings({ context: { ...context, idleCompaction } })}
-              options={IDLE_COMPACTION_OPTIONS}
             />
           }
         />

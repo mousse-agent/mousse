@@ -1525,6 +1525,8 @@ export interface ContextUsageSnapshot {
    * Sent with `promptCache` so the composer can suggest compacting once it goes cold.
    */
   historyEstimate?: number
+  /** Whether the thread's selected provider runtime supports native manual compaction (`compactConversation`). */
+  canCompact?: boolean
 }
 
 export interface ContextPromptCache {

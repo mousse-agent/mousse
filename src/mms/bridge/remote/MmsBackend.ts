@@ -17,7 +17,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
-import { lastUsedChatModel, normalizeContextSettings } from '../../../shared/settings'
+import { lastUsedChatModel } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
@@ -683,8 +683,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         ...(caller && this.deviceLimit ? { limit: this.deviceLimit(caller.node) } : {})
       },
       ...(skills ? { skills } : {}),
-      // Where its threads compact, which a window's context popover shows for them.
-      context: normalizeContextSettings(settings.context),
       commands: COMPOSER_COMMANDS.filter((command) => !command.desktopOnly).map((command) => ({
         name: command.name,
         description: command.description,
