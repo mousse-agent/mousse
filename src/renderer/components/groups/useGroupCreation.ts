@@ -239,16 +239,14 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setError(stillCreating)
       return
     }
-    // One deadline covers the list and both details. The dialog stays live
-    // for Check status, but the expired read can no longer commit navigation.
+    // Wait for the service's bounded info reads instead of cutting off a newly created Group at 10 seconds.
     let verifying = true
-    const opened = await bounded(
-      useChatsStore
-        .getState()
-        .openGroupReceipt(result.groupId, result.channelId, () => verifying && active())
-    ).finally(() => {
-      verifying = false
-    })
+    const opened = await useChatsStore
+      .getState()
+      .openGroupReceipt(result.groupId, result.channelId, () => verifying && active())
+      .finally(() => {
+        verifying = false
+      })
     if (!active()) return
     if (!opened) {
       setError('Your Group is not available yet. Check again to open it.')
