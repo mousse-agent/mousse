@@ -21,6 +21,7 @@ import { MmsWorkflowChatBridge } from './MmsWorkflowChatBridge'
 import { MmsWorkflowIntegrations } from './MmsWorkflowIntegrations'
 import { MmsWorkflowTools } from './MmsWorkflowTools'
 import { MmsWorkflowAgents } from './MmsWorkflowAgents'
+import { MmsWorkflowBrowser } from './MmsWorkflowBrowser'
 import { mergeWorkflowAgentPreparation } from '../../shared/workflows/agentExecutionBindings'
 import { MmsAgentExecutionService } from './MmsAgentExecutionService'
 import { createScheduledAgentRunner } from '../automations/scheduledAgent'
@@ -37,6 +38,7 @@ export class MmsProfilePlatform {
   readonly workflowIntegrations: MmsWorkflowIntegrations
   readonly workflowTools: MmsWorkflowTools
   readonly workflowAgents: MmsWorkflowAgents
+  readonly workflowBrowser: MmsWorkflowBrowser
   readonly chats: AgentChatService
   readonly chatResources: ChatResourceService
   readonly agentRuns: MmsAgentExecutionService
@@ -74,12 +76,13 @@ export class MmsProfilePlatform {
     this.workflowIntegrations = new MmsWorkflowIntegrations(services, async (context) => (await this.workflowRuns.runtime.get(context.runId!, { profileId })).manifest)
     this.workflowTools = new MmsWorkflowTools(services, async (context) => (await this.workflowRuns.runtime.get(context.runId!, { profileId })).manifest)
     this.workflowAgents = new MmsWorkflowAgents(services, async (context) => (await this.workflowRuns.runtime.get(context.runId!, { profileId })).manifest)
+    this.workflowBrowser = new MmsWorkflowBrowser(() => services.agentBrowser)
     this.workflowRuns = new MmsWorkflowCoordinator({ profileId, profileRoot, registry: this.workflowDefinitions,
       // A run started from the Library or the CLI is held to its thread's mode, else the profile default (#338).
       defaultPermissionMode: (threadId) => services.orchestrator.scheduledCreatorCeiling(threadId),
       incognitoThread: (threadId) => services.orchestrator.isIncognito(threadId),
       threads: services.threads, projects: services.projects,
-      adapters: { agent: this.workflowAgents.agent, tool: this.workflowTools.adapter, mcp: this.workflowIntegrations.mcp, skill: this.workflowIntegrations.skill },
+      adapters: { agent: this.workflowAgents.agent, tool: this.workflowTools.adapter, mcp: this.workflowIntegrations.mcp, skill: this.workflowIntegrations.skill, browser: this.workflowBrowser.adapter },
       prepareExecution: async (request, record) => {
         const prepared = await this.workflowIntegrations.prepare(request, record)
         const tools = this.workflowTools.prepare(request, record, prepared.installationPolicy)
@@ -101,6 +104,7 @@ export class MmsProfilePlatform {
     this.onDispose(() => this.workflowIntegrations.dispose())
     this.onDispose(() => this.workflowTools.dispose())
     this.onDispose(() => this.workflowAgents.dispose())
+    this.onDispose(() => this.workflowBrowser.dispose())
     this.workflowChat = new MmsWorkflowChatBridge({ profileId, profileRoot, threads: services.threads, resolver: this.workflowInvocation, runs: this.workflowRuns,
       cancelled: (invocationId) => services.runEngine.queue.workflowCancelled(invocationId),
       skillMode: async (name) => {
