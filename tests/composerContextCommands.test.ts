@@ -27,7 +27,6 @@ import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
 import { getDefaultSettings } from '../src/shared/settings'
 import { latestModelHeadEntryId } from '../src/mms/orchestrator/sliceRecentExchanges'
 import type { ChatMessage } from '../src/shared/types'
-import { mutateDurableQueue } from '../src/mms/queue/durableQueue'
 import { enqueueMessage } from '../src/mms/queue/ThreadMessageQueue'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 
@@ -299,9 +298,8 @@ describe('a message sent while the context compacts', () => {
     const finish = controlled(harness as never)
     const compaction = compactNow(orch, thread.id)
     await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    // Serialized in SQLite via RunEngine.runCompaction, never a queue-hold.json sidecar.
+    // The hold is the compaction's run (`runs`): every reader of the run database sees it.
     expect(engine.getActiveRun(thread.id)?.source).toBe('compact')
-    expect(existsSync(join(store.getThreadDir(thread.id), 'queue-hold.json'))).toBe(false)
 
     const response = await orch.send('sent while compacting', false, { threadId: thread.id, clientRequestId: 'held-1' })
     expect(response).toMatchObject({ queued: true, queueItem: { content: 'sent while compacting' } })
@@ -383,8 +381,8 @@ describe('a message sent while the context compacts', () => {
 
 describe('a compaction left open at startup', () => {
   it('settles the open compaction row as interrupted and drains the pending queue', async () => {
-    const { orch, thread, store, prompts } = await setup()
-    mutateDurableQueue(store, thread.id, (items) => enqueueMessage(items, { threadId: thread.id, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
+    const { orch, thread, store, engine, prompts } = await setup()
+    engine.queue.mutate(thread.id, (items) => enqueueMessage(items, { threadId: thread.id, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
     store.mutateThreadData(thread.id, () => ({
       messages: [
         { id: 'u1', role: 'user', content: 'hello', timestamp: new Date().toISOString() },

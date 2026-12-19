@@ -8,6 +8,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
+- An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
+- Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.

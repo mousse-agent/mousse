@@ -167,7 +167,11 @@ describe('Pi launcher: credentials', () => {
     for (const match of body.matchAll(/provider==="([\w-]+)"\)return\[([^\]]*)\]/g))
       table[match[1]] = match[2].split(',').map((item) => item.startsWith('"') ? JSON.parse(item) : constant(item)!)
     const map = /\{([^{}]*)\}\[provider\]/.exec(body)![1]
-    for (const match of map.matchAll(/(?:"([\w-]+)"|([\w]+)):"([A-Z0-9_]+)"/g)) table[match[1] ?? match[2]] = [match[3]]
+    for (const match of map.matchAll(/(?:"([\w-]+)"|([\w]+)):(?:"([A-Z0-9_]+)"|\[([^\]]+)\])/g)) {
+      table[match[1] ?? match[2]] = match[3]
+        ? [match[3]]
+        : match[4].split(',').map((item) => JSON.parse(item.trim()) as string)
+    }
     expect(Object.keys(table).length).toBeGreaterThan(30)
     expect(table).toEqual(PI_PROVIDER_ENV_KEYS)
     // Anthropic's federation identity is read beside the table (`getAnthropicFederation`).

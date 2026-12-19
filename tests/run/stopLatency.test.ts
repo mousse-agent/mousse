@@ -15,7 +15,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -96,7 +95,7 @@ describe('Stop latency', () => {
       if (state.threadId === thread.id) phases.push(state.phase)
     })
     const running = () => d.orch.getOrCreateSession(thread.id).isTurnRunning()
-    const pending = () => readDurableQueue(d.store, thread.id).filter((item) => item.state === 'pending').map((item) => item.content)
+    const pending = () => d.engine.queue.list(thread.id).filter((item) => item.state === 'pending').map((item) => item.content)
     return { d, adapter, thread, phases, running, pending }
   }
 
