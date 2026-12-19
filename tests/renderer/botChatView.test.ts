@@ -708,6 +708,25 @@ describe('landing on a message', () => {
     expect(await useBotsStore.getState().loadOlder('inbox')).toBe('exhausted')
   })
 
+  it('a chat that could not be read again does not call a newer message gone', async () => {
+    const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
+    const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')
+    dismissToast()
+    fake.chats.inbox = [message(1), message(2)]
+    await open()
+    // A reply came while the chat was not read; reading it again fails as its link is opened.
+    fake.chats.inbox = [...fake.chats.inbox, message(3)]
+    vi.mocked(fake.client.messages).mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { await openBotMessage('inbox', 'm3') })
+    await settle()
+    expect(isToastShown('bot-message-gone')).toBe(false)
+    expect(await useBotsStore.getState().findMessage('inbox', 'm3')).toBe('failed')
+    // Read again, it is there.
+    await act(async () => { await useBotsStore.getState().loadChat('inbox') })
+    expect(useBotsStore.getState().chats.inbox).toMatchObject({ loaded: true })
+    expect(await useBotsStore.getState().findMessage('inbox', 'm3')).toBe('found')
+  })
+
   it('one landing at a time: a newer one, or leaving the chat, stops one still loading, which neither lights nor says gone', async () => {
     const { openBotMessage } = await import('../../src/renderer/lib/botMessageLink')
     const { dismissToast, isToastShown } = await import('../../src/renderer/components/ui/Toast')

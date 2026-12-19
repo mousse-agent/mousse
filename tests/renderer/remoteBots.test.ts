@@ -749,13 +749,34 @@ describe('a bot whose computer is offline', () => {
     vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
     await open(away(), [message(1), message(2)])
     const store = useBotsStore.getState
-    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ loaded: true, stale: true, hasMore: false })
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ loaded: true, stale: true })
     expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
     expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('failed')
     expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
     vi.mocked(fake.client.messages).mockImplementation(original)
     await act(async () => store().loadChat('n_laptop:b_inbox'))
     expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false })
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
+  })
+  it('finds an older message in the copy kept here past its newest page', async () => {
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
+    await open(away(), Array.from({ length: 70 }, (_, index) => message(index + 1)))
+    expect(await useBotsStore.getState().findMessage('n_laptop:b_inbox', 'm5')).toBe('found')
+  })
+})
+
+describe('a page of its chat cut short to fit one reply', () => {
+  it('reads on past a short page, and calls a message gone only once a page brings nothing older', async () => {
+    // Long replies fill the reply before a page of messages does: each page holds only the newest three.
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const answer = await original(botId, page)
+      return { ...answer, messages: answer.messages.slice(-3) }
+    })
+    await open(remote(), Array.from({ length: 10 }, (_, index) => message(index + 1)))
+    const store = useBotsStore.getState
+    expect(await store().findMessage('n_laptop:b_inbox', 'm1')).toBe('found')
     expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
   })
 })
