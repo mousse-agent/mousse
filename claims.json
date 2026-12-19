@@ -116,6 +116,18 @@
       "expiresAt": "2026-12-18T22:52:43.105Z"
     },
     {
+      "task": "fix-side-panel-close-blank-space",
+      "session": "Aeonix-756de7",
+      "machine": "Aeonix",
+      "branch": "fix-side-panel-close-blank-space",
+      "paths": [
+        "src/renderer/chat/components/agent-elements/virtual/end-follower.ts",
+        "tests/fixtures/thread-open-blank"
+      ],
+      "claimedAt": "2026-12-19T06:25:08.768Z",
+      "expiresAt": "2026-12-19T08:25:08.768Z"
+    },
+    {
       "task": "groups-hosted-create-stall",
       "session": "animatrix-k-daac6e",
       "machine": "animatrix-k",
