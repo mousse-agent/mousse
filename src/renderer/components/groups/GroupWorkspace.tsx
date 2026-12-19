@@ -285,7 +285,12 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
       {whole && <GroupTransfer view={view} />}
       {whole && <GroupDevices view={view} />}
       {whole && state.botOps && !group.hosted && (
-        <GroupBots view={view} localBots={localBots} onChanged={() => void state.refresh()} />
+        <GroupBots
+          view={view}
+          localBots={localBots}
+          online={online}
+          onChanged={() => void state.refresh()}
+        />
       )}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
