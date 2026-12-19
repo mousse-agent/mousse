@@ -11,6 +11,7 @@ import type { DelegateTaskInput, DelegationToolHost } from '../../src/mms/run/mc
 import type { PermissionLimits } from '../../src/shared/permissionMode'
 import { adapterDriver } from '../../src/mms/run/testkit/harness'
 import { ANTIGRAVITY_CAPABILITIES } from '../../src/mms/harness/acp/presets/antigravity'
+import { ACP_BASE_CAPABILITIES } from '../../src/mms/harness/acp/capabilities'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { CODEX_CAPABILITIES } from '../../src/mms/harness/drivers/codex/adapter'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
@@ -64,9 +65,12 @@ describe('subagent target preflight table', () => {
     ['claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, false, null],
     ['codex', CODEX_CAPABILITIES, true, null],
     ['codex', CODEX_CAPABILITIES, false, null],
-    // Antigravity cannot hold a child read-only; any other child can be.
-    ['antigravity', ANTIGRAVITY_CAPABILITIES, true, 'shared_unsupported_for_provider'],
-    ['antigravity', ANTIGRAVITY_CAPABILITIES, false, null]
+    // Antigravity asks Mousse before every tool, so its read-only child is held read-only (`acp/readOnlyChild.ts`).
+    ['antigravity', ANTIGRAVITY_CAPABILITIES, true, null],
+    ['antigravity', ANTIGRAVITY_CAPABILITIES, false, null],
+    // Any other ACP agent cannot hold a child read-only; any other child can be.
+    ['acp', ACP_BASE_CAPABILITIES, true, 'shared_unsupported_for_provider'],
+    ['acp', ACP_BASE_CAPABILITIES, false, null]
   ] as const)('%s, read-only %s', (driver, capabilities, readOnly, code) => {
     expect(subagentTargetRefusal(capabilities, driver, readOnly)?.code ?? null).toBe(code)
   })
@@ -98,7 +102,8 @@ describe('delegated child policy', () => {
       return 'Delegated.'
     })
     const claude = new ScriptedAdapter('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, onChild)
-    const antigravity = new ScriptedAdapter('antigravity', ANTIGRAVITY_CAPABILITIES, async () => 'Looked.')
+    // An agent Mousse cannot hold read-only: an ACP agent's capabilities, in the seeded agent entry the daemon has.
+    const antigravity = new ScriptedAdapter('antigravity', ACP_BASE_CAPABILITIES, async () => 'Looked.')
     // `parentLimits` makes the parent's provider unable to enforce some mode, so its runs are bound to a stricter one.
     const d = parentLimits
       ? phase6Daemon(home, [claude, antigravity], { drivers: [adapterDriver(parent, { runtime: { permissionLimits: () => parentLimits } })] })
@@ -112,7 +117,7 @@ describe('delegated child policy', () => {
   const delegate = (delegation: DelegationToolHost, patch: Partial<DelegateTaskInput>, id: string) =>
     delegation.delegateTask({ prompt: 'Look at it', workspace: 'shared', role: 'research', instanceId: 'claude', ...patch }, { toolCallId: id }) as Promise<Record<string, unknown>>
 
-  it('refuses a child that would inherit an Antigravity parent selection', async () => {
+  it('refuses a read-only child that would inherit a parent selection that cannot be held read-only', async () => {
     const { d, thread } = daemon(async () => undefined)
     const refusalFor = (instanceId?: string, readOnly = true) =>
       (d.orch as unknown as { delegationRefusal(parent: string, instanceId: string | undefined, readOnly: boolean): Promise<unknown> }).delegationRefusal(thread.id, instanceId, readOnly)
@@ -177,7 +182,7 @@ describe('delegated child policy', () => {
     expect(turnsOf(started.grandchild.childThreadId).at(-1)?.input.permissionMode).toBe('accept_edits')
   }, 60_000)
 
-  it('a shared child switched to Antigravity is refused on its next turn, and an isolated one is not', async () => {
+  it('a shared child switched to an agent that cannot be held read-only is refused on its next turn, and an isolated one is not', async () => {
     const started: Record<string, { childThreadId: string; childRunId: string }> = {}
     const { d, claude, antigravity, thread } = daemon(async (delegation) => {
       started.shared = await delegate(delegation, { workspace: 'shared', role: 'research', readOnly: true }, 'shared') as never
@@ -189,7 +194,7 @@ describe('delegated child policy', () => {
       d.orch.setThreadModelOverride(child.childThreadId, { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'agent' })
 
     const shared = await d.orch.send('Look again', false, { threadId: started.shared.childThreadId, clientRequestId: 'again-shared' }).catch((error: Error) => error)
-    // Nothing ran on Antigravity (it would have had write access), and the reason is on the thread.
+    // Nothing ran on that agent (it would have had write access), and the reason is on the thread.
     expect(antigravity.turns.filter((turn) => turn.input.threadId === started.shared.childThreadId)).toEqual([])
     expect(JSON.stringify(shared) + d.orch.getMessagesForPersistence(started.shared.childThreadId).map((message) => message.content).join('\n')).toContain('cannot run a read-only subagent')
     expect(claude.turns.filter((turn) => turn.input.threadId === started.shared.childThreadId)).toHaveLength(1)
