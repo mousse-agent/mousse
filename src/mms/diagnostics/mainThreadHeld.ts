@@ -1,6 +1,8 @@
 /**
- * How long this process's main thread has been held, summed: the stall watch's heartbeat (`daemonStallWatch.ts`), due
- * every `intervalMs`, adds how late each beat came once that is over `LATE_MS`. A turn's boundary (`turnBoundary.ts`)
+ * A lower bound on how long this process's main thread has been held, summed: the stall watch's heartbeat
+ * (`daemonStallWatch.ts`), due every `intervalMs`, adds how late each beat came once that is over `LATE_MS`, so a hold
+ * under about `intervalMs + LATE_MS` (300 ms) counts as 0 and each counted hold reads up to `intervalMs` (250 ms) short.
+ * A turn's boundary (`turnBoundary.ts`)
  * reads it at each mark, with a hold still under way counted up to then, so a hold counts in the phase it fell in.
  * Undefined where no heartbeat runs. No timer of its own; nothing waits for it.
  */
@@ -21,7 +23,7 @@ export function mainThreadBeatStopped(): void {
   beat = undefined
 }
 
-/** Milliseconds the main thread was held since the heartbeat started, up to `now`; undefined where none runs. */
+/** At least how many milliseconds the main thread was held since the heartbeat started, up to `now`; undefined where none runs. */
 export function mainThreadHeldMs(now = performance.now()): number | undefined {
   return beat && beat.heldMs + lateBy(beat, now)
 }

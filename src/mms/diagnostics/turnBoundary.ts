@@ -14,9 +14,11 @@ import { mainThreadHeldMs } from './mainThreadHeld'
  * A phase runs from one mark to the next (`turnBoundaryMark`), named by the mark that ends it. Each lists its
  * milliseconds and, when it has any, its Git commands: how many were started (`git`), their summed lifetimes (`gitMs`),
  * the time the caller spent synchronously starting or dispatching them (`spawnMs`), and the commands run synchronously
- * and the time they held it (`sync`, `syncMs`); the time spent waiting for a repository's lease (`leaseMs`); and how
- * long the service's main thread was held (`heldMs`, from the stall watch's heartbeat, `mainThreadHeld.ts`; the line
- * has the total wherever that watch runs). A command belongs to the phase it started in. The provider's phases end with
+ * and the time they held it (`sync`, `syncMs`); the time spent waiting for a repository's lease (`leaseMs`); and a
+ * lower bound on how long the service's main thread was held (`heldMs`, from the stall watch's heartbeat,
+ * `mainThreadHeld.ts`: it counts only how late each 250 ms beat came, and only lateness over 50 ms, so a hold under
+ * about 300 ms counts as 0 and a counted hold reads up to 250 ms short; the line has the total wherever that watch
+ * runs). A command belongs to the phase it started in. The provider's phases end with
  * `firstOutput` (its first thinking, tool call or text) and `firstText`, marked from the events every provider streams
  * (`turnBoundaryOutput`), after the marks the provider makes itself (Claude's `prompt`, `firstFrame`, `messageStart`,
  * Codex's `codex:…`). `waitedMs` is the time from the run's request, or for a bot's chat turn from its owner's message,
@@ -80,17 +82,13 @@ export async function inTurnBoundary<T>(
 ): Promise<T> {
   const requestedAt = turn.requestedAt ? Date.parse(turn.requestedAt) : NaN
   const state: TurnScope = { threadId: turn.threadId, ...(turn.runId ? { runId: turn.runId } : {}), ...(Number.isFinite(requestedAt) ? { requestedAt } : {}), log }
-  const previous = turns.get(turn.threadId)
   turns.set(turn.threadId, state)
   open(state, 'start')
   try {
     return await scope.run(state, work)
   } finally {
     if (state.boundary) close(state, state.boundary.edge === 'start' ? 'beforeProvider' : 'settled')
-    if (turns.get(turn.threadId) === state) {
-      if (previous) turns.set(turn.threadId, previous)
-      else turns.delete(turn.threadId)
-    }
+    if (turns.get(turn.threadId) === state) turns.delete(turn.threadId)
   }
 }
 
