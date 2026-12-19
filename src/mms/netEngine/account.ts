@@ -79,6 +79,8 @@ export interface AccountPort {
   reset?(identity: string): void
   /** This computer's name, as the account's other computers and phones show it (`account.label`). */
   label?(): string
+  /** Called when `account.devices` reports display labels (`account.label`) for other computers on the account. */
+  computerLabels?(labels: ReadonlyArray<{ identity: string; label: string }>): void
 }
 
 /**
@@ -633,6 +635,11 @@ export class EngineAccount {
     // The helper says now that Plus takes approvals (a newer Plus since an Allow was refused): offer them again.
     if (this.sharedAllow === 'supported') this.sharedRefused = false
     this.computers = computersOf(devices)
+    const labelled = this.computers.flatMap((computer) => {
+      const label = computer.label ? accountLabel(computer.label) : ''
+      return computer.identity && label ? [{ identity: computer.identity, label }] : []
+    })
+    if (labelled.length) this.port?.computerLabels?.(labelled)
     if (pending) {
       this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
       // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read

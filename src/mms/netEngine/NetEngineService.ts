@@ -2899,7 +2899,18 @@ export class NetEngineService implements EngineDirectoryPort {
         }
       },
       // What the account's other computers and phones call this one (`account.label`, account trust §16).
-      label: () => this.selfName()
+      label: () => this.selfName(),
+      computerLabels: (labels) => {
+        let updated = false
+        for (const { identity, label } of labels) {
+          const row = peers.byEndpoint(identity)
+          if (row && row.source === 'account' && row.name !== label) {
+            peers.update(row.localId, { name: label })
+            updated = true
+          }
+        }
+        if (updated) this.changed()
+      }
     })
     const access: EngineAccess = new EngineAccess({
       peers,
