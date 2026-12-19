@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A device paired with IP now connects right away instead of showing offline until Mousse restarts.
 - The phone app lists archived threads under Archived again, not with the open ones.
 - A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
 - A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
