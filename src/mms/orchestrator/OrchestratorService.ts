@@ -100,7 +100,7 @@ import { EventEmitter } from 'events'
 import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
-import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from '../run/delegation/sources'
+import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
 import { childBusy, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
@@ -196,10 +196,12 @@ import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
 import { RunTimeLimits } from './RunTimeLimits'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
-import { isRunningSubagent, isWorkingSubagent, type BackgroundTaskNoticeItem, type SubagentNoticeItem, type SubagentSummary } from '../../shared/subagents'
+import { isRunningSubagent, isWorkingSubagent, SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type BackgroundTaskNoticeItem, type SubagentForkRefusalCode, type SubagentForkRequest, type SubagentForkResult, type SubagentNoticeItem, type SubagentSummary, type SubagentTakeawayCancelRequest, type SubagentTakeawayCancelResult, type SubagentTakeawayRequest, type SubagentTakeawayResult } from '../../shared/subagents'
 import type { SettleNoticeItem } from '../../shared/settleNotice'
-import type { DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
+import type { DelegationFork, DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/RunEngine'
 import { latestModelHeadEntryId, sliceRecentExchanges, type SliceTransferBlock } from './sliceRecentExchanges'
+import { buildSubagentForkPrompt, resolveForkPoint, takeawayBlock } from './subagentFork'
+import { forkOriginOf, isTakeawayTransfer, subagentForkOf, takeawayOf } from '../run/delegation/forkedSubagent'
 import { nestedUnderSubagentOrBackground, stoppedReplyText, TranscriptAssembler, unshownReplyText } from '../run/transcript/TranscriptAssembler'
 import { forkStrategy, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
 import {
@@ -438,7 +440,7 @@ import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
 import { ResourceLifecycleError } from '../lifecycle/ResourceLifecycleStore'
 import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError, type AppErrorShape } from '../../shared/errors'
-import { INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
+import { INCOGNITO_FORK_REFUSAL, INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
 import { isIncognitoThread, isLocalOnlyThread, ownBotOf, sideChatsOf, subagentDescendants } from '../../shared/threadLineage'
 import { isThreadExpired } from '../../shared/threadExpiry'
 import { ComputerUseDriver } from '../computerUse/ComputerUseDriver'
@@ -10272,7 +10274,7 @@ export class OrchestratorService extends EventEmitter {
     claimedTransferIds: string[]
     transferMeta: Map<string, Record<string, unknown>>
     markers: Array<{
-      kind: 'fork' | 'merge_back' | 'switch'
+      kind: 'fork' | 'merge_back' | 'takeaway' | 'switch'
       transfer?: TransferRecord
       fromRef: ProviderRef | null
       strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
@@ -10295,7 +10297,7 @@ export class OrchestratorService extends EventEmitter {
       block.replace(/^<recent_conversation>\n/, '').replace(/\n<\/recent_conversation>$/, '')
 
     const markers: Array<{
-      kind: 'fork' | 'merge_back' | 'switch'
+      kind: 'fork' | 'merge_back' | 'takeaway' | 'switch'
       transfer?: TransferRecord
       fromRef: ProviderRef | null
       strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
@@ -10312,9 +10314,15 @@ export class OrchestratorService extends EventEmitter {
       const claimed = engine.claimPendingTransfers({ threadId, attemptId: input.attemptId, mode: input.mode })
       claimedTransferIds = claimed.map((transfer) => transfer.transferId)
       const fork = claimed.find((transfer) => transfer.type === 'fork')
-      const merges = claimed.filter((transfer) => transfer.type === 'merge_back')
+      const merges = claimed.filter((transfer) => transfer.type === 'merge_back' && !isTakeawayTransfer(transfer))
+      const takeaways = claimed.filter(isTakeawayTransfer)
 
       const mergeBlocks: SliceTransferBlock[] = []
+      // A subagent's takeaways (issue #3456): its words as written, attributed to it, with no history of its own.
+      for (const takeaway of takeaways) {
+        mergeBlocks.push(takeawayBlock(takeaway, this.titleOf(takeaway.sourceThreadId)))
+        markers.push({ kind: 'takeaway', transfer: takeaway, fromRef: null, strategy: 'fork_delta_summary', selectedItems: 1, omittedItems: 0 })
+      }
       const mergeBudget = merges.length > 0 ? Math.max(4_000, Math.floor(budgetChars / Math.max(1, merges.length + (fork ? 1 : 0)))) : budgetChars
       for (const merge of merges) {
         const fromOrdinal = Number(merge.payload.fromOrdinal ?? 1)
@@ -10339,7 +10347,33 @@ export class OrchestratorService extends EventEmitter {
         })
       }
 
-      if (fork) {
+      const subagentFork = fork ? subagentForkOf(fork) : undefined
+      if (fork && subagentFork) {
+        // A forked subagent always gets a portable copy, up to the message its fork named (issue #3456).
+        transferMeta.set(fork.transferId, { forkStrategy: 'portable' })
+        const sourceMessages = this.getMessagesForPersistence(fork.sourceThreadId)
+        const headKept = subagentFork.headEntryId === null || sourceMessages.some((message) => message.id === subagentFork.headEntryId)
+        // The named message was removed since (an undo, an edit): the copy ends with the fork's run instead.
+        const messages = headKept ? sourceMessages : this.threadMessagesInOrdinalRange(fork.sourceThreadId, { throughOrdinal: fork.sourceRunOrdinal })
+        const built = buildSubagentForkPrompt({
+          messages,
+          headEntryId: headKept ? subagentFork.headEntryId : latestModelHeadEntryId(messages),
+          ...(subagentFork.excerpt ? { excerpt: subagentFork.excerpt } : {}),
+          budgetChars,
+          sourceLabel: this.titleOf(fork.sourceThreadId) ?? fork.sourceThreadId
+        })
+        promptPrefix = [built.promptBlock, ...(mergeBlocks.length ? [sliceRecentExchanges({ messages: [], budgetChars, transfers: mergeBlocks }).promptBlock] : [])].filter(Boolean).join('\n\n')
+        replaceHistory = true
+        historyHandedOver = true
+        markers.push({
+          kind: 'fork',
+          transfer: fork,
+          fromRef: null,
+          strategy: 'full_summary',
+          selectedItems: built.includedEntryIds.length,
+          omittedItems: built.omittedCount
+        })
+      } else if (fork) {
         const sourceRun = engine.getRun(String(fork.payload.sourceRunId ?? ''))
         const sourceRef = sourceRun?.activeAttemptId ? engine.store.getAttempt(sourceRun.activeAttemptId)?.providerRef ?? null : null
         let branched: ProviderRef | null = null
@@ -10524,7 +10558,8 @@ export class OrchestratorService extends EventEmitter {
 
   private async seedForkWorkspace(threadId: string, projectPath: string, threadDir: string, signal?: AbortSignal, lease?: ThreadSession['executionLease'], nameFrom?: string, onStep?: (step: TurnSetupStep) => void): Promise<void> {
     const engine = this.runEngine
-    const fork = engine.transfers.listPending(threadId, 'fork')[0]
+    // A forked subagent's workspace is its delegation's (`seedSubagentWorkspace`), never a copy of the fork point's code.
+    const fork = engine.transfers.listPending(threadId, 'fork').find((transfer) => !subagentForkOf(transfer))
     const manager = new ThreadWorkspaceManager(threadDir)
     const retirePin = () => retireForkCheckpoint(threadId, threadDir).catch((error: unknown) => {
       console.warn('Fork checkpoint could not be retired', { threadId, error })
@@ -10601,7 +10636,7 @@ export class OrchestratorService extends EventEmitter {
   private recordTransferMarkers(
     session: ThreadSession,
     markers: ReadonlyArray<{
-      kind: 'fork' | 'merge_back' | 'switch'
+      kind: 'fork' | 'merge_back' | 'takeaway' | 'switch'
       transfer?: TransferRecord
       fromRef: ProviderRef | null
       strategy: 'native_resume' | 'full_summary' | 'fork_delta_summary'
@@ -10648,7 +10683,7 @@ export class OrchestratorService extends EventEmitter {
         id: uuidv4(),
         role: 'assistant',
         kind: 'context_handoff',
-        content: entry.kind === 'fork' ? `Forked from ${sourceName}` : `Merged back from ${sourceName}`,
+        content: entry.kind === 'fork' ? `Forked from ${sourceName}` : entry.kind === 'takeaway' ? `Takeaways from ${sourceName}` : `Merged back from ${sourceName}`,
         contextHandoff,
         timestamp: new Date().toISOString(),
         turnId
@@ -10745,6 +10780,22 @@ export class OrchestratorService extends EventEmitter {
       return { started: false as const, code: 'read_only_needs_folder' as const, message: 'This thread has no folder, so a read-only subagent could not be held read-only here. Leave readOnly out, or start it from a thread in a project.' }
     const preflight = await this.delegationRefusal(parentThreadId, instanceId, input.readOnly === true)
     if (preflight && 'started' in preflight) return preflight
+    // A forked subagent (issue #3456) is pinned to what it runs on now, and starts with the caller's conversation.
+    let fork: DelegationFork | undefined
+    if (input.fork) {
+      const spec = this.subagentForkSpec(parentThreadId, {
+        origin: 'agent',
+        ...(input.fork.headEntryId !== undefined ? { headEntryId: input.fork.headEntryId } : {}),
+        ...(input.fork.atRunOrdinal !== undefined ? { atRunOrdinal: input.fork.atRunOrdinal } : {}),
+        ...(input.fork.excerpt ? { excerpt: { text: input.fork.excerpt } } : {}),
+        instanceId: resolved?.instanceId,
+        model: resolved?.model || model,
+        effort: input.effort,
+        readOnly: input.readOnly === true
+      })
+      if (!spec.ok) return { started: false as const, code: spec.code, message: spec.message }
+      fork = spec.fork
+    }
     const title = input.title?.trim() || undefined
     let accepted: Awaited<ReturnType<RunEngine['requestDelegation']>>
     try {
@@ -10753,9 +10804,10 @@ export class OrchestratorService extends EventEmitter {
         parentRunId,
         clientRequestId: delegationRequestKey(parentThreadId, parentRunId, call.toolCallId),
         prompt: input.prompt,
-        instanceId,
-        model,
-        effort: input.effort,
+        instanceId: fork?.instanceId ?? instanceId,
+        model: fork?.model ?? model,
+        effort: fork ? fork.effort : input.effort,
+        ...(fork ? { fork } : {}),
         role,
         workspace: input.workspace,
         ...(input.readOnly ? { readOnly: true } : {}),
@@ -10784,6 +10836,199 @@ export class OrchestratorService extends EventEmitter {
         ? 'Started in a worktree of its own, not your folder: this computer gives every subagent one. Mousse sends you the result when it finishes; end your turn.'
         : 'Started. Mousse sends you the result when it finishes; end your turn.'}${preflight?.notice ? ` ${preflight.notice}` : ''}`
     }
+  }
+
+  /**
+   * Where a forked subagent of `parentThreadId` starts and what it is pinned to (issue #3456), or why it cannot start.
+   * Nothing is created here. The fork ends after a finished run of the parent (`resolveForkPoint`); the agent, model and
+   * level are the ones named (else the parent's, resolved now) and must be able to run now: one that is not offered,
+   * signed out or at its usage limit is refused, never replaced. An incognito chat never copies its conversation out.
+   */
+  private subagentForkSpec(parentThreadId: string, input: {
+    origin: 'direct' | 'agent'
+    headEntryId?: string
+    atRunOrdinal?: number
+    excerpt?: { text: string; messageId?: string }
+    instanceId?: string
+    model?: string
+    effort?: string
+    readOnly: boolean
+  }): { ok: true; fork: DelegationFork } | { ok: false; code: SubagentForkRefusalCode; message: string } {
+    if (this.isIncognito(parentThreadId)) return { ok: false, code: 'incognito', message: INCOGNITO_FORK_REFUSAL }
+    let instanceId = input.instanceId
+    let model = input.model
+    let effort = input.effort
+    if (!instanceId || !model) {
+      try {
+        const own = this.resolvedForThread(parentThreadId)
+        instanceId ??= own.instanceId
+        if (!model) {
+          model = own.model
+          effort ??= own.effort
+        }
+      } catch {
+        return { ok: false, code: 'instance_unavailable', message: 'This thread has no agent and model to fork with: name instanceId and model.' }
+      }
+    }
+    const limitedUntil = this.usageLimits().limitUntil(instanceId!, model)
+    if (limitedUntil)
+      return { ok: false, code: 'usage_limited', message: `${instanceId} is at its usage limit for ${model} until ${limitedUntil}. Nothing was started; choose another model or account, or wait.` }
+    const engine = this.runEngine
+    const point = resolveForkPoint({
+      runs: engine.listRuns(parentThreadId),
+      messages: this.getMessagesForPersistence(parentThreadId),
+      committedHead: (runId) => {
+        const run = engine.getRun(runId)
+        return run?.activeAttemptId ? engine.store.getAttempt(run.activeAttemptId)?.providerRef?.headEntryId : undefined
+      },
+      ...(input.headEntryId !== undefined ? { headEntryId: input.headEntryId } : {}),
+      ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal } : {})
+    })
+    if (!point.ok) return point
+    const excerpt = input.excerpt?.text.trim()
+    return {
+      ok: true,
+      fork: {
+        origin: input.origin,
+        sourceThreadId: parentThreadId,
+        sourceRunId: point.sourceRunId,
+        sourceRunOrdinal: point.sourceRunOrdinal,
+        headEntryId: point.headEntryId,
+        ...(excerpt ? { excerpt: { text: excerpt.slice(0, SUBAGENT_FORK_EXCERPT_MAX_CHARS), ...(input.excerpt?.messageId ? { messageId: input.excerpt.messageId } : {}) } } : {}),
+        instanceId: instanceId!,
+        model: model!,
+        ...(effort ? { effort } : {}),
+        readOnly: input.readOnly,
+        forkedAt: new Date().toISOString()
+      }
+    }
+  }
+
+  /**
+   * `subagents.fork` (issue #3456): a person starts a forked subagent from the app, such as a review by another model.
+   * It runs on exactly the named agent, model and level (`subagentForkSpec` refuses one that cannot run now), read-only
+   * unless asked otherwise, with a copy of the conversation up to a finished turn. It starts on its own: no turn of the
+   * parent starts, the parent's queue stays as it is, and its result is never delivered to the parent's agent
+   * (`delegation/forkedSubagent.ts`). The person hands words back with `attachTakeaway`.
+   */
+  async startForkedSubagent(request: SubagentForkRequest): Promise<SubagentForkResult> {
+    const engine = this.runEngine
+    const parentThreadId = request.threadId
+    const clientRequestId = `subagent-fork:${parentThreadId}:${request.clientRequestId ?? uuidv4()}`
+    const prior = engine.store.getReceipt(clientRequestId)
+    if (prior) {
+      const accepted = await engine.requestDelegation({ parentThreadId, parentRunId: '', clientRequestId, prompt: request.prompt, workspace: 'shared', wake: 'always' })
+      return this.forkedSubagentResult(accepted)
+    }
+    const readOnly = request.readOnly !== false
+    const scope = this.threadScope(parentThreadId)
+    const refusal = await this.localModelRefusal(scope, { instanceId: request.instanceId, model: request.model, ...(request.effort ? { effort: request.effort } : {}) }, { unlisted: 'refuse' })
+    if (refusal) return { started: false, code: refusal.code, message: refusal.message }
+    let resolved: { instanceId: string; model: string }
+    try {
+      resolved = this.harness.resolveStored({ instanceId: request.instanceId, model: request.model }, { purpose: 'delegate_task', scope })
+    } catch (error) {
+      return { started: false, code: 'instance_unavailable', message: error instanceof Error ? error.message : String(error) }
+    }
+    if (readOnly && !this.sharedWorkspaceOf(parentThreadId))
+      return { started: false, code: 'read_only_needs_folder', message: 'This thread has no folder, so a read-only review could not be held read-only here. Start it without read-only, or from a thread in a project.' }
+    const spec = this.subagentForkSpec(parentThreadId, {
+      origin: 'direct',
+      ...(request.headEntryId !== undefined ? { headEntryId: request.headEntryId } : {}),
+      ...(request.atRunOrdinal !== undefined ? { atRunOrdinal: request.atRunOrdinal } : {}),
+      ...(request.excerpt ? { excerpt: request.excerpt } : {}),
+      instanceId: resolved.instanceId,
+      model: resolved.model || request.model,
+      ...(request.effort ? { effort: request.effort } : {}),
+      readOnly
+    })
+    if (!spec.ok) return { started: false, code: spec.code, message: spec.message }
+    const preflight = await this.delegationRefusal(parentThreadId, spec.fork.instanceId, readOnly)
+    if (preflight && 'started' in preflight) return { started: false, code: 'instance_unavailable', message: preflight.message }
+    this.requireEffectWorker()
+    const named = request.title?.trim()
+    const base = named || `${spec.fork.model} review`
+    // A title is a subagent's address: an unnamed review takes the next free "<model> review (n)".
+    for (let attempt = 1; ; attempt += 1) {
+      const title = attempt === 1 ? base : `${base} (${attempt})`
+      try {
+        const accepted = await engine.requestDelegation({
+          parentThreadId,
+          parentRunId: spec.fork.sourceRunId,
+          clientRequestId,
+          prompt: request.prompt,
+          instanceId: spec.fork.instanceId,
+          model: spec.fork.model,
+          effort: spec.fork.effort,
+          workspace: readOnly ? 'shared' : 'isolated',
+          ...(readOnly ? { readOnly: true } : {}),
+          wake: 'always',
+          title,
+          accessLevel: 'manage',
+          fork: spec.fork
+        })
+        return this.forkedSubagentResult(accepted)
+      } catch (error) {
+        if (error instanceof TitleTakenRejection && !named && attempt < 50) continue
+        if (error instanceof TitleTakenRejection) return { started: false, code: 'title_taken', message: `You already have a subagent titled "${error.title}". Choose another title.` }
+        if (error instanceof CommandRejection && (error.reason === 'reserved_title' || error.reason === 'bot_subagent_nesting' || error.reason === 'run_not_forkable'))
+          return { started: false, code: error.reason, message: error.message }
+        throw error
+      }
+    }
+  }
+
+  private forkedSubagentResult(accepted: Awaited<ReturnType<RunEngine['requestDelegation']>>): SubagentForkResult {
+    const transfer = this.runEngine.transfers.listForThread(accepted.childThreadId).find((entry) => entry.targetThreadId === accepted.childThreadId && subagentForkOf(entry))
+    const fork = transfer ? subagentForkOf(transfer) : undefined
+    if (!fork) throw new DomainRpcError('conflict', 'That request started a subagent that is not a fork.')
+    return {
+      started: true,
+      delegationId: accepted.delegationId,
+      childThreadId: accepted.childThreadId,
+      childRunId: accepted.childRunId,
+      title: this.titleOf(accepted.childThreadId) ?? null,
+      forkedFrom: forkOriginOf(fork),
+      ...(accepted.replayed ? { replayed: true as const } : {})
+    }
+  }
+
+  /**
+   * `subagents.attachTakeaway` (issue #3456): a subagent's words for its parent, attributed to it, delivered once with
+   * the parent's next sent message and never by a wake or a continue. The parent's queue stays open. A takeaway of the
+   * same subagent that has not been delivered yet is replaced.
+   */
+  async attachSubagentTakeaway(request: SubagentTakeawayRequest): Promise<SubagentTakeawayResult> {
+    const text = request.text.trim()
+    if (!text) return { attached: false, code: 'empty_takeaway', message: 'A takeaway needs some text.' }
+    if (text.length > SUBAGENT_TAKEAWAY_MAX_CHARS)
+      return { attached: false, code: 'takeaway_too_long', message: `A takeaway holds at most ${SUBAGENT_TAKEAWAY_MAX_CHARS} characters; shorten it.` }
+    const model = this.runEngine.delegations.listForChildThread(request.childThreadId)[0]?.model ?? null
+    try {
+      const attached = await this.runEngine.attachTakeaway({
+        parentThreadId: request.threadId,
+        childThreadId: request.childThreadId,
+        text,
+        model,
+        clientRequestId: `subagent-takeaway:${request.threadId}:${request.clientRequestId ?? uuidv4()}`
+      })
+      return { attached: true, takeaway: takeawayOf(attached.transfer), ...(attached.replayed ? { replayed: true as const } : {}) }
+    } catch (error) {
+      if (error instanceof CommandRejection && error.reason === 'not_a_subagent') return { attached: false, code: 'not_a_subagent', message: error.message }
+      throw error
+    }
+  }
+
+  /** `subagents.cancelTakeaway`: removes a takeaway its parent has not taken yet. */
+  async cancelSubagentTakeaway(request: SubagentTakeawayCancelRequest): Promise<SubagentTakeawayCancelResult> {
+    const result = await this.runEngine.cancelTakeaway({ parentThreadId: request.threadId, transferId: request.transferId })
+    if (result.cancelled) return result
+    const message = result.code === 'not_found'
+      ? 'That takeaway is not one of this thread\'s.'
+      : result.code === 'delivering'
+        ? 'That takeaway is being delivered with the message that is starting now.'
+        : 'That takeaway was already delivered or removed.'
+    return { cancelled: false, code: result.code, message }
   }
 
   /**
@@ -11001,8 +11246,8 @@ export class OrchestratorService extends EventEmitter {
    * (`agentModelRefusal`); undefined when the picker offers it, or when the entry cannot be resolved (the
    * caller's own resolution then fails with its reason).
    */
-  private async localModelRefusal(scope: ProviderScope, choice: { instanceId: string; model?: string; effort?: string }) {
-    return agentModelRefusal(agentModelEntries(await this.harness.instances.snapshots(scope)), choice, 'this computer')
+  private async localModelRefusal(scope: ProviderScope, choice: { instanceId: string; model?: string; effort?: string }, options: { unlisted?: 'refuse' | 'leave' } = {}) {
+    return agentModelRefusal(agentModelEntries(await this.harness.instances.snapshots(scope)), choice, 'this computer', options)
   }
 
   /** The computer `ref` names among the user's other computers: its id, or its name (any case). */
@@ -18187,7 +18432,7 @@ export class OrchestratorService extends EventEmitter {
       // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
-      const transferMode = opts?.source === 'provider-continuation' ? 'join' : 'submit'
+      const transferMode = transferModeOf(opts?.source)
       preparedTransfers = await this.prepareTurnTransfers({
         session, runId: engineRunId, attemptId: activeAttemptId, mode: transferMode,
         resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning

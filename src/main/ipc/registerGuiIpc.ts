@@ -17,7 +17,7 @@ import { handleGpuProcessGone, refreshSoftwareRendering } from '../diagnostics/g
 import { AppError, type AppErrorShape, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
 import { PENDING_CHANGES_ERROR_CODES } from '../../shared/workspace'
 import { registerLinuxWindowResizeIpc } from '../linuxWindowResizeIpc'
-import type { SubagentSummary } from '../../shared/subagents'
+import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, SubagentTakeawayCancelRequest, SubagentTakeawayCancelResult, SubagentTakeawayRequest, SubagentTakeawayResult } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
@@ -3628,6 +3628,9 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ logs: string[] }>('agents.stop', { threadId, agentId })
     return res.logs
   })
+  registerHandler('subagents:fork', async (_e, request: SubagentForkRequest) => guiMms.request<SubagentForkResult>('subagents.fork', request))
+  registerHandler('subagents:attachTakeaway', async (_e, request: SubagentTakeawayRequest) => guiMms.request<SubagentTakeawayResult>('subagents.attachTakeaway', request))
+  registerHandler('subagents:cancelTakeaway', async (_e, request: SubagentTakeawayCancelRequest) => guiMms.request<SubagentTakeawayCancelResult>('subagents.cancelTakeaway', request))
   registerHandler('subagents:stopAll', async (_e, threadId: string) => {
     const res = await guiMms.request<{ ok: boolean }>('subagents.stopAll', { threadId })
     return res.ok

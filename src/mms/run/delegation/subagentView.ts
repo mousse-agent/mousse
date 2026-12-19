@@ -11,6 +11,8 @@ import type { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
 import { stoppedByPerson, TERMINAL_RUN_STATUSES, type DelegationRecord, type RunRecord, type RunStatus } from '../types'
 import { botWorkActivationOf, listBotWork } from './botWork'
+import { forkOriginOf, isTakeawayTransfer, subagentForkOf, takeawayOf } from './forkedSubagent'
+import { ContextTransfers } from '../handoff/Transfers'
 import { childBusyInputs, isChildBusy, type ChildBusyInputs } from './hold'
 import type { RemoteSubagentOverlay } from './remoteSubagents'
 
@@ -195,6 +197,10 @@ function summarize(
   const wakeSet = activity === 'idle' && state === 'done' && sources.hasWake?.(childThreadId) === true
   if (wakeSet) state = 'waiting'
   const waiting = state === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
+  // A forked subagent's origin, and a takeaway of its own still waiting for the parent (issue #3456).
+  const transfers = new ContextTransfers(sources.store).listForThread(childThreadId)
+  const fork = transfers.map((transfer) => (transfer.targetThreadId === childThreadId ? subagentForkOf(transfer) : undefined)).find(Boolean)
+  const takeaway = transfers.filter((transfer) => transfer.sourceThreadId === childThreadId && transfer.status === 'pending' && isTakeawayTransfer(transfer)).at(-1)
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
   return {
     childThreadId,
@@ -213,6 +219,8 @@ function summarize(
     waitingOn: waiting ? waitingOn(sources, childThreadId, visited) : [],
     ...(wakeSet ? { wakeSet: true as const } : {}),
     tasks,
+    ...(fork ? { forkedFrom: forkOriginOf(fork) } : {}),
+    ...(takeaway ? { pendingTakeaway: takeawayOf(takeaway) } : {}),
     ...(remote
       ? {
           computer: {

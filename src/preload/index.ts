@@ -54,7 +54,7 @@ import type {
 } from '../shared/extensions/types'
 import type { MousseExtensionSessionInfo } from '../shared/extensions/sdk'
 import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
-import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
+import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, SubagentsUpdatedEvent, SubagentTakeawayCancelRequest, SubagentTakeawayCancelResult, SubagentTakeawayRequest, SubagentTakeawayResult } from '../shared/subagents'
 import type { AgentWorkflowAgentLog } from '../shared/agentWorkflow'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
@@ -672,6 +672,11 @@ const api = {
   subagents: {
     list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),
     stopAll: (threadId: string): Promise<boolean> => invoke('subagents:stopAll', threadId),
+    /** Start a forked subagent of a thread, such as a review by another model (issue #3456); a refusal is `started: false`. */
+    fork: (request: SubagentForkRequest): Promise<SubagentForkResult> => invoke('subagents:fork', request),
+    /** Hand a subagent's takeaway to its parent's next message (replaces one not delivered yet). */
+    attachTakeaway: (request: SubagentTakeawayRequest): Promise<SubagentTakeawayResult> => invoke('subagents:attachTakeaway', request),
+    cancelTakeaway: (request: SubagentTakeawayCancelRequest): Promise<SubagentTakeawayCancelResult> => invoke('subagents:cancelTakeaway', request),
     onUpdated: (cb: (payload: SubagentsUpdatedEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: SubagentsUpdatedEvent) => cb(payload)
       ipcRenderer.on('subagents:updated', handler)

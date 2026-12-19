@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
+import type { SubagentForkOrigin } from '../../shared/subagents'
 import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
 import { reservedAddressTitle } from './addressing'
@@ -12,6 +13,7 @@ import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } f
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
+import { DIRECT_FORK_DELEGATION_PREFIX, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
 import { RemoteExpiryRecords } from './delegation/remoteExpiry'
@@ -336,7 +338,18 @@ export interface DelegationRequest {
    * stand-in with no `turn.start`; a `remote_subagents` row binds it to the run there instead.
    */
   remote?: RemoteDelegationTarget
+  /**
+   * A forked subagent (issue #3456): the child starts with a bounded copy of the parent's conversation up to a finished
+   * run, carried by a `fork` transfer into the child that its first turn claims. With `origin: 'direct'` (a person's
+   * review from the app) `parentRunId` is that finished run, not a live one, and the delegation is marked so its
+   * result never reaches, wakes or holds the parent (`delegation/directFork.ts`).
+   */
+  fork?: DelegationFork
 }
+
+/** A forked subagent's fork point and what it runs on, as its `fork` transfer records them (`payload.subagentFork`). */
+export type DelegationFork = SubagentForkOrigin & { sourceRunId: string }
+
 
 /**
  * A personal bot's work starts a subagent, or sends more work to one that finished (`subagent_start`, `subagent_send`).
@@ -1705,11 +1718,17 @@ un_time_limits). */
         fail('bad_request', `Run ${input.parentRunId} is not a run of thread ${input.parentThreadId}.`)
       if (!input.prompt.trim()) fail('bad_request', 'A delegated task needs a prompt.')
       this.refuseBotThreadDelegation(input.parentThreadId)
-      if (parent.outcome?.stopRequested)
-        reject('parent_stopping', 'The calling run is being stopped; it cannot start subagents.')
-      // Admission: a Stop of the parent's thread after this run started fences it off (nothing awaits before the commit below).
-      if (isRunAdmissionStale(this.store, parent.runId))
-        reject('parent_stopping', 'The thread was stopped after this run started; the run cannot start subagents.')
+      if (input.fork?.origin === 'direct') {
+        // A person's review starts after a finished run of the thread: no live run asks, so no Stop fences it.
+        if (parent.runId !== input.fork.sourceRunId || !FORKABLE_RUN_STATUSES.has(parent.status))
+          reject('run_not_forkable', `Run ${parent.ordinal} is ${parent.status}; a fork starts after a finished run.`)
+      } else {
+        if (parent.outcome?.stopRequested)
+          reject('parent_stopping', 'The calling run is being stopped; it cannot start subagents.')
+        // Admission: a Stop of the parent's thread after this run started fences it off (nothing awaits before the commit below).
+        if (isRunAdmissionStale(this.store, parent.runId))
+          reject('parent_stopping', 'The thread was stopped after this run started; the run cannot start subagents.')
+      }
       // A subagent's title is its address, so it may not be one of the words and prefixes addresses are made of.
       const reserved = input.title ? reservedAddressTitle(input.title) : undefined
       if (reserved) reject('reserved_title', `A subagent can't be titled "${input.title!.trim()}": ${reserved} is how threads are addressed. Choose another title.`)
@@ -1862,6 +1881,7 @@ un_time_limits). */
       outcome: { agentChain: chainIdOf(this.store, input.parentRunId) }
     })
     const delegation = this.delegations.create({
+      ...(input.fork?.origin === 'direct' ? { delegationId: `${DIRECT_FORK_DELEGATION_PREFIX}${randomUUID()}` } : {}),
       parentRunId: input.parentRunId,
       parentThreadId: input.parentThreadId,
       childThreadId,
@@ -1876,6 +1896,19 @@ un_time_limits). */
       role: input.role,
       bot: input.bot ?? null
     })
+    // A forked subagent's copy of the conversation: its first turn claims this like a fork's first message does.
+    if (input.fork)
+      this.transfers.create({
+        type: 'fork',
+        sourceThreadId: input.parentThreadId,
+        targetThreadId: childThreadId,
+        sourceRunOrdinal: input.fork.sourceRunOrdinal,
+        payload: {
+          sourceRunOrdinal: input.fork.sourceRunOrdinal,
+          sourceRunId: input.fork.sourceRunId,
+          subagentFork: { ...input.fork, delegationId: delegation.delegationId }
+        }
+      })
     // A remote subagent's run here only stands in for the run on its computer: no turn starts for it.
     if (input.remote) this.remoteSubagents.create({ delegationId: delegation.delegationId, childThreadId, childRunId: child.runId, ...input.remote })
     else
@@ -2177,12 +2210,12 @@ un_time_limits). */
       const parentThreadId = lineage.parentThreadId
       const between = this.transfers.listBetween('merge_back', input.forkThreadId, parentThreadId)
       const merged = between
-        .filter((transfer) => transfer.status === 'consumed')
+        .filter((transfer) => transfer.status === 'consumed' && transfer.payload.kind !== TAKEAWAY_KIND)
         .reduce((max, transfer) => Math.max(max, Number(transfer.payload.toOrdinal ?? 0)), 0)
       if (latest.ordinal <= merged)
         reject('nothing_to_merge', `Runs up to ${merged} of the fork were already merged back.`)
       for (const transfer of between)
-        if (transfer.status === 'pending')
+        if (transfer.status === 'pending' && transfer.payload.kind !== TAKEAWAY_KIND)
           this.transfers.setStatus({ transferId: transfer.transferId, from: 'pending', to: 'superseded' })
       const transfer = this.transfers.create({
         type: 'merge_back',
@@ -2211,9 +2244,75 @@ un_time_limits). */
     }))
   }
 
-  /** All pending `merge_back` transfers waiting on `threadId`, oldest first. */
+  /**
+   * All pending `merge_back` transfers waiting on `threadId`, oldest first. A subagent's takeaway is not one: it waits
+   * for the thread's next message without closing its queue.
+   */
   pendingMergeBacks(threadId: string): TransferRecord[] {
-    return this.transfers.listPending(threadId, 'merge_back')
+    return this.transfers.listPending(threadId, 'merge_back').filter((transfer) => transfer.payload.kind !== TAKEAWAY_KIND)
+  }
+
+  /** The takeaways of `threadId`'s subagents waiting for its next message, oldest first. */
+  pendingTakeaways(threadId: string): TransferRecord[] {
+    return this.transfers.listPending(threadId, 'merge_back').filter((transfer) => transfer.payload.kind === TAKEAWAY_KIND)
+  }
+
+  /**
+   * A subagent hands its parent a takeaway (issue #3456), under the parent's mutex: a pending `merge_back` transfer
+   * marked `kind: 'takeaway'` that the parent's next sent message claims (`claimPendingTransfers`), never a `continue`
+   * or a wake. It does not close the parent's queue, as a fork's merge-back does. A takeaway of the same subagent that
+   * is still pending and unclaimed is replaced. A retry with the same `clientRequestId` returns the first result.
+   */
+  attachTakeaway(input: { parentThreadId: string; childThreadId: string; text: string; model?: string | null; clientRequestId: string }): Promise<{ transfer: TransferRecord; replayed: boolean }> {
+    return this.mutex.withLock(input.parentThreadId, () => this.store.db.transaction(() => {
+      const receipt = this.store.getReceipt(input.clientRequestId)
+      if (receipt) {
+        if (receipt.threadId !== input.parentThreadId || receipt.commandKind !== 'subagent.takeaway')
+          fail('conflict', `Request ${input.clientRequestId} belongs to another command.`)
+        const transfer = this.transfers.get(String((receipt.result as { transferId?: unknown }).transferId))
+        if (!transfer) fail('conflict', `The takeaway of request ${input.clientRequestId} is gone.`)
+        return { transfer, replayed: true }
+      }
+      const lineage = this.delegations.getLineage(input.childThreadId)
+      if (!lineage || lineage.relationship !== 'subagent' || lineage.parentThreadId !== input.parentThreadId)
+        reject('not_a_subagent', `Thread ${input.childThreadId} is not a subagent of thread ${input.parentThreadId}.`)
+      for (const earlier of this.pendingTakeaways(input.parentThreadId))
+        if (earlier.sourceThreadId === input.childThreadId && typeof earlier.payload.claimedByAttemptId !== 'string')
+          this.transfers.setStatus({ transferId: earlier.transferId, from: 'pending', to: 'superseded' })
+      const latest = this.store.listRuns(input.childThreadId, { limit: 1 })[0]
+      const transfer = this.transfers.create({
+        type: 'merge_back',
+        sourceThreadId: input.childThreadId,
+        targetThreadId: input.parentThreadId,
+        sourceRunOrdinal: latest?.ordinal ?? 0,
+        payload: { kind: TAKEAWAY_KIND, text: input.text, ...(input.model ? { model: input.model } : {}) }
+      })
+      this.store.putReceipt({
+        clientRequestId: input.clientRequestId,
+        threadId: input.parentThreadId,
+        commandKind: 'subagent.takeaway',
+        status: 'accepted',
+        result: { transferId: transfer.transferId, sequence: this.store.maxSeq(input.parentThreadId) },
+        createdAt: this.now()
+      })
+      return { transfer, replayed: false }
+    }))
+  }
+
+  /**
+   * Removes a takeaway the parent has not taken: `already_delivered` once a turn consumed it (or it was replaced or
+   * removed), `delivering` while a turn that claimed it is running.
+   */
+  cancelTakeaway(input: { parentThreadId: string; transferId: string }): Promise<{ cancelled: true } | { cancelled: false; code: 'not_found' | 'already_delivered' | 'delivering' }> {
+    return this.mutex.withLock(input.parentThreadId, () => this.store.db.transaction(() => {
+      const transfer = this.transfers.get(input.transferId)
+      if (!transfer || transfer.targetThreadId !== input.parentThreadId || transfer.payload.kind !== TAKEAWAY_KIND)
+        return { cancelled: false as const, code: 'not_found' as const }
+      if (transfer.status !== 'pending') return { cancelled: false as const, code: 'already_delivered' as const }
+      if (typeof transfer.payload.claimedByAttemptId === 'string') return { cancelled: false as const, code: 'delivering' as const }
+      this.transfers.setStatus({ transferId: transfer.transferId, from: 'pending', to: 'superseded', payloadPatch: { cancelled: true } })
+      return { cancelled: true as const }
+    }))
   }
 
   /** The thread's latest pending `merge_back` transfer, or null. */

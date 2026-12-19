@@ -65,3 +65,16 @@ export const RESUME_SOURCES: ReadonlySet<string> = new Set(['resume', 'resume_no
 export function isResumeSource(source: string | null | undefined): boolean {
   return source !== null && source !== undefined && RESUME_SOURCES.has(source)
 }
+
+/**
+ * How a turn of `source` treats pending context transfers (`RunEngine.claimPendingTransfers`): only a message someone
+ * sent (`submit`: a person's, an agent's, a delegated task, a schedule) claims a fork's history, a merge-back or a
+ * subagent's takeaway. A turn that only continues work (`continue`: the resume after a usage-limit pause) or that
+ * Mousse starts to deliver something (`join`: a wake with a subagent's result, a late steer, a provider's own
+ * continuation, a goal's next turn, a settle notice) leaves them for that message.
+ */
+export function transferModeOf(source: string | undefined): 'submit' | 'continue' | 'join' {
+  if (source === 'resume' || source === 'resume_now') return 'continue'
+  if (source === 'provider-continuation' || source === 'wake' || source === 'steer-late' || source === 'goal' || source === 'thread-notice') return 'join'
+  return 'submit'
+}

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BOT_WORK_ROW_SQL } from './delegation/botWork'
+import { isDirectForkDelegation } from './delegation/forkedSubagent'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { isAgentAccessLevel, type AgentAccessLevel } from '../../shared/settings'
 import { json, str, type Row } from './db/rows'
@@ -281,6 +282,12 @@ export class Delegations {
         fail('stale_write', `Delegation ${delegation.delegationId} is not running.`)
       // The row first: leaving `running` re-evaluates the parent thread's own waiting tasks, and
       // the row is what keeps that thread busy until it has read this result.
+      const status = result.runStatus === 'completed' ? 'result_available' : 'failed'
+      // A review a person started from the app: its parent is never told, and the person reads it on its card.
+      if (isDirectForkDelegation(delegation.delegationId)) {
+        this.setStatus({ delegationId: delegation.delegationId, from: 'running', to: status, result, completedAt: this.now() })
+        return this.setStatus({ delegationId: delegation.delegationId, from: status, to: 'acknowledged' })
+      }
       const payload: ChildResultPayload = {
         delegationId: delegation.delegationId,
         childThreadId: delegation.childThreadId,
@@ -296,7 +303,7 @@ export class Delegations {
       return this.setStatus({
         delegationId: delegation.delegationId,
         from: 'running',
-        to: result.runStatus === 'completed' ? 'result_available' : 'failed',
+        to: status,
         result,
         completedAt: this.now()
       })
