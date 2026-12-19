@@ -2,8 +2,12 @@
  * One live turn's delivery of queued messages (`DeliveryController`), against a real `queue_messages` table:
  *
  * - The matrix of `humanSteerMode` × `agentNoticeDelivery`, for a person's steer and an agent's note, while the model
- *   writes, while a foreground tool runs, while only a nested subagent's call runs (no foreground tool), while a person
- *   is asked (an approval or a question, a remote-origin turn's too) and while the context compacts.
+ *   writes or thinks, while a foreground call that acts runs (a command), while only calls that read run, while only a
+ *   nested subagent's call runs (no foreground tool), while a person is asked (an approval or a question, a
+ *   remote-origin turn's too) and while the context compacts.
+ * - Interrupt when cheap: a person's steer goes in at once by Interrupt & send's path, with no click, unless a call that
+ *   acts runs; then it waits for that call only and goes in when it ends. A refused automatic interrupt is not tried
+ *   again until what runs or what waits changes (no loop), and nothing is offered twice or lost.
  * - What waits is published with a revision that rises when the reason, the messages or the calls change: Interrupt &
  *   send naming an older revision (tool A ended and tool B began, a question or a compaction came) is refused.
  * - One claim path: `offer` for `mid_turn`, `interrupt` and `boundary` (`atBoundary`), one token per batch, ownership
@@ -19,6 +23,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BotTurnSteer } from '../../src/mms/bots/activation/dispatcher'
 import type { DeliveryBatch, DeliveryTrigger, ProviderCapabilities } from '../../src/mms/harness/adapter'
+import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { DeliveryController } from '../../src/mms/orchestrator/DeliveryController'
 import { enqueueMessage } from '../../src/mms/queue/ThreadMessageQueue'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
@@ -94,41 +99,51 @@ async function settle(): Promise<void> {
 
 const TOOL_A: SteerToolRef = { callId: 'call-a', name: 'Bash', detail: 'npm test' }
 const TOOL_B: SteerToolRef = { callId: 'call-b', name: 'Edit' }
+/** A call that only reads (`stopCost`): a steer may stop it. */
+const READ: SteerToolRef = { callId: 'call-r', name: 'Read', detail: 'src/a.ts', safeToStop: true }
 
 describe('the matrix: what a mode offers mid-turn, and what waits', () => {
-  type Expect = { offered: boolean; reason?: SteerWaitState['reason']['kind'] }
+  type Doing = 'writing' | 'tool' | 'reading' | 'nested'
+  type Expect = { offered: false; reason: SteerWaitState['reason']['kind'] } | { offered: true; trigger: DeliveryTrigger }
   const modes: Array<Caps['humanSteerMode']> = ['native', 'cut_on_announce', 'turn_end']
   const notices: Array<Caps['agentNoticeDelivery']> = ['native_background', 'tool_boundary']
 
-  const person = (mode: Caps['humanSteerMode'], doing: 'writing' | 'tool' | 'nested'): Expect => {
-    if (mode === 'turn_end') return { offered: false, reason: doing === 'tool' ? 'tool' : 'turn_end' }
-    if (mode === 'cut_on_announce' && doing === 'tool') return { offered: false, reason: 'tool' }
-    return { offered: true }
+  // A person's steer goes in at once unless a call that acts runs: with nothing running, as the provider's own mid-turn
+  // take where it has one (`native` itself, `cut_on_announce` by Mousse's cut), and otherwise by an interrupt. While a
+  // command runs, only a `native` provider takes it (after the command).
+  const person = (mode: Caps['humanSteerMode'], doing: Doing): Expect => {
+    if (doing === 'tool') return mode === 'native' ? { offered: true, trigger: 'mid_turn' } : { offered: false, reason: 'tool' }
+    if (mode !== 'turn_end' && doing !== 'reading') return { offered: true, trigger: 'mid_turn' }
+    return { offered: true, trigger: 'interrupt' }
   }
-  const agent = (mode: Caps['humanSteerMode'], notice: Caps['agentNoticeDelivery'], doing: 'writing' | 'tool' | 'nested'): Expect => {
-    if (mode === 'turn_end') return { offered: false, reason: doing === 'tool' ? 'tool' : 'turn_end' }
-    if (notice === 'tool_boundary' && doing === 'tool') return { offered: false, reason: 'tool' }
-    return { offered: true }
+  const agent = (mode: Caps['humanSteerMode'], notice: Caps['agentNoticeDelivery'], doing: Doing): Expect => {
+    const running = doing === 'tool' || doing === 'reading'
+    if (mode === 'turn_end') return { offered: false, reason: running ? 'tool' : 'turn_end' }
+    if (notice === 'tool_boundary' && running) return { offered: false, reason: 'tool' }
+    return { offered: true, trigger: 'mid_turn' }
   }
+  const words: Record<Doing, string> = { writing: 'the model writes or thinks', tool: 'a command runs', reading: 'only a call that reads runs', nested: 'only a nested subagent call runs' }
 
-  for (const mode of modes) for (const notice of notices) for (const doing of ['writing', 'tool', 'nested'] as const) {
-    it(`${mode} × ${notice} while ${doing === 'nested' ? 'only a nested subagent call runs' : doing === 'tool' ? 'a foreground tool runs' : 'the model writes'}`, async () => {
+  for (const mode of modes) for (const notice of notices) for (const doing of ['writing', 'tool', 'reading', 'nested'] as const) {
+    it(`${mode} × ${notice} while ${words[doing]}`, async () => {
       for (const who of ['person', 'agent'] as const) {
         const w = world({ humanSteerMode: mode, agentNoticeDelivery: notice, interrupt: true })
         // A nested subagent's call is never a foreground tool (`TranscriptAssembler.foregroundTools`).
         if (doing === 'tool') w.turn.tools = [TOOL_A]
+        if (doing === 'reading') w.turn.tools = [READ]
         w.register()
         const item = await w.steer(`${who} message`, who === 'agent' ? AGENT : undefined)
         const expected = who === 'person' ? person(mode, doing) : agent(mode, notice, doing)
         expect(w.offers.length > 0, `${who} offered`).toBe(expected.offered)
         if (expected.offered) {
-          expect(w.offers[0]!.trigger).toBe('mid_turn')
+          expect(w.offers).toHaveLength(1)
+          expect(w.offers[0]!.trigger).toBe(expected.trigger)
           expect(w.offers[0]!.batch.messages.map((message) => message.messageId)).toEqual([item.id])
           expect(w.offers[0]!.batch.person).toBe(who === 'person')
           expect(w.state(item.id)).toBe('dispatched')
         } else {
           expect(w.state(item.id)).toBe('queued')
-          expect(w.wait()?.reason.kind).toBe(expected.reason)
+          expect(w.wait()?.reason.kind).toBe((expected as { reason: string }).reason)
           expect(w.wait()?.messageIds).toEqual([item.id])
           // Only a person's message can be interrupted for, and only where the provider interrupts.
           expect(w.wait()?.reason.interruptible).toBe(who === 'person')
@@ -149,15 +164,92 @@ describe('the matrix: what a mode offers mid-turn, and what waits', () => {
         expect(w.offers).toEqual([])
         expect(w.wait()?.reason).toEqual({ kind: blocker, interruptible: false })
         expect(w.controller.interrupt(w.wait()!.waitRev)).toEqual({ ok: false, reason: 'not_interruptible' })
-        // Once it is over, the batch goes in (where the mode takes it mid-turn).
+        // Once it is over, the person's message goes in at once: nothing runs that a stop would leave half-done.
         if (blocker === 'approval') w.turn.asking = false
         else w.controller.setCompacting(false)
         w.controller.wake()
-        if (mode === 'turn_end') expect(w.offers).toEqual([])
-        else expect(w.offers[0]!.batch.messages[0]!.messageId).toBe(mine.id)
+        expect(w.offers[0]!.batch.messages[0]!.messageId).toBe(mine.id)
+        expect(w.offers[0]!.trigger).toBe(mode === 'turn_end' ? 'interrupt' : 'mid_turn')
       }
     })
   }
+})
+
+describe('interrupt when cheap', () => {
+  it('on Claude Code, a steer sent while the model only thinks goes in at once, even after the provider refused one earlier in the run', async () => {
+    const w = world(CLAUDE_SUBSCRIPTION_CAPABILITIES)
+    w.register()
+    // A command runs: the steer is handed to Claude Code, which refuses it (a subagent it could not move, say).
+    w.turn.tools = [TOOL_A]
+    const item = await w.steer('use pnpm')
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['mid_turn'])
+    w.controller.rejected(w.offers[0]!.batch.token)
+    expect(w.state(item.id)).toBe('queued')
+    // The command ends and the model only thinks: the steer goes in now, by Interrupt & send's path.
+    w.turn.tools = []
+    w.controller.wake()
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['mid_turn', 'interrupt'])
+    expect(w.offers[1]!.batch.messages.map((message) => message.messageId)).toEqual([item.id])
+    w.controller.providerOwned(w.offers[1]!.batch.token)
+    // On its way: nothing says it waits for the turn's end.
+    expect(w.wait()).toBeUndefined()
+    w.controller.consumed(w.offers[1]!.batch.token)
+    expect(w.consumed).toEqual([{ ids: [item.id], token: w.offers[1]!.batch.token }])
+  })
+
+  for (const mode of ['native', 'cut_on_announce', 'turn_end'] as const) {
+    it(`${mode}: during a command it waits for that command only, with Interrupt & send, then goes in as it ends`, async () => {
+      const w = world({ humanSteerMode: mode, agentNoticeDelivery: 'tool_boundary', interrupt: true })
+      w.register((batch) => w.controller.providerOwned(batch.token))
+      // A call that only reads runs beside the command: the steer waits for the command alone.
+      w.turn.tools = [TOOL_A, READ]
+      const item = await w.steer('use pnpm')
+      expect(w.wait()?.reason).toEqual({ kind: 'tool', calls: [TOOL_A], interruptible: true })
+      const before = w.offers.length
+      // A native provider holds it meanwhile and takes it after the command; the others are offered nothing yet.
+      expect(before).toBe(mode === 'native' ? 1 : 0)
+      // The command ends; the read still runs (or the model goes on thinking).
+      w.turn.tools = [READ]
+      w.controller.wake()
+      if (mode === 'native') expect(w.offers).toHaveLength(1)
+      else {
+        expect(w.offers.map((offer) => offer.trigger)).toEqual(['interrupt'])
+        expect(w.offers[0]!.batch.messages.map((message) => message.messageId)).toEqual([item.id])
+      }
+      expect(w.state(item.id)).toBe('provider_owned')
+      // Never "waits for the turn to end": it is in, or about to be read at the provider's next step.
+      expect(w.wait()).toBeUndefined()
+    })
+  }
+
+  it('a refused automatic interrupt is not tried again until what runs changes; the click still works, and the message is read once', async () => {
+    const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
+    w.register()
+    const item = await w.steer('use pnpm')
+    expect(w.offers.map((offer) => offer.trigger)).toEqual(['interrupt'])
+    w.controller.rejected(w.offers[0]!.batch.token)
+    // No loop: it waits, with the button.
+    expect(w.offers).toHaveLength(1)
+    expect(w.state(item.id)).toBe('queued')
+    expect(w.wait()?.reason).toEqual({ kind: 'turn_end', interruptible: true })
+    // A call that reads starts: what runs changed, so it is tried once more.
+    w.turn.tools = [READ]
+    w.controller.wake()
+    expect(w.offers).toHaveLength(2)
+    w.controller.rejected(w.offers[1]!.batch.token)
+    expect(w.offers).toHaveLength(2)
+    expect(w.wait()?.reason).toEqual({ kind: 'tool', calls: [READ], interruptible: true })
+    // The person presses Interrupt & send.
+    w.register((batch) => w.controller.providerOwned(batch.token))
+    expect(w.controller.interrupt(w.wait()!.waitRev)).toEqual({ ok: true })
+    const click = w.offers[2]!.batch
+    expect(click.messages.map((message) => message.messageId)).toEqual([item.id])
+    w.controller.consumed(click.token)
+    w.controller.consumed(click.token)
+    expect(w.consumed).toEqual([{ ids: [item.id], token: click.token }])
+    expect(w.queue.steersOf(THREAD, RUN)).toEqual([])
+    expect(w.offers).toHaveLength(3)
+  })
 })
 
 describe('waitRev and Interrupt & send', () => {
@@ -266,13 +358,16 @@ describe('one claim path, ownership by token', () => {
   it("a refusal while the offer could go ahead waits for the provider's turn end, then goes through `atBoundary`", async () => {
     const w = world({ humanSteerMode: 'native', agentNoticeDelivery: 'tool_boundary', interrupt: true })
     w.register()
+    // Handed to the provider while a command runs: it would take it after the command.
+    w.turn.tools = [TOOL_A]
     const item = await w.steer('with an image, say')
     const first = w.offers[0]!.batch
+    expect(w.offers[0]!.trigger).toBe('mid_turn')
     w.controller.rejected(first.token)
-    // Not offered again mid-turn: the provider would refuse it again.
+    // Not offered again mid-turn: the provider would refuse it again. The person can still press Interrupt & send.
     expect(w.offers).toHaveLength(1)
     expect(w.state(item.id)).toBe('queued')
-    expect(w.wait()?.reason).toEqual({ kind: 'turn_end', interruptible: true })
+    expect(w.wait()?.reason).toEqual({ kind: 'tool', calls: [TOOL_A], interruptible: true })
     // The adapter's turn ends: the same claim path offers it as the next provider turn.
     w.register((batch, trigger) => { if (trigger === 'boundary') w.controller.providerOwned(batch.token) })
     const taken = await w.controller.atBoundary()
@@ -323,6 +418,8 @@ describe('a boundary and an Interrupt & send never answer a person or cut into a
   it('a boundary offers nothing while a person is asked or the context compacts', async () => {
     const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
     w.register((batch, trigger) => { if (trigger === 'boundary') w.controller.providerOwned(batch.token) })
+    // A command runs: the steer waits for it.
+    w.turn.tools = [TOOL_A]
     const item = await w.steer('use pnpm')
     expect(w.offers).toEqual([])
     // An approval is still open when the provider's turn ends: the steer waits.
@@ -343,6 +440,7 @@ describe('a boundary and an Interrupt & send never answer a person or cut into a
   it("a boundary batch can no longer go ahead once a person is asked or a compaction starts", async () => {
     const w = world({ humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true })
     w.register()
+    w.turn.tools = [TOOL_A]
     await w.steer('use pnpm')
     const taken = w.controller.atBoundary()
     await settle()

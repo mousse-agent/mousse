@@ -1,14 +1,16 @@
 /**
  * Live check: a person's steer on the real Claude Code. Sent from the composer during a command, it waits for the
  * command's result (the command is never cancelled, so its result is never "The user doesn't want…"), then reaches the
- * model; Interrupt & send cuts in at once and stops it; during a long reply either cuts in at once. Each shows once, and the turn
- * goes on with it to an answer. The real `claude` runs
+ * model; Interrupt & send cuts in at once and stops it; during a long reply, or while the model only thinks, either cuts in
+ * at once, and once the model has it nothing says it still waits. Each shows once, and the turn goes on with it to an
+ * answer. The real `claude` runs
  * through the Agent SDK under a real orchestrator, run engine and Claude adapter, with a throwaway `CLAUDE_CONFIG_DIR`,
  * against a fake Messages endpoint in this process (fake key, no sign-in). Runs only with MOUSSE_LIVE_CLAUDE=1;
  * MOUSSE_CLAUDE_BINARY may name the executable (default: the Agent SDK's own).
  *
  * Inputs: the steer's entry (the composer's Steer, a queued message's Interrupt & send) x what the turn does when it lands
- * (a foreground Bash that sleeps, a reply that streams for a long time).
+ * (a foreground Bash that sleeps, a reply that streams for a long time, a thought that streams for a long time). The
+ * fake model takes 3 s to start answering the steer, as a real one does on a long conversation.
  */
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -34,11 +36,11 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
   let server: Server
   let port = 0
   /** What the first request of the turn does: run a long command, or write a long reply. */
-  let scenario: 'tool' | 'reply' = 'tool'
+  let scenario: 'tool' | 'reply' | 'thinking' = 'tool'
   /** The case running now: a request from an earlier case's process (a command that ended late) is answered and ignored. */
   let label = ''
   /** Main-loop requests, when they arrived, and whether they carried the steer. */
-  const requests: Array<{ at: number; steer: boolean; interruptedTool: boolean; toolText: string; noted: boolean }> = []
+  const requests: Array<{ at: number; steer: boolean; interruptedTool: boolean; toolText: string }> = []
   const open = new Set<ServerResponse>()
 
   beforeAll(async () => {
@@ -49,13 +51,15 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
       req.on('end', () => {
         if (!req.url?.includes('/v1/messages') || req.url.includes('count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":1}'); return }
         const body = JSON.parse(raw) as { model: string; messages: Message[]; tools?: unknown[]; stream?: boolean }
-        const all = body.messages.filter((message) => message.role === 'user').map(textOf).join('\n')
+        // Claude Code 2.1.353 hands a steer taken at a step to the model as a `system` message ("The user sent a new
+        // message while you were working").
+        const all = body.messages.filter((message) => message.role === 'user' || message.role === 'system').map(textOf).join('\n')
         const steer = all.includes(STEER)
         // Claude Code may send its own text after the tool's result: the call's result is the latest in the conversation.
         const toolResult = body.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).filter((block) => block.type === 'tool_result').at(-1)
         const main = Boolean(body.tools?.length) && all.includes(`start ${label}`)
         const toolText = toolResult ? (typeof toolResult.content === 'string' ? toolResult.content : JSON.stringify(toolResult.content ?? '')) : ''
-        if (main) requests.push({ at: Date.now(), steer, interruptedTool: Boolean(toolResult?.is_error), toolText, noted: all.includes('nobody declined') })
+        if (main) requests.push({ at: Date.now(), steer, interruptedTool: Boolean(toolResult?.is_error), toolText })
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         open.add(res)
         res.on('close', () => open.delete(res))
@@ -73,7 +77,11 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
           end('end_turn')
         }
         if (!main) return text('ok')
-        if (steer) return text(`ACK ${STEER}`)
+        // A real model takes a few seconds to start answering a long conversation: the steer is in by then.
+        if (steer) {
+          setTimeout(() => text(`ACK ${STEER}`), 3_000)
+          return
+        }
         // A model takes a moment to answer a tool's result: a steer released at the result lands while it writes.
         if (toolResult) {
           // Streamed a word at a time, as a model writes: a steer that waits for the model's first words cuts in here.
@@ -94,6 +102,27 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
           send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'sleep 12 && echo slept', description: 'Wait' }) } })
           send('content_block_stop', { index: 0 })
           return end('tool_use')
+        }
+        if (scenario === 'thinking') {
+          // The model only thinks, with no tool call and no text yet: a thought every 100 ms for 40 s.
+          send('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } })
+          let n = 0
+          const timer = setInterval(() => {
+            if (res.destroyed || ++n > 400) {
+              clearInterval(timer)
+              if (!res.destroyed) {
+                send('content_block_delta', { index: 0, delta: { type: 'signature_delta', signature: 'sig' } })
+                send('content_block_stop', { index: 0 })
+                send('content_block_start', { index: 1, content_block: { type: 'text', text: '' } })
+                send('content_block_delta', { index: 1, delta: { type: 'text_delta', text: 'done thinking' } })
+                send('content_block_stop', { index: 1 })
+                end('end_turn')
+              }
+              return
+            }
+            send('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: `thought${n} ` } })
+          }, 100)
+          return
         }
         // A long reply: a word every 100 ms for 40 s.
         send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
@@ -156,13 +185,14 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
   // [entry, what the turn does when the steer lands, how long after it began]. From the composer, a steer during the
   // command waits for its result. With Interrupt & send, a command younger than about 3 s has no task Claude Code named yet, so
   // it is stopped with an interrupt; an older one by its task.
-  const CASES: Array<['composer' | 'send-now', 'tool' | 'reply', number]> = [
+  const CASES: Array<['composer' | 'send-now', 'tool' | 'reply' | 'thinking', number]> = [
     ['composer', 'tool', 1_000],
     ['composer', 'tool', 5_000],
     ['send-now', 'tool', 1_000],
     ['send-now', 'tool', 5_000],
     ['composer', 'reply', 3_000],
-    ['send-now', 'reply', 3_000]
+    ['send-now', 'reply', 3_000],
+    ['composer', 'thinking', 3_000]
   ]
 
   it.each(CASES)('steered from the %s during a long %s, %i ms in: read at once, shown once, and the turn answers it', async (entry, what, after) => {
@@ -176,7 +206,13 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     await waitFor(() => requests.length === 1, 'the first request', 60_000)
     await new Promise((resolve) => setTimeout(resolve, after))
     const queueSeen: string[] = []
-    const watch = setInterval(() => { for (const item of w.d.orch.listQueue(w.thread.id)) queueSeen.push(`${item.state}`) }, 50)
+    // What the Steer block says meanwhile, from the moment the model has the steer.
+    const waitsSeen: string[] = []
+    const watch = setInterval(() => {
+      for (const item of w.d.orch.listQueue(w.thread.id)) queueSeen.push(`${item.state}`)
+      const kind = w.d.orch.getTurnState(w.thread.id).steerWait?.reason.kind
+      if (kind && requests.some((request) => request.steer)) waitsSeen.push(kind)
+    }, 50)
     const steeredAt = Date.now()
     if (entry === 'composer') expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, STEER)).toMatchObject({ steered: true })
     else {
@@ -199,9 +235,11 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     const steerRows = visible.filter((message: { role: string; content: string }) => message.role === 'user' && message.content.includes(STEER))
     const answer = visible.filter((message: { role: string; content: string }) => message.role === 'assistant' && message.content.includes(`ACK ${STEER}`))
     const runs = w.d.engine.store.listRuns(w.thread.id)
-    appendFileSync(join(tmpdir(), 'mousse-live-claude-steer.log'), `${new Date().toISOString()} ${entry}/${what}/${after}ms latency=${latency}ms runs=${JSON.stringify(runs.map((run: { status: string; source?: string }) => `${run.source}:${run.status}`))} requests=${JSON.stringify(requests.map((r) => ({ dt: r.at - steeredAt, steer: r.steer, interruptedTool: r.interruptedTool })))} queueStates=${[...new Set(queueSeen)].join(',')} steerRows=${steerRows.length} answers=${answer.length}
+    appendFileSync(join(tmpdir(), 'mousse-live-claude-steer.log'), `${new Date().toISOString()} ${entry}/${what}/${after}ms latency=${latency}ms runs=${JSON.stringify(runs.map((run: { status: string; source?: string }) => `${run.source}:${run.status}`))} requests=${JSON.stringify(requests.map((r) => ({ dt: r.at - steeredAt, steer: r.steer, interruptedTool: r.interruptedTool })))} queueStates=${[...new Set(queueSeen)].join(',')} waits=${[...new Set(waitsSeen)].join(',')} steerRows=${steerRows.length} answers=${answer.length}
 `)
     expect(queueSeen.filter((state) => state === 'pending')).toEqual([])
+    // Once the model has the steer, it is in: nothing says it still waits for the turn's end.
+    expect(waitsSeen).toEqual([])
     expect(steerRows).toHaveLength(1)
     expect(answer).toHaveLength(1)
     if (entry === 'composer' && what === 'tool') {
@@ -210,7 +248,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
       expect(steered.toolText).toContain('slept')
       expect(latency).toBeLessThan(15_000)
     } else expect(latency).toBeLessThan(5_000)
-    // Interrupt & send stopped the command: the model is told it was stopped for the message, not declined.
-    if (entry === 'send-now' && what === 'tool') expect(steered.noted).toBe(true)
+    // Interrupt & send stopped the command.
+    if (entry === 'send-now' && what === 'tool') expect(steered.interruptedTool).toBe(true)
   }, 180_000)
 })

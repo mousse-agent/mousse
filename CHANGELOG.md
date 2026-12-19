@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
 - Typing in a bot chat no longer lags in long chats.
 - Your messages and subagents start right away again when many agents are busy, instead of waiting up to minutes.
 - Ask another model to review a reply: Review with… on a reply or selected text, @ a model, or type "ask <model>" and press Tab.

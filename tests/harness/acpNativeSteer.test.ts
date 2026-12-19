@@ -239,7 +239,7 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     expect(turn.hold.read).toEqual([STEER])
   })
 
-  it("a second prompt the agent refuses falls back to the prompt's end: the steer waits there, and goes in as the next prompt", async () => {
+  it("a second prompt the agent refuses: the steer waits for the running tool only, then goes in by Interrupt & send's path as the next prompt", async () => {
     const started = gate()
     const finish = gate()
     const agent = agyAgent({ version: '1.5.13', refuseSecond: true, work: toolWork(started, finish) })
@@ -250,9 +250,11 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     await vi.waitFor(() => expect(turn.hold.wait()?.reason.kind).toBe('tool'))
     expect(turn.hold.state(STEER)).toBe('queued')
     expect(agent.cancels).toEqual([])
+    // The tool ends: the agent takes nothing into the running prompt, so the prompt is cancelled for the steer.
     finish.open()
     expect((await turn.result).text).toBe(`\n\nAll done.\n\nthen ${STEER}`)
-    order(turn.events(), `offer:mid_turn:${STEER}`, 'rejected:', `offer:boundary:${STEER}`, 'providerOwned:', 'consumed:')
+    order(turn.events(), `offer:mid_turn:${STEER}`, 'rejected:', `offer:interrupt:${STEER}`, 'providerOwned:', 'consumed:')
+    expect(agent.cancels).toEqual(['native-1'])
     expect(turn.hold.read).toEqual([STEER])
   })
 

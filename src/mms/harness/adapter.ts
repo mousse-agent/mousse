@@ -278,7 +278,9 @@ export interface PlanWindowUse {
 /**
  * When the orchestrator offers queued messages to a live turn (`TurnDelivery.offer`):
  * - `mid_turn`: while the turn runs, as the provider's `humanSteerMode` / `agentNoticeDelivery` allow;
- * - `interrupt`: a person pressed Interrupt & send: stop what runs and continue with the batch now;
+ * - `interrupt`: Interrupt & send: stop what runs and continue with the batch now. A person pressed it, or the batch holds
+ *   a person's message and stopping what runs is cheap (the model only thinks or writes, or every running call only
+ *   reads or waits), so the orchestrator sends it the same way with no click;
  * - `boundary`: the provider's own turn ended (`TurnDeliveryPort.atBoundary`): continue with the batch as its next turn.
  */
 export type DeliveryTrigger = 'mid_turn' | 'interrupt' | 'boundary'

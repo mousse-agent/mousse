@@ -19,8 +19,15 @@ import { withSpokenSteerPreamble } from '../run/spokenReply'
  * Safety rules:
  * - While the turn waits for a person's answer (an approval, a question) or compacts its context, nothing goes in and
  *   nothing is interrupted.
- * - A person's message follows the provider's `humanSteerMode`: `native` goes in mid-turn at once (the provider waits
- *   for a running tool itself), `cut_on_announce` once no foreground tool runs, `turn_end` at the provider's turn end.
+ * - A person's message goes in at once whenever stopping what runs is cheap: the model only thinks or writes, or every
+ *   running call only reads or only waits (`SteerToolRef.safeToStop`, `stopCost`). With nothing running, a provider
+ *   that takes it mid-turn at once does (`native` folds or cuts it in, `cut_on_announce` is Mousse's own cut); otherwise
+ *   (a `turn_end` provider, a provider that refused mid-turn steers for now, a call that reads or waits running) it goes
+ *   by Interrupt & send's own path (`interrupt`, the click's offer), with no click. While a call that acts runs (a
+ *   command, an edit, a change through MCP, a subagent starting), it waits for that call only, and Interrupt & send is
+ *   offered: `native` hands it to the provider at once (the provider takes it after the call), `cut_on_announce` and
+ *   `turn_end` offer it once the call ends, by the same cheap rule. An automatic interrupt the provider refuses is not
+ *   tried again until what runs or what waits changes.
  * - An agent's note or a notice follows `agentNoticeDelivery`: `native_background` at once, `tool_boundary` once no
  *   foreground tool runs. A `turn_end` provider takes nothing mid-turn.
  * - One offer at a time: the next waits until the adapter reported the last one's token. Messages the provider owns
@@ -87,6 +94,8 @@ export class DeliveryController implements TurnDeliveryPort {
   private compacting = false
   /** The provider refused a mid-turn offer for good: nothing more goes in mid-turn until its turn ends. */
   private midTurnClosed = false
+  /** What runs and what waits when a person's steer last went in by an automatic interrupt (`interruptsNow`). */
+  private autoTried: string | undefined
   /** The offer whose token the adapter has not reported yet (the dispatch lock). */
   private inflight: Pending | undefined
   /** Every token of this turn not yet read, refused or settled for good (provider-owned ones included). */
@@ -139,6 +148,7 @@ export class DeliveryController implements TurnDeliveryPort {
   async atBoundary(): Promise<boolean> {
     // The provider's next turn may take what a refusal kept for its end.
     this.midTurnClosed = false
+    this.autoTried = undefined
     if (this.closed) return false
     // An offer on its way is answered first: the boundary takes whatever it leaves.
     while (this.inflight && !this.closed) await this.inflight.done
@@ -192,6 +202,9 @@ export class DeliveryController implements TurnDeliveryPort {
     // A refusal while the offer could still go ahead is the provider's own: re-offering it would be refused again.
     if (opts?.until === 'turn_end' || (pending.trigger === 'mid_turn' && this.allows('mid_turn', this.personIn(pending)))) this.midTurnClosed = true
     for (const item of pending.rows) this.options.queue.requeue(item.id, token)
+    // Refused as things stand: no automatic interrupt for them until what runs or what waits changes (a refusal as the
+    // turn ends must not be answered by an interrupt of what is left of it).
+    if (pending.rows.length) this.autoTried = this.autoKey(this.rows().filter((row) => row.state === 'queued').map((row) => row.item))
     for (const note of pending.bot) this.options.bot?.handedBack(note.token)
     this.settle(pending)
   }
@@ -279,9 +292,36 @@ export class DeliveryController implements TurnDeliveryPort {
     const queued = rows.filter((row) => row.state === 'queued').map((row) => row.item)
     if (!this.inflight && this.delivery && (queued.length || this.botWaits())) {
       const person = queued.some((item) => this.isPerson(item))
-      if (this.allows('mid_turn', person)) this.claimAndOffer('mid_turn')
+      if (person && this.interruptsNow(queued)) this.claimAndOffer('interrupt')
+      else if (this.allows('mid_turn', person)) this.claimAndOffer('mid_turn')
     }
     this.publishState(this.computeState())
+  }
+
+  /**
+   * Whether a person's queued steer goes in now by Interrupt & send's own path, with no click: stopping what runs is
+   * cheap (nothing runs, or every call only reads or only waits), the provider can be interrupted, and nobody is asked
+   * and nothing compacts. With nothing running, a provider that takes a steer mid-turn at once takes it from its
+   * mid-turn offer instead: `native` folds or cuts it in itself, unless it refused mid-turn steers for now;
+   * `cut_on_announce` is Mousse's own cut, and its refusal means the provider's step ends a moment later and takes it
+   * there. Tried once for what runs and what waits now: neither a refused interrupt nor a refused offer of the same
+   * messages is answered by one until what runs or what waits changes.
+   */
+  private interruptsNow(queued: QueuedMessage[]): boolean {
+    const caps = this.options.caps
+    if (!caps.interrupt || !this.allows('interrupt', true)) return false
+    const calls = this.options.foreground()
+    if (calls.some((call) => !call.safeToStop)) return false
+    if (calls.length === 0 && (caps.humanSteerMode === 'cut_on_announce' || (caps.humanSteerMode === 'native' && !this.midTurnClosed))) return false
+    const key = this.autoKey(queued)
+    if (key === this.autoTried) return false
+    this.autoTried = key
+    return true
+  }
+
+  /** What runs and what waits: an automatic interrupt is tried once for each. */
+  private autoKey(queued: QueuedMessage[]): string {
+    return JSON.stringify([this.stopKey(), queued.map((item) => item.id)])
   }
 
   /** The thread's steer rows bound to this run, minus those it may not take (handed to the orchestrator). */
@@ -434,9 +474,13 @@ export class DeliveryController implements TurnDeliveryPort {
     else if (this.compacting) reason = { kind: 'compaction', interruptible: false }
     else {
       const calls = this.options.foreground()
-      if (calls.length) reason = { kind: 'tool', calls, interruptible }
-      // Only an offer on its way, and nothing runs: it is about to be read, not waiting.
-      else if (unread.every((row) => row.state === 'dispatched')) return undefined
+      const acting = calls.filter((call) => !call.safeToStop)
+      if (acting.length) reason = { kind: 'tool', calls: acting, interruptible }
+      // Nothing that acts runs, and each message is on its way: an offer not answered yet, or a person's message the
+      // provider holds, which an interrupt sent in or which it takes at its next step now that the call it waited for
+      // ended. It is about to be read, not waiting.
+      else if (unread.every((row) => row.state === 'dispatched' || (row.state === 'provider_owned' && this.options.caps.interrupt && this.isPerson(row.item)))) return undefined
+      else if (calls.length) reason = { kind: 'tool', calls, interruptible }
       else reason = { kind: 'turn_end', interruptible }
     }
     const messageIds = unread.map((row) => row.item.id)

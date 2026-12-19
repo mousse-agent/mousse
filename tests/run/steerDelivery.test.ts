@@ -8,8 +8,11 @@
  * - refused until the provider's turn ends, and the turn ends without reading it: C runs once as the next turn, first;
  * - owned by the provider when a Stop comes: C is uncertain, listed with the queue, never sent again on its own; Resend
  *   runs it once, Dismiss drops it;
- * - on a provider that takes steers only at its turn's end: the turn state says what C waits for, Interrupt & send with
- *   a stale revision changes nothing, and the current revision offers C as `interrupt`.
+ * - while a command runs on a provider that takes steers only at its turn's end: the turn state says C waits for the
+ *   command, Interrupt & send with a stale revision changes nothing, and the current revision offers C as `interrupt`;
+ * - interrupt when cheap: while the model only thinks, or only a file read runs, C goes in at once with no click (as the
+ *   provider's own mid-turn take where it has one, else as `interrupt`); while a command runs it waits for that command
+ *   only, and goes in as it ends.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,12 +39,22 @@ class DeliveringAdapter implements ProviderAdapter {
   readonly read: string[] = []
   holdPrompts = new Set<string>()
   mode: OfferMode = 'read'
+  /** A call the held turn starts and keeps running until `endCall` (a command, or a file read). */
+  runs: { callId: string; title: string; command?: string } | undefined
+  private sink: TurnSink | undefined
   private readonly releases = new Map<string, () => void>()
 
   constructor(readonly capabilities: ProviderCapabilities = CLAUDE_SUBSCRIPTION_CAPABILITIES) {}
 
   configured(): boolean {
     return true
+  }
+
+  /** The running call ends. */
+  endCall(): void {
+    const call = this.runs
+    if (!call || !this.sink) return
+    this.sink.tool({ kind: 'build_tool_result', phase: 'complete', callId: call.callId, title: call.title, summary: 'done', details: [], response: 'done' })
   }
 
   release(prompt: string): void {
@@ -57,7 +70,7 @@ class DeliveringAdapter implements ProviderAdapter {
     const unregister = port.register({
       offer: (batch, trigger) => {
         this.offers.push({ text: batch.text, trigger, ids: batch.messages.map((message) => message.messageId) })
-        if (this.mode === 'read' || trigger === 'interrupt') {
+        if (this.mode === 'read') {
           this.read.push(batch.text)
           port.consumed(batch.token)
         } else if (this.mode === 'refuse') port.rejected(batch.token, { until: 'turn_end' })
@@ -66,6 +79,12 @@ class DeliveringAdapter implements ProviderAdapter {
     })
     let aborted = false
     if (this.holdPrompts.has(input.prompt)) {
+      this.sink = sink
+      const call = this.runs
+      if (call) {
+        sink.tool({ kind: 'build_tool_call', phase: 'start', callId: call.callId, title: call.title, summary: '', details: [],
+          ...(call.command ? { activity: { kind: 'command', command: call.command } } : {}) })
+      }
       await new Promise<void>((resolve) => {
         const done = (): void => {
           this.releases.delete(input.prompt)
@@ -237,13 +256,14 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(w.d.engine.queue.ownership(c.id)).toBeUndefined()
   })
 
-  it("Interrupt & send on a provider that takes steers at its turn's end: a stale revision changes nothing, the current one goes in", async () => {
+  it("Interrupt & send during a command on a provider that takes steers at its turn's end: a stale revision changes nothing, the current one goes in", async () => {
     const w = world({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' })
+    w.adapter.runs = { callId: 'cmd-1', title: 'Bash', command: 'npm test' }
     const { first, c } = await w.queuedBehindTurn()
     w.d.orch.promoteQueueItem(w.thread.id, c.id)
     await waitFor(() => w.d.orch.getTurnState(w.thread.id).steerWait !== undefined, 'waits')
     const wait = w.d.orch.getTurnState(w.thread.id).steerWait!
-    expect(wait).toMatchObject({ messageIds: [c.id], reason: { kind: 'turn_end', interruptible: true } })
+    expect(wait).toMatchObject({ messageIds: [c.id], reason: { kind: 'tool', calls: [{ callId: 'cmd-1', name: 'Bash' }], interruptible: true } })
     expect(w.adapter.offers).toEqual([])
 
     expect(w.d.orch.interruptSteer({ threadId: w.thread.id, runId: wait.runId, waitRev: wait.waitRev + 1 })).toEqual({ ok: false, reason: 'stale' })
@@ -257,5 +277,48 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await first
     await w.idle('queue drained')
     expect(w.adapter.prompts).toEqual(['first', 'A', 'B'])
+  })
+  for (const [label, caps] of [
+    ['Claude Code', CLAUDE_SUBSCRIPTION_CAPABILITIES],
+    ["a provider that takes steers only at its turn's end", { ...CLAUDE_SUBSCRIPTION_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' }]
+  ] as Array<[string, ProviderCapabilities]>) {
+    for (const runs of [undefined, { callId: 'read-1', title: 'Read' }]) {
+      // Claude Code takes it into what the model writes at once by itself; a read is stopped for it, as a provider that
+      // takes steers only at its turn's end is interrupted for it.
+      const trigger = caps.humanSteerMode === 'native' && !runs ? 'mid_turn' : 'interrupt'
+      it(`on ${label}, a steer while ${runs ? 'only a file read runs' : 'the model only thinks'} goes in at once (${trigger}), with no click`, async () => {
+        const w = world(caps)
+        w.adapter.runs = runs
+        const { first, c } = await w.queuedBehindTurn()
+        w.d.orch.promoteQueueItem(w.thread.id, c.id)
+        await waitFor(() => w.adapter.offers.length > 0, 'offered')
+        expect(w.adapter.offers).toEqual([{ text: 'C', trigger, ids: [c.id] }])
+        await waitFor(() => w.d.engine.queue.ownership(c.id) === undefined, 'read')
+        expect(w.d.orch.getTurnState(w.thread.id).steerWait).toBeUndefined()
+        w.adapter.release('first')
+        await first
+        await w.idle('queue drained')
+        expect(w.userRows().map((message) => message.content)).toEqual(['first', 'C', 'A', 'B'])
+        expect(w.adapter.prompts).toEqual(['first', 'A', 'B'])
+      })
+    }
+  }
+
+  it("during a command on a provider that takes steers only at its turn's end, a steer waits for that command only and goes in as it ends", async () => {
+    const w = world({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' })
+    w.adapter.runs = { callId: 'cmd-1', title: 'Bash', command: 'npm test' }
+    const { first, c } = await w.queuedBehindTurn()
+    w.d.orch.promoteQueueItem(w.thread.id, c.id)
+    await waitFor(() => w.d.orch.getTurnState(w.thread.id).steerWait !== undefined, 'waits')
+    expect(w.d.orch.getTurnState(w.thread.id).steerWait).toMatchObject({ reason: { kind: 'tool', calls: [{ callId: 'cmd-1', name: 'Bash' }] } })
+    expect(w.adapter.offers).toEqual([])
+    w.adapter.endCall()
+    await waitFor(() => w.adapter.offers.length > 0, 'offered as the command ends')
+    expect(w.adapter.offers).toEqual([{ text: 'C', trigger: 'interrupt', ids: [c.id] }])
+    await waitFor(() => w.d.orch.getTurnState(w.thread.id).steerWait === undefined, 'nothing waits')
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    expect(w.userRows().map((message) => message.content)).toEqual(['first', 'C', 'A', 'B'])
   })
 })
