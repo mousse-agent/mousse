@@ -64,6 +64,21 @@
       "expiresAt": "2026-12-18T22:04:37.535Z"
     },
     {
+      "task": "delete-handoff-and-history-key",
+      "session": "animatrix-k-ffe903",
+      "machine": "animatrix-k",
+      "branch": "delete-handoff-and-history-key",
+      "paths": [
+        "src/mms/run/handoff",
+        "src/mms/harness",
+        "src/mms/orchestrator/turnHandoffs.ts",
+        "src/mms/providers/nativeAgentHistory.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-19T09:10:22.124Z",
+      "expiresAt": "2026-12-19T11:10:22.124Z"
+    },
+    {
       "task": "durable-steer-and-entry-boundaries",
       "session": "animatrix-k-7c07fc",
       "machine": "animatrix-k",
