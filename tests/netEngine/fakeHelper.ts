@@ -199,6 +199,13 @@ export class FakeNetwork {
   readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
   holdCommits = false
+  /**
+   * Pair with IP as the helper serves it: a first-time device's connection comes up while its grant is provisional,
+   * so `conn.up` names no grant (it reads the grant served, and a provisional one is not served yet). The grant commits
+   * on the device's first stream, which names it: `grant.committed` before that `stream.incoming` (`commit-first`) or
+   * after it (`stream-first`). Unset: the connection names the provisional grant, which commits at once.
+   */
+  provisionalUnnamed?: 'commit-first' | 'stream-first'
   /** How long a new in-person or Pair with IP invitation lasts, in seconds (the helper's ticket lifetime, 600). */
   inviteLifetimeSecs = 600
   /** Pair with IP completions each joiner keeps until `join.ack`, by joiner identity (they survive its restarts). */
@@ -554,8 +561,9 @@ export class FakeNetwork {
       ...(route ? { route } : {})
     }
     this.conns.add(conn)
+    const provisional = this.provisionalUnnamed && this.provisional.get(identity)?.get(from.identity)
     from.connUp(conn, conn.id[from.identity]!, identity, 'out')
-    to.connUp(conn, conn.id[identity]!, from.identity, 'in', grant)
+    to.connUp(conn, conn.id[identity]!, from.identity, 'in', provisional && !provisional.repair ? undefined : grant)
     return conn.id[from.identity]!
   }
 
@@ -609,7 +617,9 @@ export class FakeNetwork {
       return mine
     }
     // The dialler calls: served under the grant the dialled side holds for it, named with its role (unless the
-    // network plays helpers that do not name it).
+    // network plays helpers that do not name it). Its first stream commits a provisional grant (`provisionalUnnamed`).
+    const commits = this.provisionalUnnamed !== undefined && this.provisional.get(to.identity)?.has(from.identity)
+    if (commits && this.provisionalUnnamed === 'commit-first') to.directCommit(from)
     const grant = this.grants.get(to.identity)?.get(from.identity)
     to.incoming(
       theirs,
@@ -618,6 +628,7 @@ export class FakeNetwork {
       cls,
       grant === undefined || !this.streamRoles ? undefined : { grant, role: this.roleOf(grant).role }
     )
+    if (commits && this.provisionalUnnamed === 'stream-first') to.directCommit(from)
     return mine
   }
 
@@ -1001,7 +1012,7 @@ export class FakeHelper {
     known.approved.add(route)
     const conn = this.network.dial(joiner, this.identity, [route])
     request.reply({ flow: request.flow, ...done, already: false, conn })
-    if (!this.network.holdCommits) setImmediate(() => this.directCommit(joiner))
+    if (!this.network.holdCommits && !this.network.provisionalUnnamed) setImmediate(() => this.directCommit(joiner))
   }
 
   /** Pair with IP: `joiner` opened its first stream; its provisional grant commits (and replaces an older one). */

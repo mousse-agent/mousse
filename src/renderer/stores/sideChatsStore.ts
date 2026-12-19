@@ -361,9 +361,38 @@ export function followSideThread(threadId: string): () => void {
   }
 }
 
+/** Side chats just made here (`startSideChat`), until their pane takes them: `send` sends the draft it opens with. */
+const starts = new Map<string, { send: boolean }>()
+
+/**
+ * Makes a side chat of `parentThreadId` (`/sidechat`, New side chat) and shows it in that thread's panel when the
+ * thread is still the open one; its pane then focuses its box (`takeSideChatStart`). `question` is the side chat's
+ * draft, which the pane sends as its first message; when the person moved on meanwhile it stays there as the draft.
+ * Nothing reaches the parent thread. Returns the side chat shown, or null.
+ */
+export async function startSideChat(parentThreadId: string, question?: string): Promise<string | null> {
+  const profileId = useAppStore.getState().profileId
+  const { threadId } = await window.mousse.threads.newSideChat(parentThreadId)
+  const app = useAppStore.getState()
+  if (app.profileId !== profileId) return null
+  if (question) app.setComposerDraft(threadId, question)
+  if (app.activeThreadId !== parentThreadId) return null
+  starts.set(threadId, { send: Boolean(question) })
+  useSideChatsStore.getState().open(parentThreadId, threadId)
+  return threadId
+}
+
+/** What the pane of a side chat just made here does once it is ready: focus its box, and send its draft with `send`. */
+export function takeSideChatStart(threadId: string): { send: boolean } | undefined {
+  const start = starts.get(threadId)
+  starts.delete(threadId)
+  return start
+}
+
 // Another profile's side threads are not this one's, followed or kept.
 useAppStore.subscribe((state, previous) => {
   if (state.profileId === previous.profileId) return
+  starts.clear()
   shownOrder.splice(0)
   readWhole.clear()
   for (const threadId of [...retries.keys()]) stopRetrying(threadId)

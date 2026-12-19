@@ -233,6 +233,36 @@ describe("steers the live turn has not read", () => {
     }
   })
 
+  // Inputs: a person's own text; a notice that only carries their answer to the agent's question (its answers row is
+  // already in the transcript); a subagent's result; a settle notice; a notice with no structured part at all.
+  it('a waiting steer that carries a Mousse notice shows as the delivered notice does, or not at all, never as raw markup', async () => {
+    const markup = (kind: string, body: string) => `<mousse_notice kind="${kind}" ref="q_1">${body} <mousse_message from="user">Chose "Go now".</mousse_message></mousse_notice>`
+    const answer = queued('q-a', markup('question_answered', 'The user answered your open question q_1.'), {
+      intent: 'steer', state: 'steering', steerRunId: 'run-4', origin: { kind: 'agent', threadId: 'thread-a', runId: 'run-4' } as never,
+      inboxIds: ['in-1'], subagentNotice: [{ delegationId: 'q_1', childThreadId: 'thread-a', title: null, runStatus: 'completed', fullyShown: true, event: 'answer', requestId: 'q_1', answers: [] }] as never
+    })
+    const result = queued('q-r', markup('subagent_result', 'Your subagent finished.'), {
+      intent: 'steer', state: 'steering', steerRunId: 'run-4', origin: { kind: 'agent', threadId: 'child-1', runId: 'run-c' } as never,
+      inboxIds: ['in-2'], subagentNotice: [{ delegationId: 'd-1', childThreadId: 'child-1', title: 'Check the build', runStatus: 'completed', fullyShown: true }] as never
+    })
+    const bare = queued('q-b', markup('wake', 'Time to look again.'), { intent: 'steer', state: 'steering', steerRunId: 'run-4', origin: { kind: 'agent', threadId: 'thread-a', runId: 'run-4' } as never })
+    const mine = queued('q-1', 'use pnpm', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })
+    await running({ runId: 'run-4', waitRev: 1, messageIds: ['q-a', 'q-r', 'q-b', 'q-1'], reason: { kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, since: new Date().toISOString() })
+    await listQueue([answer, result, bare, mine])
+    await settle()
+    expect(host.textContent).not.toContain('<mousse_')
+    expect(host.textContent).not.toContain('The user answered your open question')
+    // The person's own text is a person's bubble; the subagent's result shows as its notice does once delivered.
+    expect(shown()).toContain('steer: use pnpm')
+    expect(host.textContent).toContain('Check the build')
+    expect(transcript.messages.some((message) => message.id === 'q-a')).toBe(false)
+    // Without a person's own message waiting, nothing offers Interrupt & send: the notices are not the person's words.
+    await listQueue([answer, result, bare])
+    await settle()
+    expect(host.textContent).not.toContain('<mousse_')
+    expect(host.querySelector('.steer-hold-send')).toBeNull()
+  })
+
   it('offer Interrupt & send only while the wait can be interrupted, and the click names the wait it was shown for', async () => {
     const useAppStore = await store()
     await running(wait({ kind: 'approval', interruptible: false }))

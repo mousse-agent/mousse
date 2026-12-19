@@ -18,6 +18,7 @@ import { subagentToolName } from '../../../shared/subagentTools'
 import { parseProviderToolCall } from '../../../shared/toolCallDisplay'
 import type { ChatMessage, TurnPhase } from '../../../shared/types'
 import { mousseServerToolOf } from '../mcp/attachment'
+import { stopCost, WAIT_TOOL_NAMES } from '../tools/idempotency'
 import type {
   StreamingLlmTextEvent,
   StreamingLlmThinkingEvent,
@@ -65,15 +66,6 @@ export interface TranscriptHooks {
   setPhase(phase: TurnPhase, patch?: { activeMessageId?: string; blockedOnWait?: boolean }): void
 }
 
-/**
- * Tools that only block until other work finishes or time passes. While every running call of a
- * turn is one of these, the thread shows Waiting instead of Working. Mousse's own delegation
- * tools return at once and wake the parent later, so they are not here.
- * - `TaskOutput`: Claude Code waiting for a background shell or subagent (older Claude Code).
- * - `thread_wait`: Mousse's tool that waits for another thread's run (`mcp__mousse__thread_wait` over MCP).
- */
-export const WAIT_TOOL_NAMES: ReadonlySet<string> = new Set(['TaskOutput', 'thread_wait'])
-
 /** A wait tool (`WAIT_TOOL_NAMES`), by its own name or as the Mousse MCP server's tool. */
 function isWaitTool(name: string): boolean {
   const served = mousseServerToolOf(name)
@@ -88,6 +80,8 @@ export interface ForegroundTool {
   toolName: string
   /** The first line of what it runs or touches (a command, a path), when known. */
   detail?: string
+  /** It only reads or only waits (`stopCost`): a person's steer may stop it to go in now. */
+  safeToStop?: true
 }
 
 /** How the cut note names a call: its tool, and what it runs or touches when known (`Bash (npm test)`). */
@@ -134,6 +128,19 @@ function shownToolName(message: ChatMessage): string {
   if (subagentToolName(raw, message.toolCall?.input)) return 'subagent'
   const name = normalizeToolName(raw)
   return name === 'Generic' || name === 'Mcp' ? 'tool' : name
+}
+
+/** The call only reads or only waits (`stopCost`): stopping it leaves nothing half-done. */
+function safeToStop(message: ChatMessage): boolean {
+  const activity = message.activity
+  const input = message.toolCall?.input ?? (activity?.kind === 'generic' ? activity.input : undefined)
+  return stopCost({
+    toolName: toolNameOf(message),
+    ...(activity ? { kind: activity.kind } : {}),
+    ...(activity?.kind === 'command' ? { command: activity.command } : {}),
+    ...(activity?.kind === 'generic' && activity.server ? { server: activity.server } : {}),
+    ...(input !== undefined ? { input } : {})
+  }) !== 'acts'
 }
 
 /** A subagent call (Claude's Task or Agent, Mousse's subagent tools) or a call that runs in the background. */
@@ -786,7 +793,7 @@ export class TranscriptAssembler {
       const toolName = toolNameOf(message)
       if (asksPerson?.(toolName)) continue
       const detail = activityDetail(message.activity)
-      tools.push({ callId, toolName: shownToolName(message), ...(detail ? { detail } : {}) })
+      tools.push({ callId, toolName: shownToolName(message), ...(detail ? { detail } : {}), ...(safeToStop(message) ? { safeToStop: true as const } : {}) })
     }
     return tools
   }

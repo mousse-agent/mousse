@@ -301,14 +301,13 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
-  it('`{ outcome: queued, run }` leaves it with the provider: the turn goes on with that run, and nothing is queued again here', async () => {
+  it('`{ outcome: queued, run }` leaves it with the provider, which takes it only after the run: the run is cancelled for it (nothing runs), and the follow-up run carries it', async () => {
     const w = world(() => ({ outcome: 'queued', runId: 'run-follow' }))
     const handle = await w.turn()
     await w.running(1)
     w.control.steer(STEER)
-    await vi.waitFor(() => expect(w.control.state(STEER)).toBe('provider_owned'))
-    expect(w.control.read).toEqual([])
-    w.end('run-1')
+    // Held for the run's end while the model only writes: Interrupt & send's path ends the run, with no click.
+    await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }]))
     // The follow-up run the server started is adopted: it carries the steer, which is read once.
     await vi.waitFor(() => expect(w.control.read).toEqual([STEER]))
     w.writes('run-follow', 'Switching to pnpm')
@@ -373,8 +372,12 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     const w = world(() => ({ outcome: 'queued', runId: 'run-follow' }))
     const handle = await w.turn()
     await w.running(1)
+    // A command runs: the follow-up stays queued behind it (no automatic interrupt).
+    w.toolStart('run-1', 'call-1')
     w.control.steer(STEER)
     await vi.waitFor(() => expect(w.control.state(STEER)).toBe('provider_owned'))
+    // Held for the run's end: it still waits, with Interrupt & send.
+    expect(w.control.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true })
     w.host.crash()
     expect(await handle.result).toMatchObject({ aborted: true })
     await vi.waitFor(() => expect(w.control.state(STEER)).toBe('uncertain'))

@@ -66,6 +66,16 @@ describe('the snapshot an owner sends', () => {
     ).toThrow(expect.objectContaining({ code: 'too_large' }))
   })
 
+  it('names an archived thread\'s archive time settledAt too, which is all a phone release reads, on a phone\'s list and the private one', () => {
+    const at = iso(-1)
+    const threads = [row(1), row(2, { archivedAt: at })]
+    for (const options of [{}, { private: true }]) {
+      const [open, archived] = new MmsListsSource(services(threads), undefined, options).snapshot().threads
+      expect(archived).toMatchObject({ archivedAt: at, settledAt: at })
+      expect(open).not.toHaveProperty('settledAt')
+    }
+  })
+
   it('lists no personal bot thread, nor its state, for a phone or another computer, and reads none', async () => {
     const shown = row(1)
     const bot = row(2, { botOwned: true, name: 'Alpha bot' })
