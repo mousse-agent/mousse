@@ -8,7 +8,7 @@ Use these terms in issues, PRs, comments, and docs. If you need a term that is n
 - **Project:** a workspace directory registered in a profile.
 - **Thread:** a conversation and its work history. A thread that changes a Git repository gets its own branch and worktree. Deleting a thread deletes the thread only: its worktree, branch, uncommitted changes and snapshots stay until the person removes them. Deleting a thread never happens on its own: only a person deletes one, from Archived.
 - **Pill:** the small window that floats above other apps with one bot's face, for Quick chat, voice chat, dictation and meeting notes.
-- **Quick chat:** a No project thread started from the pill and answered as the pill's bot. It has its own conversation.
+- **Quick chat:** a No project thread with its own conversation. From the title bar's pencil it starts on the model used last; from the pill it is answered as the pill's bot.
 - **Answered as a bot:** an ordinary thread that starts with the bot's Talk model when available. Its agent uses the bot's name, role and kept memories as read-only context when the sender can reach the bot. The thread uses its own tools and permissions.
 - **Voice chat:** talking with a thread's agent or a bot: what is said is sent as messages, and replies are spoken.
 - **Waiting for you:** the pill's sign that its thread has an open question or approval. Needs you is the Inbox's queue, not this.

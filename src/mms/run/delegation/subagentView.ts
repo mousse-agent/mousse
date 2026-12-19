@@ -255,6 +255,7 @@ function summarize(
   // A remote subagent's runs here are stand-ins that stay `queued`: its computer says what it does (`computer`).
   const current = remote ? undefined : pickCurrentRun(runs)
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
+  const runsOn = recordedRunsOn(sources.store, first, runs, Boolean(remote))
   return {
     childThreadId,
     title,
@@ -262,9 +263,9 @@ function summarize(
     state,
     latestDelegationId: latest.delegationId,
     unread: tasks.some((task) => task.unread),
-    provider: first.provider,
-    model: first.model,
-    ...(first.effort ? { effort: first.effort } : {}),
+    provider: runsOn.provider,
+    model: runsOn.model,
+    ...(runsOn.effort ? { effort: runsOn.effort } : {}),
     workspace: first.workspace,
     role: first.role,
     createdAt: first.createdAt,
@@ -289,6 +290,30 @@ function summarize(
         }
       : {})
   }
+}
+
+/**
+ * What a subagent runs on: what its first task recorded (named, or inherited at launch). A task from before launches
+ * recorded an inherited choice has none, so its own first run's binding says, never what its parent runs on now. Null
+ * when neither is known (a remote subagent runs on its computer's choice, and binds there).
+ */
+function recordedRunsOn(
+  store: RunStore,
+  first: DelegationRecord,
+  runs: readonly RunRecord[],
+  remote: boolean
+): { provider: string | null; model: string | null; effort?: string } {
+  const recorded = { provider: first.provider, model: first.model, ...(first.effort ? { effort: first.effort } : {}) }
+  if (first.provider || remote) return recorded
+  // Its first task's run, then its other runs oldest first (`runs` is newest first).
+  const runIds = [first.childRunId, ...runs.map((run) => run.runId).reverse().filter((id) => id !== first.childRunId)]
+  for (const runId of runIds) {
+    const binding = store.listAttempts(runId).map((attempt) => attempt.executionBinding).filter((bound) => bound !== undefined).at(-1)
+    if (!binding) continue
+    const effort = first.effort ?? binding.effort
+    return { provider: binding.instanceId, model: first.model ?? binding.model, ...(effort ? { effort } : {}) }
+  }
+  return recorded
 }
 
 /** The unfinished subagents `childThreadId` started, bounded. */

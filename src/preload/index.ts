@@ -537,16 +537,6 @@ const api = {
       ipcRenderer.on('orchestrator:questionsCleared', handler)
       return () => ipcRenderer.removeListener('orchestrator:questionsCleared', handler)
     },
-    onTurnSteered: (
-      cb: (payload: { threadId?: string; text: string }) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        payload: { threadId?: string; text: string }
-      ) => cb(payload)
-      ipcRenderer.on('orchestrator:turn-steered', handler)
-      return () => ipcRenderer.removeListener('orchestrator:turn-steered', handler)
-    },
     /** `threadId` names the thread that asked; a thread on another computer needs it. */
     answerQuestions: (requestId: string, answers: UserQuestionAnswers, threadId?: string): Promise<boolean> =>
       invoke('orchestrator:answerQuestions', requestId, answers, threadId),

@@ -41,8 +41,8 @@ export interface EngineLimits {
    */
   uploadIdleMs: number
   /**
-   * How often, in bytes, the computer taking such a value saves how much it holds and says so: what a restart on either
-   * side goes on from. A whole number of 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   * Spacing of upload checkpoints on a fast link, in whole 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   * The first part and progress on a slow link are saved sooner.
    */
   uploadSaveBytes: number
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
@@ -303,7 +303,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   blobDeadlineMs: 120_000,
   appendDeadlineMs: 60_000,
   uploadIdleMs: 60_000,
-  uploadSaveBytes: 256 * 1024,
+  uploadSaveBytes: 2 * 1024 * 1024,
   resultWaitFloorMs: 15_000,
   hubRoutedDeadlineMs: 30_000,
   renewIntervalMs: 60 * 60_000,

@@ -100,7 +100,7 @@ function listedProject(summary: Pick<Project, 'id' | 'name' | 'path' | 'reposito
 }
 
 /**
- * New project, from the title bar's Add project: one field takes a GitHub repository to clone, a folder to add, or a
+ * New project, from New project… under the title bar's pencil: one field takes a GitHub repository to clone, a folder to add, or a
  * name for a new empty project, with the system's folder picker one row away. On another computer it clones there, or
  * adds a folder that is already there, picked by browsing that computer's folders or by its path. The new project opens
  * with a new thread.

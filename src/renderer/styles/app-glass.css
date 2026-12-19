@@ -24,6 +24,7 @@ html[data-app-glass='true'] :is(
   .chat-network-actions > div,
   .chat-network-publish[open],
   .ui-select-list,
+  .review-menu,
   .ui-modal-surface,
   .thread-side-card-layer--overlay .thread-side-card
 ) {

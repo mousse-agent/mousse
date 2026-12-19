@@ -24,6 +24,7 @@ import { providerRetryText, type ProviderRetryState } from "../../../../shared/p
 import { agentOriginOfMessage, UserMessage } from "./user-message";
 import { CopyButton } from "./copy-button";
 import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
+import { FoldLayoutProvider } from "./message-fold";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
@@ -35,6 +36,7 @@ import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
 import { sentMessageWords } from "../../../lib/composerReply";
+import { ReviewWithMenu } from "../../../components/ReviewModelMenu";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
 import { ArrowShrink, CircleCheck, Clock, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
@@ -58,6 +60,9 @@ import {
   isWaitingPermissionRequest,
 } from "./tools/permission-request";
 import { SubagentCardGroup } from "./tools/SubagentCard";
+import { DirectReviewCard } from "./tools/ForkedReviewCard";
+import { placeDirectReviews } from "../../adapters/directReviews";
+import type { SubagentSummary } from "../../../../shared/subagents";
 import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
@@ -65,7 +70,7 @@ import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
 import { BackgroundNotice, NoteNoticeGroup, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
-import { useSubagentCards } from "./tools/subagent-cards-context";
+import { useForkedReviews, useSubagentCards } from "./tools/subagent-cards-context";
 import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, isNoteOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta, settleNoticeOutcome, type ShownSettleItem } from "../../adapters/settleNotice";
 import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
@@ -648,6 +653,53 @@ function ForkFromTurnButton({ turnId }: { turnId: string }) {
 /** What Reply on a message quotes: the message to show again and its words. */
 type ReplyTarget = { messageId: string; text: string };
 
+/**
+ * Review with… on a finished reply (issue #3456): a model list opens; the model and account picked become the
+ * composer's review target, anchored at this reply. Shown only where the thread offers direct reviews.
+ */
+function ReviewWithButton({ target, onOpenChange }: { target: ReplyTarget; onOpenChange?: (open: boolean) => void }) {
+  const turnActions = useTurnActions();
+  const [open, setOpen] = useState(false);
+  // The toolbar stays shown while the menu is open, as it does for the metadata popup.
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => {
+    onOpenChangeRef.current?.(open);
+    return () => {
+      if (open) onOpenChangeRef.current?.(false);
+    };
+  }, [open]);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const reviewWith = turnActions?.reviewWith;
+  if (!reviewWith) return null;
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="review-with-btn"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        Review with…
+      </button>
+      {open && (
+        <ReviewWithMenu
+          anchorRef={buttonRef}
+          onClose={() => setOpen(false)}
+          onPick={(pick) => {
+            setOpen(false);
+            reviewWith(target, pick);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 /** Reply: this message becomes the composer's reply (`lib/composerReply.ts`), and the composer takes focus. */
 function ReplyToMessageButton({ target }: { target: ReplyTarget }) {
   const turnActions = useTurnActions();
@@ -823,7 +875,7 @@ function MetadataButton({
   );
 }
 
-function MessageToolbar({
+export function MessageToolbar({
   text,
   timestamp,
   heightClass,
@@ -840,6 +892,7 @@ function MessageToolbar({
   speechText,
   repeatText,
   replyTarget,
+  reviewTarget,
 }: {
   text?: string;
   timestamp?: string;
@@ -863,12 +916,16 @@ function MessageToolbar({
   repeatText?: string;
   /** The message Reply answers; without it, or where nothing can be sent, there is no Reply. */
   replyTarget?: ReplyTarget;
+  /** A finished reply Review with… anchors a direct review at; absent where the thread offers none. */
+  reviewTarget?: ReplyTarget;
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
-  // Keep the toolbar interactive while the popup is open — otherwise the
-  // hover-gated opacity hides the popup the moment the cursor leaves.
-  const visible = isVisible || metadataOpen || reading;
+  // Keep the toolbar interactive while a popup is open — otherwise the
+  // hover-gated opacity hides the popup the moment the cursor leaves (or
+  // focus moves into the Review with… menu, which is portaled outside it).
+  const visible = isVisible || metadataOpen || reviewOpen || reading;
   return (
     <div
       data-find-ignore
@@ -895,6 +952,7 @@ function MessageToolbar({
       {replyTarget && <ReplyToMessageButton target={replyTarget} />}
       {forkTurnId && <ForkFromTurnButton turnId={forkTurnId} />}
       {repeatText && <RepeatThisMenu text={repeatText} />}
+      {reviewTarget && <ReviewWithButton target={reviewTarget} onOpenChange={setReviewOpen} />}
       {metadata && (
         <span onPointerDown={(event) => event.stopPropagation()}>
           <MetadataButton metadata={metadata} onOpenChange={setMetadataOpen} />
@@ -1854,6 +1912,8 @@ export const MessageList = memo(function MessageList({
   });
   const follower = followerRef.current;
   useEffect(() => () => followerRef.current?.dispose(), []);
+  // The queued messages after the turns, and a message in the turns that folds (`FoldLayoutProvider`), tell the end
+  // follower when they change size by themselves.
   const afterTurnsLayout = useMemo<AfterTurnsLayout>(() => ({
     resized: () => followerRef.current?.follow(),
     closing: () => followerRef.current?.closeNext(),
@@ -2665,6 +2725,21 @@ export const MessageList = memo(function MessageList({
     tailAnchorRef.current = { threadId, anchored: false };
   }
   if (hasEarlier) tailAnchorRef.current.anchored = true;
+
+  // Reviews a person started, each at the end of the turn its fork ends after (by time when that turn is not loaded;
+  // left out while it may be on an earlier page). A turn keeps the same list while its reviews are the same, so a
+  // streamed delta does not draw an older turn again.
+  const forkedReviews = useForkedReviews();
+  const previousReviewsRef = useRef<Map<number, SubagentSummary[]>>(new Map());
+  const reviewsByTurn = useMemo(() => {
+    const next = placeDirectReviews(turns, forkedReviews, { earlierUnloaded: hasEarlier });
+    for (const [index, list] of next) {
+      const before = previousReviewsRef.current.get(index);
+      if (before && before.length === list.length && before.every((review, at) => review === list[at])) next.set(index, before);
+    }
+    previousReviewsRef.current = next;
+    return next;
+  }, [turns, forkedReviews, hasEarlier]);
   const tailAnchored = tailAnchorRef.current.anchored && initialScrollBehavior !== "top";
 
   // The reading position the thread opens at (`openAt`), shown once its turn is in the transcript. After the turn
@@ -2759,6 +2834,7 @@ export const MessageList = memo(function MessageList({
       )}
     >
       <div ref={contentWrapperRef} className="mx-auto px-6 py-6 max-w-an">
+        <FoldLayoutProvider value={afterTurnsLayout}>
         {beforeTurns != null && rowItems.length > 0 && <div data-before-turns>{beforeTurns}</div>}
         <div ref={rowsRef} className="flex flex-col gap-6">
           {rowItems.map((item) => {
@@ -2820,6 +2896,7 @@ export const MessageList = memo(function MessageList({
                 subagentCards={subagentCards}
                 subagentCardIds={subagentCardIds}
                 spawningCardIds={spawningCardIds}
+                directReviews={reviewsByTurn.get(turnIndex) ?? NO_DIRECT_REVIEWS}
                 openFolds={openFoldsOf(openWork, turnKey)}
                 onToggleWork={toggleWork}
               />
@@ -2850,6 +2927,7 @@ export const MessageList = memo(function MessageList({
         {showReplyGap && (
           <div aria-hidden="true" data-reply-gap className={cn(REPLY_GAP_CLASS, "w-full")} />
         )}
+        </FoldLayoutProvider>
       </div>
       {/* The space that holds the end while something near it is replaced; sized by the follower, 0 otherwise. */}
       <div ref={follower.reserveRef} aria-hidden="true" data-end-reserve />
@@ -3002,6 +3080,8 @@ type TurnRowProps = {
   subagentCards: ReadonlyMap<string, SubagentCardModel>;
   subagentCardIds: Set<string>;
   spawningCardIds: Set<string>;
+  /** Reviews a person started whose fork ends in this turn: drawn after it. */
+  directReviews: readonly SubagentSummary[];
   /** Which parts of this finished turn (see `turnFoldParts`) have their work open, as part numbers ("0,2"). */
   openFolds: string;
   /** Opens or closes the work of a finished turn's part, by turn key and part number. */
@@ -3025,6 +3105,7 @@ function isUnrecoveredFailure(part: unknown): boolean {
 }
 
 const NO_FAILURES: ReadonlySet<string> = new Set();
+const NO_DIRECT_REVIEWS: readonly SubagentSummary[] = [];
 
 /**
  * What folding needs to know of one message of a finished turn: whether it is work (calls, thoughts), narration or
@@ -3106,6 +3187,7 @@ const TurnRow = memo(function TurnRow({
   subagentCards,
   subagentCardIds,
   spawningCardIds,
+  directReviews,
   openFolds,
   onToggleWork,
 }: TurnRowProps) {
@@ -3745,7 +3827,8 @@ const TurnRow = memo(function TurnRow({
                 foldedReplies={partFolds[0]!.replies}
                 foldedSubagents={partFolds[0]!.subagents}
               />
-              <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
+              {/* `data-live`: the turn still runs, so text selected in it offers no Review with… yet. */}
+              <div data-mousse="assistant-message" data-live={isTurnStreaming || liveBeforeOutput || undefined} className="turn-answer flex flex-col gap-3">
                 <TurnIdContext.Provider value={(turn.userMsg as { turnId?: string } | undefined)?.turnId}>
                   {drawn}
                 </TurnIdContext.Provider>
@@ -3778,6 +3861,7 @@ const TurnRow = memo(function TurnRow({
                   speechText={speechText}
                   forkTurnId={forkTurnId}
                   replyTarget={replyTarget}
+                  reviewTarget={replyTarget}
                 />
               ) : copyActive === copyKey ? (
                 <MessageToolbar
@@ -3793,12 +3877,18 @@ const TurnRow = memo(function TurnRow({
                   speechText={speechText}
                   forkTurnId={forkTurnId}
                   replyTarget={replyTarget}
+                  reviewTarget={replyTarget}
                 />
               ) : null}
             </div>
           );
         })()}
 
+      {directReviews.length > 0 && (
+        <div className="subagent-cards" data-direct-reviews>
+          {directReviews.map((review) => <DirectReviewCard key={review.childThreadId} subagent={review} />)}
+        </div>
+      )}
     </div>
   );
 });

@@ -1,6 +1,29 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { FIND_REVEAL_EVENT } from './find/reveal'
+
+/**
+ * The transcript's end follower (message-list.tsx), told when a message in it folds. A message that folds itself
+ * does so in a resize observer's callback, after the follower has already measured it unfolded for that frame: told
+ * nothing, the follower would take the fold for something near the end that left while a reply runs, and hold its
+ * space under the content, the view standing on that empty space. Outside a transcript (a bot chat) nothing listens.
+ */
+export type FoldLayout = {
+  /** A message is about to fold: its space is not held. Call before the fold is committed. */
+  closing: () => void
+  /** A message changed size outside a render: the follower lands on the new end before paint. */
+  resized: () => void
+}
+
+const NO_FOLD_LAYOUT: FoldLayout = { closing: () => {}, resized: () => {} }
+
+const FoldLayoutContext = createContext<FoldLayout>(NO_FOLD_LAYOUT)
+
+export const FoldLayoutProvider = FoldLayoutContext.Provider
+
+export function useFoldLayout(): FoldLayout {
+  return useContext(FoldLayoutContext)
+}
 
 /**
  * True when an element's rendered height warrants folding: once it reaches `threshold` (by default twice `foldHeight`,
@@ -22,6 +45,7 @@ export function useTallEnoughToFold(
 ): boolean {
   const [tall, setTall] = useState(false)
   const tallRef = useRef(false)
+  const layout = useFoldLayout()
 
   useLayoutEffect(() => {
     if (disabled) {
@@ -38,7 +62,9 @@ export function useTallEnoughToFold(
       const next = tallRef.current ? height > foldHeight : height >= threshold
       if (next === tallRef.current) return
       tallRef.current = next
+      if (next) layout.closing()
       flushSync(() => setTall(next))
+      layout.resized()
     }
     const observer = new ResizeObserver(measure)
     observer.observe(element)
@@ -51,7 +77,7 @@ export function useTallEnoughToFold(
       observer.disconnect()
       element.removeEventListener('load', onLoad, true)
     }
-  }, [ref, key, foldHeight, threshold, disabled])
+  }, [ref, key, foldHeight, threshold, disabled, layout])
 
   return disabled ? false : tall
 }

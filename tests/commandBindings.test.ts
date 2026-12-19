@@ -52,6 +52,8 @@ describe('bindingFromKey layouts', () => {
     expect(bindingFromKey(key({ key: 'Tab', code: 'Tab', ctrlKey: true, metaKey: true }), 'darwin')).toBe('CommandOrControl+Ctrl+Tab')
     // Option types a symbol; the physical key names the chord.
     expect(bindingFromKey(key({ key: '˚', code: 'KeyK', altKey: true }), 'darwin')).toBe('Alt+K')
+    // Option+N is a dead key; with Cmd it is still Quick chat's chord.
+    expect(bindingFromKey(key({ key: 'Dead', code: 'KeyN', metaKey: true, altKey: true }), 'darwin')).toBe('CommandOrControl+Alt+N')
   })
 
   it('German: + on BracketRight is Shift+=, not ], and AltGr chords are not shortcuts', () => {
