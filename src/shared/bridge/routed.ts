@@ -1623,7 +1623,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'runs.effects',
       'runs.credentials',
       'runs.transfers',
-      'runs.handoffs',
       'stats.recordManualEdits'
     ],
     reason: 'Diagnostics that no window calls for a thread.'

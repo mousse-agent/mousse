@@ -33,7 +33,6 @@ function noRuntimeAdapter(): ProviderAdapter {
       fork: PI_RPC_CAPS.fork,
       events: PI_RPC_CAPS.events,
       containment: PI_RPC_CAPS.containment,
-      historyInjection: PI_RPC_CAPS.historyInjection,
       mcp: PI_RPC_CAPS.mcp,
       childPolicy: PI_RPC_CAPS.childPolicy
     },

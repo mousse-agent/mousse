@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../../shared/types'
+import { modelFacingReplyText } from '../../shared/applets'
 
 /** Presentation-only kinds that never belong in model conversation history. */
 const NON_MODEL_KINDS: ReadonlySet<string> = new Set([
@@ -20,7 +21,7 @@ export function isModelDeliveredMessage(message: ChatMessage): boolean {
   if (message.ownerRelay || message.launchedThread || message.secretShare) return false
   if (message.kind && NON_MODEL_KINDS.has(message.kind)) return false
   if (message.role === 'user' && message.steered && message.steerItemId && message.steerAccepted !== true) return false
-  return Boolean(message.content.trim() || message.images?.length)
+  return Boolean(modelFacingReplyText(message).trim() || message.images?.length)
 }
 
 /**
@@ -75,7 +76,7 @@ interface Exchange {
 
 function renderEntry(message: ChatMessage): string {
   const role = message.role === 'user' ? 'User' : 'Assistant'
-  const text = message.content.trim()
+  const text = modelFacingReplyText(message).trim()
   const imageNote = message.images?.length ? ` [${message.images.length} image attachment${message.images.length === 1 ? '' : 's'}]` : ''
   return `${role}: ${text}${imageNote}`.trim()
 }

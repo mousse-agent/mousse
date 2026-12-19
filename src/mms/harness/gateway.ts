@@ -105,7 +105,6 @@ export type {
   AdapterHost,
   ChildTurnPolicy,
   ProviderMetrics,
-  RecoveredContext,
   ToolHost,
   TurnBridge,
   TurnControl,
@@ -4627,7 +4626,7 @@ function recordKey(driver: HarnessDriver, revision: number, config: InstanceConf
  */
 export function loopCaps(caps: HarnessCaps): boolean {
   const stored = caps as unknown as Record<string, unknown>
-  return stored.definitionLimits === 'in_loop' || stored.contextUsage === 'measured' || stored.historyInjection === 'native'
+  return stored.definitionLimits === 'in_loop' || stored.contextUsage === 'measured'
 }
 
 function setOrDelete(target: Record<string, unknown>, key: string, value: unknown): void {

@@ -19,7 +19,6 @@ import { RemoteArchiveRecords } from './delegation/remoteArchive'
 import { RunTimeLimitRecords } from './runTimeLimits'
 import { Delegations } from './Delegations'
 import { EffectOutbox } from './EffectOutbox'
-import { HandoffService } from './handoff/HandoffService'
 import { ContextTransfers } from './handoff/Transfers'
 import { Inbox } from './Inbox'
 import { QueueCommands } from './QueueCommands'
@@ -598,8 +597,6 @@ un_time_limits). */
   readonly chains: AgentChains
   /** Questions agents asked without waiting (`question_ask` with `wait: false`). */
   readonly openQuestions: OpenQuestions
-  /** Context handoffs (SPEC §16.1). */
-  readonly handoffs: HandoffService
   /** Fork and merge-back transfers (SPEC §16.2). */
   readonly transfers: ContextTransfers
   private delegationHost: DelegationHost | null = null
@@ -641,7 +638,6 @@ un_time_limits). */
     this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
-    this.handoffs = new HandoffService(opts.store)
     this.transfers = new ContextTransfers(opts.store)
     this.pid = opts.pid ?? process.pid
     this.heartbeatMs = opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
@@ -2472,7 +2468,6 @@ un_time_limits). */
     if (this.outbox.listForThread(threadId, { status: 'pending' }).length || this.outbox.listForThread(threadId, { status: 'running' }).length) return 'effect not done'
     if (this.inbox.listByStatus(threadId, 'pending').length || this.inbox.listByStatus(threadId, 'delivered').length) return 'inbox not acknowledged'
     if (this.approvals.listPending(threadId).length) return 'approval waiting'
-    if (this.handoffs.pendingForThread(threadId)) return 'handoff pending'
     if (this.transfers.listPending(threadId).length) return 'context transfer pending'
     return undefined
   }

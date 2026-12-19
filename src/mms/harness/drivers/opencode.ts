@@ -194,7 +194,6 @@ export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'isolated_only',
   contextUsage: 'none',
@@ -213,7 +212,6 @@ const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: OPENCODE_CAPS.fork,
   events: OPENCODE_CAPS.events,
   containment: OPENCODE_CAPS.containment,
-  historyInjection: OPENCODE_CAPS.historyInjection,
   mcp: OPENCODE_CAPS.mcp,
   childPolicy: OPENCODE_CAPS.childPolicy
 })

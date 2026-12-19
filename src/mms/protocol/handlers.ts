@@ -3958,13 +3958,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       return { transfers: ctx.mms.runEngine.transfers.listForThread(threadId) }
     }
-    case 'runs.handoffs': {
-      // Context handoffs the thread's turns received (SPEC §16.1).
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      return { handoffs: ctx.mms.runEngine.handoffs.listForThread(threadId) }
-    }
     case 'runs.resumeNow': {
       // Continue a run a usage limit paused, now instead of at the reset time. A run that is not paused (the
       // banner has not caught up with a hand-over or a Cancel) is refused `conflict`.

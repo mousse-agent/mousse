@@ -20,7 +20,6 @@ export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   // Cursor cannot hold a delegated child to read-only.
   childPolicy: 'isolated_only'

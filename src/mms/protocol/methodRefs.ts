@@ -129,7 +129,6 @@ const DECLARED = {
   'runs.credentials': KEYS,
   // A run handed to another thread (`TransferRecord`): the thread it went to.
   'runs.transfers': { keys: 'routed', result: { threads: ['transfers[].targetThreadId'] } },
-  'runs.handoffs': KEYS,
   'runs.resumeNow': AS_ROUTED,
   'runs.cancelPause': AS_ROUTED,
   'threads.goal': AS_ROUTED,

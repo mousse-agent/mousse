@@ -51,7 +51,7 @@ class WritingAdapter implements ProviderAdapter {
     this.turns.push(input)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const prompt = input.prompt.replace(/^[\s\S]*<\/handoff>\s*/, '')
+    const prompt = input.prompt.replace(/^[\s\S]*<\/(handoff|transfer|recent_conversation)>\s*/, '')
     const operation = prompt.match(/\b(write|fail) (\w+)/)
     const name = operation?.[2]
     if (name && input.cwd) writeFileSync(join(input.cwd, `${name}.txt`), `${name}\n`)

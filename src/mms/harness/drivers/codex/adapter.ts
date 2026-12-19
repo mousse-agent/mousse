@@ -25,7 +25,6 @@ import type {
 import { isAuthUnavailableText, isCapacityLimitText, providerStatusError, readProviderStatus, readUsageLimit } from '../../../orchestrator/providerErrors'
 import { isMousseServerTool } from '../../../run/mcp/attachment'
 import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
-import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
 
 /** A Codex run's usage as the turn sink takes it: its tokens, and the requests it made when it made any. */
 function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
@@ -152,7 +151,6 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = Object.freeze({
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced'
 })
@@ -230,19 +228,12 @@ export class CodexAdapter implements ProviderAdapter {
     const bot = host.bot
     // A bot's turn works in its files folder: what Codex runs there without asking stays the bot's own.
     const cwd = (bot ? bot.workspace?.files ?? bot.workspace?.scratch : undefined) ?? input.cwd ?? service.standaloneWorkspace(input.threadId)
-    // A turn that continues a failed one resumes the Codex thread that failure left, at the history the turn carries now:
-    // nothing is compacted in between, so the thread is the one Codex holds.
-    let history = input.continuesFailedRequest
-      ? input.nativeHistory
-      : host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+    const history = input.nativeHistory
     if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, history ?? '')
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
-    // Output, an accepted steer or a tool makes a replay after context overflow unsafe.
-    let progressed = false
     const progress = (): void => {
-      progressed = true
       sink.progress()
       ctl.heartbeat()
     }
@@ -336,16 +327,7 @@ export class CodexAdapter implements ProviderAdapter {
     })
     let result: CodexChatResult
     try {
-      result = await retryContextOverflowOnce(
-        () => service.chat(chatInput()),
-        () => {
-          const recovered = host.context.recoverOverflow()
-          if (!recovered) return false
-          history = recovered.nativeHistory
-          return true
-        },
-        () => !progressed && !input.signal.aborted
-      )
+      result = await service.chat(chatInput())
     } catch (error) {
       // A stopped turn, and one a usage limit ended, keep their Codex thread: the next turn resumes it (the request is in it).
       // A turn that failed otherwise leaves the record as it was.

@@ -172,14 +172,20 @@ export class ContextTransfers {
    * Marks claimed transfers `consumed` atomically when `claimedByAttemptId === attemptId`.
    * Transfers not owned by `attemptId` or no longer `pending` are ignored (idempotent on retry).
    */
-  acknowledgeClaimed(input: { transferIds: readonly string[]; attemptId: string; runId: string }): TransferRecord[] {
+  acknowledgeClaimed(input: {
+    transferIds: readonly string[]
+    attemptId: string
+    runId: string
+    payloadPatchByTransferId?: ReadonlyMap<string, Record<string, unknown>>
+  }): TransferRecord[] {
     return this.db.transaction(() => {
       const consumed: TransferRecord[] = []
       for (const transferId of input.transferIds) {
         const current = this.get(transferId)
         if (!current || current.status !== 'pending') continue
         if (current.payload.claimedByAttemptId !== input.attemptId) continue
-        const payload: Record<string, unknown> = { ...current.payload, consumedBy: input.runId }
+        const extra = input.payloadPatchByTransferId?.get(transferId)
+        const payload: Record<string, unknown> = { ...current.payload, ...(extra ?? {}), consumedBy: input.runId }
         delete payload.claimedByAttemptId
         const next: TransferRecord = {
           ...current,
