@@ -580,3 +580,25 @@ describe('this computer starts as a new one while a hello is proving (CodeRabbit
     expect(client.state()).toBe('closed')
   })
 })
+
+describe('account computer name from hello proof', () => {
+  it('replaces the generic platform name on an account row when the peer proves its hostname', async () => {
+    const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT })
+    const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT, automatic: true })
+    owner.peers.update(owner.row, { name: 'Linux x64' })
+    const { link } = connect(caller, owner)
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await client.hello('agibook')
+    expect(owner.peers.get(owner.row)?.name).toBe('agibook')
+  })
+
+  it('keeps an existing row name when a non-account pairing proves its hello', async () => {
+    const caller = computer({ own: CALLER_ENDPOINT, other: OWNER_ENDPOINT })
+    const owner = computer({ own: OWNER_ENDPOINT, other: CALLER_ENDPOINT })
+    owner.peers.update(owner.row, { name: 'Office desktop' })
+    const { link } = connect(caller, owner)
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await client.hello('agibook')
+    expect(owner.peers.get(owner.row)?.name).toBe('Office desktop')
+  })
+})
