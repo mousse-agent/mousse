@@ -237,7 +237,7 @@ export function ManageGroup({ view }: { view: GroupView }) {
   const trimmedDays = days.trim()
   const parsedDays = /^\d+$/.test(trimmedDays) ? Number(trimmedDays) : NaN
   const retentionValid = Number.isSafeInteger(parsedDays) && parsedDays >= 0 && parsedDays <= 36500
-  const policy = trimmedDays !== String(group.retentionDays)
+  const policy = !retentionValid || parsedDays !== group.retentionDays
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const changesPending = rename || policy || disabled
