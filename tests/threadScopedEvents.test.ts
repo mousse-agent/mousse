@@ -50,11 +50,12 @@ describe('thread-scoped orchestrator conversation events', () => {
         content: string,
         images: undefined,
         display: boolean,
+        runId: string | undefined,
         queueItemId: string
       ) => void
     }
     internal.sessionAls.run(session, () => {
-      internal.acceptTurnUserInput(session, 'automatic report', undefined, false, 'internal-queue-id')
+      internal.acceptTurnUserInput(session, 'automatic report', undefined, false, undefined, 'internal-queue-id')
     })
 
     expect(orch.getMessages(thread.id)).toEqual([])
