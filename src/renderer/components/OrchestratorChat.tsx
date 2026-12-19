@@ -746,7 +746,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const promptOnTheWay = usePane((state) => Boolean(state.pendingPromptSends[workspacePendingKey(state.profileId, state.activeThreadId)]))
   useEffect(() => { setSendError(null); setSendChanges(null); setConnectionFailed(false) }, [profileId, activeThreadId])
   const [optimisticQueueItems, setOptimisticQueueItems] = useState<QueuedMessage[]>([])
-  const [lastSteer, setLastSteer] = useState<{ text: string; at: number } | null>(null)
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
   const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void }>())
@@ -919,28 +918,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     return undefined
   }, [messages])
-
-  // Visible steer feedback: the daemon emits turn-steered when prompt text is
-  // injected mid-turn. Show the steered text as a notice above the composer so
-  // the steer is visible in the transcript even before the next drain.
-  useEffect(() => {
-    const unsub = window.mousse.orchestrator.onTurnSteered?.((payload) => {
-      if (payload.threadId && payload.threadId !== activeThreadId) return
-      if (!payload.text?.trim()) return
-      setLastSteer({ text: payload.text.trim(), at: Date.now() })
-    })
-    return () => unsub?.()
-  }, [activeThreadId])
-  useEffect(() => {
-    setLastSteer(null)
-  }, [activeThreadId])
-  // The "Steered" notice hides once the steered message lands in the transcript, or when the turn ends.
-  useEffect(() => {
-    if (!lastSteer) return
-    if (!turnActive || messages.some((m) => m.role === 'user' && m.content.trim() === lastSteer.text)) {
-      setLastSteer(null)
-    }
-  }, [messages, lastSteer, turnActive])
 
   // Quick-action approvals render inline on the PlanTool-style card instead
   // of the generic question modal. Bridge the pending question (requestId)
@@ -2799,7 +2776,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <GoalNotice threadId={newChat ? null : activeThreadId} />
         {commandInfo && <CommandInfoNotice message={commandInfo} onDismiss={() => setCommandInfo(null)} />}
         <ServiceLostNotice lost={connectionFailed} onReconnect={retryConnection} onDismiss={() => setConnectionFailed(false)} />
-        <ComposerNoticeSource notice={lastSteer ? { tone: 'info', title: 'Steered', detail: lastSteer.text, onDismiss: () => setLastSteer(null) } : null} />
         <ApprovalNotice
           request={approvalRequest}
           composerHasText={composerHasContent}

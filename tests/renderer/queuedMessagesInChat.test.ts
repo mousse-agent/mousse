@@ -280,10 +280,14 @@ describe('queued messages in the conversation', () => {
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'c')
   })
 
-  it('shows a message sent now in the reply once the daemon lists it as the turn\'s steer, and once when the turn reads it', async () => {
+  it('shows a message sent now in the reply once the daemon lists it as the turn\'s steer, while the provider holds it, and once when the turn reads it', async () => {
     await show([queued('a', 'one'), queued('b', 'two')])
     await click(button('b', 'Send'))
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'steering' })] }) })
+    expect(reply()).toEqual(['two'])
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
+    // Handed to the provider (`claimed`), which queues it until a tool ends: still the reply's, the only sign of the steer.
+    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'claimed' })] }) })
     expect(reply()).toEqual(['two'])
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
     // The row the turn writes when it reads it has the queued message's id: shown once, before and after the list drops it.

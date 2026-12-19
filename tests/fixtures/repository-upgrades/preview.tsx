@@ -108,7 +108,7 @@ Object.assign(window.mousse, {
   queue: { list: async () => [], onUpdated: unsubscribe },
   actions: { list: async () => ({ actions: [], receipts: [], journalGeneration: 0 }) },
   orchestrator: {
-    onQuestionsPending: unsubscribe, onQuestionsCleared: unsubscribe, onConnectionFailed: unsubscribe, onTurnSteered: unsubscribe,
+    onQuestionsPending: unsubscribe, onQuestionsCleared: unsubscribe, onConnectionFailed: unsubscribe,
     isTurnActive: async () => false,
     getContextUsage: async () => ({ percent: 0, used: 0, limit: 100, modelName: null, source: 'estimated', categories: [] }),
     sendToThread: async () => {
