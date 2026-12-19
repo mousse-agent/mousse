@@ -27,11 +27,11 @@ function isReply(message: ChatMessage): boolean {
 }
 
 /** The preview of the latest reply in `messages` (`Thread.lastReply`); undefined when there is none with text. */
-export function latestReplyPreview(messages: readonly ChatMessage[]): string | undefined {
+export function latestReplyPreview(messages: readonly ChatMessage[], transform?: (text: string) => string): string | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (!isReply(message) || !message.content) continue
-    const preview = replyPreviewText(message.content)
+    const preview = replyPreviewText(transform ? transform(message.content) : message.content)
     if (preview) return preview
   }
   return undefined

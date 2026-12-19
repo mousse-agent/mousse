@@ -43,6 +43,7 @@ export function fsyncDirectorySync(directory: string): void {
 }
 
 function renameWithRetrySync(source: string, target: string, options: AtomicWriteOptions): void {
+  if (process.platform !== 'win32') { renameSync(source, target); return }
   const attempts = Math.max(1, options.maxAttempts ?? 6)
   const initialDelay = Math.max(1, options.initialDelayMs ?? 8)
   for (let attempt = 0; ; attempt += 1) {

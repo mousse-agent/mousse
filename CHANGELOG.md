@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
 - Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.
+- Reduced disk and CPU work on turns by indexing `effects(run_id)` and masking only the latest reply for sidebar previews.
 - Opening a thread that takes a moment to load now shows a quiet loading indicator instead of a blank screen.
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.
