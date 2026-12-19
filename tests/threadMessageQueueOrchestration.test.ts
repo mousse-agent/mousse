@@ -283,13 +283,98 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const leasePath = getExecutionLeasePath(store.getThreadDir(thread.id))
     const persistedWithLease: boolean[] = []
     orch.setPersistCallback(() => persistedWithLease.push(existsSync(leasePath)))
+    // The turn's awaited saves are written off the event loop; the lease is held until each is done, not just sent.
+    const awaitedWithLease: boolean[] = []
+    orch.setPersistInBackgroundCallback(async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      awaitedWithLease.push(existsSync(leasePath))
+    })
 
     await orch.send('run', false, { threadId: thread.id })
 
     expect(persistedWithLease.length).toBeGreaterThan(0)
     expect(persistedWithLease.every(Boolean)).toBe(true)
+    expect(awaitedWithLease.length).toBeGreaterThan(0)
+    expect(awaitedWithLease.every(Boolean)).toBe(true)
     expect(existsSync(leasePath)).toBe(false)
     expect(chatCalls).toBe(1)
+  })
+
+  it('a turn whose final save fails ends failed, never announced or marked complete', async () => {
+    const thread = store.createThread('Final save fails')
+    orch.bindThread(thread.id, [], undefined, [])
+    scriptTurns(() => 'the answer')
+    orch.setPersistCallback(() => undefined)
+    // Fails once the reply is in the transcript: the turn's end, not its start.
+    orch.setPersistInBackgroundCallback(async (threadId) => {
+      await new Promise((resolve) => setImmediate(resolve))
+      if (orch.getMessages(threadId).some((message) => message.role === 'assistant' && message.content === 'the answer')) throw new Error('disk full on the final save')
+    })
+    const responses: unknown[] = []
+    orch.on('response', (response) => responses.push(response))
+
+    const result = await orch.send('run', false, { threadId: thread.id })
+    expect(result.error?.code).toBe('orchestrator_turn_failed')
+    // Not announced, and the run's stored outcome is not a completed turn.
+    const runs = (orch as unknown as { runEngine: { listRuns(id: string): Array<{ status: string }> } }).runEngine.listRuns(thread.id)
+    expect(runs.map((run) => run.status)).toEqual(['failed'])
+    expect(responses).toEqual([])
+    expect(existsSync(getExecutionLeasePath(store.getThreadDir(thread.id)))).toBe(false)
+  })
+
+  // Once the provider has replied, the turn saves the thread only with awaited saves written off the event loop. A
+  // synchronous save there (finishing the reply row, the row a Stop cut, the context the provider reported) would make
+  // the loop wait behind other threads' writes. Rows: a reply streamed or handed over whole, and how the turn ends.
+  const finished = { content: 'the answer', done: true, incomplete: false }
+  const turnEnds = [
+    { case: 'a streamed reply', streams: true, end: 'completed', reply: finished },
+    { case: 'a reply that never streamed', streams: false, end: 'completed', reply: finished },
+    { case: 'a streamed reply a Stop cut', streams: true, end: 'interrupted', reply: { ...finished, incomplete: true } },
+    { case: 'a reply a Stop cut before it streamed', streams: false, end: 'interrupted', reply: { ...finished, incomplete: true } },
+    { case: 'a streamed reply the provider failed', streams: true, end: 'failed', reply: { content: 'the ans', done: true, incomplete: true } }
+  ]
+
+  it.each(turnEnds)('ends a turn on $case with no synchronous save', async ({ streams, end, reply }) => {
+    const thread = store.createThread('Turn end')
+    orch.bindThread(thread.id, [], undefined, [])
+    const syncWrites = vi.spyOn(store, 'mutateThreadData')
+    let replied = false
+    const adapter = piAdapter(() => {
+      if (end === 'interrupted') orch.abortActiveTurn(thread.id)
+      replied = true
+      syncWrites.mockClear()
+      if (end === 'failed') throw new Error('the provider went away')
+      return 'the answer'
+    })
+    if (streams) {
+      const startTurn = adapter.startTurn.bind(adapter)
+      adapter.startTurn = (input, sink, control, host) => {
+        sink.text({ phase: 'start', content: '', contentIndex: 0 })
+        sink.text({ phase: 'delta', content: 'the ans', contentIndex: 0 })
+        return startTurn(input, sink, control, host)
+      }
+    }
+    orch.setHarness(testHarness({ adapters: [adapter], profileHome: home }))
+    const syncSaves: string[] = []
+    orch.setPersistCallback(() => { if (replied) syncSaves.push(new Error().stack ?? '') })
+    const runStatus = (): string | undefined =>
+      (orch as unknown as { runEngine: { listRuns(id: string): Array<{ status: string }> } }).runEngine.listRuns(thread.id).at(-1)?.status
+    // Each awaited save after the reply: the reply row it writes, and whether the run was already marked ended.
+    const awaited: Array<{ reply?: typeof finished; runEnded: boolean }> = []
+    orch.setPersistInBackgroundCallback(async (threadId) => {
+      if (!replied) return
+      const row = orch.getMessages(threadId).findLast((message) => message.role === 'assistant')
+      awaited.push({ reply: row && { content: row.content, done: !row.streaming, incomplete: Boolean(row.incomplete) }, runEnded: runStatus() === end })
+    })
+
+    await orch.send('run', false, { threadId: thread.id })
+
+    expect(runStatus()).toBe(end)
+    expect(syncSaves).toEqual([])
+    expect(syncWrites).not.toHaveBeenCalled()
+    // The reply as the turn left it is on disk before the run is marked ended.
+    expect(awaited.filter((save) => !save.runEnded).at(-1)?.reply).toEqual(reply)
+    syncWrites.mockRestore()
   })
 
   it('a transcript write that fails after the message was consumed emits a diagnostic, keeps the message once and never queues it again', async () => {
