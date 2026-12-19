@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now stop a bot while it works on a wake-up, a thread's update or another bot's message.
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.

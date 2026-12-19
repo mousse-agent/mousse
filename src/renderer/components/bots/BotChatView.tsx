@@ -1855,13 +1855,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             disableSkillsPicker
             slashCommands={false}
             placeholder={`Message ${bot.name}`}
-            stoppable={working && !bot.chat?.fromBot}
+            stoppable={working}
             extraActions={<>
               {remote && <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} />}
               <BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />
             </>}
             onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
-            onStop={() => void store().stop(bot.id)}
+            onStop={() => void store().stop(bot.id, bot.chat?.activationId)}
             lastPrompt={lastPrompt}
             voiceChat={voiceChat}
             onVoiceChatStateChange={setVoiceState}
