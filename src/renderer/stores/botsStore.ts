@@ -90,12 +90,10 @@ export interface NewBotDraft {
   look: BotLook | null
   name: string
   description: string
-  /** A model picked by hand on the single Runs on picker (#673, an older service); null is by usage, the default. */
-  model: string | null
   /**
    * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model). null until Runs on's choices come:
    * then the owner's last bot's picks that are still offered (`seedNewBotRows`), else every row empty. Create bot waits
-   * until every row holds a pick, and sends them only to a service whose choices carry `providers`.
+   * until every row holds a pick.
    */
   slots: BotShownRows | null
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
@@ -125,7 +123,7 @@ export interface NewBotDraft {
 }
 /** New bot's steps: the look, what it does (name and sentence), where it runs, its sandbox, and (with other devices) which reach it. */
 export type NewBotStep = 'look' | 'about' | 'runsOn' | 'sandbox' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look', touched: false }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look', touched: false }
 
 /**
  * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
@@ -141,7 +139,7 @@ export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBo
 const failureCode = (cause: unknown): string => (cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '')
 
 /** What New bot sends to make a bot: `node` is the other computer it lives on (Lives on), absent for this computer. */
-export interface NewBotCreateInput { look: BotLook; name?: string; description: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
+export interface NewBotCreateInput { look: BotLook; name?: string; description: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
 
 /**
  * A create that was sent and never confirmed (#2746): the answer was lost, timed out or the computer went away with it
@@ -219,11 +217,6 @@ interface BotsState {
   references: Record<string, ChatReference[]>
   /** The message each bot's composer replies to (Reply on a message), shown above the box until sent or dismissed. */
   replyingTo: Record<string, BotChatQuote>
-  /** The service has no `bots.chat.react` (an older one): messages show no reaction bar. */
-  reactionsMissing: boolean
-  snoozeMissing: boolean
-  /** The service has no `bots.questions.answer`: questions show no buttons, and the owner answers with Reply. */
-  questionsMissing: boolean
   error: string | null
   /** The bot `error` is about; null when it is about none (a new bot). Only that bot's chat shows it. */
   errorBotId: string | null
@@ -248,8 +241,6 @@ interface BotsState {
   memoryError: Record<string, string>
   /** The Memory dialog: whose, and the words of an entry to show first (a reply's "Saved to memory"). */
   memoryOpen: { botId: string; focus?: string } | null
-  /** The service has no `bots.memory.edit` (an older one): entries show no Edit. */
-  memoryEditMissing: boolean
   /** Each chat's own lines from `/` commands, oldest first; kept in this window only. */
   notes: Record<string, BotLocalNote[]>
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
@@ -603,13 +594,9 @@ export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width, messageI
 export async function readBotWebPicture(botId: string, messageId: string, src: string, width?: number): Promise<FileAsset> {
   // A bot of another computer: its copy kept on this computer (`bots.remote.webPicture`), read from there only when
   // there is none for this message yet, or the message now names other bytes (`hash`), so a window or app opened again
-  // shows it without asking. An older service lacks it: the pieces below, as before.
+  // shows it without asking.
   if (isRemoteBot(botId)) {
-    try {
-      return await readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
-    } catch (cause) {
-      if (!missingMethod(cause)) throw cause
-    }
+    return readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
   }
   // `width`: drawn as wide as its box by the computer that keeps it, when that computer draws one.
   const first = await bots().webPicture(botId, messageId, src, 0, width)
@@ -921,8 +908,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, unsent: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-    reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
+    memory: {}, memoryError: {}, memoryOpen: null, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -945,8 +932,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
       resetRemotePictures()
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, unsent: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
-        reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+        error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
+        memory: {}, memoryError: {}, memoryOpen: null, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -970,7 +957,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch || asked !== marksLatest || marksInFlight) return
         set({ marks })
       } catch {
-        // An older service keeps no marks; a missed read is read again on the next change.
+        // A missed read is retried on the next change.
       }
     },
 
@@ -985,8 +972,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const marks = await bots().setMark(botId, mark, on)
         if (owner === epoch && id === marksLatest) set({ marks })
       } catch (cause) {
-        // An older service keeps no marks: they last this session. Any other refusal puts them back as they were.
-        if (owner === epoch && id === marksLatest && !missingMethod(cause)) set({ marks: before, error: errorText(cause), errorBotId: null })
+        if (owner === epoch && id === marksLatest) set({ marks: before, error: errorText(cause), errorBotId: null })
       } finally {
         if (owner === epoch) marksInFlight = Math.max(0, marksInFlight - 1)
       }
@@ -1396,8 +1382,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return true
       } catch (cause) {
         if (owner !== epoch) return false
-        if (missingMethod(cause)) set({ snoozeMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
         void get().loadChat(botId)
         return false
       }
@@ -1440,9 +1425,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return true
       } catch (cause) {
         if (owner !== epoch) return false
-        // An older service has no buttons for questions: they go, and the owner answers with Reply.
-        if (missingMethod(cause)) set({ questionsMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
         // Answered meanwhile (on another device) or no longer open: the chat reads the question as it is now.
         const code = String((cause as { code?: unknown } | null)?.code ?? '')
         if (code === 'question_answered' || code === 'question_closed') void get().loadChat(botId)
@@ -1478,9 +1461,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch || entry.latest !== pick) return
         reactions.delete(key)
         shown(entry.confirmed)
-        // An older service has no reactions: the bar goes, with nothing to read.
-        if (missingMethod(cause)) set({ reactionsMissing: true })
-        else fail(owner, cause, botId)
+        fail(owner, cause, botId)
       }
     },
 
@@ -1521,10 +1502,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner === epoch) set((state) => ({ memory: { ...state.memory, [botId]: (state.memory[botId] ?? []).map((item) => (item.id === entry.id ? entry : item)) } }))
         return null
       } catch (cause) {
-        if (missingMethod(cause)) {
-          set({ memoryEditMissing: true })
-          return 'This computer’s Mousse can’t edit memory yet.'
-        }
         return errorText(cause)
       }
     },
@@ -1645,10 +1622,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const owner = epoch
       try {
         // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
-        // while it still takes them, and when that fails it is not made private. An older service has no such switch.
+        // while it still takes them, and when that fails it is not made private.
         // A bot of another computer is closed by its computer with the same call, first there too.
         const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
-        if (!remote) await bots().setOffers(botId, false).catch((cause: unknown) => { if (!missingMethod(cause)) throw cause })
+        if (!remote) await bots().setOffers(botId, false)
         await bots().setDevices(botId, { mode: 'this_computer' }, remote || undefined)
         if (owner !== epoch) return
         // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now

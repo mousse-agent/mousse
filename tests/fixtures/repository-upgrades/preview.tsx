@@ -90,7 +90,7 @@ Object.assign(window, { mousse: { threads: {
   configureTrash: async (policy: { graceDays: number; automaticPurge: boolean }) => { if (probes.actionFailure) throw probes.actionFailure; probes.savedGraceDays = policy.graceDays; probes.savedAutomaticPurge = policy.automaticPurge }
 } } })
 const unsubscribe = () => () => {}
-const fixturePolicy = { schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }
+const fixturePolicy = { schemaVersion: 1, worktrees: { inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } }
 Object.assign(window.mousse, {
   // Settings > Storage: policies, a saved usage measurement and cleanup, with nothing on disk behind them.
   storage: {

@@ -2,39 +2,6 @@ import { projectThreadChoices } from '../../shared/projectThreadDefaults'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 
-/**
- * The "Start new threads in a worktree" setting is gone: each project remembers its own checkout choice
- * (`Project.newThread`), and a project with none takes the global default for new checkouts (`runs.newThreadWorktree`,
- * a new worktree unless set otherwise). A setting that was turned off becomes that default, so projects added later
- * start in their folder too. The stored key is then removed. Writing the default first makes a second run (the key could
- * not be removed) write the same value again, so it is safe at every start.
- */
-export function migrateWorktreeDefaultSetting(config: {
-  assembleSettings(): { runs?: unknown }
-  setRunsKey(key: string, value: unknown): void
-  removeRunsKey(key: string): boolean
-}): void {
-  const runs = config.assembleSettings().runs as Record<string, unknown> | undefined
-  if (!runs || !Object.hasOwn(runs, 'worktreeByDefault')) return
-  if (runs.worktreeByDefault === false && runs.newThreadWorktree !== false) config.setRunsKey('newThreadWorktree', false)
-  config.removeRunsKey('worktreeByDefault')
-}
-
-/**
- * The title bar's New thread picker (`runs.newThreadPicker`) starts on for a new profile and off for one already in
- * use when it came, so a person who knows New thread as one click keeps it that way until they turn the picker on.
- * Decided at the first start without a value, from whether the profile had projects or threads then, and written down
- * so it never changes on its own.
- */
-export function settleNewThreadPickerDefault(
-  config: { assembleSettings(): { runs?: unknown }; setRunsKey(key: string, value: unknown): void },
-  inUse: () => boolean
-): void {
-  const runs = config.assembleSettings().runs as Record<string, unknown> | undefined
-  if (runs && typeof runs.newThreadPicker === 'boolean') return
-  config.setRunsKey('newThreadPicker', !inUse())
-}
-
 type Caller = { readonly clientType?: string; readonly bridgeCaller?: unknown } | undefined
 
 /**

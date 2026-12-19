@@ -74,7 +74,7 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread that already had a turn, idle now.
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {},
     turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: 'thread-a',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,

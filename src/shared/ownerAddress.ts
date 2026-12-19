@@ -159,26 +159,6 @@ export function ownerNameFieldDue(record: OwnerAddressRecord | undefined, surfac
   return surface === 'setup' ? !record.setupShown : !record.newBotShown
 }
 
-// The two word lists the removed generator picked from (one adjective, a space, one noun), unchanged since the first
-// commit. Kept only to tell a generated name from a typed one when a profile is upgraded.
-const GENERATED_ADJECTIVES = ['Cosmic', 'Velvet', 'Neon', 'Sleepy', 'Turbo', 'Misty', 'Golden', 'Pixel', 'Wobbly', 'Silent', 'Brave', 'Fuzzy', 'Electric', 'Lucky', 'Midnight', 'Sunny', 'Rusty', 'Clever', 'Dapper', 'Spicy']
-const GENERATED_NOUNS = ['Waffle', 'Badger', 'Comet', 'Penguin', 'Noodle', 'Phoenix', 'Otter', 'Rocket', 'Mango', 'Wizard', 'Fox', 'Panda', 'Cactus', 'Bison', 'Kraken', 'Pickle', 'Falcon', 'Gizmo', 'Llama', 'Sprout']
-
-/** Exactly one of the removed generator's 400 outputs: same capitals, one space, nothing around it. */
-export function wasGeneratedUsername(value: string): boolean {
-  const parts = value.split(' ')
-  return parts.length === 2 && GENERATED_ADJECTIVES.includes(parts[0]!) && GENERATED_NOUNS.includes(parts[1]!)
-}
-
-/**
- * The record a profile without one starts with, from its old `settings.profile.username` as the file holds it: a
- * non-blank name the generator could not have made is kept as written; a generated, blank or missing one is unset.
- */
-export function ownerAddressFromLegacy(username: unknown): OwnerAddressRecord {
-  const kept = typeof username === 'string' && username.trim() && !wasGeneratedUsername(username) ? username : null
-  return { name: kept, invitation: null }
-}
-
 const FOLD = (text: string) => text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ')
 
 const WORD = /[\p{L}\p{N}]/u

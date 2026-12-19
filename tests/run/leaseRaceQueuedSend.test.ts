@@ -15,7 +15,8 @@ import {
   tryAcquireExecutionLease
 } from '../../src/mms/queue/ThreadExecutionLease'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
-import { createOrchestrator, piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { createOrchestrator } from './testOrchestrator'
 
 describe('a send that lost the race for the thread lease', () => {
   let home: string

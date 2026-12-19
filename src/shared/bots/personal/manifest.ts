@@ -8,7 +8,7 @@ import { BOT_OFFER_TOOL } from './offers'
 import { BOT_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
-import { canonicalGrantName, canonicalToolCall, canonicalToolName, isBotVariant, isRunningVariant, toolVariants } from '../../toolAliases'
+import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
 
 /**
  * A bot manifest's canonical form, the subset rule of approval, and the plain words the approval
@@ -471,20 +471,13 @@ export function botGrantTool(name: string): string {
   // so does one whose call a bot's turn runs as its own tool instead (`delegate_task` is `thread_create` kind "subagent",
   // which a bot runs as `subagent_start`): "use your threads" would not give it.
   const variant = canonicalGrantName(name)
-  const tool = isRunningVariant(name) || runsAsBotsOwn(name) || BOT_APP_TOOLS.has(variant) || isBotTurnHeldTool(variant) || BROWSER_TOOLS.has(variant) ? variant : canonicalToolName(name)
+  const tool = isRunningVariant(name) || hasBotVariant(name) || BOT_APP_TOOLS.has(variant) || isBotTurnHeldTool(variant) || BROWSER_TOOLS.has(variant) ? variant : canonicalToolName(name)
   if (BROWSER_TOOLS.has(tool)) return BOT_BROWSER_PERMISSION
   if (PROFILER_TOOL_SET.has(tool)) return BOT_PROFILER_PERMISSION
   if (THEME_TOOL_SET.has(tool)) return BOT_THEMES_PERMISSION
   const grouped = GROUPED_TOOLS.get(tool)
   if (grouped) return grouped
   return THREAD_TOOL_NAMES.has(tool) ? BOT_THREADS_PERMISSION : tool
-}
-
-/** Whether an old thread tool's call is, on a bot's turn, one of the bot's own tools (`toolVariants`) instead. */
-function runsAsBotsOwn(name: string): boolean {
-  if (name === canonicalToolName(name) || isBotVariant(name)) return false
-  const call = canonicalToolCall(name, {})
-  return toolVariants(call.name, call.args, 'bot').length > 0
 }
 
 /** Whether `tool` is one of the bot's own tools: not a permission, never listed in About. */

@@ -39,7 +39,7 @@ export async function removeOwnedPolicyTempRoots(): Promise<void> {
 
 export function resolvedDefinition(overrides: Partial<ResolvedAgentDefinition> = {}): ResolvedAgentDefinition {
   const settings = defaultAgentSettings({ name: 'Policy', slug: 'policy' })
-  settings.primaryModel.ref = { providerId: 'fixture-provider', modelId: 'fixture-model' }
+  settings.primaryModel.ref = { instanceId: 'pi:fixture-provider', providerId: 'fixture-provider', modelId: 'fixture-model' }
   settings.recovery.backoffMs = 0
   settings.recovery.retryCount = 0
   return {

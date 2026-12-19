@@ -281,9 +281,9 @@ describe('continuing an owner ask (issue #2541)', () => {
     const [labels, docs] = [asks[0]!.ask, asks[1]!.ask]
     expect((await owner.call('thread_create', { kind: 'thread', ask: docs, title: 'Docs', message: 'Tidy the docs.', projectId: 'project' })).isError).toBeFalsy()
     // A plain report, as an older build forwards it: Alpha's turn only reads, and is told how the work can reach it.
-    expect((await owner.call('bot_send', { bot: 'Alpha', message: 'The owner wants the stop labels fixed.' })).isError).toBeFalsy()
+    expect((await owner.call('thread_send', { thread: 'bot:Alpha', content: 'The owner wants the stop labels fixed.' })).isError).toBeFalsy()
     // Handing on needs the owner's tap on a choice that names the ask and the bot: not the owner's words.
-    expect(refused(await owner.call('bot_send', { bot: 'Alpha', message: 'Fix the stop labels.', handoff: labels }))).toMatch(/handoff: \{ ask: "/)
+    expect(refused(await owner.call('thread_send', { thread: 'bot:Alpha', content: 'Fix the stop labels.', handoff: labels }))).toMatch(/handoff: \{ ask: "/)
     // An ask that has work already stays where it is.
     const busy = questionAsksOf({ question: 'Hand the docs to Alpha?', choices: [{ label: 'Hand over', handoff: { ask: docs, to: 'Alpha' } }, 'No'], other: false })
     if ('problem' in busy) throw new Error(busy.problem)
@@ -304,17 +304,17 @@ describe('continuing an owner ask (issue #2541)', () => {
 
     // A tap on the other choice hands nothing.
     const declined = await w.tap(asked.questionIds![0]!, 'Not now', ui)
-    expect(refused(await declined.call('bot_send', { bot: 'Alpha', message: 'Fix the stop labels.', handoff: labels }))).toMatch(/needs your owner's tap/)
+    expect(refused(await declined.call('thread_send', { thread: 'bot:Alpha', content: 'Fix the stop labels.', handoff: labels }))).toMatch(/needs your owner's tap/)
     const again = w.f.bots.askOwner(ui, declined.id, card)
     expect(again.asked).toBe(true)
     await finish(w.f, declined.turn.payload, 'completed', { text: 'Asked again.' })
 
     // The owner taps "Hand it over" from a device held to Ask first.
     const tapped = await w.tap(again.questionIds![0]!, 'Hand it over', ui, { limit: 'ask' })
-    const handed = await tapped.call('bot_send', { bot: 'Alpha', message: 'Please fix the stop labels.', handoff: labels })
+    const handed = await tapped.call('thread_send', { thread: 'bot:Alpha', content: 'Please fix the stop labels.', handoff: labels })
     expect(handed.isError).toBeFalsy()
     // Once: a second handoff, or UIeeyyy starting the work itself, is refused.
-    expect(refused(await tapped.call('bot_send', { bot: 'Alpha', message: 'Again.', handoff: labels }))).toMatch(/not yours to hand on/)
+    expect(refused(await tapped.call('thread_send', { thread: 'bot:Alpha', content: 'Again.', handoff: labels }))).toMatch(/not yours to hand on/)
     expect(refused(await tapped.call('thread_create', { kind: 'thread', ask: labels, title: 'Labels', message: 'Fix.', projectId: 'project' }))).toMatch(/handed to Alpha/)
     await finish(w.f, tapped.turn.payload, 'completed', { text: 'Handed over.' })
 
@@ -353,7 +353,7 @@ describe('continuing an owner ask (issue #2541)', () => {
   /** Another bot's saved ask handed to Alpha by the owner's tap: Alpha's turn from that message. */
   async function handedTurn(w: Awaited<ReturnType<typeof world>>) {
     const { labels, tapped } = await handoffTap(w)
-    expect((await tapped.call('bot_send', { bot: 'Alpha', message: 'Please fix the stop labels.', handoff: labels })).isError).toBeFalsy()
+    expect((await tapped.call('thread_send', { thread: 'bot:Alpha', content: 'Please fix the stop labels.', handoff: labels })).isError).toBeFalsy()
     await finish(w.f, tapped.turn.payload, 'completed', { text: 'Handed over.' })
     return { labels, turn: await w.queuedTurn('botmsg:', w.botId) }
   }
@@ -547,12 +547,12 @@ describe('continuing an owner ask (issue #2541)', () => {
     const tapped = await w.tap(asked.questionIds![0]!, 'Hand it over', ui)
     const handoffs = () => w.f.store.all('SELECT attempt FROM bot_owner_ask_launches WHERE ask_id = ? AND json_extract(payload_json, \'$."$op"\') = \'handoff\'', saved!.ask)
     // Bea waits for the owner's approval of a permission, so it takes no message: nothing is sent and nothing is handed.
-    expect(refused(await tapped.call('bot_send', { bot: 'Bea', message: 'Please fix the stop labels.', handoff: saved!.ask }))).toMatch(/nothing was sent and the ask is still yours/)
+    expect(refused(await tapped.call('thread_send', { thread: 'bot:Bea', content: 'Please fix the stop labels.', handoff: saved!.ask }))).toMatch(/nothing was sent and the ask is still yours/)
     expect(handoffs()).toHaveLength(0)
     expect(w.f.store.laneActivations(bea.botId, 'chat', ['queued', 'running'])).toHaveLength(0)
     // Once Bea is approved, the same tap's turn hands it on: one handoff, one message.
     bea.approve()
-    expect((await tapped.call('bot_send', { bot: 'Bea', message: 'Please fix the stop labels.', handoff: saved!.ask })).isError).toBeFalsy()
+    expect((await tapped.call('thread_send', { thread: 'bot:Bea', content: 'Please fix the stop labels.', handoff: saved!.ask })).isError).toBeFalsy()
     expect(handoffs()).toHaveLength(1)
     expect(w.f.store.laneActivations(bea.botId, 'chat', ['queued', 'running'])).toHaveLength(1)
   })
@@ -698,7 +698,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     await finish(w.f, asking.turn.payload, 'completed', { text: 'Later.' })
     // The owner writes to Alpha from a phone held to Ask first; Alpha messages Beta.
     const phone = await w.ownerTurn('Tell Beta to get on with the docs.', w.botId, { limit: 'ask' })
-    expect((await phone.call('bot_send', { bot: 'Beta', message: 'Please tidy the docs now.' })).isError).toBeFalsy()
+    expect((await phone.call('thread_send', { thread: 'bot:Beta', content: 'Please tidy the docs now.' })).isError).toBeFalsy()
     await finish(w.f, phone.turn.payload, 'completed', { text: 'Told Beta.' })
     const told = await w.queuedTurn('botmsg:', beta)
     expect(w.f.store.activation(told.id)?.trigger).toMatchObject({ owner: { limit: 'ask' } })

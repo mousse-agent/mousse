@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { expandQuoteTokens, splitSentQuotes, quoteTokenFor, type QuoteRegistry } from '../src/renderer/lib/composerQuotes'
+import { expandQuoteTokens, quoteTokenFor, type QuoteRegistry } from '../src/renderer/lib/composerQuotes'
 
 function registryWith(...texts: string[]): { registry: QuoteRegistry; tokens: string[] } {
   const registry: QuoteRegistry = new Map()
@@ -29,12 +29,4 @@ describe('Reply pills in the composer', () => {
     })
   }
 
-  it('still shows a quote sent in double quotes before, when this app replied with it', () => {
-    expect(splitSentQuotes('a\n\n"quoted words"\n\nb', ['quoted words'])).toEqual([
-      { kind: 'text', text: 'a' },
-      { kind: 'quote', text: 'quoted words' },
-      { kind: 'text', text: 'b' }
-    ])
-    expect(splitSentQuotes('a\n\n"something else"\n\nb', ['quoted words'])).toEqual([{ kind: 'text', text: 'a\n\n"something else"\n\nb' }])
-  })
 })

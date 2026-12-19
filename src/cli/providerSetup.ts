@@ -1,3 +1,4 @@
+import { legacyProviderForInstance, piInstanceId, type ProviderInstanceConfig } from '../shared/providerInstances'
 import type { InstanceSnapshot } from '../shared/harness/status'
 import type { ProviderAddOption } from '../shared/harness/types'
 
@@ -11,8 +12,19 @@ export async function providerAddOptions(client: ProviderRequester): Promise<Pro
   return (await client.request<{ options: ProviderAddOption[] }>('providers.catalog.addOptions')).options
 }
 
-async function deviceSnapshots(client: ProviderRequester): Promise<InstanceSnapshot[]> {
+export async function deviceSnapshots(client: ProviderRequester): Promise<InstanceSnapshot[]> {
   return (await client.request<{ snapshots: InstanceSnapshot[] }>('providers.snapshots', { scope: { kind: 'device' } })).snapshots
+}
+
+/** Resolve a CLI provider flag against entries on the selected profile. */
+export function providerEntry(
+  provider: string,
+  lookup: (instanceId: string) => Pick<ProviderInstanceConfig, 'driver'> | undefined
+): { instanceId: string; llmProvider: string } {
+  const instanceId = lookup(provider) ? provider : piInstanceId(provider)
+  const entry = lookup(instanceId)
+  if (!entry) throw new Error(`Unknown provider entry "${provider}". Add it in Settings → Providers.`)
+  return { instanceId, llmProvider: legacyProviderForInstance(instanceId, entry) ?? '' }
 }
 
 function addCommand(providerId: string): string {

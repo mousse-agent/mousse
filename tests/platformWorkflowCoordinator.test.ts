@@ -1,7 +1,7 @@
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -21,7 +21,7 @@ function setup() {
   mkdirSync(profileRoot)
   const profileId = randomUUID()
   const projects = new ProjectManager(profileRoot)
-  const threads = new ThreadDataStore(projects, profileRoot, { allowLegacyProjectData: false, profileId })
+  const threads = new ThreadDataStore(projects, profileRoot, { profileId })
   projects.setThreadStore(threads)
   const registry = new WorkflowRegistry({ profileId, profileRoot })
   const errors: unknown[] = []
@@ -96,12 +96,12 @@ describe('production workflow coordinator', () => {
     const f = setup()
     const first = f.threads.ensureExecutionThread('stable-execution-key', 'A workflow')
     const messages = [{ id: 'kept', role: 'user', content: 'Existing exact transcript' }]
-    writeFileSync(join(f.threads.getThreadDir(first.id), 'messages.json'), JSON.stringify(messages))
+    f.threads.mutateThreadData(first.id, () => ({ messages }))
     writeFileSync(join(f.profileRoot, 'threads-index.json'), '[]')
     const second = f.threads.ensureExecutionThread('stable-execution-key', 'Do not rename existing')
     expect(second.id).toBe(first.id)
     expect(second.name).toBe(first.name)
-    expect(JSON.parse(readFileSync(join(f.threads.getThreadDir(first.id), 'messages.json'), 'utf8'))).toEqual(messages)
+    expect(f.threads.loadThreadData(first.id).messages).toEqual(messages)
     f.threads.ensureExecutionThread('stable-execution-key', 'Still same')
     expect(f.threads.listAllThreads()).toHaveLength(1)
   })

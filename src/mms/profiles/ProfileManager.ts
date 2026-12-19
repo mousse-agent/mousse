@@ -197,16 +197,18 @@ function parseManifest(raw: unknown): InstallationManifest {
   if (!defaultEntry || defaultEntry.status !== 'active') {
     throw new ProfileError('PROFILE_STATE', 'installation.json default profile must exist and be active')
   }
-  if (!value.compatibility || typeof value.compatibility.singleProfileLegacyClients !== 'boolean') {
-    throw new ProfileError('PROFILE_STATE', 'installation.json compatibility settings are invalid')
-  }
-  if (!value.migration || !['idle', 'in-progress', 'committed', 'failed'].includes(value.migration.status)) {
-    throw new ProfileError('PROFILE_STATE', 'installation.json migration state is invalid')
-  }
   if (typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') {
     throw new ProfileError('PROFILE_STATE', 'installation.json timestamps are invalid')
   }
-  return { ...value, defaultProfileId, profiles } as InstallationManifest
+  return {
+    schemaVersion: INSTALLATION_SCHEMA_VERSION,
+    contractId: PROFILE_CONTRACT_ID,
+    contractVersion: PROFILE_CONTRACT_VERSION,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+    defaultProfileId,
+    profiles
+  }
 }
 
 export class ProfileManager {
@@ -255,13 +257,7 @@ export class ProfileManager {
           createdAt: created.createdAt,
           updatedAt: created.updatedAt,
           defaultProfileId: created.id,
-          compatibility: { singleProfileLegacyClients: true },
-          profiles: [this.toIndexEntry(created)],
-          migration: {
-            status: 'idle',
-            journalRelativePath: 'migration/journal.json',
-            defaultProfileId: created.id
-          }
+          profiles: [this.toIndexEntry(created)]
         })
         return created
       } catch (error) {
@@ -670,7 +666,6 @@ export class ProfileManager {
       paths.integrationsDir,
       paths.secretsDir,
       paths.mcpOAuthDir,
-      paths.controlDir,
       paths.scheduledDir,
       paths.browserDir,
       paths.artifactsDir,

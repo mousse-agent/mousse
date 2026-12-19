@@ -287,7 +287,6 @@ describe("Settings → Providers of another computer", () => {
       ['providers.instances.add', { driver: 'acp', config: { displayName: 'Some agent', source } }],
       ['providers.instances.configure', { instanceId: 'acp:reg', patch: { source } }],
       ['providers.instances.add', { driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing' } }],
-      ['providers.instances.configure', { instanceId: 'claude', patch: { useOlderSettings: true } }],
       // The user's own home runs the agent on the PATH there, not the copy Mousse installed.
       ['providers.instances.configure', { instanceId: 'grok', patch: { home: 'default' } }],
       ['providers.instances.install', { instanceId: 'acp:reg' }],
@@ -319,7 +318,7 @@ describe("Settings → Providers of another computer", () => {
     try {
       for (const [method, params] of choices) await t.dispatch(method, { node: t.node, ...params })
       expect(added).toHaveBeenCalledTimes(2)
-      expect(configured).toHaveBeenCalledTimes(3)
+      expect(configured).toHaveBeenCalledTimes(2)
       expect(installed).toHaveBeenCalledWith('acp:reg')
       expect(installed).toHaveBeenCalledWith('claude:own')
       expect(updated).toHaveBeenCalledWith('acp:reg')

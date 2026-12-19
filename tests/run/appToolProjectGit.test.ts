@@ -9,9 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { DefinitionAuthority } from '../../src/mms/agentDefinitions/definitionGate'
-import { FileService } from '../../src/mms/files/FileService'
-import { GitService } from '../../src/mms/git/GitService'
-import { ProjectGitTools } from '../../src/mms/workflows/tools/ProjectGitTools'
+import { runProjectGitTool } from '../../src/mms/git/scopedRead'
 import { refused } from '../../src/mms/run/mcp/appTools'
 import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
@@ -477,21 +475,19 @@ describe('git_status and git_diff as app tools', () => {
     })
   })
 
-  describe('the workflow tools run the same scoped read (ProjectGitTools.execute)', () => {
+  describe('the scoped Git read used by workflows', () => {
     it("Sol's repros: a magic pathspec and the parent repository stay out, for a definition's roots and a Build turn", async () => {
       const { allowed } = parentRepo()
-      const tools = new ProjectGitTools(new FileService(), new GitService())
-      for (const roots of [[allowed], undefined]) {
-        for (const staged of [false, true]) {
-          const diff = await tools.execute('git_diff', { path: ':(top)secret.txt', staged }, allowed, roots)
-          expect(diff.text).not.toContain(SECRET)
-        }
-        const status = await tools.execute('git_status', {}, allowed, roots)
-        expect(status.isError).toBe(false)
-        expect(status.text).not.toContain('secret')
-        expect(JSON.parse(status.text).changes.map((change: { path: string }) => change.path)).toEqual(['a.txt'])
-        expect(await tools.execute('git_diff', { path: 'a.txt' }, allowed, roots)).toMatchObject({ isError: false, text: expect.stringContaining('+two') })
+      const scope = { projectPath: allowed, roots: [allowed] }
+      for (const staged of [false, true]) {
+        const diff = await runProjectGitTool('git_diff', { path: ':(top)secret.txt', staged }, scope)
+        expect(diff.text).not.toContain(SECRET)
       }
+      const status = await runProjectGitTool('git_status', {}, scope)
+      expect(status.isError).toBe(false)
+      expect(status.text).not.toContain('secret')
+      expect(JSON.parse(status.text).changes.map((change: { path: string }) => change.path)).toEqual(['a.txt'])
+      expect(await runProjectGitTool('git_diff', { path: 'a.txt' }, scope)).toMatchObject({ isError: false, text: expect.stringContaining('+two') })
     })
   })
 })

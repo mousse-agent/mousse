@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { onRetiredBareRoute, type ExecutionBinding, type TurnOrigin } from '../../shared/harness/types'
+import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
 import { DaemonEpoch } from './DaemonEpoch'
@@ -30,7 +30,7 @@ import type { RestartNote } from './restartNote'
 import type { RunStore } from './RunStore'
 import { bumpStopGenerations, currentStopGeneration, isRunAdmissionStale } from './stopGeneration'
 import { strandedQueuedRuns } from './strandedRuns'
-import { writeTerminalRun, type RunTerminalStatus, type TerminalNotice } from './terminal'
+import { writeTerminalRun, type RunTerminalStatus } from './terminal'
 import { OpenQuestions } from './OpenQuestions'
 import { ThreadApprovals, type BootRecovery } from './ThreadApprovals'
 import { ThreadMutex } from './ThreadMutex'
@@ -57,6 +57,7 @@ import {
   type RunRecord,
   type RunResumePayload,
   type RunStatus,
+  type SteerTurnPayload,
   type ThreadEvent,
   type TransferRecord
 } from './types'
@@ -158,8 +159,7 @@ export type RunCommand =
       clientRequestId: string
       runId: string
       actor?: AgentActor
-      /** The steer's length, for the audit row (never its text). */
-      textLength?: number
+      delivery: Omit<SteerTurnPayload, 'runId' | 'threadId' | 'inboxIds'>
       /**
        * With `actor`: the permission mode the sender runs in. Decided inside the transaction against the
        * mode the run is bound to: a run with no binding yet (it is still starting) is refused
@@ -200,6 +200,7 @@ export interface SendDelegation {
   role?: string | null
   provider?: string | null
   model?: string | null
+  effort?: string
 }
 
 export type CommandResult =
@@ -317,6 +318,7 @@ export interface DelegationRequest {
    */
   instanceId?: string
   model?: string
+  effort?: string
   role?: string
   workspace: 'isolated' | 'shared'
   /**
@@ -369,6 +371,7 @@ export interface RemoteDelegationTarget {
   projectId: string | null
   instanceId: string | null
   model: string | null
+  effort?: string
   deadlineAt: string | null
   /** The minutes of running time the task may use (`maxMinutes`); null for no limit. */
   limitMinutes?: number | null
@@ -543,12 +546,6 @@ const RESTART_TRANSCRIPT_PENDING = 'restart.transcript_pending'
 const RESTART_TRANSCRIPT_WRITTEN = 'restart.transcript_written'
 /** Turn origins whose runs a thread turn does not continue after a restart: their own runner owns them. */
 const NOT_CONTINUABLE_ORIGINS: ReadonlySet<TurnOrigin> = new Set(['bot', 'workflow', 'definition'])
-
-/** The outcome of a run whose binding names the retired bare pi route (PR 4). */
-const RETIRED_ROUTE_OUTCOME = Object.freeze({
-  errorCode: 'binding_stale',
-  error: 'This run started on a route Mousse no longer has, so it cannot continue. Send the message again.'
-})
 
 const ACTIVE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
   'starting',
@@ -751,11 +748,11 @@ un_time_limits). */
     runId: string,
     status: RunTerminalStatus,
     outcome?: RunOutcome,
-    options: { resultText?: string; notice?: TerminalNotice } = {}
+    options: { resultText?: string } = {}
   ): RunRecord {
     return this.mark(runId, false, (run, expectedEpoch) => {
       if (run.status === 'paused') fail('conflict', `Run ${run.runId} is paused; end the pause with endPause.`)
-      return this.writeTerminal(run, expectedEpoch, status, outcome, options.resultText, options.notice)
+      return this.writeTerminal(run, expectedEpoch, status, outcome, options.resultText)
     })
   }
 
@@ -963,11 +960,6 @@ un_time_limits). */
     return undefined
   }
 
-  /** Whether the run's binding was made on the retired bare pi route. */
-  private onRetiredRoute(runId: string): boolean {
-    return onRetiredBareRoute(this.bindingForRun(runId)?.instanceId)
-  }
-
   /**
    * Boot recovery (SPEC §12.5 steps 1-5), one transaction:
    * 1. open a daemon epoch and learn whether the previous daemon crashed;
@@ -1027,22 +1019,18 @@ un_time_limits). */
       for (const run of active) {
         const started = this.tools.listStarted(run.runId)
         const unsafe = previousCrashed ? started.filter((tool) => !tool.idempotent) : []
-        // A run bound on the retired bare pi route says so (`binding_stale`); an unsafe tool still
-        // makes it `uncertain`, with that tool's error.
-        const retired = this.onRetiredRoute(run.runId)
         if (unsafe.length) {
           const names = [...new Set(unsafe.map((tool) => tool.tool))]
           this.writeTerminal(run, run.epoch, 'uncertain', {
             uncertainReason: 'non_idempotent_tool_in_flight',
             error: `Non-idempotent tools were in flight when the daemon stopped: ${names.join(', ')}.`,
             // Why the daemon went down still holds for a run left uncertain (its transcript mark reads it).
-            ...(previousCause ? { restartCause: previousCause } : {}),
-            ...(retired ? { errorCode: 'binding_stale' } : {})
+            ...(previousCause ? { restartCause: previousCause } : {})
           })
           uncertain.push(run.runId)
           uncertainTools.set(run.runId, names)
         } else {
-          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart', ...(retired ? RETIRED_ROUTE_OUTCOME : {}) })
+          this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
           interrupted.push(run.runId)
         }
         cutOff.push(run)
@@ -1056,16 +1044,6 @@ un_time_limits). */
             tool: tool.tool,
             idempotent: tool.idempotent
           })
-      }
-      // A run still waiting (never started again) on a binding made on the retired bare pi route can
-      // never run there: it is interrupted, typed `binding_stale`, and its pending work is cancelled,
-      // so nothing is replayed. It never ran in this epoch, so the restart note leaves it out. The
-      // thread's next turn resolves the default model.
-      for (const run of this.store.listNonTerminalRuns()) {
-        if (!this.onRetiredRoute(run.runId)) continue
-        for (const effect of this.outbox.listForRun(run.runId)) this.outbox.cancel(effect.effectId, now, 'binding_stale')
-        this.writeTerminal(run, run.epoch, 'interrupted', RETIRED_ROUTE_OUTCOME)
-        interrupted.push(run.runId)
       }
       const orphanedChildren = this.settleOrphanedChildren()
       const recoveredWakes = recoverWakesOnBoot(this.store, this.outbox, now)
@@ -1788,6 +1766,7 @@ un_time_limits). */
       childRunId: child.runId,
       provider: input.instanceId,
       model: input.model,
+      effort: input.effort,
       prompt: input.prompt,
       wake: input.wake,
       accessLevel: input.accessLevel,
@@ -1849,6 +1828,7 @@ un_time_limits). */
           childRunId: run.runId,
           provider: tracked.provider,
           model: tracked.model,
+          effort: tracked.effort,
           prompt: tracked.prompt,
           wake: tracked.wake,
           accessLevel: narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(input.childThreadId))),
@@ -1962,7 +1942,7 @@ un_time_limits). */
       runId: run.runId
     })
     // A replayed stop (a repeated or resumed cancel) re-enqueues the interrupt the first one left.
-    if (result.status === 'accepted' && this.needsInterrupt(run.runId))
+    if (result.status === 'accepted' && result.replayed && this.needsInterrupt(run.runId))
       this.outbox.enqueue({
         threadId: run.threadId,
         runId: run.runId,
@@ -2358,7 +2338,8 @@ un_time_limits). */
       workspace: first.workspace,
       role: first.role,
       provider: first.provider,
-      model: first.model
+      model: first.model,
+      effort: first.effort
     }
   }
 
@@ -2438,6 +2419,7 @@ un_time_limits). */
           childRunId: run.runId,
           provider: tracked.provider,
           model: tracked.model,
+          effort: tracked.effort,
           prompt: tracked.prompt,
           wake: tracked.wake,
           accessLevel,
@@ -2590,12 +2572,15 @@ un_time_limits). */
           expectedEpoch: run.epoch,
           outcomePatch: { stopRequested: true, ...(command.actor ? { stopRequestedBy: 'agent' as const } : {}) }
         })
-        if (this.epochs.has(runId)) this.epochs.set(runId, next.epoch)
+        this.outbox.enqueue({ threadId, runId, kind: 'turn.interrupt', payload: { runId, threadId } })
+        store.db.afterCommit(() => { if (this.epochs.has(runId)) this.epochs.set(runId, next.epoch) })
+      } else {
+        this.outbox.enqueue({ threadId, runId, kind: 'turn.steer', payload: { ...command.delivery, runId, threadId } })
       }
       if (command.actor)
         this.recordAgentAction(threadId, runId, command.actor, kind === 'stop' ? 'stopped_run' : 'steered_run', {
           runId,
-          ...(command.kind === 'steer' && command.textLength !== undefined ? { length: command.textLength } : {})
+          ...(command.kind === 'steer' ? { length: command.delivery.text.length } : {})
         })
       const sequence = store.maxSeq(threadId)
       this.putReceipt(command, 'accepted', { runId, sequence })
@@ -2688,10 +2673,9 @@ un_time_limits). */
     expectedEpoch: number,
     status: RunTerminalStatus,
     outcome?: RunOutcome,
-    resultText?: string,
-    notice?: TerminalNotice
+    resultText?: string
   ): RunRecord {
-    return writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText, notice })
+    return writeTerminalRun(this.store, run, expectedEpoch, status, outcome, this.now(), { resultText })
   }
 
   /**
@@ -2720,13 +2704,12 @@ un_time_limits). */
 
   /**
    * Boot: queued child runs of running delegations whose `turn.start` is gone publish a failure;
-   * queued `integration` runs whose effect is gone end `cancelled` (the parent may request again), and
-   * so do queued `provider-continuation` runs: the process whose turn they would read died with the
+   * queued `provider-continuation` runs whose effect is gone end `cancelled`: the process whose turn they would read died with the
    * daemon, and so did the background work that woke it.
    */
   private settleOrphanedChildren(): string[] {
     for (const run of this.store.listNonTerminalRuns())
-      if (run.status === 'queued' && (run.source === 'integration' || run.source === 'provider-continuation') && !this.hasLiveTurnStart(run.runId))
+      if (run.status === 'queued' && run.source === 'provider-continuation' && !this.hasLiveTurnStart(run.runId))
         this.writeTerminal(run, run.epoch, 'cancelled', { interruptedBy: 'daemon_restart' })
     const settled: string[] = []
     const rows = this.store.db

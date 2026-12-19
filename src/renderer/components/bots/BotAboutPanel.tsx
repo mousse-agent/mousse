@@ -13,7 +13,7 @@ import { Switch } from '../settings/SettingsRow'
 import { RemoveButton } from '../settings/IconButtons'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../../services/personalBotsClient'
-import { BotComputerSelect, BotModelRows, BotModelSelect } from './BotRunsOn'
+import { BotComputerSelect, BotModelRows } from './BotRunsOn'
 import { BotFace } from './face/BotFace'
 import { BotDevicesRow } from './BotDevices'
 import { memorySplitText } from './BotMemoryDialog'
@@ -291,21 +291,11 @@ function useRunsOn(botId: string, refresh: string) {
   // A pick in the header's model menu reads the rows into the store: Runs on shows them too.
   const shared = useBotsStore((state) => state.modelInfo[botId])
   useEffect(() => { if (shared && !saving.current) setChoices(shared) }, [shared])
-  const pick = async (model: string | null) => {
-    if (!choices) return
-    setError(null)
-    try {
-      await client.setModel(botId, model)
-      setChoices({ ...choices, model })
-    } catch (cause) {
-      setError(errorText(cause))
-    }
-  }
   const save = async (shown: BotShownRows, change: Parameters<typeof client.setSlots>[1]) => {
     if (!choices) return
     const before = choices
     setError(null)
-    setChoices({ ...choices, slots: shown, model: shown.talk?.model ?? null })
+    setChoices({ ...choices, slots: shown })
     saving.current += 1
     try {
       await client.setSlots(botId, change)
@@ -335,15 +325,15 @@ function useRunsOn(botId: string, refresh: string) {
     }
     read()
   }
-  return { choices, error, pick, save, saveImage }
+  return { choices, error, save, saveImage }
 }
 
 type RunsOnState = ReturnType<typeof useRunsOn>
 
 /** "Opus 5.5, high" for the Talk row's pick, from the entry that offers it; null when nothing is picked. */
 function talkModelText(choices: RunsOnState['choices']): string | null {
-  const pick = choices?.slots?.talk
-  if (!pick || !choices?.providers) return null
+  const pick = choices?.slots.talk
+  if (!choices || !pick) return null
   const listing = choices.providers.find((provider) => provider.instanceId === pick.instanceId)
   const model = listing?.models.find((option) => option.id === pick.model)
   if (!model) return shortModelName(modelNameFromId(pick.model))
@@ -381,8 +371,7 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
       }
     : { computer: choices.computer, computers: choices.computers }
   return <>
-    {slots && choices.providers
-      ? <div id={RUNS_ON_ID} className="bot-about-models">
+      <div id={RUNS_ON_ID} className="bot-about-models">
         <BotModelRows
           name={name}
           providers={choices.providers}
@@ -407,10 +396,6 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
           onOneWork={() => void state.save({ ...slots, light: slots.medium, hard: slots.medium }, { oneWork: true })}
         />
       </div>
-      : <div className="bot-about-line" data-testid="bot-about-model">
-        <span>Model</span>
-        <BotModelSelect ariaLabel={`${name}'s model`} models={choices.models} value={choices.model} onChange={(model) => void state.pick(model)} />
-      </div>}
     {computerChoices.computers.length > 1 ? (
       <div className="bot-about-line" data-testid="bot-about-computer">
         <span>Computer</span>

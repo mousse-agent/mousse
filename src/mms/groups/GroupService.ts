@@ -101,33 +101,27 @@ function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
   }
 }
 
-// Version 1 lists exactly the five chat methods; version 2 also lists the Group edits.
-// A newer client may answer a version 2 hello with version 1 only if its list fits version 1.
-function hello(version: 1 | 2) {
-  return (value: unknown): value is { version: 1 | 2; capabilities: GroupCapability[] } => {
-    if (
-      !value ||
-      typeof value !== 'object' ||
-      Object.keys(value).length !== 2 ||
-      !('version' in value) ||
-      (value.version !== 1 && value.version !== 2) ||
-      value.version > version ||
-      !('capabilities' in value)
-    )
-      return false
-    const caps = value.capabilities
-    if (!Array.isArray(caps) || new Set(caps).size !== caps.length) return false
-    // Version 1 lists only the chat methods. Version 2 lists every operation this client and profile have: a newer
-    // client may name operations MMS does not know yet (they are never called), and a hosted-only profile leaves
-    // some out.
-    if (value.version === 1) return caps.length <= chatMethods.length && caps.every((cap) => chatMethods.includes(cap))
-    return caps.length <= 64 && caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
-  }
-}
+const PIPE_VERSION = 2
 
-/** A refused version 2 hello: the client predates version 2, and it closes after refusing. */
-const refusedHello = (error: unknown) =>
-  error instanceof DomainRpcError && (error as DomainRpcError & { hello?: true }).hello === true
+function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Object.keys(value).length !== 2 ||
+    !('version' in value) ||
+    value.version !== PIPE_VERSION ||
+    !('capabilities' in value)
+  )
+    return false
+  const caps = value.capabilities
+  // Keep unknown operation names in the child's list. Windows get only the operations they can use.
+  return (
+    Array.isArray(caps) &&
+    caps.length <= 64 &&
+    new Set(caps).size === caps.length &&
+    caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
+  )
+}
 
 type Pending = {
   id: number
@@ -154,14 +148,12 @@ class Session {
     this.finish = resolve
   })
   private deadline?: NodeJS.Timeout
-  private readonly version: 1 | 2
 
   constructor(
     private readonly child: GroupChild,
     private readonly invalidate: () => void,
     released: () => void,
-    version: 1 | 2 = 2,
-    private readonly events?: { push(event: Record<string, unknown>): boolean; stopped(): void }
+    private readonly events: { push(event: Record<string, unknown>): boolean; stopped(): void }
   ) {
     child.on('error', this.stop)
     child.stdin.on('error', this.stop)
@@ -182,8 +174,7 @@ class Session {
       this.finish()
       released()
     })
-    this.version = version
-    this.ready = this.exchange('hello', { version }, hello(version))
+    this.ready = this.exchange('hello', { version: PIPE_VERSION }, hello)
   }
 
   /** Every operation the client listed, including ones MMS uses itself and never forwards. */
@@ -297,14 +288,14 @@ class Session {
   private receive(value: unknown) {
     // Version 2 events. `groups.changed` comes from a watch, between any replies; `pass.needed` comes only just before
     // the reply to the request that raised it, at most a few per request. Any other event is ignored by the watches.
-    if (this.version === 2 && value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && 'ev' in value && !('re' in value)) {
       const raw = value as Record<string, unknown>
       const event = raw.ev === 'groups.changed' ? undefined : passNeeded(raw)
       if (event) {
         const request = this.queue[0]
         if (!this.timer || !request || request.events.length >= 16) throw failure()
         request.events.push(event)
-      } else if (!this.events?.push(raw)) throw failure()
+      } else if (!this.events.push(raw)) throw failure()
       return
     }
     if (
@@ -318,18 +309,8 @@ class Session {
     const request = this.queue[0]
     if (!this.timer || !request || request.id !== value.re) throw failure()
     if ('result' in value) request.accept(value.result, request.events)
-    else if ('error' in value && typeof value.error === 'string' && errors.has(value.error)) {
-      const error = new Refused(value.error, request.events)
-      // Only an explicit refusal of version 2 means "older client"; a crash or a bad reply does not.
-      // A version 1 client refuses version 2 with `unsupported` (older builds said `invalid_request`).
-      if (
-        value.re === 1 &&
-        this.version === 2 &&
-        (value.error === 'unsupported' || value.error === 'invalid_request')
-      )
-        Object.assign(error, { hello: true })
-      request.reject(error)
-    }
+    else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
+      request.reject(new Refused(value.error, request.events))
     else throw failure()
     clearTimeout(this.timer)
     this.timer = undefined
@@ -345,7 +326,7 @@ class Session {
     clearTimeout(this.timer)
     for (const request of this.queue) request.reject(failure())
     this.queue.length = 0
-    this.events?.stopped()
+    this.events.stopped()
     this.invalidate()
   }
 
@@ -403,8 +384,6 @@ export class GroupService {
   private ignoredEvents = false
   private disposed = false
   private active = 0
-  // Lowered to 1 for this service's life once a client refuses version 2.
-  private version: 1 | 2 = 2
 
   constructor(
     readonly profileId: string,
@@ -439,7 +418,12 @@ export class GroupService {
 
   private connect(): Session {
     if (!this.session) {
-      const child = this.start(this.home)
+      let child: GroupChild | undefined
+      try {
+        child = this.start(this.home)
+      } catch {
+        throw failure()
+      }
       if (!child) throw failure()
       const session: Session = new Session(
         child,
@@ -447,7 +431,6 @@ export class GroupService {
         () => {
           if (this.session === session) this.session = undefined
         },
-        this.version,
         {
           push: (event) => this.pushed(session, event),
           stopped: () => this.ended(session)
@@ -468,28 +451,14 @@ export class GroupService {
     if (!validInput(method, params)) throw failure('invalid_params')
     if (this.active >= 8) throw failure('busy')
     const input = structuredClone(params)
-    let session: Session
-    try {
-      session = this.connect()
-    } catch {
-      throw failure()
-    }
+    const session = this.connect()
     this.active++
     const cancel = () => session.stop()
 
     signal?.addEventListener('abort', cancel)
     const valid = (value: unknown): value is GroupCalls[M][1] => validReply(method, input, value)
     try {
-      const result = await this.passing(session, method, input, requireChat, valid).catch(async (error: unknown) => {
-        if (!refusedHello(error) || this.version !== 2) throw error
-        // The refusal closed that client. Say version 1 to a new one; a hello is not a write.
-        this.version = 1
-        if (this.session === session) this.session = undefined
-        signal?.removeEventListener('abort', cancel)
-        session = this.connect()
-        signal?.addEventListener('abort', cancel)
-        return this.passing(session, method, input, requireChat, valid)
-      })
+      const result = await this.passing(session, method, input, requireChat, valid)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
@@ -515,12 +484,7 @@ export class GroupService {
     if (!validWatchInput(input)) throw failure('invalid_params')
     if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
     if (signal?.aborted) throw failure()
-    let session: Session
-    try {
-      session = this.connect()
-    } catch {
-      throw failure()
-    }
+    const session = this.connect()
     let watch = this.watches.get(input.groupId)
     while (watch?.leaving) {
       await watch.leaving
@@ -669,23 +633,9 @@ export class GroupService {
   /** The methods this profile's client advertised. Starts the client when needed. */
   async capabilities(signal?: AbortSignal): Promise<GroupCapability[]> {
     if (this.disposed || signal?.aborted) throw failure()
-    for (let attempt = 0; ; attempt++) {
-      let session: Session
-      try {
-        session = this.connect()
-      } catch {
-        throw failure()
-      }
-      try {
-        const caps = [...(await session.capabilities())]
-        // Invitations need an address others can reach: the client refuses them for a loopback-only server.
-        return groupServerLocalOnly(this.home) ? caps.filter((cap) => cap !== 'groups.invite') : caps
-      } catch (error) {
-        if (attempt || !refusedHello(error) || this.version !== 2) throw error
-        this.version = 1
-        if (this.session === session) this.session = undefined
-      }
-    }
+    const caps = await this.connect().capabilities()
+    // Invitations need an address others can reach: the client refuses them for a loopback-only server.
+    return groupServerLocalOnly(this.home) ? caps.filter((cap) => cap !== 'groups.invite') : caps
   }
 
   /**
@@ -705,7 +655,7 @@ export class GroupService {
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
-        if (!(error instanceof Refused) || refusedHello(error)) throw error
+        if (!(error instanceof Refused)) throw error
         if (error.code === 'pass_required' && attempt === 0 && error.events.length && this.broker) {
           try {
             await this.broker(error.events)

@@ -55,7 +55,7 @@ export function isPermissionAllowed(
     return true
   }
   if (typeof entry === 'string') return entry !== 'deny'
-  if (typeof entry === 'object' && toolName) {
+  if (entry && typeof entry === 'object' && toolName) {
     const specific = (entry as Record<string, string>)[toolName] ?? (entry as Record<string, string>)['*']
     if (typeof specific === 'string') return specific !== 'deny'
   }

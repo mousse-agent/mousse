@@ -6,7 +6,7 @@ import type { NodeId } from '../../shared/net'
 
 /**
  * The hello proof's port over this profile's computer key, its pairing rows and `computers.ts`. A pairing's first proof
- * pins its computer and records the aliases; a refusal marks the row with its reason, and a proof clears it.
+ * pins its computer. A refusal marks the row with its reason, and a proof clears it.
  */
 export function helloProofPort(options: {
   identity: ComputerIdentity

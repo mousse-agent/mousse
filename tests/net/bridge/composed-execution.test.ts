@@ -44,6 +44,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
     requireOwnership: false
   })
   cleanup.push(() => target.stop())
+  await target.start()
   const caller = await MousseMainService.create({
     homeDir: join(root, 'caller'),
     repoRoot: repo,
@@ -78,7 +79,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
   vi.spyOn(target.providerAuth.models, 'getAuth').mockResolvedValue({
     apiKey: 'deterministic-fixture-only'
   } as never)
-  target.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+  target.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
   return { root, repo, target, caller, node, provider, model }
 }
 function deferred() {

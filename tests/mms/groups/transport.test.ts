@@ -6,7 +6,7 @@ import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import type { GroupSend } from '../../../src/shared/groups'
 
 const frame = (value: unknown) => Buffer.from(jsonFrame(value))
-const hello = frame({ re: 1, result: { version: 1, capabilities: ['groups.list', 'groups.send'] } })
+const hello = frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send'] } })
 const page = { groups: [] }
 const send: GroupSend = {
   groupId: 'a'.repeat(32),

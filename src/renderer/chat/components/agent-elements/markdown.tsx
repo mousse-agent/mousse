@@ -13,7 +13,7 @@ import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
 import { useFileLinkMenu } from "../../../components/FileLinkMenu";
-import { THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
+import { parseThreadLink, THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
 import {
@@ -72,22 +72,51 @@ export function restoreMousseHref(href: string): string {
  */
 const THREAD_ADDRESS = /(\]\(\s*<?|<|\[)?mousse:\/\/thread\/([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)\/?(>)?/gi;
 
+/** Run `transform` on text outside CommonMark inline-code spans (matching backtick runs). */
+function mapOutsideCodeSpans(text: string, transform: (piece: string) => string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\\" && i + 1 < text.length) { i += 2; continue; }
+    if (text[i] !== "`") { i++; continue; }
+    let run = 1;
+    while (text[i + run] === "`") run++;
+    let close = -1;
+    let j = i + run;
+    while (j < text.length) {
+      if (text[j] !== "`") { j++; continue; }
+      let len = 1;
+      while (text[j + len] === "`") len++;
+      if (len === run) { close = j; break; }
+      j += len;
+    }
+    if (close === -1) { i += run; continue; }
+    if (i > cursor) parts.push(transform(text.slice(cursor, i)));
+    parts.push(text.slice(i, close + run));
+    cursor = close + run;
+    i = cursor;
+  }
+  if (cursor < text.length) parts.push(transform(text.slice(cursor)));
+  return parts.join("");
+}
+
 /**
  * A thread's address (`mousse://thread/<id>`) becomes a link to the thread's marker, which the anchor restores: in a
  * link's target, and written bare or as `<…>`, where its text stays the address (the anchor labels it with the
- * thread's title). Inline code is left as written.
+ * thread's title). Inline code is left as written here; a code span holding only a thread link is promoted in
+ * `markFileLinksIn`.
  */
 function linkThreadAddresses(text: string): string {
   if (!/mousse:\/\/thread\//i.test(text)) return text;
-  return text
-    .split(/(`[^`\n]*`)/g)
-    .map((piece, index) => index % 2 === 1 ? piece : piece.replace(THREAD_ADDRESS, (match, before: string | undefined, id: string, after: string | undefined) => {
+  return mapOutsideCodeSpans(text, (piece) =>
+    piece.replace(THREAD_ADDRESS, (match, before: string | undefined, id: string, after: string | undefined) => {
       if (before?.startsWith("]")) return `${before}${MOUSSE_THREAD_MARKER}${id}${after ?? ""}`;
       if (before === "[") return match;
       const link = `[${THREAD_LINK_PREFIX}${id}](${MOUSSE_THREAD_MARKER}${id})`;
       return before === "<" && after === ">" ? link : `${before ?? ""}${link}${after ?? ""}`;
-    }))
-    .join("");
+    }),
+  );
 }
 
 /**
@@ -491,18 +520,18 @@ const markdownComponents: Components = {
       {children}
     </p>
   ),
-  ul: ({ children, ...props }) => (
-    <ul className="an-md-ul list-outside" {...props}>
+  ul: ({ children, className, ...props }) => (
+    <ul {...props} className={cn("an-md-ul list-outside", className)}>
       {children}
     </ul>
   ),
-  ol: ({ children, ...props }) => (
-    <ol className="an-md-ol list-decimal list-outside" {...props}>
+  ol: ({ children, className, ...props }) => (
+    <ol {...props} className={cn("an-md-ol list-decimal list-outside", className)}>
       {children}
     </ol>
   ),
-  li: ({ children, ...props }) => (
-    <li className="an-md-li" {...props}>
+  li: ({ children, className, ...props }) => (
+    <li {...props} className={cn("an-md-li", className)}>
       {withoutBreaksBetweenBlocks(children)}
     </li>
   ),
@@ -675,6 +704,17 @@ function markFileLinksIn(node: Root | Element): void {
       continue;
     }
     const text = inlineCodeText(child);
+    const threadId = text !== null ? parseThreadLink(text) : null;
+    if (threadId !== null) {
+      // Replace the code span so ThreadChip receives the bare address text and draws the thread's title.
+      node.children[index] = {
+        type: "element",
+        tagName: "a",
+        properties: { href: `${MOUSSE_THREAD_MARKER}${threadId}` },
+        children: [{ type: "text", value: `${THREAD_LINK_PREFIX}${threadId}` }],
+      };
+      continue;
+    }
     const fileHref = text !== null ? inlineCodeFileHref(text) : null;
     if (fileHref !== null) {
       node.children[index] = {

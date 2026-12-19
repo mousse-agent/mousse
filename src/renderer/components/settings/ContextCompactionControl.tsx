@@ -31,7 +31,7 @@ export interface CompactionModel {
 
 /** The default model with the window its listing states; undefined when the listing does not say. */
 export function compactionModelOf(providers: readonly LlmProviderOption[], provider: MousseSettings['provider']): CompactionModel | undefined {
-  if (!provider.llmProvider || !provider.model) return undefined
+  if (!provider.instanceId || !provider.model) return undefined
   const listing = providers.find((entry) => listingServes(entry, { instanceId: provider.instanceId, llmProvider: provider.llmProvider }))
   const contextWindow = listing && findListedModel(listing.models, provider.model)?.contextWindow
   if (!contextWindow || contextWindow <= 0) return undefined

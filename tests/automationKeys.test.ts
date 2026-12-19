@@ -72,7 +72,7 @@ describe('saved keys', () => {
   })
 
   it('ends a run Incomplete with "Add key <name>" when a key it names is not stored, and runs it once the key is there', async () => {
-    const store = new ScheduledJobStore(MousseConfigStore.load(home))
+    const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const prompts: Array<{ prompt: string; ingress: unknown }> = []
     const service = new ScheduledJobService({ runIsolated: async (prompt, ingress) => { prompts.push({ prompt, ingress }); return { text: 'done', silent: false } } }, store)
     service.setKeyStore({ has: (name) => listProfileKeyNames(home).includes(name) })

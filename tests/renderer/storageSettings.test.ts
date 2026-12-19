@@ -2,7 +2,6 @@ import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { STORAGE_POLICY_DEFAULTS, type StorageUsageSnapshot } from '../../src/shared/storage'
-import { RecommendedRulesNotice, recommendedPolicy } from '../../src/renderer/components/storage/RecommendedRules'
 import { sliceArcs } from '../../src/renderer/components/storage/StorageDonut'
 import { StoragePolicyRows } from '../../src/renderer/components/storage/StoragePolicyRows'
 import { StorageUsageView } from '../../src/renderer/components/storage/StorageUsageSection'
@@ -160,15 +159,5 @@ describe('disk usage view', () => {
   it('draws a link only where a row has somewhere to go', () => {
     const html = usageView([ready(snapshot())], { canOpen: (group) => group.id === 'p1' })
     expect(html.match(/class="storage-row-link"/g)).toHaveLength(1)
-  })
-})
-
-describe('the notice about the recommended rules', () => {
-  const notice = (initialOpen = false) => renderToStaticMarkup(createElement(RecommendedRulesNotice, { busy: false, onTurnOn: noop, onDismiss: noop, initialOpen }))
-
-  it('turns on the new rules and keeps the choice about deleted threads', () => {
-    const own = { schemaVersion: 1 as const, worktrees: { removeWithDeletedThreads: false, inactiveDays: null, removeMerged: false }, browser: { captureDays: null } }
-    expect(recommendedPolicy(own)).toEqual({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: false, inactiveDays: 30, removeMerged: true }, browser: { captureDays: 30 } })
-    expect(recommendedPolicy({ ...own, worktrees: { ...own.worktrees, removeWithDeletedThreads: true } }).worktrees.removeWithDeletedThreads).toBe(true)
   })
 })

@@ -48,11 +48,9 @@ export function TitleBar() {
   // New follows the sidebar tab on screen, not the workspace behind it: the Chats tab starts an agent chat, Threads and
   // Projects start a thread. Search is in the navigation rail.
   const chatsTab = useAppStore((s) => s.threadsSidebarView === 'chats')
-  // New thread asks which project first; with none to pick from, or the picker off, it starts the thread at once.
+  // New thread asks which project first. With no projects to pick from, it starts a thread at once.
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const hasProjects = useAppStore((s) => s.projects.length > 0)
-  // Settings → General → Threads can turn the picker off, back to one click.
-  const pickerOn = useAppStore((s) => s.newThreadPicker)
   const sidebarLabel = threadsSidebarOpen ? 'Hide sidebar' : showBadge ? `Show sidebar · ${needsMeLabel(needsMe.threads, needsMe.bots)}` : 'Show sidebar'
   const sidebarTitle = useShortcutTitle(sidebarLabel, 'sidebar.toggle')
   const newThreadTitle = useShortcutTitle('New thread', 'thread.new')
@@ -123,7 +121,7 @@ export function TitleBar() {
               variant="titlebar"
               onClick={() => {
                 if (chatsTab) useChatsStore.setState({ newChatOpen: true, newChatKind: 'direct' })
-                else if (hasProjects && pickerOn) setProjectPickerOpen(true)
+                else if (hasProjects) setProjectPickerOpen(true)
                 else void runWithToast('start a thread', createAndSelectThread, { retry: true })
               }}
             />

@@ -172,7 +172,7 @@ describe('GuiMmsController lifecycle', () => {
     const waitEnter = new Promise<void>((r) => {
       entered = r
     })
-    mms.settings.set({ provider: { llmProvider: 'openai', model: 'test' } })
+    mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
     scriptTurns(mms, async () => {
       entered()
       await new Promise<void>((r) => {

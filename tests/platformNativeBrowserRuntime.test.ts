@@ -17,7 +17,7 @@ import {
 import { disposeDefinitionRuns, runDefinition } from './fixtures/agent-platform/definitionRun'
 
 afterEach(async () => {
-  disposeDefinitionRuns()
+  await disposeDefinitionRuns()
   await removeOwnedPolicyTempRoots()
 })
 

@@ -10,7 +10,7 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeIntegrationResolver } from '../../src/mms/harness/vendors/claude/integrations'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { SKILL_SCAN_CONCURRENCY, SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -93,7 +93,7 @@ describe('Claude subscription attachment', () => {
     mkdirSync(skillRoot, { recursive: true })
     const skillPath = join(skillRoot, 'SKILL.md')
     writeFileSync(skillPath, '---\nname: check\ndescription: Check the change\n---\nReview the diff.\n')
-    const skills = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: root }))
+    const skills = new SkillsRegistry(testProfileContext({ profileRoot: root }))
     const settings = getDefaultSettings()
     settings.integrations.skills.enabledSkills = ['mousse-profile:check']
     const start = Date.now()
@@ -123,7 +123,7 @@ describe('Claude subscription attachment', () => {
         skillsRegistry: skills,
         mcpRegistry: { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settings: { get: () => settings },
-        secrets: createLegacySingleProfileContext({ profileRoot: root }).secrets,
+        secrets: testProfileContext({ profileRoot: root }).secrets,
         pluginRoot: join(root, 'plugins')
       })
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
@@ -174,7 +174,7 @@ describe('Claude subscription attachment', () => {
       writeFileSync(path, `---\nname: bulk-${i}\ndescription: Bulk skill ${i}\n---\nBody ${i}.\n`)
       bulkPaths.add(path)
     }
-    const skills = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: root }))
+    const skills = new SkillsRegistry(testProfileContext({ profileRoot: root }))
     const settings = getDefaultSettings()
     settings.integrations.skills.enabledSkills = ['mousse-profile:check']
     const start = Date.now()
@@ -208,7 +208,7 @@ describe('Claude subscription attachment', () => {
         skillsRegistry: skills,
         mcpRegistry: { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settings: { get: () => settings },
-        secrets: createLegacySingleProfileContext({ profileRoot: root }).secrets,
+        secrets: testProfileContext({ profileRoot: root }).secrets,
         pluginRoot: join(root, 'plugins')
       })
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()

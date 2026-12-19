@@ -76,7 +76,6 @@ async function fixture(
     projects = new ProjectManager(p.path),
     threads = new ThreadDataStore(projects, p.path, {
       profileId: 'profile-a',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   let bots!: BotProfileService
@@ -188,7 +187,7 @@ async function fixture(
       flush
     },
     native = {
-      settings: new SettingsStore(MousseConfigStore.load(p.path)),
+      settings: new SettingsStore(MousseConfigStore.loadProfile(p.path)),
       providerAuth: auth,
       sdkVersion: nativeSdkVersion(),
       definition,
@@ -415,7 +414,6 @@ it('adopts client bindings only from genuine bot history plus the indexed owner 
     projects = new ProjectManager(reader.path),
     threads = new ThreadDataStore(projects, reader.path, {
       profileId: 'reader',
-      allowLegacyProjectData: false
     })
   projects.setThreadStore(threads)
   const bots = new BotProfileService({

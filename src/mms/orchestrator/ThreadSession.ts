@@ -16,7 +16,7 @@ import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
 import type { MessageEstimate } from './contextEstimate'
-import { createNativeContext, isNativeContextBase, isNativeLastTurnUsage, isNativePromptCache, normalizeNativeContext } from './nativeContext'
+import { createNativeContext, hasConversationHistory, isNativeContextBase, isNativeLastTurnUsage, isNativePromptCache, NATIVE_HISTORY_UNAVAILABLE, normalizeNativeContext } from './nativeContext'
 
 /**
  * Where a delegated `shared` child works: its parent's folder. `access: 'write'` is a general-purpose child with every
@@ -114,7 +114,20 @@ export class ThreadSession {
     this.transcriptRows = value
     this.noteTranscriptChanged()
   }
-  nativeContext: NativeLlmContext = createNativeContext()
+  private modelHistory: NativeLlmContext | undefined = createNativeContext()
+
+  get nativeContextIfAvailable(): NativeLlmContext | undefined {
+    return this.modelHistory
+  }
+
+  get nativeContext(): NativeLlmContext {
+    if (!this.modelHistory) throw new Error(NATIVE_HISTORY_UNAVAILABLE)
+    return this.modelHistory
+  }
+
+  set nativeContext(context: NativeLlmContext) {
+    this.modelHistory = context
+  }
   /**
    * Only on a copy read for the context gauge (`measuredSession`): the estimate of each active message, made in the
    * read worker. Its `nativeContext` then holds no messages, and the gauge sums these instead.
@@ -252,28 +265,28 @@ export class ThreadSession {
   ): void {
     this.messages = [...messages]
     this.modelOverride = modelOverride ? structuredClone(modelOverride) : undefined
-    this.nativeContext = nativeContext
+    const context = nativeContext
       ? normalizeNativeContext(nativeContext)
-      : createNativeContext()
+      : hasConversationHistory(messages) ? undefined : createNativeContext()
+    this.modelHistory = context
     this.queue = queue ? structuredClone(queue) : []
     if (agents) this.agents.load(agents)
     if (tasks) this.tasks.load(tasks)
-    const lastTurnUsage = isNativeLastTurnUsage(this.nativeContext.lastTurnUsage)
-      ? this.nativeContext.lastTurnUsage
-      : undefined
+    const savedUsage = context?.lastTurnUsage
+    const lastTurnUsage = isNativeLastTurnUsage(savedUsage) ? savedUsage : undefined
     this.lastMeasuredInput = lastTurnUsage?.input ?? null
     this.lastMeasuredCacheRead = lastTurnUsage?.cacheRead ?? null
     this.lastMeasuredCacheWrite = lastTurnUsage?.cacheWrite ?? null
     this.lastMeasuredContextSignature = lastTurnUsage?.signature ?? null
     this.measuredAtHistoryLength = lastTurnUsage?.measuredAtHistoryLength ?? 0
-    if (!lastTurnUsage && this.nativeContext.lastTurnUsage) {
-      delete this.nativeContext.lastTurnUsage
+    if (!lastTurnUsage && context?.lastTurnUsage) {
+      delete context.lastTurnUsage
     }
-    if (this.nativeContext.promptCache !== undefined && !isNativePromptCache(this.nativeContext.promptCache)) {
-      delete this.nativeContext.promptCache
+    if (context?.promptCache !== undefined && !isNativePromptCache(context.promptCache)) {
+      delete context.promptCache
     }
-    if (this.nativeContext.contextBase !== undefined && !isNativeContextBase(this.nativeContext.contextBase)) {
-      delete this.nativeContext.contextBase
+    if (context?.contextBase !== undefined && !isNativeContextBase(context.contextBase)) {
+      delete context.contextBase
     }
     this.activeToolCallMessageIds.clear()
     this.callToMessage.clear()

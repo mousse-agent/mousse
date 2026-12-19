@@ -21,8 +21,9 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { QualMmsClient, readOwnerRecord, unixSocketPath } from './protocol-client.mjs'
-import { plantLegacyHome } from '../../../tests/fixtures/agent-platform/package-linux/plant-legacy-home.mjs'
+import { loadLocalMmsClient } from '../../load-local-mms-client.mjs'
+import { qualificationCliEnv } from '../cli-environment.mjs'
+import { parseJsonLines } from '../json-lines.mjs'
 import {
   passthroughWorkflowBundle,
   scriptOnlyWorkflowBundle
@@ -200,36 +201,15 @@ function cliBin() {
   return join(projectRoot, 'out', 'cli', 'index.js')
 }
 
-function nodeCli(cliArgs, opts = {}) {
-  const home = opts.home
-  const env = { ...(opts.env ?? {}) }
-  if (home) env.MOUSSE_HOME = home
-  const argv = home ? ['--home', home, ...cliArgs] : cliArgs
-  return runCommand(process.execPath, [cliBin(), ...argv], { ...opts, env, timeoutMs: opts.timeoutMs ?? CLI_TIMEOUT_MS })
+function nodeCli(cliArgs, { home, ...opts }, run = runCommand) {
+  return run(process.execPath, [cliBin(), '--home', home, ...cliArgs], {
+    ...opts,
+    env: qualificationCliEnv(home)
+  })
 }
 
 function nodeCliAsync(cliArgs, opts = {}) {
-  const home = opts.home
-  const env = { ...(opts.env ?? {}) }
-  if (home) env.MOUSSE_HOME = home
-  const argv = home ? ['--home', home, ...cliArgs] : cliArgs
-  return runCommandAsync(process.execPath, [cliBin(), ...argv], { ...opts, env, timeoutMs: opts.timeoutMs ?? CLI_TIMEOUT_MS })
-}
-
-function parseJsonLines(text) {
-  const lines = String(text ?? '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  const values = []
-  for (const line of lines) {
-    try {
-      values.push(JSON.parse(line))
-    } catch {
-      values.push({ unparsed: line })
-    }
-  }
-  return values
+  return nodeCli(cliArgs, opts, runCommandAsync)
 }
 
 function readJson(path) {
@@ -366,10 +346,15 @@ async function qualifyNodeCli() {
     evidence.cli.skipped = true
     return
   }
+  const {
+    LocalMmsClient, readOwnerRecord, PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
+    BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+  } = await loadLocalMmsClient(projectRoot)
+
   mkdirSync(runtimeRoot, { recursive: true })
   const home = assertOwnedPath(join(runtimeRoot, 'node-cli-home'), runtimeRoot)
   if (existsSync(home)) throw new Error('Qualification home already exists; choose a fresh --runtime directory')
-  plantLegacyHome(home)
+  mkdirSync(home)
   evidence.cli.home = home
 
   const help = nodeCli(['--help'], { home })
@@ -377,7 +362,7 @@ async function qualifyNodeCli() {
   evidence.cli.help = { exit: help.exit, stdout: truncate(help.stdout, 1200) }
   evidence.cli.version = { exit: version.exit, stdout: (version.stdout ?? '').trim() }
   if (help.exit !== 0) addBlocker('cli-help', `help exit ${help.exit}`)
-  if (version.exit !== 0 || !/mousse-cli 0\.1\.1/.test(version.stdout ?? '')) {
+  if (version.exit !== 0 || evidence.cli.version.stdout !== `mousse-cli ${evidence.candidate.packageVersion}`) {
     addBlocker('cli-version', `unexpected version output: ${truncate(version.stdout, 200)}`)
   }
 
@@ -397,62 +382,72 @@ async function qualifyNodeCli() {
   const daemonPid = Number(statusJson.pid)
   evidence.cli.daemonPid = daemonPid
 
-  try {
-    await waitFor(() => existsSync(unixSocketPath(home)) && existsSync(join(home, 'mms.owner.json')), 10_000, 'owner+socket')
+  async function withClient(run, clientType = 'cli') {
     const owner = readOwnerRecord(home)
-    const client = new QualMmsClient({
+    if (!owner?.endpoint) throw new Error('MMS owner endpoint is not ready')
+    const client = new LocalMmsClient({
       homeDir: home,
       ownerToken: owner.token,
-      endpoint: owner.endpoint ?? unixSocketPath(home)
+      endpoint: owner.endpoint,
+      clientType,
+      clientBuild: 'linux-qualification',
+      requestedCapabilities: [
+        PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
+        BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+      ],
+      requestTimeoutMs: 20_000
     })
-    const hello = await client.connect()
-    evidence.cli.hello = {
-      protocolVersion: hello.protocolVersion,
-      instanceId: hello.instanceId,
-      capabilities: hello.capabilities,
-      serverVersion: hello.serverVersion ?? null
+    try {
+      return await run(client, await client.connect())
+    } finally {
+      await client.close()
     }
-    const profilesStatus = await client.request('profiles.status', {})
-    const listed = await client.request('profiles.list', {})
-    evidence.cli.profiles = { status: profilesStatus, list: listed }
-    const defaultId = profilesStatus.defaultProfileId
-    if (!defaultId) addBlocker('migration-default-profile', 'Daemon started without defaultProfileId')
-    await client.request('profiles.bind', { profile: defaultId })
-    const created = await client.request('profiles.create', { displayName: 'Linux Qual', slug: 'linux-qual' })
-    evidence.cli.createdProfile = created
-    const installation = readJson(join(home, 'installation.json'))
-    evidence.cli.installation = {
-      schemaVersion: installation?.schemaVersion ?? null,
-      defaultProfileId: installation?.defaultProfileId ?? null,
-      migrationStatus: installation?.migration?.status ?? null,
-      profileCount: installation?.profiles?.length ?? null
-    }
-    if (installation?.migration?.status !== 'committed') {
-      addBlocker('migration', `installation.migration.status=${installation?.migration?.status ?? 'missing'}`)
-    }
-    const personalConf = join(home, 'profiles', defaultId, 'mousse.conf')
-    evidence.cli.migratedPersonalConf = existsSync(personalConf)
-    evidence.cli.sharedAuthRetained = existsSync(join(home, 'auth.json'))
+  }
 
-    const passthrough = passthroughWorkflowBundle()
-    const createdWf = await client.request('workflows.create', {
-      profileId: defaultId,
-      name: passthrough.manifest.name,
-      slug: passthrough.manifest.slug,
-      bundle: passthrough
+  let defaultId
+  try {
+    await waitFor(() => readOwnerRecord(home)?.endpoint, 10_000, 'owner endpoint')
+    const published = await withClient(async (client, hello) => {
+      evidence.cli.hello = {
+        protocolVersion: hello.protocolVersion,
+        instanceId: hello.instanceId,
+        capabilities: hello.capabilities,
+        serverVersion: hello.serverVersion ?? null
+      }
+      const profilesStatus = await client.request('profiles.status', {})
+      const listed = await client.request('profiles.list', {})
+      evidence.cli.profiles = { status: profilesStatus, list: listed }
+      defaultId = profilesStatus.defaultProfileId
+      if (!defaultId) throw new Error('Daemon started without a default profile')
+      await client.request('profiles.bind', { profile: defaultId })
+      const created = await client.request('profiles.create', { displayName: 'Linux Qual', slug: 'linux-qual' })
+      evidence.cli.createdProfile = created
+      const installation = readJson(join(home, 'installation.json'))
+      evidence.cli.installation = {
+        schemaVersion: installation?.schemaVersion ?? null,
+        defaultProfileId: installation?.defaultProfileId ?? null,
+        profileCount: installation?.profiles?.length ?? null
+      }
+      const passthrough = passthroughWorkflowBundle()
+      const createdWf = await client.request('workflows.create', {
+        profileId: defaultId,
+        name: passthrough.manifest.name,
+        slug: passthrough.manifest.slug,
+        bundle: passthrough
+      })
+      const published = await client.request('workflows.publish', {
+        profileId: defaultId,
+        id: createdWf.id,
+        expectedDraftSemanticHash: createdWf.semanticHash
+      })
+      evidence.cli.publishedPassthrough = {
+        id: published.id,
+        slug: published.slug,
+        revisionId: published.head?.revisionId ?? null,
+        runnable: published.compiled?.runnable ?? null
+      }
+      return published
     })
-    const published = await client.request('workflows.publish', {
-      profileId: defaultId,
-      id: createdWf.id,
-      expectedDraftSemanticHash: createdWf.semanticHash
-    })
-    evidence.cli.publishedPassthrough = {
-      id: published.id,
-      slug: published.slug,
-      revisionId: published.head?.revisionId ?? null,
-      runnable: published.compiled?.runnable ?? null
-    }
-    await client.close()
 
     const wfList = nodeCli(['--json', '--profile', defaultId, 'workflow', 'list'], { home })
     evidence.cli.workflowList = { exit: wfList.exit, json: parseJsonLines(wfList.stdout) }
@@ -463,26 +458,21 @@ async function qualifyNodeCli() {
     evidence.cli.workflowRun = { exit: wfRun.exit, json: parseJsonLines(wfRun.stdout), stderr: truncate(wfRun.stderr, 800) }
     if (wfRun.exit !== 0) addBlocker('workflow-run', `passthrough workflow exit ${wfRun.exit}`)
 
-    const scriptClient = new QualMmsClient({
-      homeDir: home,
-      ownerToken: readOwnerRecord(home).token,
-      endpoint: readOwnerRecord(home).endpoint ?? unixSocketPath(home)
+    const scriptPublished = await withClient(async (client) => {
+      await client.request('profiles.bind', { profile: defaultId })
+      const scriptBundle = scriptOnlyWorkflowBundle()
+      const scriptDraft = await client.request('workflows.create', {
+        profileId: defaultId,
+        name: scriptBundle.manifest.name,
+        slug: scriptBundle.manifest.slug,
+        bundle: scriptBundle
+      })
+      return client.request('workflows.publish', {
+        profileId: defaultId,
+        id: scriptDraft.id,
+        expectedDraftSemanticHash: scriptDraft.semanticHash
+      })
     })
-    await scriptClient.connect()
-    await scriptClient.request('profiles.bind', { profile: defaultId })
-    const scriptBundle = scriptOnlyWorkflowBundle()
-    const scriptDraft = await scriptClient.request('workflows.create', {
-      profileId: defaultId,
-      name: scriptBundle.manifest.name,
-      slug: scriptBundle.manifest.slug,
-      bundle: scriptBundle
-    })
-    const scriptPublished = await scriptClient.request('workflows.publish', {
-      profileId: defaultId,
-      id: scriptDraft.id,
-      expectedDraftSemanticHash: scriptDraft.semanticHash
-    })
-    await scriptClient.close()
     const scriptRun = nodeCli(
       ['--json', '--profile', defaultId, 'workflow', 'run', scriptPublished.slug, '--input', '{"count":3}'],
       { home, timeoutMs: 40_000 }
@@ -495,15 +485,13 @@ async function qualifyNodeCli() {
     }
     const admitted = evidence.cli.scriptWorkflow.json.find((row) => row.kind === 'accepted')
     if (!admitted?.runId) throw new Error('Script CLI did not admit a run')
-    const approver = new QualMmsClient({ homeDir: home, ownerToken: readOwnerRecord(home).token, clientType: 'gui' })
-    await approver.connect()
-    try {
+    await withClient(async (approver) => {
       await approver.request('profiles.bind', { profile: defaultId })
       let view
       const deadline = Date.now() + 30_000
       do {
         view = await approver.request('workflowRuns.get', { profileId: defaultId, runId: admitted.runId })
-        for (const approval of view.pendingApprovals ?? (view.pendingApproval ? [view.pendingApproval] : [])) {
+        for (const approval of view.pendingApprovals ?? []) {
           const { approvalId, nodeId, instanceKey, attempt } = approval
           await approver.request('workflowRuns.approve', { profileId: defaultId, runId: admitted.runId, approvalId, nodeId, instanceKey, attempt, approved: true })
         }
@@ -514,9 +502,7 @@ async function qualifyNodeCli() {
       if (view.state !== 'succeeded' || view.result?.script !== true || view.result?.input?.count !== 3) {
         addBlocker('script-workflow-execution', `Unexpected script result: ${JSON.stringify(view)}`)
       }
-    } finally {
-      await approver.close()
-    }
+    }, 'gui')
 
     const browser = nodeCli(['--json', 'browser', 'status'], { home })
     evidence.cli.browserStatus = { exit: browser.exit, json: parseJsonLines(browser.stdout), stderr: truncate(browser.stderr, 800) }
@@ -547,16 +533,11 @@ async function qualifyNodeCli() {
   evidence.cli.restartPid = restartPid
   if (restart.exit === 0) {
     try {
-      const owner = readOwnerRecord(home)
-      const client = new QualMmsClient({
-        homeDir: home,
-        ownerToken: owner.token,
-        endpoint: owner.endpoint ?? unixSocketPath(home)
+      await withClient(async (client, hello) => {
+        const again = await client.request('profiles.status', {})
+        evidence.cli.restartHello = { instanceId: hello.instanceId, defaultProfileId: again.defaultProfileId }
+        if (again.defaultProfileId !== defaultId) throw new Error('Default profile changed after restart')
       })
-      const hello = await client.connect()
-      const again = await client.request('profiles.status', {})
-      evidence.cli.restartHello = { instanceId: hello.instanceId, defaultProfileId: again.defaultProfileId }
-      await client.close()
     } catch (err) {
       addBlocker('daemon-restart-auth', err instanceof Error ? err.message : String(err))
     }
@@ -779,44 +760,21 @@ function qualifyPackage() {
     const bin = existsSync(electronCli) ? electronCli : existsSync(alt) ? alt : null
     evidence.package.unpackedBinary = bin
     if (bin) {
-      const help = runCommand(bin, ['--cli', '--home', join(runtimeRoot, 'electron-cli-home'), '--help'], {
-        timeoutMs: 30_000,
-        env: {
-          ...process.env,
-          DISPLAY: process.env.DISPLAY ?? ':0',
-          MOUSSE_CLI: '1',
-          MOUSSE_HOME: join(runtimeRoot, 'electron-cli-home')
-        }
-      })
+      const home = assertOwnedPath(join(runtimeRoot, 'electron-cli-home'), runtimeRoot)
+      const electronCliCommand = (argv, timeoutMs = 30_000) => runCommand(
+        bin, ['--cli', '--home', home, ...argv],
+        { timeoutMs, env: { ...qualificationCliEnv(home), DISPLAY: process.env.DISPLAY ?? ':0', MOUSSE_CLI: '1' } }
+      )
+      const help = electronCliCommand(['--help'])
       evidence.package.electronCliHelp = { exit: help.exit, stdout: truncate(help.stdout, 1000), stderr: truncate(help.stderr, 1500) }
-      const version = runCommand(bin, ['--cli', '--home', join(runtimeRoot, 'electron-cli-home'), '--version'], {
-        timeoutMs: 30_000,
-        env: {
-          ...process.env,
-          DISPLAY: process.env.DISPLAY ?? ':0',
-          MOUSSE_CLI: '1',
-          MOUSSE_HOME: join(runtimeRoot, 'electron-cli-home')
-        }
-      })
+      const version = electronCliCommand(['--version'])
       evidence.package.electronCliVersion = {
         exit: version.exit,
         stdout: (version.stdout ?? '').trim(),
         stderr: truncate(version.stderr, 800)
       }
-      mkdirSync(join(runtimeRoot, 'electron-cli-home'), { recursive: true })
-      const browser = runCommand(
-        bin,
-        ['--cli', '--home', join(runtimeRoot, 'electron-cli-home'), '--json', 'browser', 'status'],
-        {
-          timeoutMs: 45_000,
-          env: {
-            ...process.env,
-            DISPLAY: process.env.DISPLAY ?? ':0',
-            MOUSSE_CLI: '1',
-            MOUSSE_HOME: join(runtimeRoot, 'electron-cli-home')
-          }
-        }
-      )
+      mkdirSync(home, { recursive: true })
+      const browser = electronCliCommand(['--json', 'browser', 'status'], 45_000)
       evidence.package.electronBrowserStatus = {
         exit: browser.exit,
         json: parseJsonLines(browser.stdout),

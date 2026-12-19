@@ -101,6 +101,7 @@ export class Delegations {
     childRunId: string
     provider?: string | null
     model?: string | null
+    effort?: string
     prompt: string
     wake: DelegationWake
     accessLevel?: AgentAccessLevel | null
@@ -118,6 +119,7 @@ export class Delegations {
         childRunId: input.childRunId,
         provider: input.provider ?? null,
         model: input.model ?? null,
+        ...(input.effort ? { effort: input.effort } : {}),
         promptDigest: promptDigest(input.prompt),
         wake: input.wake,
         status: 'running',
@@ -132,9 +134,9 @@ export class Delegations {
       this.db
         .statement(
           `INSERT INTO delegations(delegation_id, parent_run_id, parent_thread_id, child_thread_id,
-             child_run_id, provider, model, prompt_digest, wake, status, result, created_at, completed_at,
+             child_run_id, provider, model, effort, prompt_digest, wake, status, result, created_at, completed_at,
              mode_ceiling, workspace, role, access_level, bot_id, root_activation_id, bot_access, bot_read_only)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           record.delegationId,
@@ -144,6 +146,7 @@ export class Delegations {
           record.childRunId,
           record.provider,
           record.model,
+          record.effort ?? null,
           record.promptDigest,
           record.wake,
           record.status,
@@ -356,6 +359,7 @@ function toDelegation(row: Row): DelegationRecord {
     childRunId: String(row.child_run_id),
     provider: str(row.provider),
     model: str(row.model),
+    ...(typeof row.effort === 'string' ? { effort: row.effort } : {}),
     promptDigest: String(row.prompt_digest),
     wake: row.wake as DelegationWake,
     status: row.status as DelegationStatus,

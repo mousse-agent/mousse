@@ -35,8 +35,8 @@ import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
 import { getDefaultSettings, normalizeRunSettings, type RunSettings } from '../../src/shared/settings'
 
 /** Model selections the scripted adapters serve. */
-export const PI = { llmProvider: 'openai', model: 'gpt-replay' }
-export const CLAUDE = { llmProvider: 'claude-subscription', model: 'sonnet' }
+export const PI = { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-replay' }
+export const CLAUDE = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' }
 
 /** What a scripted adapter saw for one turn. */
 export interface SeenTurn {
@@ -76,7 +76,7 @@ export class ScriptedAdapter implements ProviderAdapter {
       nativeHistory: input.nativeHistory,
       cwd: input.cwd
     })
-    const providerRef: ProviderRef = { provider: input.llmProvider, model: input.model, ...(this.sessionId ? { sessionId: this.sessionId } : {}) }
+    const providerRef: ProviderRef = { instanceId: input.instanceId, provider: input.llmProvider, model: input.model, ...(this.sessionId ? { sessionId: this.sessionId } : {}) }
     sink.providerRef(providerRef)
     if (this.failNext) {
       const failure = this.failNext
@@ -130,27 +130,6 @@ export async function waitFor(cond: () => boolean, label: string, timeoutMs = 10
   }
 }
 
-/**
- * A bare `OrchestratorService` over `store` with inert collaborators (no run engine): tests drive
- * the queue, admission and event paths. Points `MOUSSE_HOME` at `home`. The default model is a pi
- * instance (`PI`); turns run on `adapters` (e.g. a `piAdapter`) through a test harness. Without
- * adapters the orchestrator keeps its unbound gateway, whose pi driver has no runtime and refuses
- * every turn.
- */
-export function createOrchestrator(home: string, store: ThreadDataStore, adapters: ProviderAdapter[] = []): OrchestratorService {
-  process.env.MOUSSE_HOME = home
-  const settings = () => ({ ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...PI } })
-  const settingsStore = { getSettings: settings, get: settings }
-  const providerAuth = { getConnectedProviders: () => [] }
-  const orch = new OrchestratorService(
-    new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
-    settingsStore as never, providerAuth as never
-  )
-  orch.setThreadStore(store)
-  if (adapters.length > 0) orch.setHarness(testHarness({ adapters, profileHome: home }))
-  return orch
-}
-
 /** One daemon over `home`: orchestrator, engine and effect worker with the given adapters. */
 export function phase6Daemon(home: string, adapters: ProviderAdapter[], options: { pid?: number; instances?: ProviderInstanceService; drivers?: HarnessDriver[]; runs?: Partial<RunSettings>; fault?: ProfileDatabaseFault; orchestratorBoot?: boolean } = {}) {
   const projects = new ProjectManager()
@@ -159,7 +138,9 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   const settings = { ...getDefaultSettings(), provider: { ...getDefaultSettings().provider, ...PI }, runs: normalizeRunSettings(options.runs) }
   // Each daemon has its own questions, as each process has: waiting callbacks never outlive a daemon.
   const questions = new UserQuestionService()
+  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home, ...(options.fault ? { fault: options.fault } : {}) })), pid: options.pid ?? 1 })
   const orch = new OrchestratorService(
+    engine,
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
     { get: () => settings } as never, {} as never,
     undefined, undefined, undefined, undefined, undefined, projects,
@@ -167,8 +148,6 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   )
   orch.setThreadStore(store)
   orch.setHarness(testHarness({ adapters, ...(options.drivers ? { drivers: options.drivers } : {}), ...(options.instances ? { instances: options.instances } : {}), profileHome: home }))
-  const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home, ...(options.fault ? { fault: options.fault } : {}) })), pid: options.pid ?? 1 })
-  orch.setRunEngine(engine)
   // `orchestratorBoot`: recover as the profile does (`recoverRunEngineOnBoot`, the engine's boot plus the orchestrator's).
   let boot!: BootReport
   if (options.orchestratorBoot) {
@@ -183,10 +162,11 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   const halt = async (clean: boolean): Promise<void> => {
     if (stopped) return
     stopped = true
+    // A process that dies cannot cancel the effects it admitted but never claimed.
+    if (!clean) orch.attachEffectWorker(null)
     await worker.stop()
-    orch.attachEffectWorker(null)
     if (clean) engine.shutdown()
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
   }
   /**
@@ -196,14 +176,10 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
   const shutdown = async (): Promise<void> => {
     if (stopped) return
     stopped = true
-    // As the profile does: saved approvals are held before the worker's stop aborts the turns.
-    orch.holdApprovals()
-    const workerStopped = worker.stop()
     await orch.shutdown()
-    await workerStopped
     orch.attachEffectWorker(null)
     engine.shutdown()
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
   }
   return {
@@ -217,3 +193,13 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
 }
 
 export type Phase6Daemon = ReturnType<typeof phase6Daemon>
+
+/** Holds a thread's turn lane while its real worker is still accepting effects. */
+export function holdTurnStarts(engine: RunEngine, threadId: string): () => void {
+  const blocker = engine.outbox.enqueue({
+    threadId, kind: 'turn.start',
+    availableAt: new Date(Date.now() + 3_600_000).toISOString(),
+    payload: {}
+  })
+  return () => { engine.outbox.cancel(blocker.effectId, new Date().toISOString(), 'test') }
+}

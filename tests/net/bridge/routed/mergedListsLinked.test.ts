@@ -3,7 +3,7 @@
  * the other computer is given.
  */
 import { rmSync } from 'node:fs'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -21,40 +21,13 @@ describe('another computer’s lists over a real link', () => {
     t = await linked()
   }, 120_000)
 
-  it('archives and unarchives a thread here when a computer that runs an older Mousse calls threads.settle', async () => {
-    const thread = t.owner.threads.createThread('Archived by an older computer')
+  it('archives and unarchives a thread on the owning computer', async () => {
+    const thread = t.owner.threads.createThread('Archived across computers')
     const threadId = t.qualified(thread.id)
-    // The routed call an older computer sends: the old name and key.
-    await t.dispatch('threads.settle', { threadId, settled: true })
+    await t.dispatch('threads.archive', { threadId, archived: true })
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
-    await t.dispatch('threads.settle', { threadId, settled: false })
+    await t.dispatch('threads.archive', { threadId, archived: false })
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
-  }, 90_000)
-
-  it('archives a thread of a computer that runs an older Mousse with threads.settle, the name it advertises', async () => {
-    const thread = t.owner.threads.createThread('Archive me on an older computer')
-    const threadId = t.qualified(thread.id)
-    const client = t.client()
-    const real = client.versions.bind(client)
-    // As a build from before `threads.archive`: its net.info does not name the row.
-    const versions = vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
-      const { 'threads.archive': _archive, ...older } = (await real(node, session)) ?? {}
-      return older
-    })
-    const calls = vi.spyOn(client, 'call')
-    try {
-      await t.dispatch('threads.archive', { threadId, archived: true })
-      expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
-      expect(calls.mock.calls.map(([, method, params]) => [method, params])).toEqual([
-        ['threads.archive', expect.objectContaining({ archived: true })],
-        ['threads.settle', expect.objectContaining({ settled: true })]
-      ])
-      await t.dispatch('threads.archive', { threadId, archived: false })
-      expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
-    } finally {
-      versions.mockRestore()
-      calls.mockRestore()
-    }
   }, 90_000)
 
   it('does not list a phone, and lists a computer again when its kind is computer', async () => {

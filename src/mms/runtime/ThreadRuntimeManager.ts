@@ -667,7 +667,7 @@ export class ThreadRuntimeManager extends EventEmitter {
       }
       for (const task of rt.tasks.list()) {
         if (task.status === 'in_progress') {
-          rt.tasks.updateStatus(task.id, 'interrupted')
+          rt.tasks.update(task.id, { status: 'interrupted' })
         }
       }
       // An agent still running across the restart (a terminal that lives on) keeps the thread listed for the next one.

@@ -71,7 +71,7 @@ function stubBridge(view: WarmStartView | null): void {
   never.catch = () => never
   never.finally = () => never
   const pending = () => never
-  const settings = { provider: { llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }
+  const settings = { provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }
   const answers: Record<string, (...args: unknown[]) => unknown> = {
     // Main hands the warm start to the preload synchronously, before the window's first frame.
     'app.warmStartView': () => view,

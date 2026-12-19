@@ -3,6 +3,7 @@
  * once-only options are shown (a native "always" would outlive the thread's mode), a stopped turn
  * answers `cancelled`, and the thread's permission mode decides what is answered without asking.
  */
+import { approvalWorker } from '../support/approvalWorker'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -161,7 +162,6 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
         const run = engine.getActiveRun(threadId)
         return run ? { runId: run.runId, instanceId: 'acp:agent', provider: 'acp', origin: 'interactive', permissionMode: state.permissionMode, approvals: 'ask', startedByPerson: true } : null
       },
-      effectDelivery: () => false,
       continuationDue: () => undefined
     })
     for (const threadId of threads) {
@@ -170,6 +170,8 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)
     }
+    const worker = approvalWorker(engine, questions)
+    worker.start()
     const asked: Array<{ threadId: string; options: string[] }> = []
     let answer = (_options: string[]): string => 'allow_always'
     questions.on('pending', (event: { requestId: string; threadId: string; questions: Array<{ options: Array<{ id: string }> }> }) => {
@@ -177,7 +179,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       asked.push({ threadId: event.threadId, options: ids })
       questions.submitAnswers(event.requestId, { permission: answer(ids) }, { kind: 'user' })
     })
-    return { engine, questions, state, asked, db, answerWith: (next: (options: string[]) => string) => { answer = next } }
+    return { engine, questions, state, asked, close: async () => { await worker.stop(); db.close() }, answerWith: (next: (options: string[]) => string) => { answer = next } }
   }
   const execute = (rawInput?: unknown): RequestPermissionRequest => ({
     sessionId: 's',
@@ -187,7 +189,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
   const forThread = (threadId: string, permissionMode: PermissionMode = 'ask'): AcpRequestScope => ({ ...scope(permissionMode), threadId })
 
   it('answers the agent with its own once-only option, records the rule, and answers the same request later without a prompt', async () => {
-    const { questions, asked, engine, db } = await bound()
+    const { questions, asked, engine, close } = await bound()
     try {
       const prompter = questionsPrompter(questions)
       const first = await answerPermission(prompter, forThread('thread'), execute({ command: 'npm test' }), classify)
@@ -200,12 +202,12 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       expect(await answerPermission(prompter, forThread('thread'), execute({ command: 'npm test' }), classify)).toEqual(selected('once'))
       expect(asked).toHaveLength(1)
     } finally {
-      db.close()
+      await close()
     }
   })
 
   it('never widens to another command, another argument, or an agent that gives no description of the call', async () => {
-    const { questions, asked, db } = await bound()
+    const { questions, asked, close } = await bound()
     try {
       const prompter = questionsPrompter(questions)
       await answerPermission(prompter, forThread('thread'), execute({ command: 'npm test' }), classify)
@@ -224,12 +226,12 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       for (let times = 0; times < 2; times += 1) await answerPermission(prompter, forThread('thread'), execute(), classify)
       expect(seen.slice(4)).toEqual([['once', 'no'], ['once', 'no']])
     } finally {
-      db.close()
+      await close()
     }
   })
 
   it('does not carry over to another thread on the same agent, and stops answering once the thread asks about more', async () => {
-    const { questions, asked, state, engine, db } = await bound(['thread', 'other'])
+    const { questions, asked, state, engine, close } = await bound(['thread', 'other'])
     try {
       const prompter = questionsPrompter(questions)
       state.permissionMode = 'accept_edits'
@@ -247,7 +249,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       await answerPermission(prompter, forThread('thread', 'ask'), execute({ command: 'npm test' }), classify)
       expect(asked.map((entry) => entry.threadId)).toEqual(['thread', 'other', 'thread'])
     } finally {
-      db.close()
+      await close()
     }
   })
 })

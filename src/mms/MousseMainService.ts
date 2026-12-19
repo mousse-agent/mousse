@@ -15,11 +15,6 @@ import { DomainHandlerRegistry } from './protocol/domainRegistry'
 import { acquireMmsOwnerLease, canonicalizeHome, type MmsOwnerHandle } from './ownership/MmsOwnerLease'
 import { createInstallationPaths, createProfilePaths } from './profiles/paths'
 import { ProfileManager } from './profiles/ProfileManager'
-import { ProfileMigrationService } from './profiles/migration/MigrationService'
-import {
-  createControlStoreCredentialAdapter,
-  createRetainingGitWorktreeAdapter
-} from './profiles/migration/adapters'
 import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
@@ -103,7 +98,6 @@ export class MousseMainService extends MmsProfileServices {
       installationHome,
       personal: true,
       profileId,
-      allowLegacyProjectData: isDefault,
       inheritProcessEnvironment: isDefault,
       includeExternalCliConfigs: isDefault
     })
@@ -133,13 +127,6 @@ export class MousseMainService extends MmsProfileServices {
       await startupPhase('create.providers', () => providers!.init())
 
       const manager = ProfileManager.open(installation)
-      const migration = new ProfileMigrationService(installation, manager)
-      startupPhase('create.profileMigration', () => migration.run({
-        adapters: {
-          credentials: createControlStoreCredentialAdapter(),
-          gitWorktrees: createRetainingGitWorktreeAdapter()
-        }
-      }))
       if (!manager.isInitialized()) manager.initializeFresh()
 
       const defaultId = manager.getDefaultProfileId()

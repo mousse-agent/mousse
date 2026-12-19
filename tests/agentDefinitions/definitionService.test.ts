@@ -1,3 +1,4 @@
+import { startOrchestratorWorker } from '../run/testOrchestrator'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,6 +54,8 @@ describe('definitions through the gateway', () => {
   let harness: Harness
   let settings: ReturnType<typeof getDefaultSettings>
   const profileId = 'profile-defs'
+  let clock: number
+  const now = () => new Date(clock).toISOString()
 
   beforeEach(async () => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-defsvc-')))
@@ -63,13 +66,14 @@ describe('definitions through the gateway', () => {
     defs = await createDefinitionEngine([PROVIDER, OTHER])
     settings = getDefaultSettings()
     settings.integrations.skills.enabled = false
-    orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, defs.providerAuth)
+    clock = Date.now()
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), now })
+    orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => settings } as never, defs.providerAuth)
     orch.setThreadStore(store)
-    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    orch.setRunEngine(engine)
     // A running Mousse MCP server: every turn gets a bearer (a definition's app tools need one).
     orch.setMcpAttachment(mcpServer)
     harness = defs.install(orch, home)
+    startOrchestratorWorker(orch, engine)
     registry = new AgentDefinitionRegistry({ profileId, profileRoot: join(home, 'profile') })
     const integrations = new StaticAgentIntegrationLookup({ builtinToolIds: ['read', 'write', 'edit', 'question_ask', 'bash', 'thread_read', 'git_status', 'git_diff'] })
     const entry = (instanceId?: string) => ({ ref: { providerId: PROVIDER, modelId: MODEL, ...(instanceId ? { instanceId } : {}) }, available: true, efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: [] })
@@ -77,7 +81,8 @@ describe('definitions through the gateway', () => {
   })
 
   afterEach(async () => {
-    orch.setRunEngine(null)
+    await orch.shutdown()
+    orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()
     await defs.close()
@@ -134,10 +139,6 @@ describe('definitions through the gateway', () => {
 
   it('beats for its run while the model is quiet, so the reconciler leaves a live definition alone', async () => {
     const { Reconciler } = await import('../../src/mms/run/Reconciler')
-    let clock = Date.now()
-    const now = () => new Date(clock).toISOString()
-    const timed = new RunEngine({ store: engine.store, now })
-    orch.setRunEngine(timed)
     ;(orch as unknown as { definitionHeartbeatMs: number }).definitionHeartbeatMs = 20
     const stored = publish('mousse', `pi:${PROVIDER}`)
     const resolved = resolver.resolve({ definitionId: stored.id, revision: stored.revision })
@@ -148,13 +149,13 @@ describe('definitions through the gateway', () => {
     const pending = orch.runAgentDefinition(request(resolved, thread.id))
     try {
       await vi.waitFor(() => expect(defs.turns).toHaveLength(1))
-      const runId = timed.listRuns(thread.id)[0]!.runId
+      const runId = engine.listRuns(thread.id)[0]!.runId
       // 15 s of silence, a beat, then 15 s more: 30 s since the start, 15 s since the last beat.
       clock += 15_000
-      await vi.waitFor(() => expect(timed.getRun(runId)?.heartbeatAt).toBe(now()))
+      await vi.waitFor(() => expect(engine.getRun(runId)?.heartbeatAt).toBe(now()))
       clock += 15_000
-      new Reconciler({ store: timed.store, outbox: timed.outbox, tools: timed.tools, now }).runOnce()
-      expect(timed.getRun(runId)?.status).toBe('running')
+      new Reconciler({ store: engine.store, outbox: engine.outbox, tools: engine.tools, now }).runOnce()
+      expect(engine.getRun(runId)?.status).toBe('running')
     } finally {
       release()
     }

@@ -22,7 +22,7 @@ import {
 import type { EngineCaller } from '../net/contracts'
 import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
-import { engineControl, engineLimits } from './limits'
+import { engineLimits } from './limits'
 import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
 import { OWNER_ROLE } from './roles'
 import { approvedHints, loopbackClass, pairbackRoutes, privateRoute, splitPairback } from './routes'
@@ -70,8 +70,6 @@ export type PairingStep =
   | 'let-in'
 
 export interface PairingPort {
-  /** Under the routes checks' `route-leak` control: the address pairback offers first. */
-  leakedRoute?(): string | undefined
   peers: EnginePeerStore
   sessions: EngineSessions
   helper(): EngineHelper | undefined
@@ -160,8 +158,7 @@ const LINK_TEXT: Record<string, string> = {
 }
 
 /** A row added over SSH runs its own steps (1b §3.6): 1a's ceremony, pairback and recovery skip it. */
-const skipsCeremony = (row: EnginePeerRow): boolean =>
-  row.source === 'ssh' && !engineControl('ssh-row-pairback')
+const skipsCeremony = (row: EnginePeerRow): boolean => row.source === 'ssh'
 
 export const fingerprintOf = (identity: string): string =>
   `sha256:${createHash('sha256')
@@ -791,7 +788,7 @@ export class EnginePairing {
     // as it is until the join's outcome (rule 7): the join is journaled beside it instead, so a start resumes it.
     let row = serving && (serving.state === 'consented' || serving.receipt === facts.invitation) ? serving : undefined
     // No consent row beside a pairing that still serves: one serving row per device.
-    if (!row && !serving && !engineControl('no-consent-journal'))
+    if (!row && !serving)
       row = peers.add({
         endpoint: facts.host,
         fingerprint: fingerprintOf(facts.host),
@@ -1000,7 +997,7 @@ export class EnginePairing {
         await this.waitOnline(node, engineLimits().pairbackDeadlineMs, () => this.dial(row))
         this.alive()
         // Its LAN routes, and only the ticked ones of the rest (§1.3).
-        const routes = pairbackRoutes(this.helper().info, row.share ?? [], this.port.leakedRoute?.())
+        const routes = pairbackRoutes(this.helper().info, row.share ?? [])
         await this.port.sessions.client(node).pairback({
           routes,
           ...(row.receipt ? { receipt: row.receipt } : {})
@@ -1175,9 +1172,7 @@ export class EnginePairing {
         {
           ticket: link.ticket,
           arrival: 'link',
-          approved: engineControl('link-approvals-lost') ? [] : link.approved,
-          // Never for a Send link: a pin held before is no proof of this ticket (§5.4).
-          ...(engineControl('link-pinned-journal') ? { pinned: true } : {})
+          approved: link.approved
         },
         engineLimits().joinDeadlineMs
       )
@@ -1196,7 +1191,7 @@ export class EnginePairing {
     this.alive()
     // "Already paired": the host lets this computer in already (an SSH add, say). That is existing access, not
     // this ticket's pairing: no row moves and nothing is granted back (§3.6).
-    if (answer.already === true && !engineControl('already-grants-back')) {
+    if (answer.already === true) {
       this.dropLink(node)
       this.port.changed()
       throw linkError('already')
@@ -1224,7 +1219,7 @@ export class EnginePairing {
     // The link was journaled beside an older pairing with that computer (one added over SSH too): this ceremony replaces
     // it with a fresh row in one write (rule 7), keeping only the routes the owner gave it. A pairing with only the other
     // direction gains this one instead, in place.
-    const older = now.state !== 'consented' && !(now.ways === 'in' && !now.source) && !engineControl('ssh-row-not-converted')
+    const older = now.state !== 'consented' && !(now.ways === 'in' && !now.source)
     if (older) {
       const fresh = peers.replaceWith(now.localId, {
         state: 'joined',
@@ -1256,7 +1251,7 @@ export class EnginePairing {
     // and pairback use them as 1a's do.
     const saved = peers.update(node, {
       state: 'joined',
-      ...(engineControl('ssh-row-not-converted') ? {} : { source: null }),
+      source: null,
       endpoint: identity,
       name,
       receipt: link.invitation,
@@ -1301,16 +1296,6 @@ export class EnginePairing {
     if (done && typeof done === 'object') {
       this.linkPaired(row.localId, link, done as Record<string, unknown>)
       return
-    }
-    if (engineControl('pin-promotes-kind2')) {
-      const listed = await this.helper().request('peers.list')
-      const held = (Array.isArray(listed.peers) ? listed.peers : []).some(
-        (peer: { identity?: unknown } | null) => peer?.identity === row.endpoint
-      )
-      if (held) {
-        this.linkPaired(row.localId, link, { identity: row.endpoint })
-        return
-      }
     }
     if (status.pending === true) {
       await this.runLink(row.localId, link).catch(() => undefined)
@@ -1982,7 +1967,7 @@ export class EnginePairing {
       if ((accountsOnly && grant.source !== 'account') || (signedOut && grant.source === 'account')) continue
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
-      if (request === 'removed' && !engineControl('removal-skips-unsaved-grant'))
+      if (request === 'removed')
         await this.helper().request('grant.remove', { grant: grant.grant }).catch(() => undefined)
       if (request) continue
       // Nor is one whose request this computer no longer keeps while its SSH row still waits: the row settles it.
@@ -2081,7 +2066,7 @@ export class EnginePairing {
 
   /**
    * The routes a pairback offered outside the automatic rule, kept on the row as "Addresses <B> offered" (those it
-   * dials already are left out). Under the `route-leak` control they are used at once, first, without the owner.
+   * dials already are left out).
    */
   private async offer(row: EnginePeerRow, offered: string[]): Promise<void> {
     const { peers } = this.port
@@ -2090,22 +2075,19 @@ export class EnginePairing {
     // A tailnet address is inside the owner's own tailnet: it is used at once, as a LAN one is, so a computer that
     // paired over Tailscale is reached back over Tailscale without a Use. Internet addresses and tunnels still wait,
     // and so does every address on a 1.0 helper, which takes owner addresses in private ranges only.
-    const leak = engineControl('route-leak')
-    let now = leak ? fresh : this.helper().speaks(1) ? fresh.filter(tailnetRoute) : []
+    let now = this.helper().speaks(1) ? fresh.filter(tailnetRoute) : []
     let waiting = fresh.filter((route) => !now.includes(route))
     if (now.length) {
       const addresses = [...now, ...known]
       try {
         await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: addresses })
         peers.setAddresses(row.localId, addresses)
-      } catch (error) {
-        if (leak) throw error
+      } catch {
         // A helper that refuses them: they wait for Use like the others, and the pairback goes on.
         waiting = fresh
         now = []
       }
     }
-    if (leak && now.length) return
     if (!waiting.length && !row.offered?.length) {
       if (now.length) this.port.changed()
       return
@@ -2594,7 +2576,7 @@ export class EnginePairing {
     this.notAccepted.delete(node)
     this.parked.delete(node)
     this.port.changed()
-    if (!engineControl('teardown-on-event-only')) this.port.teardown(node)
+    this.port.teardown(node)
     // A step that waits for a connection stops now; one waiting on the helper (`grant.add`, say) ends first, so
     // the grant it made is there to revoke and it writes nothing after.
     for (const wake of [...this.waiters]) wake()
@@ -2616,7 +2598,7 @@ export class EnginePairing {
   /** Steps 2 and 3 of a removal; a replay that finds the grant or the peer gone already carries on. */
   private async finishRemoval(row: EnginePeerRow): Promise<void> {
     if (row.state !== 'removing') return
-    if (!engineControl('teardown-on-event-only')) this.port.teardown(row.localId)
+    this.port.teardown(row.localId)
     const helper = this.port.helper()
     if (!helper) throw new NetError('peer_offline', "Couldn't remove; try again.")
     if (row.invitation && row.state === 'removing' && row.ticket)
@@ -2632,10 +2614,7 @@ export class EnginePairing {
       const grants = new Set<number>()
       for (const held of [row.grant, row.revoking ?? ''])
         if (held !== '' && Number.isSafeInteger(Number(held))) grants.add(Number(held))
-      // The control removes only a grant the row holds: one an SSH add saved before its id was stored stays.
-      const unsavedStays =
-        row.source === 'ssh' && row.grant === '' && engineControl('removal-skips-unsaved-grant')
-      const listed = unsavedStays ? { grants: [] } : await helper.request('grants.list')
+      const listed = await helper.request('grants.list')
       for (const grant of Array.isArray(listed.grants) ? listed.grants : [])
         if (grant && grant.identity === row.endpoint && Number.isSafeInteger(Number(grant.grant)))
           grants.add(Number(grant.grant))

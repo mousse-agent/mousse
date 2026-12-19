@@ -114,7 +114,7 @@ vi.mock('electron', async () => {
 })
 vi.mock('../src/cli/cliLaunch', () => ({ detectCliMode: () => false, stripCliModeArgs: (args: unknown) => args }))
 vi.mock('../src/cli/electronContext', () => ({ configureElectronContext: vi.fn() }))
-vi.mock('../src/mms/config/MousseConfigStore', () => ({ MousseConfigStore: { load: () => ({}) } }))
+vi.mock('../src/mms/config/MousseConfigStore', () => ({ MousseConfigStore: { windowSettings: () => ({}) } }))
 vi.mock('../src/main/startupAppearance', () => ({ readStartupAppearance: (_home: string, fallback: unknown) => fallback }))
 vi.mock('../src/mms/settings/SettingsStore', async () => {
   const { getDefaultSettings } = await import('../src/shared/settings')

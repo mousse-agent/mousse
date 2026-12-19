@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_DROPPABLE_KEYS, ROUTED_FORBIDDEN_KEYS, ROUTED_TERMINAL_LAUNCH_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, ROUTED_TERMINAL_LAUNCH_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
 import { cleanup } from '../hub/fixture'
 
 afterEach(cleanup)
@@ -76,7 +76,7 @@ export function routedVersionProblems(
 }
 
 /**
- * The transport methods (`routed.page`, `routed.stage`, `routed.stream.open`) as rows, so their keys and
+ * The transport methods (`routed.page`, `routed.stage.open`, `routed.stream.open`) as rows, so their keys and
  * capability are on record like any other row's and cannot change without a new version.
  */
 const transportRows = (): Record<string, RoutedRow> =>
@@ -288,7 +288,6 @@ describe('the routed method table', () => {
       expect(since, method).toBeGreaterThan(1)
       expect(ROUTED_AGENT_METHODS[method] ?? ROUTED_AGENT_SCHEDULE_METHODS[method] ?? (method === 'threads.archive' ? ROUTED_AGENT_ARCHIVE_SINCE : method === 'thread.fork' ? ROUTED_AGENT_FORK_SINCE : undefined), method).toBe(since)
       expect(routedKeysAt(row, since! - 1), method).not.toContain(ROUTED_AGENT_KEY)
-      expect(ROUTED_DROPPABLE_KEYS[method] ?? [], method).not.toContain(ROUTED_AGENT_KEY)
     }
   })
 
@@ -315,10 +314,10 @@ describe('the routed method table', () => {
     ).toEqual([expect.stringContaining('routed.page changed its keys without a new version')])
     expect(
       routedVersionProblems(
-        { ...everyRow, 'routed.stage': { ...everyRow['routed.stage'], capability: 'read' } },
+        { ...everyRow, 'routed.stage.open': { ...everyRow['routed.stage.open'], capability: 'read' } },
         recorded
       )
-    ).toEqual([expect.stringContaining('routed.stage changed its capability')])
+    ).toEqual([expect.stringContaining('routed.stage.open changed its capability')])
 
     // A row with a new key and the same version fails.
     const changed = {

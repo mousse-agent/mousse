@@ -373,10 +373,6 @@ function copyNumber(
 
 export const workflowJsonSchemaValidator = new WorkflowJsonSchemaValidator()
 
-/** @deprecated Use WorkflowJsonSchemaValidator; kept for W01 call sites. */
-export class BoundedJsonSchemaSubsetValidator extends WorkflowJsonSchemaValidator {}
-export const boundedJsonSchemaSubsetValidator = workflowJsonSchemaValidator
-
 function detectLocalReferenceCycles(
   schema: BoundedJsonSchema,
   path: string,

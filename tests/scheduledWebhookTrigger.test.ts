@@ -113,7 +113,7 @@ describe('scheduled job webhook trigger', () => {
 
   /** The pieces a profile wires together, over `home`; a second call over the same home is a restart. */
   async function boot(options: { start?: boolean; listen?: boolean; schedulerGate?: boolean; server?: { stopGraceMs?: number; bodyTimeoutMs?: number }; recordRejection?: ScheduledWebhookHooks['recordRejection'] } = {}) {
-    const config = MousseConfigStore.load(home)
+    const config = MousseConfigStore.loadProfile(home)
     const store = new ScheduledJobStore(config)
     const calls: Array<{ prompt: string; ingress: ScheduledJobIngress }> = []
     const holds = new Map<string, Promise<void>>()
@@ -172,7 +172,7 @@ describe('scheduled job webhook trigger', () => {
       expect(answer.jobId).toBe(job.id)
 
       // Read what a crash right now would leave: a fresh store over the same files.
-      const after = new ScheduledJobStore(MousseConfigStore.load(home)).getJob(job.id)!
+      const after = new ScheduledJobStore(MousseConfigStore.loadProfile(home)).getJob(job.id)!
       expect(after.pendingTrigger?.occurrenceId).toBe(answer.occurrenceId)
       expect(readReceipts(home, job.id).receipts).toHaveLength(1)
       const payload = readTriggerPayload(home, job.id, answer.occurrenceId)
@@ -697,7 +697,7 @@ describe('scheduled job webhook trigger', () => {
     }
 
     it('never forgets a receipt that can still verify: a full record refuses new requests, unrecorded, and replays stay refused', () => {
-      const store = new ScheduledJobStore(MousseConfigStore.load(home))
+      const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
       const job = store.createJob({ name: 'Busy', prompt: 'x', schedule: { kind: 'manual' } })
       store.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: `scheduled-webhook-${job.id}`, createdAt: new Date().toISOString() })
       const nowMs = Date.now()
@@ -713,7 +713,7 @@ describe('scheduled job webhook trigger', () => {
 
       // After a restart, a minute later (the per-minute window is clear and the job idle): the oldest captured
       // request is still a replay, and the request that could not be recorded is still refused.
-      const restarted = new ScheduledJobStore(MousseConfigStore.load(home))
+      const restarted = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
       const later = nowMs + 61_000
       expect(restarted.triggerFromWebhook(job.id, { ts: nowSec, sig: (0).toString(16).padStart(64, '0'), body: Buffer.from('x'), now: later })).toEqual({ kind: 'replay' })
       expect(restarted.triggerFromWebhook(job.id, { ...unrecorded, now: later })).toEqual({ kind: 'rate_limited' })
@@ -751,7 +751,7 @@ describe('scheduled job webhook trigger', () => {
     })
 
     it('keeps the receipts file out of the payload sweep', () => {
-      const store = new ScheduledJobStore(MousseConfigStore.load(home))
+      const store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
       const job = store.createJob({ name: 'Sweep', prompt: 'x', schedule: { kind: 'manual' } })
       store.setWebhookTrigger(job.id, { scheme: 'mousse', secretRef: `scheduled-webhook-${job.id}`, createdAt: new Date().toISOString() })
       const nowMs = Date.now()

@@ -37,7 +37,7 @@ describe('user themes in settings', () => {
     rmSync(tempHome, { recursive: true, force: true })
   })
 
-  const open = () => new SettingsStore(MousseConfigStore.load(tempHome))
+  const open = () => new SettingsStore(MousseConfigStore.loadProfile(tempHome))
   const appearance = (fields: Record<string, unknown>) => ({ appearance: fields }) as MousseSettingsUpdate
 
   it('keeps a user theme and its CSS across a restart, with the built-in theme set to its base', () => {

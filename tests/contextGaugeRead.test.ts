@@ -16,25 +16,22 @@ import { computeContextUsage } from '../src/mms/orchestrator/contextUsage'
 import { getActiveMessages } from '../src/mms/orchestrator/nativeContext'
 import type { Message } from '../src/shared/transcript'
 import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
-import { createOrchestrator } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 
 vi.setConfig({ testTimeout: 60_000 })
 
 let home: string
-const previous = { home: process.env.MOUSSE_HOME, sqlite: process.env.MOUSSE_SQLITE_THREAD_STORE }
+const previous = { home: process.env.MOUSSE_HOME }
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-gauge-read-')))
   process.env.MOUSSE_HOME = home
-  process.env.MOUSSE_SQLITE_THREAD_STORE = '1'
 })
 
 afterEach(() => {
   try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* left for the OS */ }
   if (previous.home === undefined) delete process.env.MOUSSE_HOME
   else process.env.MOUSSE_HOME = previous.home
-  if (previous.sqlite === undefined) delete process.env.MOUSSE_SQLITE_THREAD_STORE
-  else process.env.MOUSSE_SQLITE_THREAD_STORE = previous.sqlite
 })
 
 const at = '2026-01-01T00:00:00.000Z'
@@ -84,6 +81,21 @@ async function measuredAndLoaded(id: string): Promise<[unknown, unknown]> {
 }
 
 describe('the context gauge of a thread with no session', () => {
+  it('does not load the transcript to estimate history when there is no stored context', async () => {
+    const store = new ThreadDataStore(new ProjectManager())
+    try {
+      const thread = store.createThread('Transcript only')
+      store.mutateThreadData(thread.id, () => ({ messages: [chat('u1', 'user', 'earlier request '.repeat(500))] }))
+      store.forgetThreadData(thread.id)
+      const orch = createOrchestrator(home, store)
+      const warm = vi.spyOn(store, 'warmThread')
+      expect(await orch.getContextUsage('', thread.id)).toMatchObject({ used: 0 })
+      expect(warm).not.toHaveBeenCalled()
+    } finally {
+      store.closeThreadStorage()
+    }
+  })
+
   it('counts an image whose file is missing as the short note a full load sends, not as an image', async () => {
     const image = randomBytes(3_000).toString('base64')
     const id = seed([chat('u1', 'user', 'hello')], mixedContext(image))

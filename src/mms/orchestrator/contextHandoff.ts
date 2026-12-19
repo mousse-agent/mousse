@@ -1,5 +1,4 @@
 import { modelChoiceOf, reasoningChange } from '../../shared/modelChoice'
-import { upgradeSelection } from '../../shared/modelSelection'
 import type { ChatMessage, NativeLlmContext } from '../../shared/types'
 
 type Selection = NonNullable<ChatMessage['modelSelection']>
@@ -23,12 +22,15 @@ export function previousTurnModel(messages: ChatMessage[], context: NativeLlmCon
   return undefined
 }
 
+function switchedModel(from: Selection, to: Selection): boolean {
+  const switchedInstance = from.instanceId && to.instanceId ? from.instanceId !== to.instanceId : from.provider !== to.provider
+  return switchedInstance || from.model !== to.model
+}
+
 /** A switch of provider or model; a change of reasoning level alone is none. */
-export function contextHandoff(previous: Selection | undefined, next: Selection): ChatMessage['contextHandoff'] {
-  if (!previous) return undefined
-  const from = upgradeSelection({ ...previous })
-  const to = upgradeSelection({ ...next })
-  return from.provider !== to.provider || from.model !== to.model ? { from, to } : undefined
+export function contextHandoff(from: Selection | undefined, to: Selection): ChatMessage['contextHandoff'] {
+  if (!from) return undefined
+  return switchedModel(from, to) ? { from, to } : undefined
 }
 
 /**
@@ -39,14 +41,12 @@ export function contextHandoff(previous: Selection | undefined, next: Selection)
  * sides, so the marker names it.
  */
 export function turnMarker(
-  previous: Selection | undefined,
-  next: Selection,
+  from: Selection | undefined,
+  to: Selection,
   levelOf?: (selection: Selection) => string | undefined
 ): ChatMessage['contextHandoff'] {
-  if (!previous) return undefined
-  const from = upgradeSelection({ ...previous })
-  const to = upgradeSelection({ ...next })
-  const switched = from.provider !== to.provider || from.model !== to.model
+  if (!from) return undefined
+  const switched = switchedModel(from, to)
   const levels = levelOf ? { from: levelOf(from), to: levelOf(to) } : undefined
   if (!levels || levels.from === levels.to) return switched ? { from, to } : undefined
   const at = ({ effort: _effort, ...selection }: Selection, level: string | undefined): Selection => ({ ...selection, ...(level ? { effort: level } : {}) })
@@ -73,8 +73,8 @@ const isReply = (message: ChatMessage): boolean =>
   message.role === 'assistant' && !message.hidden && (!message.kind || message.kind === 'message') && message.content.trim() !== ''
 
 const modelKey = (selection: Selection): string => {
-  const { provider, model } = upgradeSelection({ ...selection })
-  return `${provider}\u0000${model}`
+  const { instanceId, provider, model } = selection
+  return `${instanceId ?? provider}\u0000${model}`
 }
 
 /**
@@ -91,7 +91,7 @@ const modelKey = (selection: Selection): string => {
 export function modelChangeNote(
   messages: readonly ChatMessage[],
   index: number,
-  providerName: (provider: string) => string
+  providerName: (provider: string, instanceId?: string) => string
 ): string | undefined {
   const own = messages[index]
   const current = own ? turnStart(own) : undefined
@@ -112,10 +112,10 @@ export function modelChangeNote(
   }
   if (!contextHandoff(previous, current) || !latest) return undefined
   const all = [current, ...writers.values()]
-  const providers = new Set(all.map((selection) => upgradeSelection({ ...selection }).provider))
+  const providers = new Set(all.map((selection) => selection.instanceId ?? selection.provider))
   const named = (selection: Selection): string => {
     const name = modelChoiceOf(selection).name
-    return providers.size > 1 ? `${name} (${providerName(upgradeSelection({ ...selection }).provider)})` : name
+    return providers.size > 1 ? `${name} (${providerName(selection.provider, selection.instanceId)})` : name
   }
   const listed = [...writers.values()].map(named)
   const list = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0]

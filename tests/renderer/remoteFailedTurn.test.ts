@@ -39,7 +39,7 @@ const REMOTE = thread(`${STUDIO}:thread-a`, STUDIO)
 const LOCAL = thread('thread-a')
 const catalog = (): LlmProviderOption[] => [{ id: 'claude-subscription', instanceId: 'claude-studio', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }] } as LlmProviderOption]
 const settings = (): MousseSettings => ({
-  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' },
   permissions: { defaultMode: 'ask' },
   integrations: { skills: { enabledSkills: [] } }
 } as unknown as MousseSettings)

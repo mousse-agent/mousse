@@ -263,8 +263,6 @@ const PHRASES: Record<string, Phrase> = {
   'threads.rename': RENAME,
   'threads.pin': ORGANIZE,
   'threads.archive': ORGANIZE,
-  // Legacy name of `threads.archive`, from an older Mousse.
-  'threads.settle': ORGANIZE,
   // Dismissing the notice of an archive the thread's agent asked for that was kept.
   'threads.dismissArchiveKept': ORGANIZE,
   'threads.delete': DELETE,

@@ -132,7 +132,7 @@ describe('a tool held through a variant registered apart', () => {
     expect(w.granted).not.toContain('thread_stop')
     expect(w.listed().filter((tool) => tool.hidden).map((tool) => tool.name)).toContain('thread_stop')
     // Stopping its own work resolves to the work_stop variant; the grant check that follows holds it to that variant.
-    const resolved = w.registry.resolveCall('use_tool', { tool: 'work_stop', arguments: { workId: 'w1' } }, w.at)
+    const resolved = w.registry.resolveCall('use_tool', { tool: 'thread_stop', arguments: { runId: 'w1' } }, w.at)
     expect(resolved).toMatchObject({ name: 'thread_stop', variant: 'work_stop', via: 'use_tool' })
   })
 

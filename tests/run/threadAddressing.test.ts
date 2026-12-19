@@ -241,7 +241,5 @@ describe('thread addresses', () => {
     threads.set(writer, { ...threads.get(writer)!, localOnly: true })
     expect(rows(await result(call('thread_list', reader, { scope: 'family', limit: 2, cursor: first.nextCursor }))).map(([id]) => id)).toEqual([nested])
     expect(rows(await result(call('thread_list', reader, { scope: 'family' }))).map(([id]) => id)).not.toContain(writer)
-    // Called by its old name, the listing is list_subagents' rows, as it always was.
-    expect(JSON.parse((await call('list_subagents', reader, {})).text)).toEqual([{ title: 'Writer', childThreadId: nested, state: 'running', latestDelegationId: 'd-nested' }])
   })
 })

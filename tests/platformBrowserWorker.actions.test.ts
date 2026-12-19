@@ -574,6 +574,11 @@ describe.skipIf(!chrome.ok)('child-process broker IPC', () => {
       const payload = opened.result as { session: BrowserSessionRecord }
       const closed = await broker.call(workerRequest('profile_child', 'session.close', { sessionId: payload.session.id }))
       expect(closed.ok).toBe(true)
+      // With its browser gone, the worker ends by itself when the broker shuts down; a timer left pending would hold it
+      // until the broker stops it with a signal.
+      const child = (broker as unknown as { child: ChildProcess }).child
+      await broker.close()
+      expect({ code: child.exitCode, signal: child.signalCode }).toEqual({ code: 0, signal: null })
     } finally {
       try { await broker.close() } finally { await site.close() }
     }

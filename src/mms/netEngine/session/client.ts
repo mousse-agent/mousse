@@ -46,7 +46,7 @@ import {
   type EngineLabel
 } from './transport'
 
-/** The part of a session that RoutedClient, RoutedStager and the Hub use; the peer directory hands one out per node. */
+/** The part of a session that RoutedClient and the Hub use; the peer directory hands one out per node. */
 export type BridgeClient = Pick<
   SyncSession,
   | 'rpc'
