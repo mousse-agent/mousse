@@ -5694,13 +5694,14 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true }
+    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string> }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
     const relayRead = this.mcpManager ? this.relayForTurn(registered) : Promise.resolve(undefined)
-    // What already runs for the turn's folder, read now: the agent reuses a running server instead of starting another.
-    const runningRead = this.runningNoteFor(registered).finally(() => turnBoundaryMark(registered.threadId, 'running'))
+    // What already runs for the turn's folder (`running`, read since the turn registered): the agent reuses a running
+    // server instead of starting another. A definition's turn has none.
+    const runningRead = (input.running ?? Promise.resolve('')).finally(() => turnBoundaryMark(registered.threadId, 'running'))
     let skills: SkillsContext = { enabledSkills: [], loadedSkills: [] }
     try {
       skills = await prepareSkills({
@@ -17889,6 +17890,9 @@ export class OrchestratorService extends EventEmitter {
     // The turn's app-tool context (PR 2 §2), registered before the run is active so a call a runtime made
     // while the run was started finds it; the executor completes it before the gateway starts the turn.
     const appTurn = this.registerAppTurn(session, engineRunId, mode, opts?.source === 'provider-continuation', opts?.bot)
+    // What already runs for the turn's folder is listed from now on (a process listing, a tenth of a second to a second
+    // and more), beside the turn's setup instead of after it; `completeAppTurn` waits for it.
+    const runningNote = this.runningNoteFor(appTurn.turn)
     this.markRun(engineRunId, (engine, id) => engine.markRunning(id))
     // The run is active: Mousse tool calls Claude made while it was being started act as it.
     if (opts?.continuationId) this.endContinuationHold(opts.continuationId, false, engineRunId)
@@ -18453,7 +18457,8 @@ export class OrchestratorService extends EventEmitter {
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
-        ...(opts?.schedule ? { automationRun: true as const } : {})
+        ...(opts?.schedule ? { automationRun: true as const } : {}),
+        running: runningNote
       })
       turnBoundaryMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {

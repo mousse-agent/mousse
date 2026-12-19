@@ -14,6 +14,7 @@ import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { spokenReasoningLevel } from '../../src/shared/modelVariants'
 import type { LlmModelOption } from '../../src/shared/settings'
+import type { RunningRegistry } from '../../src/mms/running/RunningRegistry'
 import { newId, type NodeId } from '../../src/shared/net/ids'
 import type { Thread } from '../../src/shared/types'
 
@@ -69,7 +70,7 @@ function deferred<T = void>() {
   return { promise, resolve }
 }
 
-describe('read-aloud instruction for voice mode turns and steers', () => {
+describe('voice mode turns: the read-aloud instruction, the reasoning level and how soon they start', () => {
   let home: string
   let mms: MousseMainService
   let previousHome: string | undefined
@@ -186,6 +187,22 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
     expect(messages.filter((m) => m.kind === 'context_handoff')).toEqual([])
     expect(messages.filter((m) => m.role === 'user').map((m) => m.modelSelection?.effort)).toEqual(['high', 'high', 'high'])
     expect(mms.threads.getThread(thread.id)?.modelOverride?.effort).toBe('high')
+  })
+
+  // Listing what runs for the turn's folder takes a process listing (0.1-1.6 s measured on a busy computer): it runs
+  // beside the turn's setup, so it has already started when the turn binds its model.
+  it("lists what runs for the turn's folder beside its setup, before the turn binds", async () => {
+    const { thread } = await setup(() => 'Reply.')
+    const bind = vi.spyOn(mms.harness, 'bind')
+    const bindsBeforeListing: number[] = []
+    mms.orchestrator.setRunning({ list: async () => { bindsBeforeListing.push(bind.mock.calls.length); return [] } } as unknown as RunningRegistry)
+    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    await api.methods().find((entry) => entry.method === 'orchestrator.send')!.handle(
+      { threadId: thread.id, content: 'Hello' },
+      { id: newId('rpc'), caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
+    )
+    expect(bindsBeforeListing).toEqual([0])
+    expect(bind).toHaveBeenCalledTimes(1)
   })
 })
 
