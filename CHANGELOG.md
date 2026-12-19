@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The Threads tab's project filter now takes several projects, and "All projects" unticks or ticks them all.
 - Opening a long chat whose newest messages fit in less than a screen no longer jumps down when older messages load above them.
 - Mousse uses less graphics power while replies stream and dialogs cover running tasks.
 - You can finish creating a Group on Mousse servers after updating the desktop app.

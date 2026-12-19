@@ -515,7 +515,7 @@ describe('threads A started, read on another computer C', () => {
     } as never, undefined, options).snapshot()
   const filterContext = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
   const shows = (row: Thread | undefined, show: 'mine' | 'bots' | 'all') =>
-    Boolean(row) && threadInFilter(row!, { query: '', show, projectId: null, botIds: [], computerIds: [], archived: false }, filterContext)
+    Boolean(row) && threadInFilter(row!, { query: '', show, projectIds: null, botIds: [], computerIds: [], archived: false }, filterContext)
 
   it('lists a bot\'s threads under Bot threads, shown or hidden, and names a bot C may not see as "a bot"', async () => {
     const h = harness()

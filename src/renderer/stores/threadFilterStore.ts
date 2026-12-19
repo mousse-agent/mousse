@@ -3,8 +3,11 @@ import type { ThreadFilter, ThreadShow } from '../lib/threadFilter'
 
 /**
  * The sidebar's thread filter (`lib/threadFilter.ts`) and the projects unticked in the Projects tab. Show and the unticked
- * projects are kept per profile on this computer; what is typed, the bots, the project, the computers and Archived last
+ * projects are kept per profile on this computer; what is typed, the bots, the projects, the computers and Archived last
  * the session.
+ *
+ * The Threads tab's projects (`projectIds`) and the Projects tab's unticked projects (`hiddenProjects`) are separate:
+ * each tab reads only its own.
  */
 interface ThreadFilterState extends ThreadFilter {
   /** Project groups the Projects tab leaves out. */
@@ -14,7 +17,16 @@ interface ThreadFilterState extends ThreadFilter {
   load(profileId: string | null): void
   setQuery(query: string): void
   setShow(show: ThreadShow): void
-  setProject(projectId: string | null): void
+  /** Adds a project to the Threads tab's (a search suggestion); with all of `allProjectIds` in, back to all. */
+  addProject(projectId: string, allProjectIds?: readonly string[]): void
+  /** Takes a project out; taking out the last one goes back to all projects, not none. */
+  removeProject(projectId: string): void
+  /** Ticks or unticks a project; ticking every one of `allProjectIds` goes back to all projects. */
+  toggleProject(projectId: string, allProjectIds: readonly string[]): void
+  /** "All projects": unticks them all when all are ticked, else ticks them all. */
+  toggleAllProjects(allProjectIds: readonly string[]): void
+  /** Back to all projects. */
+  clearProjects(): void
   toggleBot(botId: string): void
   addBot(botId: string): void
   removeBot(botId: string): void
@@ -32,8 +44,13 @@ interface ThreadFilterState extends ThreadFilter {
   showBot(botId: string): void
 }
 
-const DEFAULTS: ThreadFilter = { query: '', show: 'mine', projectId: null, botIds: [], computerIds: [], archived: false }
+const DEFAULTS: ThreadFilter = { query: '', show: 'mine', projectIds: null, botIds: [], computerIds: [], archived: false }
 const SHOWS: readonly ThreadShow[] = ['mine', 'bots', 'all']
+
+/** `projectIds`, or all projects (`null`) when it holds every one of `allProjectIds`. */
+function projectsOrAll(projectIds: readonly string[], allProjectIds: readonly string[] | undefined): readonly string[] | null {
+  return allProjectIds?.length && allProjectIds.every((id) => projectIds.includes(id)) ? null : projectIds
+}
 
 const storageKey = (profileId: string) => `mousse-profile-${profileId}-thread-filter`
 
@@ -73,7 +90,27 @@ export const useThreadFilterStore = create<ThreadFilterState>((set, get) => {
     },
     setQuery: (query) => set({ query }),
     setShow: (show) => saving({ show }),
-    setProject: (projectId) => set({ projectId }),
+    addProject: (projectId, allProjectIds) => set((state) => {
+      if (state.projectIds?.includes(projectId)) return state
+      return { projectIds: state.projectIds === null ? [projectId] : projectsOrAll([...state.projectIds, projectId], allProjectIds) }
+    }),
+    removeProject: (projectId) => set((state) => {
+      if (state.projectIds === null) return state
+      const rest = state.projectIds.filter((id) => id !== projectId)
+      return { projectIds: rest.length ? rest : null }
+    }),
+    toggleProject: (projectId, allProjectIds) => set((state) => {
+      const current = state.projectIds ?? allProjectIds
+      const next = current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]
+      return { projectIds: projectsOrAll([...new Set(next)], allProjectIds) }
+    }),
+    toggleAllProjects: (allProjectIds) => set((state) => {
+      // With no project there is nothing to untick: never leave the list showing none.
+      if (!allProjectIds.length) return { projectIds: null }
+      const allTicked = state.projectIds === null || allProjectIds.every((id) => state.projectIds!.includes(id))
+      return { projectIds: allTicked ? [] : null }
+    }),
+    clearProjects: () => set({ projectIds: null }),
     toggleBot: (botId) => set((state) => ({
       botIds: state.botIds.includes(botId) ? state.botIds.filter((id) => id !== botId) : [...state.botIds, botId]
     })),
@@ -99,6 +136,6 @@ export const useThreadFilterStore = create<ThreadFilterState>((set, get) => {
     },
     hideProjects: (projectIds) => saving({ hiddenProjects: [...new Set([...get().hiddenProjects, ...projectIds])] }),
     clearHiddenProjects: () => saving({ hiddenProjects: [] }),
-    showBot: (botId) => set({ botIds: [botId], query: '', projectId: null, computerIds: [], archived: false })
+    showBot: (botId) => set({ botIds: [botId], query: '', projectIds: null, computerIds: [], archived: false })
   }
 })

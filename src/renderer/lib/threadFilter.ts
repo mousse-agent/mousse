@@ -9,7 +9,8 @@ import { qualifyId } from '../../shared/threadRef'
  * - `botIds`: only the threads those bots started, hidden or not, whatever `show` says, and those answered as one of them
  *   (`Thread.answeredAs`: a Quick chat, Meeting notes); empty keeps all. These are the owner's own threads, so Bot
  *   threads leaves them out.
- * - `projectId`: only the threads of that project group (`groupProjects`).
+ * - `projectIds`: only the threads of those project groups (`groupProjects`); `null` keeps all, threads in no project too,
+ *   and an empty list keeps none.
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
  * - `archived`: the list holds archived threads instead of the others.
  * - `query`: each word must be in the thread's title, its project's name, the name of the bot that started it or that it
@@ -24,7 +25,7 @@ export const LOCAL_COMPUTER_ID = 'local'
 export interface ThreadFilter {
   query: string
   show: ThreadShow
-  projectId: string | null
+  projectIds: readonly string[] | null
   botIds: string[]
   computerIds: string[]
   archived: boolean
@@ -92,7 +93,7 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   } else if (filter.show === 'bots' && !bot) {
     return false
   }
-  if (filter.projectId !== null && (!thread.projectId || context.groupOf(thread.projectId) !== filter.projectId)) return false
+  if (filter.projectIds !== null && (!thread.projectId || !filter.projectIds.includes(context.groupOf(thread.projectId)))) return false
   if (filter.computerIds.length > 0) {
     const computer = thread.node ?? LOCAL_COMPUTER_ID
     if (!filter.computerIds.includes(computer)) return false
@@ -111,7 +112,7 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
 
 /** Whether anything narrows the list beyond the default (My threads, nothing typed). */
 export function filterNarrows(filter: ThreadFilter): boolean {
-  return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
+  return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectIds !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
 }
 
 export interface FilterOption {
@@ -153,7 +154,7 @@ export const SUGGESTIONS_PER_KIND = 2
 
 /**
  * The projects, bots and computers whose names hold the typed text, suggested above the list: picking one makes it a
- * filter. Not the one already filtered on.
+ * filter. Not those already filtered on.
  */
 export function filterSuggestions(
   query: string,
@@ -168,7 +169,7 @@ export function filterSuggestions(
       .slice(0, SUGGESTIONS_PER_KIND)
       .map((option): FilterSuggestion => ({ kind, id: option.id, name: option.name }))
   return [
-    ...pick('project', projects, new Set(filter.projectId ? [filter.projectId] : [])),
+    ...pick('project', projects, new Set(filter.projectIds ?? [])),
     ...pick('bot', bots, new Set(filter.botIds)),
     ...pick('computer', computers, new Set(filter.computerIds))
   ]

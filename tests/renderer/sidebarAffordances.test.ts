@@ -85,6 +85,8 @@ afterEach(() => {
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
   useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
+  // Show and the unticked projects are saved per profile; one test's must not reach the next.
+  localStorage.clear()
   // Show more outlives a sidebar mount; one test's expanded project must not open the next test's.
   useSidebarShowMoreStore.setState({ groups: new Set() })
   vi.clearAllMocks()
@@ -223,5 +225,90 @@ describe('the Projects tree', () => {
     expect(row('unticked')).toBeNull()
     show(threads, { projects, view: 'threads' })
     expect(row('unticked')).not.toBeNull()
+  })
+})
+
+describe('the filter\'s projects', () => {
+  const projects = [project('p1', 'Mousse'), project('p2', 'Notes')]
+  const threads = [thread('one', 'Fix tests'), thread('two', 'Shopping list', { projectId: 'p2' }), thread('loose', 'Loose', { projectId: undefined })]
+  const openMenu = () => click(byLabel('Filter threads')!)
+  const menuCheckbox = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === label)
+  const chips = () => [...host.querySelectorAll('.thread-filter-chip-label')].map((chip) => chip.textContent)
+  const listed = () => ['one', 'two', 'loose'].filter((id) => row(id))
+  const type = (text: string) => act(() => {
+    const field = byLabel('Search threads') as HTMLInputElement
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  it('in the Threads tab ticks several, "All projects" unticks all and ticks all again, and the menu stays open', () => {
+    show(threads, { projects, view: 'threads' })
+    openMenu()
+    click(document.querySelector('[data-sub="project"]')!)
+    click(menuCheckbox('All projects')!)
+    expect(listed()).toEqual([])
+    expect(chips()).toEqual(['No projects'])
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('false')
+    click(menuCheckbox('All projects')!)
+    expect(listed()).toEqual(['one', 'two', 'loose'])
+    expect(chips()).toEqual([])
+    // Unticking one keeps the other project; threads in no project are left out while some projects are chosen.
+    click(menuCheckbox('Notes')!)
+    expect(listed()).toEqual(['one'])
+    expect(chips()).toEqual(['Mousse'])
+    // Ticking it again is all projects once more, so the loose thread is back and nothing narrows.
+    click(menuCheckbox('Notes')!)
+    expect(listed()).toEqual(['one', 'two', 'loose'])
+    expect(chips()).toEqual([])
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('true')
+    expect(useThreadFilterStore.getState().projectIds).toBeNull()
+  })
+
+  it('in the Threads tab never hides the Projects tree, its Archived or its search, and the Projects tab\'s unticked ones never narrow Threads', () => {
+    const withArchived = [...threads, thread('old', 'Old notes', { projectId: 'p2', archivedAt: at })]
+    show(withArchived, { projects })
+    act(() => useThreadFilterStore.setState({ projectIds: [] }))
+    const groups = () => [...host.querySelectorAll<HTMLElement>('[data-project-id]')].map((group) => group.dataset.projectId)
+    expect(groups()).toEqual(['p1', 'p2', expect.any(String)])
+    expect(chips()).toEqual([])
+    const toggle = host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!
+    if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    expect(row('old')).not.toBeNull()
+    // The Projects tab's search does not offer projects; the Threads tab's does.
+    type('Not')
+    expect(document.querySelector('.thread-filter-suggestion-kind')?.textContent).not.toBe('Project:')
+    type('')
+    act(() => useThreadFilterStore.setState({ projectIds: null }))
+    act(() => useThreadFilterStore.getState().setProjectHidden('p2', true))
+    show(withArchived, { projects, view: 'threads' })
+    expect(listed()).toEqual(['one', 'two', 'loose'])
+    type('Not')
+    expect([...document.querySelectorAll('.thread-filter-suggestion-kind')].map((kind) => kind.textContent)).toContain('Project:')
+  })
+
+  it('in the Projects tab offers "All projects" above its ticks, and none with no project', () => {
+    show(threads, { projects })
+    openMenu()
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('true')
+    click(menuCheckbox('All projects')!)
+    expect(useThreadFilterStore.getState().hiddenProjects).toEqual(['p1', 'p2'])
+    expect(menuCheckbox('All projects')!.getAttribute('aria-checked')).toBe('false')
+    click(menuCheckbox('All projects')!)
+    expect(useThreadFilterStore.getState().hiddenProjects).toEqual([])
+    click(byLabel('Filter threads')!)
+    show([thread('loose', 'Loose', { projectId: undefined })], { projects: [] })
+    openMenu()
+    expect(menuCheckbox('All projects')).toBeUndefined()
+  })
+
+  it('ticks no Show while a bot is chosen, and the saved Show again once the bot is cleared', () => {
+    show(threads, { projects, view: 'threads' })
+    act(() => useThreadFilterStore.setState({ show: 'all', botIds: ['bot-1'] }))
+    openMenu()
+    const radios = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+    expect(radios()).toHaveLength(3)
+    expect(radios().filter((radio) => radio.getAttribute('aria-checked') === 'true')).toEqual([])
+    act(() => useThreadFilterStore.getState().clearBots())
+    expect(radios().filter((radio) => radio.getAttribute('aria-checked') === 'true').map((radio) => radio.textContent)).toEqual(['All'])
   })
 })
