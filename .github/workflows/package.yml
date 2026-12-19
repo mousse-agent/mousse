@@ -95,8 +95,8 @@ jobs:
           retry sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
           retry sudo apt-get update --error-on=any
           retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
-      - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - run: npm ci
       # Nightlies get their own icon so they are easy to tell apart from stable.
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
@@ -244,8 +244,8 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: npm
-      - run: npm ci
       - run: npm version "$env:VERSION" --no-git-tag-version --allow-same-version
+      - run: npm ci
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
         run: Copy-Item resources/nightly/icon.png, resources/nightly/icon.ico resources/
@@ -395,8 +395,8 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: npm
-      - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - run: npm ci
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
         run: cp resources/nightly/icon.png resources/

@@ -119,3 +119,12 @@ it('ends browsing when another computer is picked, so a folder listed by one is 
   expect(rowTitles()).not.toContain('Add this folder')
   expect(remote.openRemoteProject).not.toHaveBeenCalled()
 })
+
+it('opens straight in clone mode when requested and resets on a plain open', async () => {
+  await show()
+  await act(async () => useAppStore.getState().setNewProjectOpen(true, 'clone'))
+  expect(input().placeholder).toBe('Paste a GitHub URL or owner/name…')
+  await act(async () => useAppStore.getState().setNewProjectOpen(false))
+  await openDialog()
+  expect(input().placeholder).toBe('Paste a GitHub URL or folder path, or name a new project…')
+})
