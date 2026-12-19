@@ -115,6 +115,8 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
+  /** Send at most once: no busy retry and no reconnect retry (a thread browser's hold and input from a window here). */
+  noRetry?: boolean
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -160,11 +162,15 @@ interface Wire {
   durable: boolean
   deadlineMs: number
   enveloped: boolean
+  /** Send at most once: no busy retry and no reconnect retry (ephemeral calls such as browser view/control). */
+  noRetry?: boolean
 }
 
 export interface BotCallOptions extends RoutedCallOptions {
   /** Whether the call changes something: sent once, and found again by its request id after a lost reply. */
   write: boolean
+  /** Send at most once with no busy retry and no reconnect retry (ephemeral calls such as browser view/control). */
+  noRetry?: boolean
   /** The call's own deadline; a lost link adds its wait for the link to come back. Default one minute. */
   deadlineMs?: number
 }
@@ -362,7 +368,7 @@ export class RoutedClient {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
     const release = ROUTED_LARGE_READS.includes(method) ? await this.enterLargeRead(node, signal, computer) : undefined
     try {
-      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
+      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
     } catch (error) {
       // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.
@@ -563,12 +569,19 @@ export class RoutedClient {
     if (sizeOf(params) > ROUTED_INLINE_MAX_BYTES)
       throw new DomainRpcError('too_large', `This is too large to send to a bot on ${computer.name}.`, { node, name: computer.name, method })
     const deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS
+    const noRetry = options.noRetry === true
     const signal = AbortSignal.any([
       this.deps.signal,
       ...(options.signal ? [options.signal] : []),
-      AbortSignal.timeout(deadlineMs + RECONNECT_WINDOW_MS)
+      AbortSignal.timeout(noRetry ? deadlineMs : deadlineMs + RECONNECT_WINDOW_MS)
     ])
-    const wire: Wire = { net: method, durable: options.write, deadlineMs, enveloped: false }
+    const wire: Wire = {
+      net: method,
+      durable: !noRetry && options.write,
+      deadlineMs,
+      enveloped: false,
+      ...(noRetry ? { noRetry: true } : {})
+    }
     const reply = await this.invoke(node, computer, method, wire, params, { ...options, signal })
     return reply.ok ? reply.result : undefined
   }
@@ -866,7 +879,7 @@ export class RoutedClient {
           // then is the person told the computer is busy. The exchange already tried again for a stream that found no
           // place, and its error says how long (`waitedMs`), so that time counts. A durable write is not sent again
           // here: it is found by its request id. Numbered inputs may be; the owner drops a repeat.
-          if (!wire.durable && error instanceof NetError && error.code === 'rate_limited') {
+          if (!wire.durable && !wire.noRetry && error instanceof NetError && error.code === 'rate_limited') {
             const waited = (error.details as { waitedMs?: unknown } | undefined)?.waitedMs
             busySince ??= Date.now() - (typeof waited === 'number' && waited > 0 ? waited : 0)
             const left = Math.min(busySince + engineLimits().busyRetryMs, deadlineAt) - Date.now()
@@ -881,9 +894,9 @@ export class RoutedClient {
             throw mayHaveHappened(computer, method)
           throw translateNetError(error, computer, method, { reasons: !wire.enveloped }) ?? error
         }
-        // The link went away with the call in flight. A read is sent again once, a write is found again by
-        // its request id; neither goes on without end, and each loss gets its own wait for the link.
-        if (afterLoss && !wire.durable) throw computerOffline(computer)
+        // The link went away with the call in flight. Ephemeral calls never retry; a read retries once; a write is
+        // found again by its request id.
+        if (wire.noRetry || (afterLoss && !wire.durable)) throw computerOffline(computer)
         session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, wire.durable)
         afterLoss = true
       }

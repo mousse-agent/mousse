@@ -44,7 +44,7 @@ const COMMANDS = new Set([
   'automation', 'agents', 'config', 'service',
   'workspace', 'publish', 'undo', 'revert-code', 'redo', 'fork', 'operation',
   'relay', 'net', 'net-engine', 'bridge', 'spaces', 'bots',
-  'workflow', 'chat', 'browser', 'engine', 'approvals',
+  'workflow', 'chat', 'engine', 'approvals',
   'diagnostics', 'update', 'threads'
 ])
 

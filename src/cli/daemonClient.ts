@@ -12,7 +12,6 @@ import { isProtocolVersionMismatch, LocalMmsClient } from '../mms/protocol/clien
 import { MMS_PROTOCOL_VERSION } from '../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../shared/profiles/types'
 import { WORKFLOW_RUN_CAPABILITY } from '../shared/workflowRunPlatform'
-import { BROWSER_SETUP_CAPABILITY } from '../shared/browser/setup'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../shared/workflowPlatform'
 import { resolveDaemonHostInvocation } from './daemonHost'
 import {
@@ -115,8 +114,7 @@ export async function connectDaemonClient(
       NET_LOCAL_CAPABILITY,
       PROFILES_V1_CAPABILITY,
       WORKFLOW_RUN_CAPABILITY,
-      WORKFLOW_DEFINITIONS_CAPABILITY,
-      BROWSER_SETUP_CAPABILITY
+      WORKFLOW_DEFINITIONS_CAPABILITY
     ],
     requestTimeoutMs: opts.requestTimeoutMs
   })

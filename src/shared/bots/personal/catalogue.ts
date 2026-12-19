@@ -1,5 +1,4 @@
 import { APPLET_GENERATION_GUIDANCE } from '../../appletGuidance'
-import { BROWSER_AUTOMATION_TOOLS } from '../../browser/automation'
 import { PROFILER_TOOL_NAMES } from '../../diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
 import { isLocalInstanceId } from '../../localServers'
@@ -119,15 +118,9 @@ const THREADS_GUIDANCE = [
 ].join('\n')
 
 const BROWSER_GUIDANCE = [
-  "A browser you share with your owner: open pages, click, type and read them. Use it when reading a page with web_fetch is not enough. The owner can watch it and take it over from your message.",
-  "Your owner sees it once a browser call of yours has opened it: under your message in your chat, and in Browser in your side panel, where each of its tabs, and the browser of a thread you started, has a tab of its own. Until then, say you will use it, not that you are.",
-  'You and your owner share one tab list: the tabs they open in your browser are yours to use too. browser_open with no url picks up the tab in front, the one your owner has open, so when they say "the page I have open" or "my tab", call browser_open with no url and read it. browser_tabs opens (new), lists, switches to and closes tabs. Tabs stay open across turns, yours and your owner\'s alike. A tab your owner took back is theirs alone: leave it be until they share it with you again.',
-  'Each turn starts with no browser session; call browser_open with no url to pick your tab up again. A sessionId from an earlier turn no longer works.',
-  'When your owner asks you to close a tab you opened, in this turn or an earlier one: call browser_open with no url, list the tabs with browser_tabs, then close it (open or switch to another tab first when it is the only one). The browser a thread you started left open: call browser_tabs with operation close and the sessionId from that thread\'s browser_open result (thread_read shows it); that browser closes.',
-  'A page that is still loading is no failure. A page that opened is never a failure: its note says what it shows (a cookie banner, a consent dialog, a human check, an error status).',
-  'Your browser has no sign-ins of its own: your owner can sign in by taking over your browser, and it stays signed in for you. When your owner asks you to sign in to a site yourself, never ask for the password in a message: ask for it with secret_request, for: {signIn: "<the sign-in page\'s origin>"}, fill the other fields, then fill the password field with browser_act {"type": "fill", "target": <the field>, "secret": "<its name>"}. Mousse types it there only; you never see it. browser_request_human hands your browser to your owner, with your sessionId and what they need to do there (a code sent to them, say); they may not be watching your browser, so your reply says it too. The page stays theirs until they hand it back, close it, or your next run acts on your browser.',
-  'browser_screenshot saves the picture in your files folder; its result says where, or that it was not kept. Your owner sees one only when you show it in your message (![what it shows](its path)).',
-  'When a page needs your owner (to take it over, to check it before you submit, or for details you don\'t have), ask them with question_ask when you have it: your work waits with the page open and carries on with their answer (a tap, or their own words with Other…).'
+  'A browser for pages web_fetch can\'t read. browser_open opens a tab in your session, even with no Mousse window open; your owner can watch it from their phone or desktop and take it over. browser_tabs lists your tabs and selects one; tabs stay open across your runs.',
+  'browser_observe takes a picture of a tab; browser_act clicks, scrolls, types or presses a key at that picture\'s pixels. Observe before acting and again after the page changes. Never repeat a refused action.',
+  'When your owner takes a tab over, your actions there stop: wait until they hand it back, then observe it again. When a page needs your owner (a captcha, checkbox, 2FA tap, or sign-in), call browser_request_human so the tab shows what you need and wait until they hand it back.'
 ].join('\n')
 
 const WORK_GUIDANCE = [
@@ -206,8 +199,8 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   },
   {
     id: 'browser',
-    line: 'a browser shared with your owner, for pages web_fetch can\'t read (needs "use the browser")',
-    tools: [...BROWSER_AUTOMATION_TOOLS],
+    line: 'a browser for pages web_fetch can\'t read (needs "use the browser")',
+    tools: ['browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'],
     guidance: BROWSER_GUIDANCE
   },
   {

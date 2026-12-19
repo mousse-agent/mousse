@@ -5,7 +5,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
-import type { BrowserRuntimePort } from '../../src/shared/browser/runtime'
 import { canonicalToolName } from '../../src/shared/toolAliases'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { callTool, listTools } from './appToolVendorFixture'
@@ -39,18 +38,14 @@ describe('listing and per-turn availability over the server', () => {
   }
 
   it('a tool the turn cannot use now is a tool error that says why, not a protocol error', async () => {
-    const browser: BrowserRuntimePort = { resolveTarget: () => ({ backend: 'managed-chromium' }), dispatch: async () => ({}) }
-    const { bearer, host } = await setup({ browserRuntime: () => browser }, { settingsEnabled: (name) => name !== 'question_ask' })
+    const { bearer, host } = await setup({}, { settingsEnabled: (name) => name !== 'question_ask' })
     const mcp = bearer()
     const tools = await listTools(mcp)
-    expect(tools).toEqual(expect.arrayContaining(['question_ask', 'browser_open']))
+    expect(tools).toEqual(expect.arrayContaining(['question_ask']))
     const off = await callTool(mcp, 'question_ask', { questions: [{ id: 'q1', question: 'Which?', options: [{ label: 'A' }] }] })
     expect(off).toMatchObject({ status: 200, error: undefined, isError: true })
     expect(refusalOf(off)).toMatchObject({ message: 'Tool "question_ask" is disabled in Settings → Skills & MCP.', refused: { code: 'unavailable' } })
     expect(host.askUser).not.toHaveBeenCalled()
-    const unbound = await callTool(mcp, 'browser_open', {})
-    expect(unbound).toMatchObject({ status: 200, error: undefined, isError: true })
-    expect(refusalOf(unbound)?.message).toMatch(/^Browser tools are not bound for this turn/)
   })
 
   it('a read-only child lists only reads and read-only-safe tools, and the others are refused', async () => {

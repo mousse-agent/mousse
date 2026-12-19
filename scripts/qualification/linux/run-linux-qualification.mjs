@@ -348,7 +348,7 @@ async function qualifyNodeCli() {
   }
   const {
     LocalMmsClient, readOwnerRecord, PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
-    BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+    WORKFLOW_RUN_CAPABILITY
   } = await loadLocalMmsClient(projectRoot)
 
   mkdirSync(runtimeRoot, { recursive: true })
@@ -393,7 +393,7 @@ async function qualifyNodeCli() {
       clientBuild: 'linux-qualification',
       requestedCapabilities: [
         PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
-        BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+        WORKFLOW_RUN_CAPABILITY
       ],
       requestTimeoutMs: 20_000
     })
@@ -503,13 +503,6 @@ async function qualifyNodeCli() {
         addBlocker('script-workflow-execution', `Unexpected script result: ${JSON.stringify(view)}`)
       }
     }, 'gui')
-
-    const browser = nodeCli(['--json', 'browser', 'status'], { home })
-    evidence.cli.browserStatus = { exit: browser.exit, json: parseJsonLines(browser.stdout), stderr: truncate(browser.stderr, 800) }
-    const browserJson = evidence.cli.browserStatus.json.find((row) => row && typeof row === 'object') ?? {}
-    if (JSON.stringify(browserJson).includes('downloading') || JSON.stringify(browserJson).includes('installing')) {
-      addBlocker('browser-auto-install', 'browser status appeared to start an install; Chrome download is forbidden here')
-    }
   } catch (err) {
     addBlocker('authenticated-cli', err instanceof Error ? err.stack ?? err.message : String(err))
   }
@@ -774,16 +767,10 @@ function qualifyPackage() {
         stderr: truncate(version.stderr, 800)
       }
       mkdirSync(home, { recursive: true })
-      const browser = electronCliCommand(['--json', 'browser', 'status'], 45_000)
-      evidence.package.electronBrowserStatus = {
-        exit: browser.exit,
-        json: parseJsonLines(browser.stdout),
-        stderr: truncate(browser.stderr, 1200)
-      }
     }
     evidence.package.electronNativePty = {
       qualified: false,
-      reason: 'Packaged Electron CLI help/version/browser status ran, but packaged daemon PTY was not exercised.'
+      reason: 'Packaged Electron CLI help/version ran, but packaged daemon PTY was not exercised.'
     }
   } else {
     evidence.notes.push('No linux-unpacked directory; Electron --cli packaged startup was not exercised.')

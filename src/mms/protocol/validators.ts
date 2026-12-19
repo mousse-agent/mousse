@@ -34,11 +34,6 @@ import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
 import { isMeetingId, MEETING_CHUNK_BYTES, MEETING_SOURCES, type MeetingSegment, type MeetingSource, type MeetingWireChunk } from '../meetings/types'
 import {
-  parseClientCommandResponse,
-  parseServerCommandCancel,
-  parseServerCommandRequest
-} from './connectionCommandValidate'
-import {
   MMS_PROTOCOL_CHUNK_BYTES,
   MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES,
   MMS_PROTOCOL_MAX_ID_LENGTH,
@@ -309,12 +304,6 @@ export function parseEnvelope(raw: unknown): ProtocolEnvelope | null {
       if (typeof raw.code !== 'string' || typeof raw.message !== 'string') return null
       return { kind: 'error', code: raw.code, message: raw.message }
     }
-    case 'server_req':
-      return parseServerCommandRequest(raw)
-    case 'client_res':
-      return parseClientCommandResponse(raw)
-    case 'server_cancel':
-      return parseServerCommandCancel(raw)
     default:
       return null
   }

@@ -1,5 +1,3 @@
-import type { BrowserViewerHumanAction, BrowserViewerSnapshot } from './browser/viewer'
-
 /** People are reserved in the domain; the current UI admits agents and its owner. */
 export interface ChatResourceParticipant {
   id: string
@@ -19,12 +17,10 @@ export interface ChatResourceContext {
 }
 
 export type ChatResourceTarget =
-  | { kind: 'browser'; id: string }
   | { kind: 'terminal'; id: string }
   | { kind: 'file'; id: string }
 
 export type ChatResourceCursor =
-  | { kind: 'browser'; tabId: string; generation: number; x: number; y: number }
   | { kind: 'terminal'; column: number; row: number }
   | { kind: 'file'; revision: string; line: number; column: number; endLine?: number; endColumn?: number }
 
@@ -75,8 +71,6 @@ export interface ChatResourceSnapshot {
   groupId: string
   threadId: string
   viewerClientId: string
-  browsers: BrowserViewerSnapshot[]
-  browserControls: Record<string, ChatResourceControl>
   terminals: ChatSharedTerminal[]
   files: ChatSharedFile[]
   presence: ChatResourcePresence[]
@@ -87,16 +81,12 @@ export type ChatResourceEvent = {
   profileId: string
   groupId: string
   sequence: number
-  kind: 'presence' | 'browser' | 'terminal' | 'file'
+  kind: 'presence' | 'terminal' | 'file'
   resourceId?: string
 }
 
-export type ChatSharedBrowserAction = BrowserViewerHumanAction
-
 export const CHAT_RESOURCE_METHODS = [
   'chatResources.snapshot', 'chatResources.presence.update', 'chatResources.presence.leave',
-  'chatResources.browser.open', 'chatResources.browser.observe', 'chatResources.browser.control',
-  'chatResources.browser.action', 'chatResources.browser.close',
   'chatResources.terminal.create', 'chatResources.terminal.output', 'chatResources.terminal.control',
   'chatResources.terminal.write', 'chatResources.terminal.resize', 'chatResources.terminal.close',
   'chatResources.file.read', 'chatResources.file.write'

@@ -456,7 +456,7 @@ export interface BotsPersonalV2EventData {
  * (`path`, '' for the folder itself), for its side panel's Files. Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.files', 'bots.remote.webPicture', 'bots.transfer'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.files', 'bots.remote.webPicture', 'bots.remote.browserView', 'bots.remote.browserControl', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -490,6 +490,14 @@ export interface BotsElsewhereApi {
    * there with `bots.files.list` as far as that computer lets this one reach the bot. Never kept here.
    */
   'bots.remote.files': { params: { botId: string; path: string }; result: BotFolderListing }
+  'bots.remote.browserView': {
+    params: import('./remoteBrowser').RemoteBotBrowserViewParams
+    result: import('./remoteBrowser').RemoteBotBrowserViewResult
+  }
+  'bots.remote.browserControl': {
+    params: import('./remoteBrowser').RemoteBotBrowserControlParams
+    result: import('./remoteBrowser').RemoteBotBrowserControl
+  }
   /**
    * A picture from the web message `messageId` shows: its copy here when the bot's computer handed it over for that
    * message and address before (and, when the message gives one, with the content hash `hash` from its `pictures`), else

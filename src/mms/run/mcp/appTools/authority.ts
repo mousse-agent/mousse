@@ -39,7 +39,7 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'schedule_list', 'terminal_read', 'read_applet',
   'automation_list', 'skill_list', 'skill_load', 'tool_catalogue', 'mcp_servers', 'theme_read', 'voice_settings_read',
   'git_status', 'git_diff',
-  'web_search', 'web_fetch', 'browser_observe', 'browser_find', 'browser_wait', 'browser_extract', 'browser_screenshot',
+  'web_search', 'web_fetch',
   'mousse_gui_screenshot', 'mousse_gui_console', 'mousse_gui_status',
   'bot_list', 'bot_schedule_list', 'model_list', 'work_list', 'watch_list', 'reminder_list', 'subagent_wait', 'subagent_result',
   'memory_search', 'memory_read', 'memory_list', 'item_list', 'files_read', 'files_list', 'view_chat_attachment',
@@ -89,8 +89,6 @@ export interface ToolNeeds {
   asksFirst?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full' | 'always'
   /** A `managesOthers` tool that keeps the `launched` scope for a thread the caller launched. */
   launchedScope: boolean
-  /** The browser right a call needs (§2.6 "Rights"): a read-only child, and a mode that denies edits, lack `browser.act`. */
-  browser?(args: Record<string, unknown>): 'browser.read' | 'browser.act'
 }
 
 /** The capability (§1.3) a tool of each access needs that a read-only child does not hold. */
@@ -108,15 +106,17 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
 /**
  * The owner's actions a run never takes when its task tree is rooted in a webhook delivery (`AuthorityInputs.rootedInWebhook`):
  * a webhook's payload comes from outside, so work it started may not schedule more work, turn an automation on, ask for
- * this computer, or change how Mousse looks. Every other tool stays as open to it as to any run.
+ * this computer, use the browser, or change how Mousse looks. Every other tool stays as open to it as to any run.
  */
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'create_quick_action'
+  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'create_quick_action',
+  // The browser holds the owner's sign-ins: work an outside payload started never drives it.
+  'browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'
 ])
 
 /** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
 function webhookRootedRefusal(tool: MousseTool): ToolOutcome {
-  return refused('not_granted', `${canonicalToolName(tool.name)} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or change how Mousse looks. Ask the user to do it.`, {
+  return refused('not_granted', `${canonicalToolName(tool.name)} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or the browser, or change how Mousse looks. Ask the user to do it.`, {
     retry: 'never',
     data: { reason: 'started_by_webhook' }
   })
@@ -139,8 +139,7 @@ export function toolNeeds(tool: MousseTool): ToolNeeds {
     readOnlyChild,
     callable: tool.callable !== 'in_process',
     starts,
-    ...(readOnlyChild ? {} : { readOnlyLacks: starts ? 'threads.start' : tool.browserRight?.({}) ?? WRITE_CAPABILITY[tool.access] }),
-    ...(tool.browserRight ? { browser: tool.browserRight } : {}),
+    ...(readOnlyChild ? {} : { readOnlyLacks: starts ? 'threads.start' : WRITE_CAPABILITY[tool.access] }),
     messages: tool.messageIntent !== undefined,
     ...(tool.asksUser ? { waitsFor: tool.asksUser } : {}),
     ...(tool.botGrantAnswers ? { botAnswers: 'grant' as const } : tool.botAsksOwner ? { botAnswers: 'owner' as const } : {}),
@@ -335,11 +334,9 @@ function centralScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, u
     throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} with work changes what another thread does; a read-only subagent sends work only to its own subagents. Send a note instead (intent "note").`, { lacks: 'threads.write', fix: READ_ONLY_FIX })
   if (family) return family
   if (needs.readOnlyLacks && inputs.readOnly)
-    throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} can change threads or the workspace; a read-only subagent cannot call it.`, { lacks: needs.browser?.(args) ?? needs.readOnlyLacks, fix: READ_ONLY_FIX })
+    throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} can change threads or the workspace; a read-only subagent cannot call it.`, { lacks: needs.readOnlyLacks, fix: READ_ONLY_FIX })
   // Scope before any approval: a call refused for naming another thread must not prompt the user first.
   if (needs.access === 'writesThreads' || needs.access === 'editsWorkspace') callerThreadOnly(args, caller)
-  if (needs.browser?.(args) === 'browser.act' && inputs.turn.modeFacts.readOnly)
-    throw new McpToolError('mousse_read_only', `${canonicalToolName(tool.name)} acts in the browser; this turn's mode only reads pages.`, { lacks: 'browser.act', fix: READ_ONLY_MODE_FIX })
   return needs.access === 'readsOthers' || needs.access === 'managesOthers' ? othersScope(tool, needs, args, caller, targets) : undefined
 }
 
@@ -432,7 +429,6 @@ export function heldBeforeArguments(tool: MousseTool, turn: AppToolTurn, inputs:
   if (tool.variants) return tool.variants.some((variant) => heldBeforeArguments(variant, turn, inputs))
   const needs = toolNeeds(tool)
   if (needs.readOnlyLacks && inputs.readOnly && !needs.messages) return false
-  if (needs.browser?.({}) === 'browser.act' && turn.modeFacts.readOnly) return false
   if (turnLacks(tool, needs, turn) || webhookLacks(tool, inputs)) return false
   return botTurnOffers(turn.bot, tool.name)
 }

@@ -185,7 +185,7 @@ What does need its own version is anything **another build can see**: older or n
 | `runDatabase` | The Run Engine database schema |
 | `mousseConf`, `installation`, `profile` | Saved configuration and profile layout |
 | `workflowFormat`, `agentDefinition` | Saved workflows and agent definitions |
-| `resourceLifecycle`, `execution`, `browserWorker` | Contracts between the daemon and its helper processes |
+| `resourceLifecycle`, `execution` | Contracts between the daemon and its helper processes |
 
 Rules:
 
