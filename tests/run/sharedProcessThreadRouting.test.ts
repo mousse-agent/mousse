@@ -217,7 +217,7 @@ describe("Cursor's one host shared by threads", () => {
   const texts = (threadId: string): string[] =>
     orch.getMessages(threadId).map((message) => `${message.content ?? ''}${message.thinking?.content ?? ''}`)
 
-  it("keeps a second thread's steer waiting during its own command on the shared host, and delivers it once, in that thread, with no cancel", async () => {
+  it("keeps a second thread's steer waiting during its own command on the shared host, and delivers it once, in that thread, as the command ends", async () => {
     const a = store.createThread('A')
     const b = store.createThread('B')
     await orch.send('first in A', false, { threadId: a.id })
@@ -235,14 +235,17 @@ describe("Cursor's one host shared by threads", () => {
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(host.calls('cancel')).toEqual([])
     expect(host.calls('send').map((params) => requestText(params.text))).not.toContain('use pnpm')
-    // The command ends, and then the run: the steer goes in as B's next run, with no cancel.
+    // The command ends: the run is cancelled for the steer (Interrupt & send's path, no click), B's run only, and the
+    // steer goes in as B's next run.
     host.emit({ event: 'delta', runId: runB!, update: { type: 'tool-call-completed', callId: 'cmd-b', toolCall: { type: 'shell', args: { command: 'npm test' }, result: { status: 'success', value: { exitCode: 0 } } } } } as never)
-    host.emit({ event: 'run_end', runId: runB!, status: 'finished' } as never)
+    await waitFor(() => host.calls('cancel').length > 0, "B's run cancelled for the steer")
+    expect(host.calls('cancel')).toEqual([{ runId: runB }])
+    host.emit({ event: 'run_end', runId: runB!, status: 'cancelled' } as never)
     await turnB
     await waitFor(() => !orch.isTurnActive(b.id), 'B ended')
     expect(host.transports).toHaveLength(1)
     expect(host.calls('send').filter((params) => requestText(params.text) === 'use pnpm')).toHaveLength(1)
-    expect(host.calls('cancel')).toEqual([])
+    expect(host.calls('cancel')).toEqual([{ runId: runB }])
     expect(texts(b.id).filter((text) => text.includes('Reply to use pnpm'))).toHaveLength(1)
     expect(texts(a.id).filter((text) => text.includes('pnpm'))).toEqual([])
     expect(orch.getTurnState(a.id).steerWait).toBeUndefined()

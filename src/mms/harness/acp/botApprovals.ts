@@ -40,7 +40,7 @@ function neutralOf(kind: string | null | undefined): NeutralTool | undefined {
 const AGY_PATH_ARGUMENTS = [...PATH_ARGUMENTS, 'TargetFile', 'AbsolutePath', 'FilePath', 'SearchPath', 'DirectoryPath', 'SourcePath', 'DestinationPath']
 
 /** The one tool Antigravity (`agy`) runs every MCP call through, with the server and tool in its arguments. */
-const AGY_MCP_CALL_TOOL = 'call_mcp_tool'
+export const AGY_MCP_CALL_TOOL = 'call_mcp_tool'
 
 /**
  * The server Mousse serves and the tool there that Antigravity's MCP call names (`call_mcp_tool` with `ServerName`,
@@ -51,7 +51,7 @@ const AGY_MCP_CALL_TOOL = 'call_mcp_tool'
  * names follow `mousseServerToolOf`: snake case on Mousse's server, the relay's own spelling there. The name is only
  * well formed here; the server refuses a tool it does not have, or one the bot's grant does not hold.
  */
-function agyMcpCallOf(name: string | undefined, input: unknown): { server: 'mousse' | 'relay'; tool: string } | undefined {
+export function agyMcpCallOf(name: string | undefined, input: unknown): { server: 'mousse' | 'relay'; tool: string } | undefined {
   if (name !== AGY_MCP_CALL_TOOL) return undefined
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
   const { ServerName: server, ToolName: tool } = input as Record<string, unknown>
