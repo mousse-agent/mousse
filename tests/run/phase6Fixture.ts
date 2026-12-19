@@ -73,7 +73,7 @@ export class ScriptedAdapter implements ProviderAdapter {
     this.turns.push({
       threadId: input.threadId,
       prompt: input.prompt,
-      messages: input.messages.map((message) => ({ role: message.role, content: message.content })),
+      messages: (input.messages ?? []).map((message) => ({ role: message.role, content: message.content })),
       headEntryId: input.headEntryId,
       priorHistory: input.priorHistory,
       cwd: input.cwd

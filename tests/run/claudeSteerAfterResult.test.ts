@@ -77,10 +77,9 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
     const transcript = () =>
       d.orch.getOrCreateSession(thread.id).messages.filter((message) => !message.hidden).map((message) => [message.role, String(message.content)])
     const context = () =>
-      d.orch.getNativeContext(thread.id).messages.map((message) => [
-        message.role,
-        typeof message.content === 'string' ? message.content : (message.content as Array<{ type: string; text?: string }>).map((block) => block.text ?? `[${block.type}]`).join('')
-      ])
+      d.orch.getOrCreateSession(thread.id).messages
+        .filter((message) => !message.hidden && (message.role === 'user' || (message.role === 'assistant' && (!message.kind || message.kind === 'message'))))
+        .map((message) => [message.role, String(message.content)])
     /** How many times Claude Code was sent the steer's text as a prompt of its own (the steer handed back and sent again). */
     const sentAgain = (process: FakeClaudeProcess) => process.inputs.filter((input, index) => input.priority !== 'now' && process.text(index).includes('STEER')).length
     return { d, thread, cli, claude, prompt: claude.uuid(0), steer: claude.uuid(1), first, idle, transcript, context, sentAgain }

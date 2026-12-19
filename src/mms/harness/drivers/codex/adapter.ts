@@ -396,7 +396,6 @@ export class CodexAdapter implements ProviderAdapter {
       usage,
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef: { ...providerRef, sessionId: result.codexThreadId, nativeTurnId: result.turnId },
       drain: { mousseCalls: mousseCalls.size, toolsSettled: [...mousseCalls.values()].every(Boolean) }
     }

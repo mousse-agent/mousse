@@ -266,7 +266,11 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
       response,
       run: engine.getRun(run.runId)!,
       messages: orch.getMessages(threadId),
-      llmMessages: orch.getNativeContext(threadId).messages,
+      llmMessages: orch.getMessages(threadId)
+        .filter((message) => !message.hidden && !message.notSent && (message.role === 'user' || (message.role === 'assistant' && (!message.kind || message.kind === 'message') && !message.error && message.content.trim() !== '')))
+        .map((message) => message.role === 'user'
+          ? { role: 'user' as const, content: message.content, timestamp: Date.parse(message.timestamp) || 0 }
+          : { role: 'assistant' as const, content: [{ type: 'text' as const, text: message.content }], api: 'openai-completions', provider: 'replay', model: 'replay', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop' as const, timestamp: Date.parse(message.timestamp) || 0 }),
       turnState: orch.getTurnState(threadId),
       runs: engine.listRuns(threadId).reverse(),
       attempts: Object.fromEntries(engine.listRuns(threadId).map((entry) => [entry.runId, engine.store.listAttempts(entry.runId)]))

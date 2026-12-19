@@ -2151,8 +2151,8 @@ export interface ThreadData {
   messages: ChatMessage[]
   agents: Agent[]
   tasks: Task[]
-  /** Canonical, serializable Pi transcript. UI messages are presentation-only. */
-  llmContext?: NativeLlmContext
+  /** Lightweight per-thread context measurement and prompt-cache observation (no duplicate transcript). */
+  contextState?: ThreadContextState
   /**
    * Durable in-app Mousse subagent conversations for this thread.
    * Omitted or empty on legacy threads; invalid entries are dropped on load.
@@ -2207,8 +2207,6 @@ export interface MousseAgentSessionSnapshot {
   messages: ChatMessage[]
   /** Pi-native transcript used for LLM resume (assistant + tool results). */
   history?: import('./transcript').Message[]
-  /** The archived messages and the active compaction checkpoint. */
-  nativeContext?: NativeLlmContext
   runState: MousseAgentRunState
   usage?: MousseAgentSessionUsage
   warnings?: string[]
@@ -2216,105 +2214,47 @@ export interface MousseAgentSessionSnapshot {
   updatedAt: string
 }
 
-/**
- * Durable Pi-native conversation state. `messages` is the lossless archive; compaction
- * only changes which suffix is active. Legacy UI history cannot recover tool calls,
- * tool results, provider identities, signatures, or hidden reasoning that was never saved.
- */
-/** Last completed-turn provider prompt measurement, persisted with the native transcript. */
-export interface NativeLastTurnUsage {
-  input: number
-  cacheRead: number
-  cacheWrite: number
-  /** Context-input signature (system prompt + tool schemas) that produced this measurement. */
-  signature: string
-  /** Active-message length the measurement applied to (excludes the assistant reply it produced). */
-  measuredAtHistoryLength: number
-  /** Exact durable context revision sent for this measurement. */
-  contextRevision?: number
-  /** Resolved provider/model/API identity used for tokenization and capacity. */
-  modelKey?: string
-}
+/** Last authoritative provider context measurement for a thread. */
+export type ContextMeasurement =
+  | {
+      kind: 'reported'
+      /** Provider instance id that reported this measurement. */
+      instanceId?: string
+      provider: string
+      selectedModel: string
+      modelName: string
+      input: number
+      cacheRead: number
+      cacheWrite: number
+      contextWindow?: number
+      /** Immutable `ChatMessage.id` of the latest model-delivered entry when measured. */
+      headEntryId: string | null
+    }
+  | { kind: 'unknown' }
 
-export interface NativeCompactionDirective {
-  text: string
-  timestamp?: number
-  source: 'user' | 'user-steer' | 'host-notice'
-  /** Present when only a bounded verbatim head/tail excerpt is provider-visible. */
-  originalChars?: number
-}
+/** Last prompt-cache observation for a thread. */
+export type CacheObservation =
+  | { kind: 'unknown' }
+  | {
+      kind: 'last_request'
+      instanceId: string
+      modelKey: string
+      lastRequestAt: number
+      headEntryId: string | null
+    }
+  | {
+      kind: 'expiry'
+      instanceId: string
+      modelKey: string
+      lastRequestAt: number
+      ttlMs: number
+      headEntryId: string | null
+    }
 
-export interface NativeCompactionCheckpoint {
-  generation: number
-  /** Generated memory is data, never a user-authored message. */
-  summary: string
-  directives?: NativeCompactionDirective[]
-  tokensBefore: number
-  tokensAfter?: number
-  coveredThroughIndex?: number
-  createdAt: number
-}
-
-export interface NativeLlmContext {
-  version: 1 | 2
-  messages: import('./transcript').Message[]
-  /** Events removed from the active lineage by explicit undo; retained for audit. */
-  retiredMessages?: import('./transcript').Message[]
-  fidelity: 'native' | 'legacy-estimated'
-  activeStartIndex: number
-  /** Incremented whenever provider-visible history or its checkpoint changes. */
-  revision?: number
-  compaction?: NativeCompactionCheckpoint
-  /**
-   * Where the last `/clear` started the context again: the messages before it are kept for the record
-   * and Undo, and compaction never reads them back.
-   */
-  clearedAtIndex?: number
-  /** Actual model capacity reported by a native provider, retained across compaction. */
-  nativeProviderModel?: {
-    /** `llmProvider` of the runtime that reported this capacity. */
-    provider: string
-    selectedModel: string
-    modelName: string
-    contextWindow?: number
-  }
-  /** Restored on session load so context usage stays measured after persist/reload. */
-  lastTurnUsage?: NativeLastTurnUsage
-  /** The provider's prompt cache after the last turn; it holds only while `revision` is unchanged. */
-  promptCache?: NativePromptCache
-  /**
-   * What the last measured request carried beyond the thread's messages: the runtime's system prompt and tools,
-   * the instructions it and Mousse add, and the gap between the messages' estimate and their real size. Unlike
-   * `lastTurnUsage`, it outlives a change of the history, so the gauge still counts it while a turn runs, after
-   * Stop, or after an undo, until the next measurement replaces it.
-   */
-  contextBase?: NativeContextBase
-}
-
-export interface NativeContextBase {
-  /** `${llmProvider}:${model}` it was measured on; another model has its own system prompt and tools. */
-  modelKey: string
-  tokens: number
-}
-
-/**
- * When the provider last read or wrote its prompt cache for this thread, and for how long. Any change
- * of the history (`NativeLlmContext.revision`) starts a fresh runtime session, so the record then no
- * longer applies (`promptCacheOf`).
- */
-export interface NativePromptCache {
-  lastRequestAt: number
-  /** Longest lifetime the provider reported writing; a turn that only read the cache keeps the previous one. */
-  ttlMs?: number
-  /** `NativeLlmContext.revision` after the turn that made the request. */
-  revision: number
-  /** `provider:model` the turn ran: another model has its own cache. */
-  modelKey?: string
-  /**
-   * The provider instance the turn ran on: two instances (two Claude accounts) share `provider`, and each has its
-   * own cache. A record without one (saved before it was kept) is taken as cold.
-   */
-  instanceId?: string
+/** Lightweight per-thread context state stored in `thread.db` `state` table. */
+export interface ThreadContextState {
+  measurement?: ContextMeasurement
+  cache?: CacheObservation
 }
 
 export interface FileEntry {

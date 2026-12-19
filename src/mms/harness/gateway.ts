@@ -1596,7 +1596,7 @@ export class Harness implements HarnessGateway {
         const wallMs = spec.binding.policy.budget?.maxWallMs
         if (wallMs !== undefined) signal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, wallMs))])
         // The agent is given the model with its reasoning level attached (`modelSelection.ts`).
-        let priorImageCount = countPriorTranscriptImages(spec.input.messages)
+        let priorImageCount = spec.input.priorImageCount ?? countPriorTranscriptImages(spec.input.messages)
         const deliveryTarget = { driver: record.driver.kind, instanceId: record.instanceId, model: spec.binding.model }
         const preparedImages = spec.input.images?.length
           ? await prepareImagesForDelivery(

@@ -9,7 +9,7 @@ import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionL
 import { lifecycleRecordReads, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
 import { existingThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
-import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
+import type { ChatMessage, ThreadContextState } from '../src/shared/types'
 
 const homes: string[] = []
 const stores: ThreadDataStore[] = []
@@ -47,7 +47,19 @@ function home(): string {
 
 const message = (id: string, content: string): ChatMessage =>
   ({ id, role: 'user', content, timestamp: '2026-01-01T00:00:00.000Z' }) as ChatMessage
-const llmContext = { version: 2, messages: [{ role: 'user', content: 'hello' }], fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
+const contextState: ThreadContextState = {
+  measurement: {
+    kind: 'reported',
+    provider: 'anthropic',
+    selectedModel: 'claude-sonnet-4-6',
+    modelName: 'claude-sonnet-4-6',
+    input: 100,
+    cacheRead: 200,
+    cacheWrite: 0,
+    contextWindow: 200_000,
+    headEntryId: 'm1'
+  }
+}
 
 describe('threads kept in thread.db', () => {
   it('starts new threads in a database and keeps their data across a restart', () => {
@@ -57,12 +69,12 @@ describe('threads kept in thread.db', () => {
     const dir = threads.getThreadDir(thread.id)
     expect(existsSync(join(dir, 'thread.db'))).toBe(true)
     expect(existsSync(join(dir, 'messages.json'))).toBe(false)
-    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')], llmContext }))
+    threads.mutateThreadData(thread.id, () => ({ messages: [message('m1', 'one')], contextState }))
     threads.mutateThreadData(thread.id, (current) => ({ messages: [...current.messages, message('m2', 'two')] }))
     const restarted = open(path).threads
     const data = restarted.loadThreadData(thread.id)
     expect(data.messages.map((m) => m.content)).toEqual(['one', 'two'])
-    expect(data.llmContext).toEqual(llmContext)
+    expect(data.contextState).toEqual(contextState)
     expect(restarted.getThread(thread.id)?.startedAt).toBeTruthy()
     expect(existsSync(join(dir, 'conversation-state.json'))).toBe(false)
   })

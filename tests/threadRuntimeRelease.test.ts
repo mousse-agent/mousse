@@ -36,7 +36,7 @@ describe('thread runtimes are released', () => {
     // Saved as the profile saves (`persistOrchestratorThread`), so an idle session can be released.
     orch.setPersistCallback((threadId) => {
       if (!threadId || !orch.hasSession(threadId)) return
-      store.mutateThreadData(threadId, () => ({ messages: orch.liveMessagesForSave(threadId) as ChatMessage[], llmContext: orch.getNativeContext(threadId) }))
+      store.mutateThreadData(threadId, () => ({ messages: orch.liveMessagesForSave(threadId) as ChatMessage[], contextState: orch.getContextStateForSave(threadId) ?? null }))
     })
     clock = Date.parse('2026-11-16T12:00:00.000Z')
     orch.residency.now = () => clock

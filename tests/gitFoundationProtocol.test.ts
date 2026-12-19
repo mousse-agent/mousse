@@ -142,7 +142,7 @@ describe('Git foundation through daemon protocol', () => {
     await client.request('operations.recover', { threadId: thread.id })
     expect(mms.orchestrator.getMessages(thread.id)).toHaveLength(0)
     expect(mms.orchestrator.getMessagesForPersistence(thread.id)).toHaveLength(1)
-    expect(mms.orchestrator.getNativeContext(thread.id).messages).toHaveLength(0)
+    expect(mms.orchestrator.getMessagesForPersistence(thread.id)[0]?.hidden).toBe(true)
     expect(actions.list()).toHaveLength(2)
     await client.request('operations.recover', { threadId: thread.id })
     expect(git(workspace, 'rev-parse', 'HEAD')).toBe(undoneHead)

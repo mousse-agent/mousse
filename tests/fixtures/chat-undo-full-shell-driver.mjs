@@ -23,24 +23,17 @@ async function until(read, accept, label) {
   throw new Error(`${label}: ${JSON.stringify(value)}`)
 }
 function nativeMessages() {
-  // A thread kept in thread.db: its model context is the `c:a` rows, in order.
+  // Visible transcript rows in `thread.db` (`m` collection, hidden = 0) are the single conversation record.
   const dbPath = join(config.threadDirectory, 'thread.db')
-  if (existsSync(dbPath)) {
-    const db = new DatabaseSync(dbPath, { readOnly: true })
-    try {
-      return db.prepare("SELECT payload FROM items WHERE coll = 'c:a' ORDER BY ord, rid").all().map((row) => JSON.parse(row.payload))
-    } finally {
-      db.close()
-    }
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    return db.prepare("SELECT payload FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord, rid").all().map((row) => {
+      const { id, role, content } = JSON.parse(row.payload)
+      return { id, role, content }
+    })
+  } finally {
+    db.close()
   }
-  const manifestPath = join(config.threadDirectory, 'manifest.json')
-  if (existsSync(manifestPath)) {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    return JSON.parse(readFileSync(join(config.threadDirectory, 'generations', manifest.currentGenerationId, 'llm-context.json'), 'utf8')).messages
-  }
-  const statePath = join(config.threadDirectory, 'conversation-state.json')
-  if (existsSync(statePath)) return JSON.parse(readFileSync(statePath, 'utf8')).llmContext.messages
-  return JSON.parse(readFileSync(join(config.threadDirectory, 'llm-context.json'), 'utf8')).messages
 }
 async function run() {
   await app.whenReady()

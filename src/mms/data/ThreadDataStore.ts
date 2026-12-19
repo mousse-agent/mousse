@@ -19,12 +19,12 @@ import type {
   Agent,
   ChatMessage,
   MousseAgentSessionSnapshot,
-  NativeLlmContext,
   Project,
   QueuedMessage,
   SubagentWorkspaceBinding,
   Task,
   Thread,
+  ThreadContextState,
   ThreadSetupFailure,
   ThreadData,
   ThreadLineage,
@@ -56,7 +56,6 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
-import type { MessageEstimate } from '../orchestrator/contextEstimate'
 import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
@@ -180,8 +179,8 @@ export interface ThreadDataPatch {
   messages?: ChatMessage[]
   agents?: Agent[]
   tasks?: Task[]
-  /** undefined preserves; null explicitly clears the durable context. */
-  llmContext?: NativeLlmContext | null
+  /** undefined preserves; null explicitly clears the durable context state. */
+  contextState?: ThreadContextState | null
   /** undefined preserves; null explicitly clears durable subagent sessions. */
   mousseAgentSessions?: MousseAgentSessionSnapshot[] | null
 }
@@ -437,10 +436,10 @@ export class ThreadDataStore extends EventEmitter {
     return this.threadDb().unsaved(threadDir, change)
   }
 
-  /** Whether a thread stores a model context. */
-  threadDataHasContext(id: string): boolean {
+  /** Whether a thread stores context measurement or cache state. */
+  threadDataHasContextState(id: string): boolean {
     const threadDir = this.getThreadDir(id)
-    return this.threadDb().hasState(threadDir, 'context')
+    return this.threadDb().hasState(threadDir, 'contextState')
   }
 
   /** Drops what this process holds in memory of a thread kept in thread.db; the next use reads it again. */
@@ -524,18 +523,21 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * What the context gauge measures, read in the read worker without loading the thread or keeping it: the model
-   * context's header with no messages, the estimate of each of its active messages (`estimates`, made in the worker
-   * so this loop only sums them), and as `messages` only the newest message that reports the tokens its turn used.
-   * Undefined before the thread has a stored model context.
+   * What the context gauge measures, read in the read worker without loading the thread or keeping it:
+   * the lightweight `contextState`, the latest model-delivered `headEntryId`, and as `messages` only
+   * the newest message that reports the tokens its turn used. Undefined before the thread has stored
+   * context state.
    */
-  async readGaugeData(id: string): Promise<{ messages: ChatMessage[]; llmContext: NonNullable<ThreadData['llmContext']>; estimates: MessageEstimate[] } | undefined> {
+  async readGaugeData(id: string): Promise<{ messages: ChatMessage[]; contextState: ThreadContextState; headEntryId: string | null } | undefined> {
     const threadDir = this.getThreadDir(id)
     const gauge = await this.threadDb().client.call('gauge', threadDir)
-    if (gauge.context === undefined) return undefined
-    const { $retired: _retired, ...header } = JSON.parse(gauge.context) as Record<string, unknown>
-    const llmContext = { ...header, messages: [], activeStartIndex: 0 } as unknown as NonNullable<ThreadData['llmContext']>
-    return { messages: gauge.latest === undefined ? [] : [JSON.parse(gauge.latest) as ChatMessage], llmContext, estimates: gauge.estimates }
+    if (gauge.contextState === undefined) return undefined
+    const contextState = JSON.parse(gauge.contextState) as ThreadContextState
+    return {
+      messages: gauge.latest === undefined ? [] : [JSON.parse(gauge.latest) as ChatMessage],
+      contextState,
+      headEntryId: gauge.headEntryId ?? null
+    }
   }
 
   /**
@@ -2081,7 +2083,7 @@ export class ThreadDataStore extends EventEmitter {
       if (patch.messages !== undefined) change.messages = patch.messages
       if (patch.agents !== undefined) change.agents = patch.agents
       if (patch.tasks !== undefined) change.tasks = patch.tasks
-      if (patch.llmContext !== undefined) change.llmContext = patch.llmContext
+      if (patch.contextState !== undefined) change.contextState = patch.contextState
       if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
       this.threadDb().save(threadDir, change)
       if (change.messages !== undefined) this.noteIndexChange(id, threadDir)
@@ -2090,7 +2092,7 @@ export class ThreadDataStore extends EventEmitter {
         messages: patch.messages ?? current.messages,
         agents: patch.agents ?? current.agents,
         tasks: patch.tasks ?? current.tasks,
-        llmContext: patch.llmContext === null ? undefined : patch.llmContext ?? current.llmContext,
+        contextState: patch.contextState === null ? undefined : patch.contextState ?? current.contextState,
         mousseAgentSessions: patch.mousseAgentSessions === null ? undefined : patch.mousseAgentSessions ?? current.mousseAgentSessions,
         messageQueue: current.messageQueue
       }
@@ -2172,7 +2174,7 @@ export class ThreadDataStore extends EventEmitter {
           if (patch.messages !== undefined) change.messages = patch.messages
           if (patch.agents !== undefined) change.agents = patch.agents
           if (patch.tasks !== undefined) change.tasks = patch.tasks
-          if (patch.llmContext !== undefined) change.llmContext = patch.llmContext
+          if (patch.contextState !== undefined) change.contextState = patch.contextState
           if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
           messagesSaved = change.messages !== undefined
           hasMessages = patch.messages ? patch.messages.length > 0 : false
@@ -2299,7 +2301,7 @@ export class ThreadDataStore extends EventEmitter {
       messages: data.messages,
       agents: data.agents,
       tasks: data.tasks,
-      llmContext: data.llmContext ?? null,
+      contextState: data.contextState ?? null,
       mousseAgentSessions: data.mousseAgentSessions ?? null
     })
     this.noteIndexChange(id, threadDir)

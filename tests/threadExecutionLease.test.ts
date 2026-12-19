@@ -483,13 +483,7 @@ describe('queue mutation lock + durable FIFO across owners', () => {
           }
         ],
         agents: [],
-        tasks: [],
-        llmContext: {
-          version: 2,
-          messages: [{ role: 'user', content: 'late-accept', timestamp: Date.now() }],
-          fidelity: 'native',
-          activeStartIndex: 0
-        }
+        tasks: []
       })
       return realLoadThread(id)
     })

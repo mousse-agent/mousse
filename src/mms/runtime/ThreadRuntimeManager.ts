@@ -210,7 +210,7 @@ export class ThreadRuntimeManager extends EventEmitter {
   }
 
   /**
-   * Persist agents+tasks only — never messageQueue / messages / llmContext here.
+   * Persist agents+tasks only — never messageQueue / messages / contextState here.
    * Merges with existing thread data so concurrent turn persistence cannot clobber.
    */
   persistAgentsTasks(threadId: string): void {

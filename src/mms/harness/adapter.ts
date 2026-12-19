@@ -8,7 +8,6 @@ import type { AgentToolAccess } from '../agents/WorkspaceAccessPolicy'
 import type { BrowserExecutionBinding } from '../orchestrator/browser'
 import type { DelegationToolHost } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from './turnEvents'
-import type { NativeMessageCheckpoint } from '../orchestrator/nativeContext'
 import type { ChildPreflight, ChildPreflightContext, SubagentRefusal } from '../run/policy/featureGates'
 import type { PermissionPrompter } from './acp/permissions'
 import type { TurnBudget } from './budget'
@@ -129,14 +128,11 @@ export interface TurnInput {
   fromAgent?: true
   /** Text of the admitted user message; prompt-based adapters send it as the turn's prompt. */
   prompt: string
-  /** Active pi-ai transcript, ending with the admitted user message. */
-  messages: Message[]
-  /** Generated compaction memory for the active transcript. */
-  contextSummary?: string
-  /**
-   * Images of the admitted user message. Transcript-native adapters (pi) already carry them in
-   * `messages`; prompt-based adapters send them with the prompt.
-   */
+  /** Ephemeral definition turn messages (absent on regular thread turns). */
+  messages?: Message[]
+  /** Number of images in prior turns of the active conversation (for provider image-sizing rules). */
+  priorImageCount?: number
+  /** Images of the admitted user message. */
   images?: ChatImageAttachment[]
   /**
    * Catalogue of this conversation's applets for the pi loop's system prompt, which already carries
@@ -203,8 +199,7 @@ export interface TurnSink {
   text(event: StreamingLlmTextEvent): void
   thinking(event: StreamingLlmThinkingEvent): void
   tool(event: StreamingLlmToolEvent): void
-  /** The adapter's live native transcript after each append (crash-safe checkpointing). */
-  nativeMessages(messages: Message[], checkpoint?: NativeMessageCheckpoint): void
+  nativeMessages?(messages: Message[]): void
   compaction(phase: 'start' | 'complete' | 'unchanged'): void
   /**
    * A failed provider request is tried again; `detail` says how many attempts there are and how long until this one
@@ -392,11 +387,8 @@ export interface TurnResult {
   contextSignature: string
   /** Model key paired with `contextSignature`. */
   contextModelKey?: string
-  /**
-   * Complete native active transcript after the turn. Empty for prompt-injected runtimes: their
-   * reply reaches the canonical transcript through `AdapterHost.context.headEntryIdAfterTurn`.
-   */
-  nativeMessages: Message[]
+  /** Optional legacy field left unused by prompt-injected runtimes. */
+  nativeMessages?: Message[]
   providerRef: ProviderRef
   /**
    * What the runtime announced of its Mousse MCP calls this turn, for a `drained_turn` bearer (PR 2
