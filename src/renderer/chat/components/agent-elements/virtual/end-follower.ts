@@ -58,7 +58,15 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
-  let lastAnchor: { row: Element; prompt: Element | null; turn?: Element | null; rowTop: number; promptBottom: number } | null = null;
+  let lastAnchor: {
+    row: Element;
+    prompt: Element | null;
+    turn?: Element | null;
+    rowTop: number;
+    promptBottom: number;
+    /** The row's width: the transcript column's, which every row fills. */
+    width: number;
+  } | null = null;
 
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
@@ -162,24 +170,30 @@ export function createEndFollower(options: {
    * when the transcript is replaced by a newest part that starts inside the running turn (the turn shows without its
    * prompt, under another key, maybe with a Starting row under it). How far the content above it moved cannot be
    * measured then. A turn added after the last one, or a turn taking the Starting row's place, is not a replacement.
+   * `rewrapped` when the column changed width (the side panel opening or closing beside it, the window resized): every
+   * line of the transcript wraps again, the reply's too, so nothing left near the end.
    */
-  const shiftAbove = (container: HTMLElement): { moved: number; replaced: boolean } => {
+  const shiftAbove = (container: HTMLElement): { moved: number; replaced: boolean; rewrapped: boolean } => {
     const anchor = options.tailAnchor?.();
     const previous = lastAnchor;
-    lastAnchor = anchor ? {
+    const rowBox = anchor?.row.getBoundingClientRect();
+    lastAnchor = anchor && rowBox ? {
       ...anchor,
       rowTop: offsetIn(container, anchor.row),
       promptBottom: anchor.prompt ? offsetIn(container, anchor.prompt, "bottom") : 0,
+      width: rowBox.width,
     } : null;
     const replaced = Boolean(
       previous?.turn && lastAnchor?.turn && previous.turn !== lastAnchor.turn && !previous.turn.isConnected,
     );
-    if (!lastAnchor || !previous || previous.row !== lastAnchor.row) return { moved: 0, replaced };
+    const rewrapped = Boolean(previous && lastAnchor && Math.abs(lastAnchor.width - previous.width) >= 0.5);
+    if (!lastAnchor || !previous || previous.row !== lastAnchor.row) return { moved: 0, replaced, rewrapped };
     return {
       moved: lastAnchor.prompt && lastAnchor.prompt === previous.prompt
         ? lastAnchor.promptBottom - previous.promptBottom
         : lastAnchor.rowTop - previous.rowTop,
       replaced,
+      rewrapped,
     };
   };
 
@@ -188,10 +202,11 @@ export function createEndFollower(options: {
     // Content that left above the reply is not held: a held space would push the end, and the view standing on
     // it, below everything there is to see.
     const shift = shiftAbove(container);
-    // A replaced last turn: the whole change is taken for the transcript above it changing, not for something near
-    // the end leaving. Holding it would leave the view on empty space until the person scrolls up; a space already
-    // held keeps its size under the reply.
-    const moved = shift.replaced ? content - lastContent : shift.moved;
+    // A replaced last turn, or a column that changed width: the whole change is taken for the transcript changing
+    // above the end, not for something near the end leaving. Holding it would leave the view on empty space until the
+    // person scrolls up (the reply wraps onto fewer lines as a side panel closes); a space already held keeps its size
+    // under the reply.
+    const moved = shift.replaced || shift.rewrapped ? content - lastContent : shift.moved;
     lastContent += moved;
     if (holdTotal !== null) holdTotal += moved;
     sizeReserve(container, content);
