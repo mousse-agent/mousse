@@ -779,6 +779,33 @@ describe('a page of its chat cut short to fit one reply', () => {
     expect(await store().findMessage('n_laptop:b_inbox', 'm1')).toBe('found')
     expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
   })
+
+  it('a cut-short newest page that does not reach what is held starts the chat over, so the messages between are still read', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const answer = await original(botId, page)
+      return { ...answer, messages: answer.messages.slice(-3) }
+    })
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
+  })
+
+  it('an older page answered from a copy with nothing older leaves older history to ask for again', async () => {
+    await open(remote(), Array.from({ length: 60 }, (_, index) => message(index + 1)))
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => (page?.beforeSeq === undefined ? original(botId, page) : { messages: [], stale: true as const }))
+    const store = useBotsStore.getState
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
+    expect(store().chats['n_laptop:b_inbox']!.hasMore).toBe(true)
+    // Its computer answers again: the older page is read.
+    vi.mocked(fake.client.messages).mockImplementation(original)
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('loaded')
+    expect(store().chats['n_laptop:b_inbox']!.messages[0]!.seq).toBe(1)
+  })
 })
 
 describe('its applets', () => {

@@ -1104,14 +1104,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set((state) => {
           if (removed.has(botId)) return {}
           const chatLoad = withoutKey(state.chatLoad, botId)
-          // A full page that does not reach what is held leaves a gap (rows were missed): it starts the chat over.
+          // A page short of the start that does not reach what is held leaves a gap (rows were missed): it starts the chat over.
           const first = Math.min(...page.messages.map((message) => message.seq))
-          const gap = page.messages.length >= BOT_CHAT_PAGE && !(state.chats[botId]?.messages ?? []).some((message) => message.seq === first)
+          const more = !reachesStart(botId, page)
+          const gap = more && !(state.chats[botId]?.messages ?? []).some((message) => message.seq === first)
           const held = (state.chats[botId]?.messages ?? []).filter((message) => !gap || message.seq > first)
           const { [botId]: _old, ...live } = state.live
           return {
             // A stale copy short of a page is not the whole chat: `stale` keeps it from reading as such.
-            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: !reachesStart(botId, page), loadingOlder: false, loaded: true, stale: Boolean(page.stale) } },
+            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: more, loadingOlder: false, loaded: true, stale: Boolean(page.stale) } },
             // A message this window sent that the read shows saved (its answer lost with the connection) is sent.
             ...withoutSent(state, botId, page.messages),
             live: page.live ? { ...live, [botId]: page.live } : live,
@@ -1150,8 +1151,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (owner !== epoch || removed.has(botId)) return 'cancelled'
           const start = reachesStart(botId, page)
           const older = page.messages.some((message) => message.seq < beforeSeq)
-          // A page that reaches the start ends the chat; one that brings nothing older without reaching it proves nothing.
-          const outcome: BotOlderLoad = older ? 'loaded' : start ? 'exhausted' : 'failed'
+          // A page from the bot that reaches the start ends the chat; nothing older from a copy, or short of the start, proves nothing.
+          const outcome: BotOlderLoad = older ? 'loaded' : start && !page.stale ? 'exhausted' : 'failed'
           set((state) => {
             const current = state.chats[botId] ?? cache
             const stale = current.stale || Boolean(page.stale)
