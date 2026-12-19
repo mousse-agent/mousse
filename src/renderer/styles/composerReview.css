@@ -283,3 +283,8 @@ html[data-theme='high-contrast'] .review-menu {
   color: var(--text-primary);
   opacity: 1;
 }
+
+/* Takeaways a subagent left for the next message: one muted line each, with × to take it back. */
+.composer-takeaway {
+  padding-left: 6px;
+}

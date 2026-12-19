@@ -12,6 +12,7 @@ import { SURFACE_CHOICES, openSurface } from '../lib/surfaces'
 import {
   archiveOpenThread,
   createAndSelectPrivateThread,
+  createAndSelectQuickChat,
   createAndSelectThread,
   openStartedThread,
   selectAdjacentThread,
@@ -40,6 +41,7 @@ export function useAppCommands(): void {
   // The settings page makes the rest of the app inert; a palette opened over it could not be used.
   useCommand('palette.open', togglePalette, () => !useAppStore.getState().settingsOpen)
   useCommand('thread.new', () => void runWithToast('start a thread', createAndSelectThread, { retry: true }))
+  useCommand('thread.quickChat', () => void runWithToast('start a quick chat', createAndSelectQuickChat, { retry: true }))
   useCommand('thread.newPrivate', () => void createAndSelectPrivateThread())
   useCommand('thread.next', () => void selectAdjacentThread(1))
   useCommand('thread.previous', () => void selectAdjacentThread(-1))

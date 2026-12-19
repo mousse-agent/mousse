@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { SubagentCardModel } from "../../../adapters/subagentCards";
+import type { SubagentSummary } from "../../../../../shared/subagents";
 
 const NO_CARDS: ReadonlyMap<string, SubagentCardModel> = new Map();
 
@@ -25,4 +26,16 @@ export const SubagentInheritedProviderContext = createContext<string | null>(nul
 
 export function useInheritedProvider(): string | null {
   return useContext(SubagentInheritedProviderContext);
+}
+
+const NO_REVIEWS: readonly SubagentSummary[] = [];
+
+/**
+ * The open thread's reviews a person started (`forkedFrom.origin` `direct`), oldest first. They have no call in the
+ * transcript: the list draws each at the end of the turn its copy of the conversation ends after (`directReviews.ts`).
+ */
+export const ForkedReviewsContext = createContext<readonly SubagentSummary[]>(NO_REVIEWS);
+
+export function useForkedReviews(): readonly SubagentSummary[] {
+  return useContext(ForkedReviewsContext);
 }

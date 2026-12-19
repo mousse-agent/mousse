@@ -9,10 +9,10 @@ import { stepText } from './botChatShape'
 import { chatThreadId } from './BotFiles'
 import { BotFilesContext } from './botFilesHost'
 
-/** Shows a thread the bot started, messaged or stopped, with its project's threads in the sidebar. */
+/** Shows a thread the bot started, messaged or stopped, in the thread list the person picked. */
 function openThread(threadId: string, botId: string, event: ClickModifiers, started: boolean): void {
   if ((started || isBotStartedThread(botId, threadId)) && showBotSideThread(botId, threadId, event)) return
-  void selectThread(threadId, { reveal: 'projects' }).catch(() => undefined)
+  void selectThread(threadId).catch(() => undefined)
 }
 
 /**

@@ -537,16 +537,6 @@ const api = {
       ipcRenderer.on('orchestrator:questionsCleared', handler)
       return () => ipcRenderer.removeListener('orchestrator:questionsCleared', handler)
     },
-    onTurnSteered: (
-      cb: (payload: { threadId?: string; text: string }) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        payload: { threadId?: string; text: string }
-      ) => cb(payload)
-      ipcRenderer.on('orchestrator:turn-steered', handler)
-      return () => ipcRenderer.removeListener('orchestrator:turn-steered', handler)
-    },
     /** `threadId` names the thread that asked; a thread on another computer needs it. */
     answerQuestions: (requestId: string, answers: UserQuestionAnswers, threadId?: string): Promise<boolean> =>
       invoke('orchestrator:answerQuestions', requestId, answers, threadId),
@@ -660,6 +650,13 @@ const api = {
   agentWorkflows: {
     /** One agent's log of a runtime workflow run on this computer (`dir`, the run's folder); null for a folder or id that is not one. */
     agentLog: (dir: string, agentId: string): Promise<AgentWorkflowAgentLog | null> => invoke('agentWorkflows:agentLog', dir, agentId)
+  },
+  nativeSubagents: {
+    /**
+     * A background native subagent's transcript on this computer, read through the task output file its launch named;
+     * its rows nest under `rootId`, the call that started it. Null for a path or id that is not one.
+     */
+    log: (outputFile: string, agentId: string, rootId: string): Promise<AgentWorkflowAgentLog | null> => invoke('nativeSubagents:log', outputFile, agentId, rootId)
   },
   subagents: {
     list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),
