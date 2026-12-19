@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { KokoroTokenizer, kokoroPhonemes } from '../src/main/readAloud/kokoroText'
+import { readMisakiLexicon } from '../src/main/readAloud/misakiEn'
 import { phonemizeKeepingPunctuation } from '../src/renderer/readAloud/espeakPhonemes'
 import { kittenTokens } from '../src/renderer/readAloud/kittenTts'
 import { PHONON_TEXT } from '../src/renderer/readAloud/phononTts'
@@ -175,12 +176,14 @@ describe('kept punctuation on every voice', () => {
 
   it('says the same words with the same marks on Kokoro and Kitten, each mark a token of the model', async () => {
     const kokoro = KokoroTokenizer.fromJson(JSON.parse(readFileSync(join(__dirname, 'fixtures', 'kokoro', 'tokenizer.json'), 'utf8')))
+    const lexicon = await readMisakiLexicon(join(__dirname, '..', 'resources', 'misaki'), false)
     const boundary = kokoro.encode('')[0]
     for (const text of spoken) {
       expect(marks(text).length, text).toBeGreaterThan(1)
-      const kokoroPhones = await kokoroPhonemes(text, 'a')
-      expect(marks(kokoroPhones).filter((m) => m !== 'ː'), text).toEqual(marks(text))
-      for (const mark of marks(text)) expect(kokoro.encode(mark)[1], mark).not.toBe(boundary)
+      const kokoroPhones = await kokoroPhonemes(text, 'a', lexicon)
+      const kokoroMarks = marks(kokoroPhones).filter((m) => m !== 'ː')
+      expect(kokoroMarks.map((m) => (m === '“' || m === '”' ? '"' : m)), text).toEqual(marks(text))
+      for (const mark of kokoroMarks) expect(kokoro.encode(mark)[1], mark).not.toBe(boundary)
       const kittenPhones = await phonemizeKeepingPunctuation(text)
       expect(marks(kittenPhones).filter((m) => m !== 'ː'), text).toEqual(marks(text))
       for (const mark of marks(text)) expect(kittenTokens(mark), mark).toHaveLength(4)
