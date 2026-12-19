@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
+- A device paired with IP now connects right away instead of showing offline until Mousse restarts.
 - A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
 - Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
 - The phone app lists archived threads under Archived again, not with the open ones.
