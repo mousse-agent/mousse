@@ -60,7 +60,6 @@ export interface NativeContextBoundary {
   compactionGeneration: number
   fidelity: 'exact' | 'compacted' | 'legacy'
   compaction?: import('./types').NativeCompactionCheckpoint
-  acceptedSteerItemIds?: string[]
   safeBoundaryProof?: string
 }
 

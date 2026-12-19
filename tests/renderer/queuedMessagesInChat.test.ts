@@ -4,9 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueuedMessages, queuedContentWithText, splitQueuedContent } from '../../src/renderer/components/QueuedMessages'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../../src/renderer/components/ComposerNotice'
-import { QUEUE_DRAFT_MOVED_NOTICE, SENT_NOW_HIDE_MS, STARTING_ITEM_HOLD_MS, useThreadQueue, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
+import { QUEUE_DRAFT_MOVED_NOTICE, STARTING_ITEM_HOLD_MS, useThreadQueue, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { withSteersOnTheWay } from '../../src/renderer/lib/steersOnTheWay'
+import { withPendingSteers } from '../../src/renderer/lib/pendingSteers'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -26,9 +26,9 @@ let toComposer: ReturnType<typeof vi.fn>
 /** The queue as the chat renders it: in the conversation, with its errors and notes in the composer's notice slot. */
 function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false }: { hold?: QueueHold | null; lastPromptId?: string | null; lastPromptQueueItemId?: string | null; turnSettingUp?: boolean }) {
   const thread = useThreadQueue({ threadId: 't1', hold, onDraftToComposer: toComposer, lastPromptId, lastPromptQueueItemId, turnSettingUp })
-  // The reply's steered messages, as the conversation shows them: the transcript with the steers on their way.
+  // The reply's steered messages, as the conversation shows them: the transcript with the turn's waiting steers.
   const transcript = useAppStore((state) => state.messages)
-  const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
+  const steered = withPendingSteers(transcript, thread.steers, thread.uncertain).filter((message) => message.role === 'user' && message.steered)
   return createElement(Fragment, null,
     createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content))),
     createElement(ComposerNoticeSource, { notice: thread.error ? { tone: 'error', title: thread.error, onDismiss: thread.clearError } : null }),
@@ -264,103 +264,53 @@ describe('queued messages in the conversation', () => {
     await act(async () => { send.click(); send.click() })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'c')
-    // C leaves the queue at the click: the transcript shows it as sent, in the reply it joins.
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
     await act(async () => { answer() })
-    // The daemon lists C as steering until the reply reads it; it stays out of the queue, A and B wait in order.
+    // The daemon lists C as the turn's steer: it leaves the queue for the reply, A and B wait in order.
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two'), queued('c', 'three', { intent: 'steer', state: 'steering' })] }) })
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
+    expect(reply()).toEqual(['three'])
   })
 
-  it('a double click on Send now sends only the clicked message, not the one that moves under the pointer', async () => {
+  it('a double click on Send now sends only the clicked message', async () => {
     await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
     await click(button('c', 'Send'))
-    // C left the list; the second click of the double click lands on B's button, which moved under the pointer.
+    // The second click of the double click, wherever it lands, sends nothing.
     await act(async () => { button('b', 'Send')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 })) })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'c')
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
   })
 
-  it('shows a message sent now in the reply from the click, and once when its copy in the turn arrives', async () => {
-    let answer!: () => void
-    api.promoteToSteer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ ok: true }) }))
+  it('shows a message sent now in the reply once the daemon lists it as the turn\'s steer, and once when the turn reads it', async () => {
     await show([queued('a', 'one'), queued('b', 'two')])
     await click(button('b', 'Send'))
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
-    expect(reply()).toEqual(['two'])
-    await act(async () => { answer() })
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'steering' })] }) })
+    expect(reply()).toEqual(['two'])
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
+    // The row the turn writes when it reads it has the queued message's id: shown once, before and after the list drops it.
     await act(async () => {
-      useAppStore.getState().addMessage({ id: 'echo-b', role: 'user', content: 'two', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'b' } as never)
+      useAppStore.getState().addMessage({ id: 'b', role: 'user', content: 'two', timestamp: '2026-11-09T10:01:00Z', steered: true } as never)
     })
     expect(reply()).toEqual(['two'])
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
-  })
-
-  it('keeps a message sent now in the reply when the queue drops it before its copy in the turn arrives', async () => {
-    await show([queued('a', 'one'), queued('b', 'two')])
-    await click(button('b', 'Send'))
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one')] }) })
     expect(reply()).toEqual(['two'])
-    await act(async () => {
-      useAppStore.getState().addMessage({ id: 'echo-b', role: 'user', content: 'two', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'b' } as never)
-    })
-    expect(reply()).toEqual(['two'])
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
   })
 
-  it('shows a steer from the composer once when the copy the other computer saves names the computer of its thread link', async () => {
-    let thread!: ReturnType<typeof useThreadQueue>
-    function Steering() {
-      thread = useThreadQueue({ threadId: 't1', onDraftToComposer: toComposer })
-      const transcript = useAppStore((state) => state.messages)
-      const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
-      return createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content)))
-    }
-    act(() => root.render(createElement(Steering)))
-    // Typed here with a link to a thread of this computer; that computer saves the link with this computer's name.
-    await act(async () => { thread.beginComposerSteer('mousse://thread/fc1ce9e2 another problem') })
-    expect(reply()).toEqual(['mousse://thread/fc1ce9e2 another problem'])
-    await act(async () => {
-      useAppStore.getState().addMessage({ id: 'saved', role: 'user', content: 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 another problem', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'srv-1' } as never)
-    })
-    expect(reply()).toEqual(['mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 another problem'])
+  it('shows a steer the turn hands back in the queue again, first, and out of the reply', async () => {
+    await show([queued('a', 'one'), queued('b', 'two')])
+    await click(button('b', 'Send'))
+    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'steering' })] }) })
+    expect(reply()).toEqual(['two'])
+    // The turn ended without reading it: the daemon lists B as waiting, first.
+    await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two'), queued('a', 'one')] }) })
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['b', 'a'])
+    expect(reply()).toEqual([])
   })
 
-  it('keeps a steer in the reply when it is sent now before the queue lists it', async () => {
-    let thread!: ReturnType<typeof useThreadQueue>
-    function Steering() {
-      thread = useThreadQueue({ threadId: 't1', onDraftToComposer: toComposer })
-      const transcript = useAppStore((state) => state.messages)
-      const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
-      return createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content)))
-    }
-    listed = [queued('a', 'one')]
-    act(() => root.render(createElement(Steering)))
-    await act(async () => { push!({ threadId: 't1', items: listed }) })
-    // The send answered with the queued item before the daemon's list shows it: it is sent now by its id.
-    await act(async () => { void thread.steer('srv-1', queued('srv-1', 'steer this')) })
-    expect(reply()).toEqual(['steer this'])
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('srv-1', 'steer this', { intent: 'steer', state: 'steering' })] }) })
-    expect(reply()).toEqual(['steer this'])
-  })
-
-  it('shows a message sent now into the running reply back in the queue if the turn never takes it', async () => {
-    vi.useFakeTimers()
-    try {
-      await show([queued('a', 'one'), queued('b', 'two')])
-      await click(button('b', 'Send'))
-      // The turn has not taken it: the daemon lists B as waiting, first.
-      await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two'), queued('a', 'one')] }) })
-      expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
-      expect(reply()).toEqual(['two'])
-      await act(async () => { vi.advanceTimersByTime(SENT_NOW_HIDE_MS) })
-      expect(rows().map((item) => item.dataset.queuedId)).toEqual(['b', 'a'])
-      expect(reply()).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
+  it('shows a message whose delivery is uncertain in the reply, not in the queue', async () => {
+    await show([queued('a', 'one'), queued('u', 'maybe read', { state: 'uncertain' })])
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
+    expect(reply()).toEqual(['maybe read'])
   })
 
   it('takes a refused message out of the reply as it comes back to the queue', async () => {

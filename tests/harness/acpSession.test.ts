@@ -22,8 +22,9 @@ import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
-import { holdControl } from '../support/steerHoldControl'
+import { deliveryControl, fakeDelivery } from '../support/deliveryControl'
 import { transcriptSink } from '../support/transcriptSink'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const sessionsUnderTest: AcpSessions[] = []
 const tempDirs: string[] = []
@@ -204,7 +205,7 @@ describe('ACP sessions', () => {
     expect(agent.calls.map((call) => call.method)).toEqual(['session/prompt'])
   })
 
-  it('restarts the prompt with the steer text after cancelling it', async () => {
+  it('Interrupt & send cancels the prompt and restarts it with the batch, read once', async () => {
     const agent = scriptedAgent({
       prompt: async (text, ctx) => {
         if (text === 'long task') {
@@ -217,13 +218,14 @@ describe('ACP sessions', () => {
       }
     })
     const { sessions } = core(agent.connect)
-    let steer: string | undefined
-    const onSteer = vi.fn()
-    const text = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), onSteer, drainSteer: () => { const value = steer; steer = undefined; return value } })
+    const delivery = fakeDelivery()
+    const onSteerRead = vi.fn()
+    const text = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), onSteerRead, delivery: delivery.port })
     await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
-    steer = 'focus on tests'
+    const token = delivery.offer('focus on tests')
     expect(await text).toBe('working\n\nthen focus on tests')
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('focus on tests')
+    expect(onSteerRead).toHaveBeenCalledOnce()
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
     expect(agent.cancels).toEqual(['native-1'])
   })
 
@@ -241,11 +243,11 @@ describe('ACP sessions', () => {
     })
     const { sessions } = core(agent.connect)
     const original = [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }]
-    let steer: { text: string; token: string; images: typeof original } | undefined
+    const delivery = fakeDelivery()
     const prepareImages = vi.fn(async (images: readonly (typeof original)[number][]) => images.map((image) => ({ ...image, mimeType: 'image/jpeg', data: 'SMALL' })))
-    const text = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), onSteer: vi.fn(), prepareImages, drainSteerEntry: () => { const value = steer; steer = undefined; return value } })
+    const text = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), prepareImages, delivery: delivery.port })
     await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
-    steer = { text: 'match this', token: 'drain-1', images: original }
+    delivery.offer('match this', 'interrupt', { images: original })
     expect(await text).toBe('working\n\nthen match this')
     const prompts = agent.calls.filter((call) => call.method === 'session/prompt').map((call) => (call.params as { prompt: unknown[] }).prompt)
     expect(prompts[1]).toEqual([{ type: 'text', text: 'match this' }, { type: 'image', data: 'SMALL', mimeType: 'image/jpeg' }])
@@ -253,15 +255,17 @@ describe('ACP sessions', () => {
     expect(original).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }])
   })
 
-  it('ends an agent that ignores the cancel a steer sends, and fails the turn without replaying it', async () => {
+  it('ends an agent that ignores the cancel Interrupt & send sends, and fails the turn without replaying it', async () => {
     const agent = scriptedAgent({ prompt: async (_text, ctx) => { await ctx.notify('working'); return new Promise<string>(() => {}) } })
     const { sessions, saved } = core(agent.connect, { cancelDeadlineMs: 50 })
-    let steer: string | undefined
-    const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), drainSteer: () => { const value = steer; steer = undefined; return value } })
+    const delivery = fakeDelivery()
+    const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', onText: vi.fn(), delivery: delivery.port })
     const failed = expect(turn).rejects.toThrow('did not stop for the new guidance')
     await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
-    steer = 'focus on tests'
+    const token = delivery.offer('focus on tests')
     await failed
+    // No prompt carried it: it goes back.
+    expect(delivery.reports).toEqual([['providerOwned', token], ['rejected', token]])
     expect(agent.cancels).toEqual(['native-1'])
     expect(agent.connections[0].killed).toBe(true)
     expect(saved.has('t')).toBe(false)
@@ -394,10 +398,10 @@ describe('ACP sessions', () => {
         }
       })
       const { sessions } = core(agent.connect, { backgroundWork: true, promptSilenceMs: 300, commandSilenceMs: 5_000 })
-      let steer: string | undefined
-      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn(), drainSteer: () => { const value = steer; steer = undefined; return value } })
+      const delivery = fakeDelivery()
+      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'capture', onText: vi.fn(), delivery: delivery.port })
       await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
-      steer = 'skip the screenshots'
+      delivery.offer('skip the screenshots')
       await expect(turn).rejects.toMatchObject({ code: 'timeout', message: expect.stringContaining('did not answer: it sent no reply and no update') })
     })
   })
@@ -465,10 +469,10 @@ describe('ACP sessions', () => {
         }
       })
       const { sessions } = core(agent.connect)
-      let steer: string | undefined
-      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', history, onText: vi.fn(), drainSteer: () => { const value = steer; steer = undefined; return value } })
+      const delivery = fakeDelivery()
+      const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'long task', history, onText: vi.fn(), delivery: delivery.port })
       await vi.waitFor(() => expect(agent.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1))
-      steer = '/clear please'
+      delivery.offer('/clear please')
       await turn
       expect(promptBlocks(agent)[1]).toEqual(['/clear please'])
     })
@@ -510,54 +514,32 @@ describe('ACP sessions', () => {
     })
   })
 
-  describe("the hold: a steer waits for a running tool; Send now cancels it (docs/design/steer-and-interruptions.md §2.7)", () => {
+  describe("a generic agent's delivery: a steer waits for the prompt's end; Interrupt & send cancels it", () => {
     const STEER = 'Use pnpm, not npm'
     const gate = () => {
       let open!: () => void
       const opened = new Promise<void>((resolve) => { open = resolve })
       return { opened, open }
     }
-    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const toolCall = (id: string, title = 'npm test') => ({ sessionUpdate: 'tool_call', toolCallId: id, title, kind: 'execute', status: 'in_progress' })
     const toolDone = (id: string) => ({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' })
 
-    /** A turn through the ACP adapter and the real session core, on the hold. */
-    function holdTurn(agent: ReturnType<typeof scriptedAgent>, caps: HarnessCaps = GENERIC_ACP_CAPS, options: { signal?: AbortSignal } = {}) {
+    /** A turn through the ACP adapter and the real session core, on the real delivery path. */
+    function deliveryTurn(agent: ReturnType<typeof scriptedAgent>) {
       const { sessions, questions } = core(agent.connect)
-      // As in the orchestrator: a question pending in the thread means the turn waits for a person.
-      const hold = holdControl(caps, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
+      const control = deliveryControl(GENERIC_ACP_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0, on: (event, listener) => questions.on(event, listener), off: (event, listener) => questions.off(event, listener) } })
       const prompts = () => agent.calls.filter((call) => call.method === 'session/prompt').map((call) => (call.params as { prompt: Array<{ text: string }> }).prompt[0].text)
-      // What the agent had been sent when each steer was saved as read.
-      const promptsWhenAccepted: string[][] = []
-      const sink = hold.wrap({
-        text: () => {},
-        thinking: () => {},
-        tool: () => {},
-        progress: () => {},
-        providerRef: () => {},
-        usage: () => {},
-        steerAccepted: () => void promptsWhenAccepted.push(prompts())
-      } as unknown as TurnSink)
-      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: caps })
-      const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: options.signal ?? new AbortController().signal } as unknown as TurnInput
-      const result = adapter.startTurn(input, sink, hold.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
-      const events = () => hold.log.map(([event, detail]) => `${event}:${detail}`)
-      return { hold, sink, result, prompts, promptsWhenAccepted, events, questions }
-    }
-    /** Each step happens, in this order (each found after the one before). */
-    const order = (events: string[], ...steps: string[]) => {
-      let from = 0
-      for (const step of steps) {
-        const at = events.indexOf(step, from)
-        expect(at, `${step} after ${JSON.stringify(events.slice(0, from))} in ${JSON.stringify(events)}`).toBeGreaterThanOrEqual(0)
-        from = at + 1
-      }
+      const sink = control.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
+      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
+      const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
+      const result = adapter.startTurn(input, sink, control.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+      void result.finally(() => control.close()).catch(() => undefined)
+      return { control, result, prompts, questions }
     }
 
-    it.each([['a person\'s', true], ['an agent\'s', false]] as const)('strict boundary drain: %s steer held during a tool goes in as the next prompt when the prompt ends, and nothing is cancelled', async (_name, person) => {
+    it.each([["a person's", true], ["an agent's", false]] as const)("%s steer during a tool goes in as the next prompt when the prompt ends; nothing is cancelled", async (_name, person) => {
       const toolStarted = gate()
-      const finishTool = gate()
-      const endPrompt = gate()
+      const finish = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
           if (text !== 'work') {
@@ -566,83 +548,26 @@ describe('ACP sessions', () => {
           }
           await ctx.update(toolCall('call-1'))
           toolStarted.open()
-          await finishTool.opened
+          await finish.opened
           await ctx.update(toolDone('call-1'))
           await ctx.notify('All 12 passed.')
-          await endPrompt.opened
           return 'end_turn'
         }
       })
-      const turn = holdTurn(agent)
+      const turn = deliveryTurn(agent)
       await toolStarted.opened
-      turn.hold.steer(STEER, { person })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      // The tool ended and the agent wrote: an agent whose gaps were never measured still holds (strict release).
-      await vi.waitFor(() => expect(turn.events()).toContain('text:All 12 passed.'))
-      await sleep(300)
-      expect(turn.hold.held()).toBe(true)
-      expect(turn.hold.drained()).toEqual([])
-      endPrompt.open()
+      turn.control.steer(STEER, { person })
+      await vi.waitFor(() => expect(turn.control.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: person }))
+      expect(turn.control.log).toEqual([])
+      finish.open()
       expect((await turn.result).text).toBe('All 12 passed.\n\nthen Use pnpm, not npm')
       expect(agent.cancels).toEqual([])
       expect(turn.prompts()).toEqual(['work', STEER])
-      order(turn.events(), 'tool:complete:call-1', 'boundary:', `drain:${STEER}`, 'providerTurn:', 'taken:drain-1', `accepted:${STEER}@drain-1`)
-      expect(turn.events().filter((event) => event.startsWith('mayCut'))).toEqual([])
-      // Read only once the prompt that carries it reached the agent.
-      expect(turn.promptsWhenAccepted).toEqual([['work', STEER]])
+      expect(turn.control.log.map(([event]) => event)).toEqual(['offer:boundary', 'providerOwned', 'consumed'])
+      expect(turn.control.read).toEqual([STEER])
     })
 
-    it('a steer while the agent writes cuts at once, and is read only once the prompt that carries it reached the agent', async () => {
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.notify('working')
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent)
-      await vi.waitFor(() => expect(turn.events()).toContain('text:working'))
-      turn.hold.steer(STEER)
-      expect((await turn.result).text).toBe('working\n\nthen Use pnpm, not npm')
-      expect(agent.cancels).toEqual(['native-1'])
-      order(turn.events(), `drain:${STEER}`, 'mayCut:true', 'taken:drain-1', `accepted:${STEER}@drain-1`)
-      expect(turn.promptsWhenAccepted).toEqual([['work', STEER]])
-    })
-
-    it('a tool that starts between the drain and the cancel keeps an agent\'s steer: it is handed back, held, and goes in at the boundary', async () => {
-      const endPrompt = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.notify('working')
-          await endPrompt.opened
-          return 'end_turn'
-        }
-      })
-      const turn = holdTurn(agent)
-      await vi.waitFor(() => expect(turn.events()).toContain('text:working'))
-      // The tool's start arrives while the cut is on its way.
-      turn.hold.beforeMayCut = () => turn.sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId: 'late', title: 'npm test', summary: '', details: [] })
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.events()).toContain(`returned:${STEER}`))
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      turn.sink.tool({ kind: 'mcp_tool_result', phase: 'complete', callId: 'late', title: 'npm test', summary: '', details: [] })
-      endPrompt.open()
-      await turn.result
-      expect(agent.cancels).toEqual([])
-      order(turn.events(), 'mayCut:false', `returned:${STEER}`, 'boundary:', `drain:${STEER}`)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-2`])
-    })
-
-    it('Send now on a person\'s steer held during a tool cancels at once, and the turn goes on with it as the next prompt, once', async () => {
+    it("Interrupt & send while a tool runs cancels the prompt at once; the next prompt carries the steer, read once", async () => {
       const toolStarted = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -650,183 +575,53 @@ describe('ACP sessions', () => {
             await ctx.notify(`then ${text}`)
             return 'end_turn'
           }
-          // The tool never ends by itself: only the cut ends the prompt.
-          await ctx.update(toolCall('call-1', 'sleep 20'))
+          await ctx.update(toolCall('call-1'))
           toolStarted.open()
           await ctx.cancelled
           return 'cancelled'
         }
       })
-      const turn = holdTurn(agent)
+      const turn = deliveryTurn(agent)
       await toolStarted.opened
-      turn.hold.steer(STEER)
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      await sleep(100)
+      turn.control.steer(STEER)
+      await vi.waitFor(() => expect(turn.control.wait()?.reason.interruptible).toBe(true))
       expect(agent.cancels).toEqual([])
-      expect(turn.hold.drained()).toEqual([])
-      turn.hold.sendNow()
+      expect(turn.control.interrupt()).toEqual({ ok: true })
       expect((await turn.result).text).toBe('then Use pnpm, not npm')
       expect(agent.cancels).toEqual(['native-1'])
       expect(turn.prompts()).toEqual(['work', STEER])
-      order(turn.events(), 'tool:start:call-1', `drain:${STEER}`, 'mayCut:true', 'taken:drain-1', `accepted:${STEER}@drain-1`)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
+      expect(turn.control.log.map(([event]) => event)).toEqual(['offer:interrupt', 'providerOwned', 'consumed'])
     })
 
-    it('a steer whose re-prompt fails is handed back, never read', async () => {
+    it("while the agent's call waits for the person's answer, nothing goes in and Interrupt & send is refused", async () => {
+      const asked = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
-          if (text !== 'work') throw new Error('agent crashed')
-          await ctx.notify('working')
+          if (text !== 'work') return 'end_turn'
+          await ctx.update(toolCall('ask-1', 'question_ask'))
+          asked.open()
           await ctx.cancelled
           return 'cancelled'
         }
       })
-      const turn = holdTurn(agent)
-      await vi.waitFor(() => expect(turn.events()).toContain('text:working'))
-      turn.hold.steer(STEER)
-      await expect(turn.result).rejects.toThrow()
-      expect(turn.events().filter((event) => event.startsWith('returned:'))).toEqual([`returned:${STEER}`])
-      expect(turn.events().filter((event) => event.startsWith('accepted:') || event.startsWith('taken:'))).toEqual([])
-    })
-
-    it('a call waiting for a person\'s permission holds the steer until they answer: nothing is cancelled or answered for them', async () => {
-      const asking = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update(toolCall('tool-1', 'Run the tool'))
-          asking.open()
-          await ctx.askPermission()
-          await ctx.update(toolDone('tool-1'))
-          return 'end_turn'
-        }
-      })
-      const turn = holdTurn(agent)
-      await asking.opened
-      await vi.waitFor(() => expect(turn.events()).toContain('awaiting:tool-1:true'))
-      turn.hold.steer(STEER)
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      await sleep(300)
-      expect(agent.cancels).toEqual([])
-      const [pending] = turn.questions.listPendingForThread('t')
-      expect(pending).toBeDefined()
-      // The person allows it on the card: the call ends, and the steer goes in after it.
-      expect(turn.questions.settle(pending!.requestId, { permission: 'allow' }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
-      expect((await turn.result).text).toBe('then Use pnpm, not npm')
-      expect(agent.cancels).toEqual([])
-      order(turn.events(), 'awaiting:tool-1:true', 'awaiting:tool-1:false', 'tool:complete:tool-1', `drain:${STEER}`, `accepted:${STEER}@drain-1`)
-    })
-
-    it.each([
-      ['as Claude Code names MCP calls', 'mcp__mousse__ask_user'],
-      ['as some agents title them', 'question_ask (mousse MCP Server)'],
-      ['a relayed tool waiting for its approval, named with capitals', 'mousse-relay/github__createIssue']
-    ])("Mousse's question_ask over MCP (%s) holds a steer until the person answers it, and is never answered for them", async (_name, title) => {
-      const asking = gate()
-      const answered = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'ask-1', title, kind: 'other', status: 'in_progress' })
-          asking.open()
-          await answered.opened
-          await ctx.update(toolDone('ask-1'))
-          return 'end_turn'
-        }
-      })
-      const turn = holdTurn(agent)
-      await asking.opened
-      await vi.waitFor(() => expect(turn.events()).toContain('tool:start:ask-1'))
+      const turn = deliveryTurn(agent)
+      await asked.opened
       const answer = turn.questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 't')
       answer.catch(() => undefined)
-      turn.hold.steer(STEER)
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      await sleep(300)
+      turn.control.steer(STEER)
+      await turn.control.settle()
+      await vi.waitFor(() => expect(turn.control.wait()?.reason).toEqual({ kind: 'approval', interruptible: false }))
+      expect(turn.control.interrupt()).toEqual({ ok: false, reason: 'not_interruptible' })
       expect(agent.cancels).toEqual([])
       const [pending] = turn.questions.listPendingForThread('t')
       turn.questions.settle(pending!.requestId, { q: 'npm' }, { kind: 'user', via: 'gui' })
-      await expect(answer).resolves.toEqual({ q: 'npm' })
-      answered.open()
-      expect((await turn.result).text).toBe('then Use pnpm, not npm')
-      expect(agent.cancels).toEqual([])
-    })
-
-    it.each(['mousse/docs', 'Mousse.md'])('a call titled %s is no Mousse question: it holds an agent\'s steer while a question is pending, like any call', async (title) => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update(toolCall('docs-1', title))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('docs-1'))
-          await ctx.notify('read it')
-          return 'end_turn'
-        }
-      })
-      const turn = holdTurn(agent)
-      await toolStarted.opened
-      const answer = turn.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], 't')
-      answer.catch(() => undefined)
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      await sleep(300)
-      expect(turn.hold.drained()).toEqual([])
-      expect(turn.hold.heldSteer()).toMatchObject({ tools: 1 })
-      turn.questions.dismissAllForThread('t')
-      finishTool.open()
+      await answer
+      // Answered: the wait is the prompt's end again, which Interrupt & send may cut.
+      await vi.waitFor(() => expect(turn.control.wait()?.reason.interruptible).toBe(true))
+      expect(turn.control.interrupt()).toEqual({ ok: true })
       await turn.result
-      expect(agent.cancels).toEqual([])
-      expect(turn.prompts()).toEqual(['work', STEER])
+      expect(agent.cancels).toEqual(['native-1'])
     })
-
-    it('strict release with a tool the agent never reports complete: an agent\'s steer is never cut in, and stays for the follow-up', async () => {
-      const toolStarted = gate()
-      const endPrompt = gate()
-      const agent = scriptedAgent({
-        prompt: async (_text, ctx) => {
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await ctx.notify('done, I think')
-          await endPrompt.opened
-          return 'end_turn'
-        }
-      })
-      const turn = holdTurn(agent)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      endPrompt.open()
-      expect((await turn.result).text).toBe('done, I think')
-      expect(agent.cancels).toEqual([])
-      expect(turn.prompts()).toEqual(['work'])
-      // Never drained: the queue still has it, so it runs once as the next turn.
-      expect(turn.hold.drained()).toEqual([])
-      expect(turn.hold.pendingTexts()).toEqual([STEER])
-      expect(turn.events()).toContain('tool:complete:call-1')
-    })
-  })
-
-  it.each([
-    ['offers it', { sessionCapabilities: { close: {} } }, ['session/close']],
-    ['does not offer it', {}, []]
-  ])('closes a session with session/close only when the agent %s, then ends the process', async (_name, capabilities, expected) => {
-    const agent = scriptedAgent({ capabilities })
-    const { sessions } = core(agent.connect, { closeSessions: true })
-    await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'hi', onText: vi.fn() })
-    sessions.closeIdle()
-    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
-    expect(agent.calls.filter((call) => call.method === 'session/close').map((call) => call.method)).toEqual(expected)
   })
 
   describe('PromptResponse.usage reporting', () => {
@@ -1375,8 +1170,7 @@ describe('ACP sessions', () => {
         thinking: vi.fn(),
         tool: (e) => toolEvents.push(e as unknown as Record<string, unknown>),
         usage: vi.fn(),
-        providerMetrics: vi.fn(),
-        steerAccepted: vi.fn()
+        providerMetrics: vi.fn()
       }
       const host: AdapterHost = {
         context: {
@@ -1401,7 +1195,7 @@ describe('ACP sessions', () => {
           signal: new AbortController().signal
         } as TurnInput,
         sink,
-        { heartbeat: vi.fn(), drainSteer: () => undefined } as never,
+        { heartbeat: vi.fn(), delivery: noDelivery() } as never,
         host
       )
       expect(result.drain).toEqual({ toolCalls: 2, toolsSettled: true })
@@ -1433,7 +1227,7 @@ describe('ACP rows keep the agent\'s words', () => {
   /** A turn through the real session core and the ACP adapter, its events saved as the thread saves them. */
   function savedTurn(agent: ReturnType<typeof scriptedAgent>) {
     const { sessions, questions } = core(agent.connect)
-    const hold = holdControl(GENERIC_ACP_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
+    const hold = deliveryControl(GENERIC_ACP_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
     const transcript = transcriptSink()
     const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
     const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
@@ -1487,9 +1281,8 @@ describe('ACP rows keep the agent\'s words', () => {
     ])
   })
 
-  // A person's steer with its drain token (`drainSteerEntry`) cuts the prompt; the next prompt carries it, and Mousse
-  // puts a blank line into the reply's text between the two prompts' words. After a tool the steer is held (strict
-  // release), so Send now cuts it in.
+  // Interrupt & send cuts the prompt; the next prompt carries the steer, and Mousse puts a blank line into the reply's
+  // text between the two prompts' words.
   it.each([
     ['while the reply row is still open', false],
     ['sent now after a tool call, with a lone space written after it', true]
@@ -1515,13 +1308,11 @@ describe('ACP rows keep the agent\'s words', () => {
     const turn = savedTurn(agent)
     await steerable.opened
     turn.hold.steer('Use pnpm')
-    if (afterTool) {
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      turn.hold.sendNow()
-    }
+    await vi.waitFor(() => expect(turn.hold.wait()?.reason.interruptible).toBe(true))
+    expect(turn.hold.interrupt()).toEqual({ ok: true })
     const result = await turn.result
     expect(result.text).toBe(afterTool ? 'old \n\n    next' : 'old\n\n    next')
-    expect(turn.hold.log.filter(([event]) => event === 'accepted').map(([, detail]) => detail)).toEqual(['Use pnpm@drain-1'])
+    expect(turn.hold.read).toEqual(['Use pnpm'])
     expect(turn.rows()).toEqual([
       { kind: 'text', content: 'old' },
       ...(afterTool ? [{ kind: 'tool', content: 'npm test' }] : []),

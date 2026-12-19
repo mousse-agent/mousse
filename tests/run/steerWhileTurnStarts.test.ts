@@ -44,18 +44,16 @@ class SteeringAdapter implements ProviderAdapter {
     this.prompts.push(input.prompt)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const take = (): void => {
-      const entry = ctl.drainSteerEntry?.()
-      if (!entry) return
-      this.steers.push(entry.text)
-      ctl.steerTaken?.(entry.token)
-      sink.steerAccepted(entry.text, entry.token)
-    }
+    // Each batch offered is read at once.
+    const unregister = ctl.delivery.register({
+      offer: (batch) => {
+        this.steers.push(batch.text)
+        ctl.delivery.consumed(batch.token)
+      }
+    })
     if (this.held.has(input.prompt)) {
       await new Promise<void>((resolve) => {
-        const timer = setInterval(take, 5)
         const done = (): void => {
-          clearInterval(timer)
           this.releases.delete(input.prompt)
           resolve()
         }
@@ -63,7 +61,7 @@ class SteeringAdapter implements ProviderAdapter {
         input.signal.addEventListener('abort', done, { once: true })
       })
     }
-    take()
+    unregister()
     const text = `reply to ${input.prompt}`
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
     host.context.nativeHistoryAfterTurn(text)

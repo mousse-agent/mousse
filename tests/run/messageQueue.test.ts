@@ -396,7 +396,7 @@ describe('an uncertain row is changed only by a person\'s resend or dismiss', ()
   // Every change to the waiting messages that rewrites the queue: none may delete an uncertain row or make it deliverable.
   const changes: Array<{ name: string; change: (f: Fixture, uncertainId: string) => (items: QueuedMessage[]) => QueuedMessage[] }> = [
     { name: 'reorder the waiting messages', change: () => (items) => reorderQueuedMessages(items, items.filter((item) => item.state === 'pending').map((item) => item.id).reverse()) },
-    { name: 'a new steer joins a run being set up (its insert reorders)', change: (f) => (items) => insertQueuedMessage(items, enqueueMessage([], { threadId: f.thread.id, content: 'steer', steerOnStart: { runId: 'run-x' } }).item).items },
+    { name: 'a new steer joins a run being set up (its insert reorders)', change: (f) => (items) => insertQueuedMessage(items, enqueueMessage([], { threadId: f.thread.id, content: 'steer', intent: 'steer', steerRunId: 'run-x' }).item).items },
     { name: 'demote every steer', change: () => (items) => demoteSteerItems(items, undefined, { toFront: true }) },
     { name: 'drop accepted steers naming it', change: (_f, id) => (items) => dropSteerItems(items, [id]) },
     { name: 'clear the pending queue', change: () => (items) => clearPendingQueue(items) },
@@ -469,7 +469,7 @@ describe('a consumed message\'s run is never left queued', () => {
 describe('a Stop holds the queue in its own transaction', () => {
   it('holds an admitted steer and leaves an ordinary waiting message of an idle thread alone', () => {
     const f = fixture()
-    const steer = enqueue(f, 'join the turn', { steerOnStart: { runId: 'run-being-set-up' } })
+    const steer = enqueue(f, 'join the turn', { intent: 'steer', steerRunId: 'run-being-set-up' })
     const waiting = enqueue(f, 'next turn')
     expect(f.engine.stopSubtree({ threadId: f.thread.id, reason: 'user' }).status).toBe('stopped')
     // Committed with the Stop: no orchestrator step is needed for the steer to wait for the person after a crash.

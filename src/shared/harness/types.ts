@@ -21,21 +21,18 @@ export type HarnessDriverKind = ProviderDriverKind
  * `contextUsage` keep the meaning of `ProviderCapabilities` in `harness/adapter.ts`.
  */
 export interface HarnessCaps {
-  /** How steer text reaches a live turn (`CommandPolicy.steerStrategy`). */
-  steer: 'native' | 'interrupt_restart' | 'queue_only'
   /**
-   * When the adapter reports a tool call, so a person's steer can wait for it (`CommandPolicy.steerDelivery`):
-   * `announce` before it runs, `start` when it starts, `none` when the adapter keeps the behaviour from before
-   * the hold (a steer cuts in at once). Caps from before the key existed read as `none`.
+   * How a person's steer reaches a live turn (`DeliveryController`):
+   * - `native`: the provider takes it mid-turn itself (it cuts writing text and waits for running tools on its own);
+   * - `cut_on_announce`: Mousse cuts the reply while the model writes and waits for a running tool;
+   * - `turn_end`: it waits for the provider's turn to end (or Interrupt & send).
    */
-  steerBoundary: 'announce' | 'start' | 'none'
+  humanSteerMode: 'native' | 'cut_on_announce' | 'turn_end'
   /**
-   * The release window after a tool on a `start` provider (`CommandPolicy.steerReleaseWindow`): twice the largest
-   * gap measured between a tool's result and the next start of the same response, plus 100 ms. `null`: no window
-   * applies (`announce`, `none`), or the gap was never measured, and then a held steer waits for the provider's turn
-   * to end (strict release), whatever the instance's setting. Caps from before the key existed read as `null`.
+   * How an agent's note or a subagent notice reaches a live turn: `native_background` the provider takes it at its
+   * next step by itself; `tool_boundary` it waits until no foreground tool runs.
    */
-  steerSettleMs: number | null
+  agentNoticeDelivery: 'native_background' | 'tool_boundary'
   /** The live turn can be interrupted natively (`CommandPolicy.stopStrategy`). */
   interrupt: boolean
   rollback: 'native' | 'none'
@@ -92,11 +89,11 @@ export interface HarnessCaps {
  */
 export type RunCapabilities = Pick<
   HarnessCaps,
-  'steer' | 'steerBoundary' | 'steerSettleMs' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'historyInjection' | 'mcp' | 'childPolicy'
+  'humanSteerMode' | 'agentNoticeDelivery' | 'interrupt' | 'rollback' | 'fork' | 'events' | 'containment' | 'historyInjection' | 'mcp' | 'childPolicy'
 >
 
 export const HARNESS_CAP_KEYS = [
-  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'historyInjection', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
+  'humanSteerMode', 'agentNoticeDelivery', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'historyInjection', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
 ] as const satisfies ReadonlyArray<keyof HarnessCaps>
 
 /** What a caller picks to run an agent. */

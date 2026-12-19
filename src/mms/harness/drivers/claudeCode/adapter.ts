@@ -46,11 +46,10 @@ export type ClaudeSubscriptionClient = Pick<
 > & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // A tool call streams its `tool_use` block before it runs: a person's steer waits from there to its result.
-  steerBoundary: 'announce',
-  // Every call is known before it runs: no window after a result.
-  steerSettleMs: null,
+  // A person's steer is pushed at once (SDK 0.3.353): `now` while the model writes, `next` while a tool runs, which
+  // Claude Code then takes at its next step. An agent's note or a notice waits for a running tool to end first.
+  humanSteerMode: 'native',
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   // An undo or an edit cuts Claude's session at the next turn (issue #360), not as part of the undo.
   rollback: 'none',
@@ -260,22 +259,15 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       ...(locked ? { locked } : {}),
       ...(host.bridge?.permission?.approvals === 'never' ? { approvals: 'never' as const } : {}),
       integrations,
-      drainSteer: () => ctl.drainSteer(),
-      drainSteerEntry: ctl.drainSteerEntry ? (opts) => ctl.drainSteerEntry!(opts) : undefined,
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold: nothing is drained while a foreground tool is announced or running (docs/design/steer-and-interruptions.md §2.4).
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-      ...(ctl.steerNote ? { steerNote: (token: string) => ctl.steerNote!(token) } : {}),
+      // Queued messages: pushed into the live turn, or the one-shot query's restart.
+      delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      onSteer: (text, token) => {
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(text, token)
       },
       onText: (text) => {
         progress()

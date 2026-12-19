@@ -95,8 +95,16 @@ export interface QueueCommandRequest {
   fingerprint: string
 }
 
+/** A steer row of one run, with its ownership (`MessageQueue.steersOf`). */
+export interface SteerRow {
+  item: QueuedMessage
+  state: QueueOwnership
+  token: string | null
+}
+
 export class MessageQueue {
   private threadDirOf: ((threadId: string) => string | undefined) | undefined
+  private readonly listeners = new Set<(threadId: string) => void>()
 
   constructor(readonly db: ProfileDatabase, options: { threadDir?: (threadId: string) => string | undefined } = {}) {
     this.threadDirOf = options.threadDir
@@ -109,6 +117,31 @@ export class MessageQueue {
 
   private now(): string {
     return new Date(this.db.clock()).toISOString()
+  }
+
+  /**
+   * Calls `listener` with the thread's id after every commit that changed one of its rows (in this process), once the
+   * writer's synchronous step is over. The delivery of a live turn wakes on it (`DeliveryController`). Returns the
+   * unsubscribe.
+   */
+  onChange(listener: (threadId: string) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private changed(threadId: string): void {
+    if (!this.listeners.size) return
+    // After the commit, and after the writer's own synchronous code: a listener that writes the queue again (a live
+    // turn's delivery claiming the row) never runs inside the writer's step.
+    this.db.afterCommit(() => queueMicrotask(() => {
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(threadId)
+        } catch {
+          /* A listener cannot undo the commit. */
+        }
+      }
+    }))
   }
 
   private threadDir(threadId: string): string | undefined {
@@ -181,6 +214,22 @@ export class MessageQueue {
       | { thread_id: string; state: QueueOwnership; dispatch_token: string | null }
       | undefined
     return row ? { threadId: row.thread_id, state: row.state, dispatchToken: row.dispatch_token } : undefined
+  }
+
+  /**
+   * The steer rows bound to run `runId` (`target_run_id`), oldest first, in every state but `consumed`: what a live
+   * turn may claim (`queued`) and what it already handed to its provider.
+   */
+  steersOf(threadId: string, runId: string): SteerRow[] {
+    const rows = this.db
+      .statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE thread_id = ? AND intent = 'steer' AND target_run_id = ? AND state != 'consumed' ORDER BY ord, created_at, message_id`)
+      .all(threadId, runId) as unknown as Row[]
+    const out: SteerRow[] = []
+    for (const row of rows) {
+      const item = this.toItem(row, true)
+      if (item) out.push({ item, state: row.state, token: row.dispatch_token })
+    }
+    return out
   }
 
   /**
@@ -302,14 +351,17 @@ export class MessageQueue {
     if (dir && removed.length) this.db.afterCommit(() => {
       for (const entry of removed) deleteMessageImages(dir, entry.id, entry.keep)
     })
+    this.changed(threadId)
     return sortQueue(next.filter((item) => !consumed.has(item.id)))
   }
 
   // ---- Ownership transitions after `queued`, each conditional on the dispatch token ----
 
-  /** `queued` → `dispatched` under a fresh token; null when the message is not queued. */
-  dispatch(messageId: string): string | null {
-    const token = randomUUID()
+  /**
+   * `queued` → `dispatched` under `token` (a fresh one when none is given; a batch shares one); null when the message
+   * is not queued.
+   */
+  dispatch(messageId: string, token: string = randomUUID()): string | null {
     return this.db.transaction(() => {
       const row = this.row(messageId)
       if (!row || row.state !== 'queued') return null
@@ -352,14 +404,14 @@ export class MessageQueue {
     })
   }
 
-  /** `provider_owned` → `held`: a Stop, and the provider confirmed it never read the message. */
+  /** `dispatched` or `provider_owned` → `held`: a Stop, and the provider confirmed it never read the message. */
   hold(messageId: string, token: string): boolean {
     return this.db.transaction(() => {
-      const row = this.ownedRow(messageId, token, ['provider_owned'])
+      const row = this.ownedRow(messageId, token, ['dispatched', 'provider_owned'])
       if (!row) return false
       const item = this.toItem(row, false)
       if (!item) return false
-      return this.transition(row, 'held', null, { ...waiting(item), heldAfterStop: true }, ['provider_owned'])
+      return this.transition(row, 'held', null, { ...waiting(item), heldAfterStop: true }, ['dispatched', 'provider_owned'])
     })
   }
 
@@ -389,7 +441,9 @@ export class MessageQueue {
       const result = this.db
         .statement(`UPDATE queue_messages SET state = 'consumed', consumed = ?, updated_at = ? WHERE message_id = ? AND dispatch_token = ? AND state IN ('dispatched','provider_owned')`)
         .run(consumed, this.now(), messageId, token)
-      return Number(result.changes) === 1
+      const done = Number(result.changes) === 1
+      if (done) this.changed(row.thread_id)
+      return done
     })
   }
 
@@ -398,15 +452,14 @@ export class MessageQueue {
    * under, when one is given.
    */
   finishConsumed(messageId: string, token?: string): boolean {
-    const dir = (() => {
-      const row = this.ownership(messageId)
-      return row ? this.threadDir(row.threadId) : undefined
-    })()
+    const owner = this.ownership(messageId)
+    const dir = owner ? this.threadDir(owner.threadId) : undefined
     const result = token === undefined
       ? this.db.statement(`DELETE FROM queue_messages WHERE message_id = ? AND state = 'consumed'`).run(messageId)
       : this.db.statement(`DELETE FROM queue_messages WHERE message_id = ? AND state = 'consumed' AND dispatch_token = ?`).run(messageId, token)
     const done = Number(result.changes) === 1
     if (done && dir) this.db.afterCommit(() => deleteMessageImages(dir, messageId))
+    if (done && owner) this.changed(owner.threadId)
     return done
   }
 
@@ -420,6 +473,7 @@ export class MessageQueue {
     const result = this.db.statement(`DELETE FROM queue_messages WHERE message_id = ? AND state = 'dispatched' AND dispatch_token = ?`).run(messageId, token)
     const done = Number(result.changes) === 1
     if (done && dir) this.db.afterCommit(() => deleteMessageImages(dir, messageId))
+    if (done && row) this.changed(row.threadId)
     return done
   }
 
@@ -487,7 +541,7 @@ export class MessageQueue {
       effects?.(item, action)
       if (action === 'dismiss') return { items: items.filter((entry) => entry.id !== messageId), result: { outcome: 'dismissed' as const, itemId: messageId } }
       // The run of the earlier attempt is not this one's: a fresh run is made when it drains.
-      const { steerRunId: _run, steerNow: _now, promotedWithCopyId: _copy, steerOnStart: _start, runId: _attemptRun, ...rest } = item
+      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, ...rest } = item
       const resent: QueuedMessage = { ...rest, intent: 'normal', state: 'pending' }
       return { items: items.map((entry) => (entry.id === messageId ? resent : entry)), result: { outcome: 'resent' as const, itemId: messageId } }
     })
@@ -538,7 +592,9 @@ export class MessageQueue {
       : this.db
         .statement(`UPDATE queue_messages SET state = ?, dispatch_token = ?, payload = ?, updated_at = ? WHERE message_id = ? AND dispatch_token = ? AND state IN (${placeholders})`)
         .run(state, token, nextPayload, this.now(), row.message_id, row.dispatch_token, ...from)
-    return Number(result.changes) === 1
+    const done = Number(result.changes) === 1
+    if (done) this.changed(row.thread_id)
+    return done
   }
 }
 
@@ -560,7 +616,7 @@ function waiting(item: QueuedMessage): QueuedMessage {
 /** The row a message is written as: its ownership read from its state, never moved past what the row has. */
 function rowShape(item: QueuedMessage, existing: Row | undefined): { payload: QueuedMessage; state: QueueOwnership; token: string | null; intent: QueueRowIntent; target: string | null } {
   const intent: QueueRowIntent = item.intent === 'steer' ? 'steer' : 'next_turn'
-  const target = intent === 'steer' ? item.steerRunId ?? item.steerOnStart?.runId ?? null : null
+  const target = intent === 'steer' ? item.steerRunId ?? null : null
   if (item.state === 'claimed') {
     const token = item.claim?.ownerToken ?? existing?.dispatch_token ?? randomUUID()
     const payload = item.claim ? item : { ...item, claim: { ownerPid: process.pid, ownerToken: token, claimedAt: new Date().toISOString() } }

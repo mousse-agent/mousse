@@ -6,6 +6,7 @@ import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import { PiRpcEngine, type PiRpcEngineOptions } from '../../src/mms/harness/pi/engine'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { cleanBase, piPackage, scratchDir, startRecorder, testExtension, type RecordedRequest, type Recorder } from './piRpcFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // The Pi RPC engine with the real pinned Pi child, Mousse's extension built from source and an
 // OpenAI-compatible mock on 127.0.0.1. Fake key only; nothing leaves the machine.
@@ -140,11 +141,10 @@ export function harness(project: string, overrides: Partial<TurnInput> = {}, hos
     progress: () => {},
     usage: (usage) => events.push({ kind: 'usage', ...usage }),
     providerRef: () => {},
-    steerAccepted: (text) => events.push({ kind: 'steer', text }),
     providerMetrics: () => {},
     lineEdits: () => {}
   }
-  const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: () => {} }
+  const ctl: TurnControl = { delivery: noDelivery(), heartbeat: () => {} }
   const committed: string[] = []
   const host: AdapterHost = {
     tools: {},

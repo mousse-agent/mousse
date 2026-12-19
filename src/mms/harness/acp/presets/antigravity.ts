@@ -24,11 +24,13 @@ export const ANTIGRAVITY_LABEL = 'Antigravity'
 export const ANTIGRAVITY_NATIVE_STEER_FROM = '1.5.0'
 
 /**
- * The agent publishes no usage: the base ACP capabilities. `steer` stays `interrupt_restart`
- * although a 1.5 `agy` takes a steer into the running prompt (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`): `native` would let
- * the engine push a subagent's notice into a running turn as a prompt of its own (SPEC §14.3). A person's steer waits for a running tool either way, and Send now cuts it in; how is the session's choice.
+ * The agent publishes no usage: the base ACP capabilities, with a person's steer taken mid-turn (`native`): a 1.5
+ * `agy` folds a prompt sent during a running one into that work without cancelling its tools
+ * (`ANTIGRAVITY_QUIRKS.nativeSteerFrom`). An older agent, or one that refused such a prompt, takes it at the prompt's
+ * end instead (the session refuses the offer until then). An agent's note or a notice waits for a tool boundary, so a
+ * subagent's prompt is never pushed into a running tool.
  */
-export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = ACP_BASE_CAPABILITIES
+export const ANTIGRAVITY_CAPABILITIES: ProviderCapabilities = Object.freeze({ ...ACP_BASE_CAPABILITIES, humanSteerMode: 'native' })
 
 /**
  * Client fs with the workspace check, `session/resume` for saved sessions, its exact protocol

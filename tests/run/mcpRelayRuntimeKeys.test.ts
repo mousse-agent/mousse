@@ -20,6 +20,7 @@ import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/ada
 import type { McpAttachment } from '../../src/mms/run/mcp/MousseMcpServer'
 import { CODEX_APP_SERVER_BOUNDARY, replayCodexAppServer, replayCodexEnv } from '../../src/mms/run/testkit/codexAppServerReplay'
 import { parseTranscript, ReplayTransport, type TranscriptFrame } from '../../src/mms/run/testkit/ReplayTransport'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const RELAY_URL = 'http://127.0.0.1:4567/mcp/relay'
@@ -181,7 +182,7 @@ describe('Codex', () => {
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
     context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (value) => `history+${value}` }
   })
-  const control = () => ({ drainSteer: () => undefined, heartbeat: () => {} })
+  const control = () => ({ delivery: noDelivery(), heartbeat: () => {} })
 
   it('forks a loaded thread when the relay or its revision changes, and continues it while the relay is the same', async () => {
     const replay = transport([

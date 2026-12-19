@@ -15,6 +15,7 @@ import type { ProviderRef } from '../../src/mms/run/types'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { readTranscript, ReplayTransport } from '../../src/mms/run/testkit/ReplayTransport'
 import { replaySdkQuery } from '../../src/mms/run/testkit/sdkQueryReplay'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -46,9 +47,9 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], options: { t
     },
     sink: {
       text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop,
-      usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+      usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
-    control: { drainSteer: () => undefined, heartbeat: noop },
+    control: { delivery: noDelivery(), heartbeat: noop },
     host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
   }
 }

@@ -183,12 +183,12 @@ export interface OpencodeDriverOptions {
 /**
  * OpenCode's turns run on its own server API, where each session carries the permission rules of the thread's mode and
  * every ask reaches Mousse before the tool runs (`opencode/rules.ts`): Ask and Auto-accept edits hold, and so do the
- * unattended uses (delegation, workflows, schedules). Steers wait for the turn to end.
+ * unattended uses (delegation, workflows, schedules). A steer goes into the running run (`delivery: 'steer'`, 2.6),
+ * held in the session's inbox until its loop reads it; an agent's note waits for a running tool to end first.
  */
 export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
-  steer: 'queue_only',
-  steerBoundary: 'none',
-  steerSettleMs: null,
+  humanSteerMode: 'native',
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',
@@ -205,9 +205,8 @@ export const OPENCODE_CAPS: HarnessCaps = Object.freeze({
 })
 
 const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: OPENCODE_CAPS.steer,
-  steerBoundary: OPENCODE_CAPS.steerBoundary,
-  steerSettleMs: OPENCODE_CAPS.steerSettleMs,
+  humanSteerMode: OPENCODE_CAPS.humanSteerMode,
+  agentNoticeDelivery: OPENCODE_CAPS.agentNoticeDelivery,
   interrupt: OPENCODE_CAPS.interrupt,
   rollback: OPENCODE_CAPS.rollback,
   fork: OPENCODE_CAPS.fork,

@@ -9,11 +9,10 @@ import type { AcpRpc } from './connection'
  * native subagent it starts is only observed, not controlled.
  */
 export const ACP_BASE_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // An agent reports a tool when it starts. A preset whose gaps were measured may declare its window; for any
-  // other agent a held steer waits for the prompt to end, or Send now (strict release).
-  steerBoundary: 'start',
-  steerSettleMs: null,
+  // A generic agent takes nothing while a prompt runs: a person's steer waits for the prompt to end (or Interrupt &
+  // send, which cancels it). An agent that folds a concurrent prompt into the running one (Antigravity 1.5) says so.
+  humanSteerMode: 'turn_end',
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',

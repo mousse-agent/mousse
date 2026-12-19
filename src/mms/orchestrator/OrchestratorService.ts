@@ -9,7 +9,7 @@ import { forEachYielding } from '../startup/startupTiming'
 import { inTurnBoundary, turnBoundaryMark, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
 import { closeRepositoryFacts, forgetRepositoryFacts, openRepositoryFacts, withRepositoryFactsScope } from '../git/repositoryFacts'
 import { describeQuestionAnswers } from './questionAnswers'
-import type { OpenQuestionCloseReason } from '../run/OpenQuestions'
+import { isQuestionAnswerRow, type OpenQuestionCloseReason } from '../run/OpenQuestions'
 import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
 import { readTerminals } from '../run/mcp/appTools/terminals'
@@ -120,7 +120,7 @@ import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
 import { CommandRejection, RunStoreError } from '../run/db/RunStoreError'
 import { EffectDeferredError, WorkerStoppedError, type EffectExecutor, type EffectWorker } from '../run/EffectWorker'
-import { steerReleaseWindow, steerStrategy, stopStrategy, type SteerDelivery } from '../run/CommandPolicy'
+import { steerStrategy, stopStrategy } from '../run/CommandPolicy'
 import { runningListText, runningNote, type RunningRegistry, type RunningScope, type RunningThreadInfo, type RunningViewer } from '../running/RunningRegistry'
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
@@ -174,6 +174,7 @@ import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type Ag
 import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
 import { AgentWorkflowRuns, orphanedWorkflowProgress } from '../run/agentWorkflowRuns'
 import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
+import type { TurnDeliveryPort } from '../harness/adapter'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
 import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/authority'
@@ -270,7 +271,7 @@ import {
   type TurnSetupStep,
   type TurnState,
   type ChainHoldView,
-  type HeldSteer,
+  type SteerWaitState,
   type TurnStateSnapshot,
   type UserQuestion,
   type UserQuestionAnswers,
@@ -395,9 +396,9 @@ import {
   holdQueueAfterStop,
   isQueueHeldByStop,
   markWaitingForLease,
-  markSteerOnStart,
   listClaimedQueue,
   listPendingQueue,
+  listShownQueue,
   promoteQueuedMessageToSteer,
   QueueAccessError,
   QueueConflictError,
@@ -411,7 +412,6 @@ import {
   takeHeldNotices,
   removeQueuedMessage,
   reorderQueuedMessages,
-  withoutSteerNow,
   type QueuedMessagePatch
 } from '../queue/ThreadMessageQueue'
 import {
@@ -429,8 +429,8 @@ import {
   type ThreadLeaseHandle
 } from '../queue/ThreadExecutionLease'
 import { isProcessAlive } from '../queue/processLiveness'
-import { ThreadSession, isReadOnlyShared, steerImages, type ActiveTurnControl, type SharedWorkspace, type SteerEntry } from './ThreadSession'
-import { SteerHold, steerCutNote, type PendingSteerFacts } from './steerHold'
+import { ThreadSession, isReadOnlyShared, type ActiveTurnControl, type SharedWorkspace } from './ThreadSession'
+import { DeliveryController, noDelivery } from './DeliveryController'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
 import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
@@ -696,10 +696,6 @@ interface TurnExecutionOptions extends TurnSender {
   /** When true, executeTurn must not chain ordinary post-turn queue drains. */
   suppressAutoQueueDrain?: boolean
   externalSignal?: AbortSignal
-  /** Steers a remote turn collected: plain text, or entries that keep the queue items they came from. */
-  externalDrainSteer?: () => string | SteerEntry[] | undefined
-  /** `externalDrainSteer`'s non-taking form; without it the turn keeps the behaviour from before the hold. */
-  externalPeekSteer?: () => string | SteerEntry[] | undefined
   modelOverride?: ModelOverride
   /** Who the turn runs for, when it is not the thread's own (a scheduled job). */
   origin?: TurnOrigin
@@ -835,12 +831,6 @@ export interface RemoteTurnOptions {
   verifiedOwner?: true
   /** Ends the turn; without one, only the profile's shutdown does. */
   signal?: AbortSignal
-  drainSteer?: () => string | SteerEntry[] | undefined
-  /**
-   * What `drainSteer` would return now, without taking it. Without it a person's steer cannot wait for a running tool
-   * (the hold could not see the steer without taking it), so the whole turn cuts in at once, as before the hold.
-   */
-  peekSteer?: () => string | undefined
   /** The mode the sender chose; agent when absent. */
   mode?: ChatMode
   images?: ChatImageAttachment[]
@@ -1061,12 +1051,12 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
 }
 
 /**
- * A steer that reaches the model as a person's does (it may cut in at the turn's next step): a person's, or a personal
- * bot's to a thread it started or that works for its owner's saved ask (`AgentOrigin.asOwner`). Another agent's steer,
- * and one an agent promoted, wait for the turn's next step.
+ * A queued steer that reaches the model as a person's does: a person's, or a personal bot's to a thread it started or
+ * that works for its owner's saved ask (`AgentOrigin.asOwner`). Another agent's note and a notice are not.
  */
-function steersAsPerson(entry: SteerEntry): boolean {
-  return (!entry.origin || entry.origin.asOwner === true) && !entry.byAgent
+function steersAsPerson(item: Pick<QueuedMessage, 'origin' | 'inboxIds'>): boolean {
+  if (item.inboxIds?.length) return false
+  return !item.origin || (item.origin.kind === 'agent' && item.origin.asOwner === true)
 }
 
 /** The longest sender title an agent's message keeps (`AgentOrigin.title`). */
@@ -1337,35 +1327,6 @@ function withBotPack(preamble: string, pack?: string): string {
  */
 function botUsableTools(names: string[], held?: (names: readonly string[]) => boolean): string[] | undefined {
   return held?.(names) ? undefined : names
-}
-
-/** Everything a remote turn's steer source still holds, in order (bounded, so a source that never empties ends). */
-function takeAllExternalSteers(drain: () => string | SteerEntry[] | undefined): SteerEntry[] {
-  const taken: SteerEntry[] = []
-  for (let i = 0; i < 256; i++) {
-    const raw = drain()
-    const entries = typeof raw === 'string' ? (raw.trim() ? [{ text: raw.trim() }] : []) : (raw ?? []).filter((steer) => steer.text.trim())
-    if (entries.length === 0) break
-    taken.push(...entries)
-  }
-  return taken
-}
-
-/**
- * A bot turn's steer as the turn's remote steer source: what the engine offers goes in as an agent's steer (it waits
- * for a running tool, then goes in at the runtime's next step), each entry kept with the token the engine took it under.
- */
-function botSteerSource(steer: BotTurnSteer): { externalDrainSteer: () => SteerEntry[] | undefined; externalPeekSteer: () => SteerEntry[] | undefined } {
-  return {
-    externalDrainSteer: () => {
-      const taken = steer.take()
-      return taken ? [{ text: taken.text, byAgent: true, botSteer: taken.token, ...(taken.spoken ? { spoken: true as const } : {}) }] : undefined
-    },
-    externalPeekSteer: () => {
-      const text = steer.peek()
-      return text ? [{ text, byAgent: true }] : undefined
-    }
-  }
 }
 
 /** A bot turn's skills: only the granted ones are listed, and only those may be loaded. */
@@ -2005,8 +1966,6 @@ export class OrchestratorService extends EventEmitter {
         if (!stops.size && this.definitionStops.get(request.threadId) === stops) this.definitionStops.delete(request.threadId)
         if (fenced) {
           session.turnAdmitted = false
-          // Messages sent now while this admission was set up stay first in the queue and drain from there.
-          session.steerOnStart = []
           session.abortRequested = false
         }
         // What queued behind the run runs once, now that the whole run settled; an agent chat that
@@ -2130,8 +2089,6 @@ export class OrchestratorService extends EventEmitter {
       } finally {
         if (!fenced) {
           session.turnAdmitted = false
-          // Messages sent now while this admission was set up stay first in the queue and drain from there.
-          session.steerOnStart = []
           session.abortRequested = false
         }
       }
@@ -2308,11 +2265,10 @@ export class OrchestratorService extends EventEmitter {
           }
         },
         providerRef: (ref) => this.markRun(runId, (runs, id) => { runs.recordProviderRef(id, ref) }),
-        steerAccepted: () => {},
         providerMetrics: (metrics) => record.metrics(metrics),
         lineEdits: (lines) => this.lineEditStats?.record('orchestrator', lines)
       }
-      const control: TurnControl = { drainSteer: () => undefined, heartbeat: () => this.heartbeatRun(runId) }
+      const control: TurnControl = { delivery: noDelivery(), heartbeat: () => this.heartbeatRun(runId) }
       const host: AdapterHost = {
         tools: {
           ...(extras.browser ? { browser: extras.browser } : {}),
@@ -3243,14 +3199,6 @@ export class OrchestratorService extends EventEmitter {
    * gives the same idle state, so a window that holds it is not taken for behind (it compares `updatedAt`).
    */
   private readonly noTurnSince = new Date().toISOString()
-  /** The steer hold of each run whose turn runs in this process (`SteerHold`), for Send now. */
-  private readonly steerHolds = new Map<string, SteerHold>()
-  /** Replaces every instance's release window after a foreground tool (`steerReleaseWindow`); tests lengthen it. */
-  private steerSettleMs: number | undefined
-  /** Replaces how long a steer waits for the turn's calls at most (`STEER_HOLD_LIMIT_MS`); tests shorten it. */
-  private steerHoldLimitMs: number | undefined
-  /** Replaces whether a steer waits for the model's first output (`waitsForOutput`); tests of other hold rules turn it off. */
-  private steerWaitsForOutput: boolean | undefined
   /** Each thread's running `/compact`, so a Stop can end it (`stopCompaction`). */
   private readonly compactions = new Map<string, AbortController>()
   /** Running compactions whose result was taken: a Stop or Send now comes too late for them. */
@@ -3307,7 +3255,7 @@ export class OrchestratorService extends EventEmitter {
     if (patch?.step && isTurnActivePhase(phase)) state.step = patch.step
     // A held steer stays shown through the turn's phases (a tool ends, the model writes, a call waits for the person's
     // answer) until its hold changes.
-    if (base?.heldSteer && holdsSteerPhase(phase) && state.turnId === base.turnId) state.heldSteer = base.heldSteer
+    if (base?.steerWait && holdsSteerPhase(phase) && state.turnId === base.turnId) state.steerWait = base.steerWait
     // Whether this run opens a new transcript turn stays attached to the run across its active phases.
     if (isTurnActivePhase(phase) && (patch?.opensTurn || (base?.opensTurn && state.turnId === base.turnId))) {
       state.opensTurn = true
@@ -3393,20 +3341,150 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * What a held steer waits for (`TurnState.heldSteer`), or undefined once nothing is held. Only an active turn holds,
-   * or one that waits for the person's answer (the steer then waits for it too); the state's other fields and its
-   * `updatedAt` are kept, so a retry's countdown is not restarted by it.
+   * What the live turn's queued steers wait for (`TurnState.steerWait`), or undefined once nothing waits. Only an
+   * active turn has it; the state's other fields and its `updatedAt` are kept, so a retry's countdown is not restarted.
    */
-  private setHeldSteer(threadId: string, held: HeldSteer | undefined): void {
+  private setSteerWait(threadId: string, wait: SteerWaitState | undefined): void {
     const existing = this.turnStates.get(threadId)
     if (!existing || !holdsSteerPhase(existing.phase)) return
-    if (!held && !existing.heldSteer) return
-    if (held && existing.heldSteer && JSON.stringify(held) === JSON.stringify(existing.heldSteer)) return
+    if (!wait && !existing.steerWait) return
+    if (wait && existing.steerWait && JSON.stringify(wait) === JSON.stringify(existing.steerWait)) return
     const state: TurnState = { ...existing }
-    if (held) state.heldSteer = held
-    else delete state.heldSteer
+    if (wait) state.steerWait = wait
+    else delete state.steerWait
     this.turnStates.set(threadId, state)
     this.emit('turn-state', state)
+  }
+
+  /**
+   * A live turn's delivery of queued messages (`DeliveryController`): the run's steer rows, and a bot turn's own notes.
+   * `awaiting`: the turn's calls that wait for a person's answer (`TurnSink.toolAwaiting`).
+   */
+  private createDelivery(
+    session: ThreadSession,
+    runId: string,
+    caps: Pick<HarnessCaps, 'humanSteerMode' | 'agentNoticeDelivery' | 'interrupt'>,
+    assembler: TranscriptAssembler,
+    awaiting: ReadonlySet<string>,
+    bot?: BotTurnSteer
+  ): DeliveryController {
+    const threadId = session.threadId
+    return new DeliveryController({
+      runId,
+      threadId,
+      caps,
+      queue: this.runEngine.queue,
+      // A question Mousse itself asks (`question_ask`, an approval) holds the turn as a provider's does: the call that
+      // asks is not a foreground tool, and `asking` holds what waits instead.
+      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}) })),
+      // While anyone asks the person something in this thread (the provider, Mousse, a turn another computer started),
+      // nothing goes in: a message never answers a card.
+      asking: () => awaiting.size > 0 || this.questions.listPendingForThread(threadId).length > 0,
+      admits: (item) => this.mayTakePromotedItem(item, runId) && !this.answeredAsSteerRefusal(threadId, item),
+      refuse: (items) => this.returnRefusedSteers(session, items),
+      isPerson: (item) => this.steerIsPerson(item),
+      ...(bot ? { bot } : {}),
+      // A question asked or answered in the thread changes what the turn waits for.
+      subscribe: (wake) => {
+        const onQuestion = (event: { threadId?: string } | undefined): void => {
+          if (event?.threadId === threadId) wake()
+        }
+        this.questions.on('pending', onQuestion)
+        this.questions.on('cleared', onQuestion)
+        return () => {
+          this.questions.off('pending', onQuestion)
+          this.questions.off('cleared', onQuestion)
+        }
+      },
+      consume: (items, token) => this.sessionAls.run(session, () => this.consumeSteers(session, items, token, runId)),
+      publish: (state) => this.setSteerWait(threadId, state)
+    })
+  }
+
+  /** A steer row reads as a person's: theirs, an owner's bot note, or a notice that only carries their answers to questions. */
+  private steerIsPerson(item: QueuedMessage): boolean {
+    if (item.inboxIds?.length) {
+      try {
+        const rows = this.runEngine.inbox.getMany(item.inboxIds)
+        return rows.length > 0 && rows.every(isQuestionAnswerRow)
+      } catch {
+        return false
+      }
+    }
+    return steersAsPerson(item)
+  }
+
+  /** Steer rows a run may not take (its mode, an answer refused as a steer): ordinary queued messages, first in line. */
+  private returnRefusedSteers(session: ThreadSession, items: readonly QueuedMessage[]): void {
+    const ids = items.map((item) => item.id)
+    try {
+      session.queue = this.runEngine.queue.mutate(session.threadId, (disk) => demoteSteerItems(disk, ids, { toFront: true }))
+      session.drainAfterSettle = true
+      this.emitQueueUpdated(session.threadId, session.queue)
+    } catch (error) {
+      console.warn('steers a run may not take could not be returned to the queue', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * The provider read these steer rows under `token`: each is written into the transcript and the model context once.
+   * The queue row commits `consumed` first (with what it owes thread.db), then the thread's data, then the row goes:
+   * a crash in between is finished at the next start (`recoverQueueOnBoot`), never delivered again.
+   */
+  private consumeSteers(session: ThreadSession, items: readonly QueuedMessage[], token: string, runId: string): void {
+    const threadId = session.threadId
+    const queue = this.runEngine.queue
+    const mode = getLastUserChatMode(session.messages)
+    let read = false
+    for (const item of items) {
+      const content = item.content.trim()
+      const message: ChatMessage = {
+        id: item.id,
+        role: 'user',
+        content,
+        timestamp: new Date().toISOString(),
+        ...(item.images?.length ? { images: item.images } : {}),
+        ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
+        ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
+        steered: true,
+        ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {})
+      }
+      const context = userMessage(content, item.images)
+      if (!queue.markConsumed(item.id, token, { msgId: item.id, transcript: [message], context: [context] })) continue
+      read = true
+      // The notices it carried are read by this run: their rows go back to the effect that delivered them, taken.
+      if (item.inboxIds?.length && item.inboxEffectId) {
+        try {
+          this.runEngine.inbox.redirectDelivery(item.inboxIds, item.inboxEffectId, queueOwner(item.id))
+          this.runEngine.inbox.markSteerTaken(item.inboxIds, item.inboxEffectId)
+        } catch (error) {
+          console.warn('the notices a steer carried could not be marked read', { threadId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      // A queued run of its own, which the message no longer needs.
+      if (item.runId && item.runId !== runId) this.cancelQueuedRuns([item.runId])
+      if (item.clientRequestId) {
+        try {
+          this.runEngine.store.recordSteerDelivery(threadId, item.clientRequestId, item.id, runId)
+        } catch {
+          /* The receipt only answers a retry of the send; the message itself is delivered. */
+        }
+      }
+      if (!session.messages.some((existing) => existing.id === item.id)) {
+        session.messages.push(message)
+        this.emitMessageAdded(message)
+      }
+      this.nativeContext = appendNativeMessage(this.nativeContext, context)
+      this.persist(true)
+      queue.finishConsumed(item.id, token)
+    }
+    if (!read) return
+    // A spoken steer makes the rest of the turn a spoken one: the voice settings tools are offered from its next call.
+    if (items.some((item) => item.spoken)) this.appToolTurns.update(runId, { spoken: true })
+    session.queue = this.readQueue(threadId)
+    this.emitQueueUpdated(threadId, session.queue)
+    // The model has the steered message and has not answered it yet.
+    this.setTurnStep(threadId, { kind: 'waiting' })
   }
 
   /**
@@ -3829,7 +3907,6 @@ export class OrchestratorService extends EventEmitter {
   detachRunEngine(): void {
     this.attachEffectWorker(null)
     this.threadStore?.setMessageQueue(undefined)
-    this.runEngine.setSteerNowLocal(null)
     this.runEngineUnsubscribe?.()
     this.runEngineUnsubscribe = null
     this.runEngine.setDelegationHost(null)
@@ -4416,8 +4493,6 @@ export class OrchestratorService extends EventEmitter {
     if (!session) return
     if (session.turnAdmitted && !session.activeTurn) {
       session.turnAdmitted = false
-      // Messages sent now while this admission was set up stay first in the queue and drain from there.
-      session.steerOnStart = []
       session.admissionRunId = undefined
       session.abortRequested = false
     }
@@ -4695,15 +4770,19 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether the thread's live turn holds steers nobody has read yet, so its tasks must not publish: a
-   * person's plain-text steer lives only in the turn's memory until the turn settles and queues it as a
-   * follow-up run (`RunStore.setUnreadSteers`). Once queued, the follow-up is a run of the engine, which
-   * holds the thread on its own and survives a restart.
+   * Whether the thread's live turn has steers nobody has read yet, so its tasks must not publish
+   * (`RunStore.setUnreadSteers`): its run's steer rows that are not consumed. Once the turn ends they are ordinary
+   * queued messages, which hold the thread on their own.
    */
   private hasUnreadSteers(threadId: string): boolean {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     const turn = session?.activeTurn
-    return Boolean(turn && !turn.abort.signal.aborted && turn.pendingSteer.length > 0)
+    if (!turn?.runId || turn.abort.signal.aborted) return false
+    try {
+      return this.runEngine.queue.steersOf(threadId, turn.runId).length > 0
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -8872,10 +8951,9 @@ export class OrchestratorService extends EventEmitter {
           runId: payload.runId,
           externalSignal,
           modelOverride: this.harness.instanceMap.overrideFor({ instanceId: prepared.selection.instanceId, model: prepared.selection.model, ...(prepared.selection.effort ? { effort: prepared.selection.effort } : {}) }),
-          bot: prepared,
-          // What reaches the bot's turn while it runs (the owner's notes, the pack again after a compaction): its own
-          // steer source, never the thread's queue.
-          ...(prepared.steer ? botSteerSource(prepared.steer) : {})
+          // What reaches the bot's turn while it runs (the owner's notes, the pack again after a compaction) comes from its
+          // own steer (`PreparedBotTurn.steer`), never the thread's queue.
+          bot: prepared
         }
       )
       // A failed turn's message is its error, never the bot's words; a turn its work goes on from hands back what it said.
@@ -8936,8 +9014,6 @@ export class OrchestratorService extends EventEmitter {
     const session = this.boundSession.threadId === payload.threadId ? this.boundSession : this.sessions.get(payload.threadId)
     if (session && !session.activeTurn) {
       session.turnAdmitted = false
-      // Messages sent now while this admission was set up stay first in the queue and drain from there.
-      session.steerOnStart = []
       session.admissionRunId = undefined
     }
     if (!payload.queueItemId) {
@@ -9005,11 +9081,11 @@ export class OrchestratorService extends EventEmitter {
       notice = planned.items
       carried = { inboxIds: rows.map((row) => row.inboxId), effectId: effect.effectId }
     }
-    // The rows stay the steer's until the model reads the text (`drainSteerForSession`) or the turn ends
-    // without reading it, when the follow-up turn it leaves takes them.
+    // The rows stay the steer's until the turn reads the text (`consumeSteers`) or ends without reading it, when they
+    // go back to the effect that carried them.
     const run = engine.getRun(runId)
     // A person's run-bound steer is saved with the queue while it waits (`durable`); a notice or an agent's steer is not.
-    if (run && !TERMINAL_RUN_STATUSES.has(run.status) && this.steerThread(threadId, content, notice, carried, origin, limit, undefined, sender, { durable: true, ...(spoken && !origin ? { spoken: true } : {}) })) return
+    if (run && !TERMINAL_RUN_STATUSES.has(run.status) && this.steerThread(threadId, content, notice, carried, origin, limit, sender, spoken && !origin ? { spoken: true } : undefined)) return
     // Notes sent with `attention: none` alone never start a turn: they go back to wait for a turn something else starts.
     if (carried && this.quietRowsOnly(carried.inboxIds)) {
       engine.inbox.release(carried.inboxIds, effect.effectId)
@@ -9289,14 +9365,10 @@ export class OrchestratorService extends EventEmitter {
       }
     } catch (error) {
       session.turnAdmitted = false
-      // Messages sent now while this admission was set up stay first in the queue and drain from there.
-      session.steerOnStart = []
       session.admissionRunId = undefined
       throw error
     }
     session.turnAdmitted = false
-    // Messages sent now while this admission was set up stay first in the queue and drain from there.
-    session.steerOnStart = []
     session.admissionRunId = undefined
     this.completeSessionClaim(session, original.id, claimToken)
     this.releaseQueuedRows([original, rebuilt])
@@ -12740,18 +12812,12 @@ export class OrchestratorService extends EventEmitter {
     const session = this.sessions.get(threadId)
     if (session) {
       session.deleted = true
-      if (session.activeTurn && !session.activeTurn.abort.signal.aborted) {
-        session.activeTurn.pendingSteer = []
-        session.activeTurn.abort.abort()
-      }
+      if (session.activeTurn && !session.activeTurn.abort.signal.aborted) session.activeTurn.abort.abort()
       session.queue = []
     }
     if (this.boundSession.threadId === threadId) {
       this.boundSession.deleted = true
-      if (this.boundSession.activeTurn && !this.boundSession.activeTurn.abort.signal.aborted) {
-        this.boundSession.activeTurn.pendingSteer = []
-        this.boundSession.activeTurn.abort.abort()
-      }
+      if (this.boundSession.activeTurn && !this.boundSession.activeTurn.abort.signal.aborted) this.boundSession.activeTurn.abort.abort()
       this.boundSession.queue = []
     }
     try {
@@ -12891,7 +12957,7 @@ export class OrchestratorService extends EventEmitter {
     if (this.residency.isViewed(threadId)) return 'shown in a window'
     // No turn.
     if (session.isTurnRunning() || session.turnAdmitted || session.activeTurn) return 'turn running'
-    if (session.drainAfterSettle || session.abortRequested || session.stopping || session.sentAfterStop.length || session.setupStop || session.executionLease)
+    if (session.drainAfterSettle || session.abortRequested || session.stopping || session.setupStop || session.executionLease)
       return 'turn settling'
     if (session.deleted) return 'deleted'
     // Nothing only memory knows.
@@ -13045,7 +13111,7 @@ export class OrchestratorService extends EventEmitter {
     // Why each pending message waits follows the turn, not a queue change: it is part of what the queue shows.
     let waits = ''
     for (const item of this.withQueueWait(threadId, listPendingQueue(session.queue).filter((item) => !item.internal))) {
-      waits += `${item.waitsFor ?? ''}${item.sendsNext ? 'n' : ''}${item.steerMissed ? 'm' : ''},`
+      waits += `${item.waitsFor ?? ''},`
     }
     return `${TRANSCRIPT_MARK_PROCESS}:${this.secretsGeneration}:${session.transcriptRevision}:${waits}`
   }
@@ -13064,7 +13130,7 @@ export class OrchestratorService extends EventEmitter {
     // A message an agent watches may have moved in its queue (an edit, a steer, a hand-back, a removal).
     this.settleNotices?.touch(threadId)
     // Every change sends the whole queue: images past a preview budget go by name and type (`withImageBudget`).
-    const pending = withImageBudget(listPendingQueue(items).filter((item) => !item.internal))
+    const pending = withImageBudget(listShownQueue(items))
     this.noteTranscriptChanged(threadId)
     const session = this.loadedSession(threadId)
     if (session) session.queueWaitShown = this.queueWaitOf(session) ?? null
@@ -13088,20 +13154,10 @@ export class OrchestratorService extends EventEmitter {
   private withQueueWait(threadId: string, items: QueuedMessage[]): QueuedMessage[] {
     const session = this.loadedSession(threadId)
     const wait = this.queueWaitOf(session)
-    // A Steer targeting the turn in setup shows "Sends next" even before the turn lifts the Stop hold.
-    // Once setup ends, a Steer still pending can be sent now again.
-    const settingUp = session?.turnAdmitted && !session.activeTurn && !session.abortRequested && !session.stopping
-    const startingRunId = settingUp ? session.admissionRunId ?? this.turnStates.get(threadId)?.turnId : undefined
     return items.map((item) => {
-      const pending = item.state === 'pending'
-      const next = pending && (item.steerOnStart
-        ? item.steerOnStart.runId === startingRunId
-        : settingUp && !item.heldAfterStop && session.steerOnStart.includes(item.id))
-      const sendsNext = next ? true : undefined
-      const steerMissed = pending && !next && item.steerOnStart ? true : undefined
-      const waitsFor = pending && item.intent === 'normal' && !item.heldAfterStop && !next ? wait : undefined
-      if (item.waitsFor === waitsFor && item.sendsNext === sendsNext && item.steerMissed === steerMissed) return item
-      return { ...item, waitsFor, sendsNext, steerMissed }
+      const waitsFor = item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop ? wait : undefined
+      if (item.waitsFor === waitsFor) return item
+      return { ...item, waitsFor }
     })
   }
 
@@ -13238,7 +13294,8 @@ export class OrchestratorService extends EventEmitter {
           atFront: opts?.atFront,
           continuationOfRunId: opts?.continuationOfRunId,
           waitsForLease: opts?.waitsForLease,
-          ...(opts?.steerRunId ? { steerOnStart: { runId: opts.steerRunId } } : {})
+          // Bound to a run: a steer that run's turn takes once it runs.
+          ...(opts?.steerRunId ? { intent: 'steer' as const, steerRunId: opts.steerRunId } : {})
         })
         item = result.item
         return result.items
@@ -13271,7 +13328,7 @@ export class OrchestratorService extends EventEmitter {
       atFront: opts?.atFront,
       continuationOfRunId: opts?.continuationOfRunId,
       waitsForLease: opts?.waitsForLease,
-      ...(opts?.steerRunId ? { steerOnStart: { runId: opts.steerRunId } } : {})
+      ...(opts?.steerRunId ? { intent: 'steer' as const, steerRunId: opts.steerRunId } : {})
     })
     session.queue = result.items
     item = result.item
@@ -13351,17 +13408,13 @@ export class OrchestratorService extends EventEmitter {
     const session = this.getOrCreateSession(threadId)
     if (session.queue.find((entry) => entry.id === itemId)?.inboxIds?.length)
       throw new QueueValidationError('A queued subagent result is delivered as its own turn; it cannot be sent as a steer.')
-    // Send now is idempotent per message: a second one (a double click, a retried request) while the running turn
-    // already holds the message, or has read it and not yet acknowledged it, changes nothing. Handing it over again
-    // would give the turn the text twice and show it twice.
-    const live = session.activeTurn
-    if (live && !live.abort.signal.aborted && (live.pendingSteer.some((entry) => entry.itemId === itemId) || session.drainedExternalSteerIds.has(itemId)))
-      return { ok: true }
-    // Already waiting to join the turn being set up.
-    if (session.turnAdmitted && !session.activeTurn && !session.stopping && !session.abortRequested) {
+    // Send now is idempotent per message: a second one (a double click, a retried request) while the message is already
+    // a steer of the running (or starting) turn changes nothing.
+    const current = this.readQueue(threadId).find((entry) => entry.id === itemId)
+    const target = this.steerTarget(session)
+    if (current?.intent === 'steer' && (current.state === 'steering' || current.state === 'claimed') && target && current.steerRunId === target && !session.stopping && !session.abortRequested) {
       if (opts?.sender) this.assertAnsweredAsSteer(threadId, opts.sender)
-      const item = session.queue.find((entry) => entry.id === itemId)
-      if (session.steerOnStart.includes(itemId) || (item?.steerOnStart && item.steerOnStart.runId === this.steerTarget(session))) return { ok: true }
+      return { ok: true }
     }
     // A turn whose provider has finished takes no steer: the message goes first and runs as soon as it has ended.
     const localActive = session.takesSteer()
@@ -13375,9 +13428,9 @@ export class OrchestratorService extends EventEmitter {
     // A compaction (here, or in another process) has no turn to steer: Send now skips it and the message goes first,
     // with the full history.
     if (!localActive && !externalActive && this.compactionHoldsQueue(threadId)) return this.sendNowSkippingCompaction(session, itemId, opts?.expectedRevision)
-    // A turn still being set up takes no steer yet: the message goes first and joins the turn as soon as it runs
-    // (`deliverSteersOnStart`). A turn that was stopped takes none at all, but it still holds the thread: the
-    // message goes first, and runs as the next turn once that turn has ended.
+    // A turn still being set up takes no steer yet: the message is bound to its run and joins the turn as soon as it
+    // runs. A turn that was stopped takes none at all, but it still holds the thread: the message goes first, and runs
+    // as the next turn once that turn has ended.
     if (!localActive && !externalActive && session.isTurnRunning()) {
       if (session.turnAdmitted && !session.activeTurn && !session.stopping && !session.abortRequested) return this.steerWhenStarted(session, itemId, opts?.expectedRevision)
       return this.sendNowAfterTurn(session, itemId, opts?.expectedRevision)
@@ -13385,9 +13438,7 @@ export class OrchestratorService extends EventEmitter {
     // Nothing runs (a Stop ended the turn, or it ended as the click landed): Send now is still immediate. The
     // message goes first and its turn starts now; what was queued behind it follows in order.
     if (!localActive && !externalActive) return this.sendNowIdle(session, itemId, opts?.expectedRevision)
-    let item: QueuedMessage
     let promotedRunId: string | undefined
-    let steerRunId: string | undefined
     let joinsOnStart: string | undefined
     // A steer joins the active run, so the promoted item no longer owns a run of its own.
     const promote = (items: QueuedMessage[]): QueuedMessage[] => {
@@ -13400,20 +13451,14 @@ export class OrchestratorService extends EventEmitter {
       const queued = items.find((entry) => entry.id === itemId)
       this.assertAnsweredAsSteer(threadId, queued)
       // The turn runs but has not bound its mode yet (it is still being set up), so a message with a mode limit cannot be
-      // checked against it: the message goes first and joins the turn once its mode is known (`deliverSteersOnStart`
-      // after the bind), as a message sent while the turn is set up does.
+      // checked against it: it is bound to the run, and the turn's delivery checks its mode once the turn runs.
       joinsOnStart = this.runAwaitingBinding(threadId, queued, opts)
-      if (joinsOnStart) return this.placedToJoinOnStart(session, items, itemId, joinsOnStart, strictestMode(queued?.permissionMode, opts?.permissionCeiling))
+      if (joinsOnStart) return this.boundToRun(items, itemId, joinsOnStart, strictestMode(queued?.permissionMode, opts?.permissionCeiling))
       const bind = this.checkPromotion(threadId, queued, opts)
-      steerRunId = bind.steerRunId
       const result = promoteQueuedMessageToSteer(items, itemId, bind)
       promotedRunId = result.item.runId
-      if (!promotedRunId) {
-        item = result.item
-        return result.items
-      }
+      if (!promotedRunId) return result.items
       const { runId: _runId, ...steer } = result.item
-      item = steer
       return result.items.map((entry) => (entry.id === steer.id ? steer : entry))
     }
     if (this.queueStore) {
@@ -13421,21 +13466,11 @@ export class OrchestratorService extends EventEmitter {
     } else {
       session.queue = promote(session.queue)
     }
-    if (joinsOnStart) {
-      this.emitQueueUpdated(threadId, session.queue)
-      return { ok: true }
-    }
-    this.cancelQueuedRuns([promotedRunId])
-    if (
-      !localActive &&
-      externalActive &&
-      this.isThreadLeaseHeldExternally(threadId, session.executionLease?.owner.token)
-    ) {
-      this.emitQueueUpdated(threadId, session.queue)
-      return { ok: true }
-    }
-
-    return { ok: this.deliverPromotedItem(session, item!, steerRunId) }
+    if (!joinsOnStart) this.cancelQueuedRuns([promotedRunId])
+    // The row is the steer: the turn's delivery (here, or in the process that runs the turn) takes it from the queue.
+    this.emitQueueUpdated(threadId, session.queue)
+    this.emit('turn-steered', { threadId, text: session.queue.find((entry) => entry.id === itemId)?.content ?? '' })
+    return { ok: true }
   }
 
   /**
@@ -13478,34 +13513,26 @@ export class OrchestratorService extends EventEmitter {
    * any others sent now meanwhile, and joins the turn the moment it runs. It does not wait for that turn to end.
    */
   private steerWhenStarted(session: ThreadSession, itemId: string, expectedRevision?: string): SendNowOutcome {
-    const order = (items: QueuedMessage[]): QueuedMessage[] => {
-      assertQueueRevision(items, expectedRevision)
-      return this.placedToJoinOnStart(session, items, itemId, runId)
-    }
     const runId = this.steerTarget(session)
-    session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, order) : order(session.queue)
-    session.steerOnStart.push(itemId)
+    if (!runId) return this.sendNowAfterTurn(session, itemId, expectedRevision)
+    const bind = (items: QueuedMessage[]): QueuedMessage[] => {
+      assertQueueRevision(items, expectedRevision)
+      return this.boundToRun(items, itemId, runId)
+    }
+    session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, bind) : bind(session.queue)
     this.emitQueueUpdated(session.threadId, session.queue)
     return { ok: true }
   }
 
   /**
-   * `items` with the message first, after the others already waiting to join run `runId` as it starts, and saved with
-   * that run (`steerOnStart`). `limit`: the mode limit the message keeps from here on, narrowed as a promotion narrows it.
+   * `items` with the pending message `itemId` made a steer bound to run `runId`: that run's turn takes it once it runs.
+   * `limit`: the mode limit the message keeps from here on, narrowed as a promotion narrows it.
    */
-  private placedToJoinOnStart(session: ThreadSession, items: QueuedMessage[], itemId: string, runId: string | undefined, limit?: PermissionMode): QueuedMessage[] {
-    const pending = listPendingQueue(items).filter((entry) => !entry.internal)
-    const item = pending.find((entry) => entry.id === itemId)
+  private boundToRun(items: QueuedMessage[], itemId: string, runId: string, limit?: PermissionMode): QueuedMessage[] {
+    const item = listPendingQueue(items).find((entry) => entry.id === itemId && !entry.internal)
     if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
-    const narrowed = limit && item.permissionMode !== limit ? items.map((entry) => (entry.id === itemId ? { ...entry, permissionMode: limit } : entry)) : items
-    // A message already targeted at this run keeps its place while it waits for the Stop hold to lift.
-    const first = new Set(pending.filter((entry) => runId
-      ? entry.steerOnStart?.runId === runId
-      : session.steerOnStart.includes(entry.id)).map((entry) => entry.id))
-    if (first.has(itemId)) return narrowed
-    first.add(itemId)
-    // Saved with the item: the run it joins. Another run that meets it never takes it as a steer.
-    return markSteerOnStart(reorderQueuedMessages(narrowed, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)]), itemId, runId)
+    // A run the item owned is cancelled once the turn reads it (`consumeSteers`); until then it may still need it.
+    return promoteQueuedMessageToSteer(items, itemId, { steerRunId: runId, ...(limit ? { permissionMode: limit } : {}) }).items
   }
 
   /** Whether the session's turn is not set up far enough to have bound its mode: it does not run yet, or has no binding. */
@@ -13513,21 +13540,6 @@ export class OrchestratorService extends EventEmitter {
     const runId = session.activeTurn?.runId
     if (!session.activeTurn) return true
     return Boolean(runId && !this.runEngine.bindingForRun(runId))
-  }
-
-  /**
-   * Whether a message with a mode limit waits to join run `runId` once its mode is known, in the saved queue (another
-   * process may have placed it there).
-   */
-  private limitedSteerWaits(session: ThreadSession, runId: string): boolean {
-    let items: QueuedMessage[]
-    try {
-      items = this.queueStore ? this.queueStore.list(session.threadId) : session.queue
-    } catch (error) {
-      logDebug('OrchestratorService', 'could not read the queue for messages waiting for the turn\'s mode', error, { threadId: session.threadId })
-      return false
-    }
-    return items.some((item) => item.state === 'pending' && !item.heldAfterStop && Boolean(item.permissionMode) && item.steerOnStart?.runId === runId)
   }
 
   /**
@@ -13541,85 +13553,6 @@ export class OrchestratorService extends EventEmitter {
     const active = engine.getActiveRun(threadId)
     if (!active || (opts?.expectedRunId !== undefined && opts.expectedRunId !== active.runId)) return undefined
     return engine.bindingForRun(active.runId) ? undefined : active.runId
-  }
-
-  /**
-   * Hides the transcript copies of queued messages a turn was handed but never read. Each runs again as a turn of
-   * its own, whose prompt shows it; the copy inside the ended turn would show it twice. A steer that came with no item
-   * (an agent's) keeps its copy: its follow-up is an internal turn whose prompt is not shown.
-   */
-  private withdrawSteerEchoes(session: ThreadSession, entries: SteerEntry[]): void {
-    const echoes = new Set(entries.filter((entry) => entry.itemId && entry.echoId).map((entry) => entry.echoId!))
-    if (!echoes.size) return
-    let changed = false
-    session.messages.forEach((message, index) => {
-      if (!echoes.has(message.id) || message.hidden) return
-      session.messages[index] = { ...message, hidden: true }
-      changed = true
-    })
-    if (!changed) return
-    this.sessionAls.run(session, () => this.persist(true))
-    this.emitThreadMessages(session.threadId, session.messages, true)
-  }
-
-  /**
-   * A held steer's transcript copies stay after the newest row of the turn (docs/design/steer-and-interruptions.md
-   * §2.10): the reply the agent writes while the steer waits (a strict release's text, a tool row) reads above the
-   * Steer block, and the block sits where the steer went in once it does. Rows that only grow in place (the reply being
-   * streamed when the steer was sent) stay above it. The copies keep their order; nothing moves while they are already
-   * last.
-   */
-  private keepHeldEchoesLast(session: ThreadSession, entries: readonly SteerEntry[]): void {
-    const echoIds = new Set(entries.flatMap((entry) => (entry.echoId ? [entry.echoId] : [])))
-    const itemIds = new Set(entries.flatMap((entry) => (entry.itemId ? [entry.itemId] : [])))
-    if (!echoIds.size && !itemIds.size) return
-    const isEcho = (message: ChatMessage): boolean =>
-      message.role === 'user' && message.steered === true && !message.hidden && (echoIds.has(message.id) || (message.steerItemId !== undefined && itemIds.has(message.steerItemId)))
-    const echoes = session.messages.filter(isEcho)
-    if (!echoes.length) return
-    const time = (message: ChatMessage): number => Date.parse(message.timestamp) || 0
-    // Windows order rows by their timestamp. Only a row shown at the turn's top level can land below the block: a
-    // subagent's or a background call's rows are drawn nested under their call, wherever their time puts them.
-    const byId = new Map(session.messages.map((message) => [message.id, message]))
-    const newest = session.messages.reduce(
-      (latest, message) => (message.hidden || isEcho(message) || nestedUnderSubagentOrBackground(message, (id) => byId.get(id)) ? latest : Math.max(latest, time(message))),
-      0
-    )
-    // Already after every top-level row: nothing to do.
-    if (echoes.every((message) => time(message) > newest)) return
-    // The copies take times after the newest row's, in their order. They stay where they are in the list (the thread
-    // database keeps rows in their stored order and would write a moved row again), and only they are sent: windows
-    // and Bridge streams re-sort a row whose time changed.
-    const base = Math.max(Date.now(), newest + 1)
-    const stamped = new Map(echoes.map((message, index) => [message.id, { ...message, timestamp: new Date(base + index).toISOString() }]))
-    session.messages = session.messages.map((message) => stamped.get(message.id) ?? message)
-    this.sessionAls.run(session, () => {
-      for (const message of stamped.values()) this.emitMessageUpdated(message)
-      this.persist()
-    })
-  }
-
-  /**
-   * Queued messages handed to a turn that was stopped before it read them: their copies in the turn go, and they are
-   * back first in the queue at once, pending and shown there, in the order they were sent. Nothing runs them until the
-   * person sends or sends now again. Best-effort: a Stop must not fail.
-   */
-  private returnUnreadSteerItems(session: ThreadSession, entries: SteerEntry[]): void {
-    this.withdrawSteerEchoes(session, entries)
-    const ids = [...new Set(entries.flatMap((entry) => (entry.itemId ? [entry.itemId] : [])))]
-    if (!ids.length) return
-    const apply = (items: QueuedMessage[]): QueuedMessage[] => {
-      const steering = ids.filter((id) => items.find((item) => item.id === id)?.state === 'steering')
-      return steering.length ? demoteSteerItems(items, steering, { toFront: true }) : items
-    }
-    try {
-      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, apply) : apply(session.queue)
-      for (const id of ids) session.drainedExternalSteerIds.delete(id)
-      this.emitQueueUpdated(session.threadId, session.queue)
-    } catch (error) {
-      // They stay `steering`; the next drain puts them first.
-      console.warn('messages a stopped turn never read could not go back to the queue', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   private materializeSteerSend(session: ThreadSession, itemId: string): QueuedMessage | undefined {
@@ -13643,7 +13576,7 @@ export class OrchestratorService extends EventEmitter {
   private applyQueuedSendSteer(session: ThreadSession, item: QueuedMessage, steerRunId: string | undefined, tryPromote: boolean): { queueItem: QueuedMessage; steerApplied: boolean } {
     const threadId = session.threadId
     let [queueItem] = this.withQueueWait(threadId, [item])
-    if (item.intent === 'steer' || (!session.activeTurn && queueItem.sendsNext)) return { queueItem, steerApplied: true }
+    if (item.intent === 'steer') return { queueItem, steerApplied: true }
     const takesSteer = session.takesSteer() || (!session.turnAdmitted && !session.activeTurn && !session.stopping && !session.abortRequested)
     if (tryPromote && item.state === 'pending' && !item.heldAfterStop && takesSteer && (!steerRunId || this.steerTarget(session) === steerRunId)) {
       try {
@@ -13700,73 +13633,66 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private clearTurnAdmission(session: ThreadSession, runId: string | undefined, stopped: boolean): void {
-    const legacyIds = session.steerOnStart.splice(0)
     session.turnAdmitted = false
     session.admissionRunId = undefined
     const state = this.turnStates.get(session.threadId)
     if (runId && state?.phase === 'queued' && state.turnId === runId) this.setTurnPhase(session.threadId, 'idle')
     const saved = this.phaseBeforeInput.get(session.threadId)?.state
     if (runId && saved?.phase === 'queued' && saved.turnId === runId) this.phaseBeforeInput.delete(session.threadId)
-
-    if (this.queueStore && session.threadId !== '__unbound__' && (runId || legacyIds.length)) {
-      try {
-        session.queue = this.queueStore.list(session.threadId)
-      } catch (error) {
-        logDebug('OrchestratorService', 'could not read Steer messages after setup ended', error, { threadId: session.threadId })
-      }
-    }
-    const missed = session.queue.filter((item) => item.state === 'pending' &&
-      ((item.steerOnStart && item.steerOnStart.runId === runId) || legacyIds.includes(item.id)))
-    if (!missed.length) return
-    this.emitQueueUpdated(session.threadId, session.queue)
-    if (!stopped && missed.some((item) => !item.heldAfterStop)) session.drainAfterSettle = true
+    // Steers sent to join the run as it started, which it never ran: first in the queue, as the next turn (a Stop's hold
+    // keeps them for the person).
+    if (runId && this.returnRunSteers(session, runId, !stopped) && !stopped) session.drainAfterSettle = true
   }
 
   /**
-   * The turn now runs: the messages sent now while it was set up join it, in the order they were sent. Called again once
-   * the turn has bound its mode: a message with a mode limit waits for that, and the ones sent after it wait with it.
+   * The queued steers bound to run `runId` once its turn can no longer take them (it ended, or never ran): ordinary
+   * messages again, first in the queue in the order they were sent. Returns whether any came back. `followUp` (not
+   * after a Stop): each one with no queued run of its own gets one now (`steer-followup`), in the same write, so the
+   * thread stays held (a subagent's task waits for its answer) until it has run.
    */
-  private deliverSteersOnStart(session: ThreadSession): void {
-    const legacyIds = session.steerOnStart.splice(0)
-    // A Stop reached the turn while it was set up: nothing joins it, and nothing runs them after it, as after a Stop of
-    // a running turn. They wait first in the queue, in the order they were sent, until the person sends again.
-    if (session.activeTurn?.abort.signal.aborted || session.abortRequested || session.stopping) return
-    const runId = session.activeTurn?.runId
-    let items: QueuedMessage[]
+  private returnRunSteers(session: ThreadSession, runId: string, followUp = false): boolean {
+    let returned = false
+    const store = this.runEngine.store
+    const ownRun = (item: QueuedMessage): boolean => {
+      const run = item.runId ? store.getRun(item.runId) : null
+      return Boolean(run && !TERMINAL_RUN_STATUSES.has(run.status))
+    }
+    const back = (items: QueuedMessage[]): QueuedMessage[] => {
+      const ids = new Set(items.filter((item) => item.intent === 'steer' && item.state === 'steering' && item.steerRunId === runId).map((item) => item.id))
+      returned = ids.size > 0
+      if (!returned) return items
+      // All of them were sent into the turn, notices too: they go first, in the order they arrived, behind only a
+      // paused run's continue message.
+      const unrun = demoteSteerItems(items, [...ids])
+      const demoted = followUp
+        ? unrun.map((item) => (ids.has(item.id) && !ownRun(item) ? { ...item, runId: store.createRun({ threadId: session.threadId, source: 'steer-followup' }).runId } : item))
+        : unrun
+      const pending = listPendingQueue(demoted).filter((item) => !item.internal).map((item) => item.id)
+      const continuations = listPendingQueue(demoted).filter((item) => !item.internal && item.continuationOfRunId && !ids.has(item.id)).map((item) => item.id)
+      const front = pending.filter((id) => ids.has(id))
+      return reorderQueuedMessages(demoted, [...continuations, ...front, ...pending.filter((id) => !ids.has(id) && !continuations.includes(id))])
+    }
     try {
-      items = this.queueStore ? this.queueStore.list(session.threadId) : session.queue
+      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, back) : back(session.queue)
     } catch (error) {
-      // The queue drains after the original turn, including Steers that could not join it.
-      logDebug('OrchestratorService', 'could not read Steer messages at turn start', error, { threadId: session.threadId })
-      return
+      // They stay bound to the ended run; the step before the next claim (`returnOrphanedSteers`) puts them first.
+      console.warn('steers of a run that ended could not go back to the queue', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
+      return false
     }
-    const pending = items.filter((item) => item.state === 'pending' && !item.heldAfterStop && (item.steerOnStart
-      ? item.steerOnStart.runId === runId
-      : legacyIds.includes(item.id)))
-    const unbound = this.turnAwaitsBinding(session)
-    for (const { id: itemId, permissionMode } of pending) {
-      if (unbound && permissionMode) break
-      try {
-        this.promoteQueueItem(session.threadId, itemId, { expectedRunId: runId })
-      } catch (error) {
-        // It stays first in the queue and goes as the next turn.
-        console.warn('a message sent now could not join the turn that started', { threadId: session.threadId, itemId, error: error instanceof Error ? error.message : String(error) })
-      }
-    }
+    if (returned) this.emitQueueUpdated(session.threadId, session.queue)
+    return returned
   }
 
   /**
-   * A person's message sent while their stopped turn still ends: it joins the messages sent since the Stop, in the order
-   * they were sent, and that group goes ahead of what was queued before the Stop. They run once the turn has ended.
+   * A person's message sent while their stopped turn still ends: the messages sent since the Stop (the ones the Stop did
+   * not hold) go ahead of what was queued before it, in the order they were sent. They run once the turn has ended;
+   * what the Stop held waits until a turn of the thread starts again.
    */
-  private queueAfterStop(session: ThreadSession, itemId: string): void {
-    session.sentAfterStop.push(itemId)
+  private queueAfterStop(session: ThreadSession): void {
     const order = (items: QueuedMessage[]): QueuedMessage[] => {
-      const pending = listPendingQueue(items).filter((entry) => !entry.internal).map((entry) => entry.id)
-      const first = session.sentAfterStop.filter((id) => pending.includes(id))
-      // The queue drains once the stopped turn has ended, so nothing in it is held for the person any more, nor
-      // after a restart that comes first.
-      return releaseStopHold(reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]))
+      const pending = listPendingQueue(items).filter((entry) => !entry.internal)
+      const sent = pending.filter((entry) => !entry.heldAfterStop).map((entry) => entry.id)
+      return reorderQueuedMessages(items, [...sent, ...pending.filter((entry) => entry.heldAfterStop).map((entry) => entry.id)])
     }
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, order) : order(session.queue)
     this.emitQueueUpdated(session.threadId, session.queue)
@@ -13789,28 +13715,6 @@ export class OrchestratorService extends EventEmitter {
     const toFront = (items: QueuedMessage[]): QueuedMessage[] => (opts?.releaseStopHold ? releaseStopHold(move(items)) : move(items))
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, toFront) : toFront(session.queue)
     this.emitQueueUpdated(session.threadId, session.queue)
-  }
-
-  /**
-   * Hands a promoted item's text to the live turn, with the item's identity, so the turn that reads it
-   * acknowledges the item and a turn that never reads it demotes the item in place. No `await` between the
-   * promotion's queue change and this call: the run it was checked against cannot end in between. A turn that
-   * is not the run the item is bound to refuses the text; the promotion is then reverted.
-   */
-  private deliverPromotedItem(session: ThreadSession, item: QueuedMessage, steerRunId: string | undefined, byAgent = false): boolean {
-    const threadId = session.threadId
-    const steered = !item.inboxIds?.length && this.steerThread(threadId, item.content, undefined, undefined, item.origin?.kind === 'agent' ? item.origin : undefined, item.permissionMode, { id: item.id, ...(steerRunId ? { runId: steerRunId } : {}), ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(item.spoken ? { spoken: true as const } : {}), ...(byAgent ? { byAgent } : {}) }, item)
-    if (steered) {
-      // The item stays queued as steering until the turn's steer drain consumes its content. Dropping it here
-      // would lose the message when the turn is aborted (which discards pendingSteer) before the next drain.
-      this.emitQueueUpdated(threadId, session.queue)
-      return true
-    }
-    // Revert promotion if steer was rejected.
-    if (this.queueStore) session.queue = this.queueStore.mutate(threadId, (disk) => demoteSteerItems(disk, [item.id]))
-    else session.queue = demoteSteerItems(session.queue, [item.id])
-    this.emitQueueUpdated(threadId, session.queue)
-    return false
   }
 
   /**
@@ -13932,8 +13836,6 @@ export class OrchestratorService extends EventEmitter {
     const engine = this.runEngine
     store?.setMessageQueue?.(engine.queue)
     engine.queue.setThreadDirs(store ? (threadId) => this.resolveThreadDir(threadId) ?? undefined : undefined)
-    // A Send now that marks no queued message is stale unless the run's own process forces the hold from memory.
-    engine.setSteerNowLocal((request) => this.steerHolds.get(request.runId)?.forcePending(request.requestId) === true)
   }
 
   /**
@@ -14185,11 +14087,8 @@ export class OrchestratorService extends EventEmitter {
         if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
         else this.scheduleQueueDrain(session)
       }
-      // No `await` since the checks above: the run is still the one the promotion was checked against.
-      if (command.op === 'promote' && delivered) {
-        const promoted = outcome.items.find((entry) => entry.id === delivered!.item.id)
-        if (promoted) this.deliverPromotedItem(session, promoted, delivered.steerRunId, true)
-      }
+      // The promoted row is the steer: the run's delivery takes it from the queue (woken by this commit).
+      if (command.op === 'promote' && delivered) this.emit('turn-steered', { threadId, text: delivered.item.content })
     }
     // The receipt keeps the id of an enqueued message, never its text: the message is shown as it is in the queue now (a retry
     // after a turn took it has only the id). The text of a removed message goes back to the caller once and is in the event.
@@ -15427,7 +15326,7 @@ export class OrchestratorService extends EventEmitter {
     subagentNotice?: SubagentNoticeItem[],
     steered?: boolean,
     origin?: AgentOrigin,
-    steerItemId?: string
+    steerMessageId?: string
   ): ChatMessage {
     const msg: ChatMessage = {
       id: uuidv4(),
@@ -15440,7 +15339,7 @@ export class OrchestratorService extends EventEmitter {
       ...(role === 'user' && mode !== undefined ? { mode: normalizeChatMode(mode) } : {}),
       ...(role === 'user' && subagentNotice?.length ? { subagentNotice } : {}),
       ...(role === 'user' && steered ? { steered: true } : {}),
-      ...(role === 'user' && steered && steerItemId ? { steerItemId } : {}),
+      ...(role === 'user' && steered && steerMessageId ? { steerMessageId } : {}),
       ...(role === 'user' && origin ? { origin } : {})
     }
     this.messages.push(msg)
@@ -15798,9 +15697,6 @@ export class OrchestratorService extends EventEmitter {
         turnStopped = true
       }
     } else if (active && !active.abort.signal.aborted && !(opts?.runId && active.runId && active.runId !== opts.runId)) {
-      // Queued messages sent now that the turn never read go back first in the queue; their copies in it go.
-      this.returnUnreadSteerItems(session, active.pendingSteer)
-      active.pendingSteer = []
       active.abort.abort()
       stopped = true
       turnStopped = true
@@ -15937,11 +15833,9 @@ export class OrchestratorService extends EventEmitter {
     paused = false
   ): void {
     const wasAborted = aborted || turn.abort.signal.aborted
-    // Queued messages handed to this turn that it never read run again as turns of their own: their copies inside
-    // this turn go. A stopped turn's go back first in the queue now (handed back after the Stop, say by a provider
-    // that was still delivering them). Most were handed off as the provider's turn ended (`closeTurnInput`).
-    if (wasAborted) this.returnUnreadSteerItems(session, turn.pendingSteer)
-    const hadUnreadSteers = !wasAborted && this.handOffUnreadSteers(session, turn)
+    // Queued steers this turn never read are ordinary messages again, first in the queue (a stopped turn's stay held
+    // for the person). Most were handed off as the provider's turn ended (`closeTurnInput`).
+    const hadUnreadSteers = this.handOffUnreadSteers(session, turn, wasAborted)
     if (session.activeTurn === turn) session.activeTurn = null
     this.noteQueueWait(session)
     // The agent asked to archive the thread when this turn ends.
@@ -16002,122 +15896,34 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * What a turn that was not stopped was handed and never read goes on as turns of their own, exactly once: a queued
-   * message's copy inside the turn goes and the message is back first in the queue; other texts are queued as
-   * follow-up turns. Returns whether there was anything. Called as the provider's turn ends (`closeTurnInput`), so a steer the
-   * model never read shows as the next turn at once instead of after the turn has saved its answer and checkpoint, and
-   * again as the turn settles.
+   * The turn reads no more queued messages: its delivery closes (a batch the provider never settled is uncertain), and
+   * its run's steers still queued are ordinary messages again, first in the queue, in the order they were sent. After a
+   * Stop they stay held for the person; otherwise they run once the turn settles. A note sent with `attention: none`
+   * alone never starts a turn: its rows go back to wait for the thread's next one. Returns whether any came back.
    */
-  private handOffUnreadSteers(session: ThreadSession, turn: NonNullable<ThreadSession['activeTurn']>): boolean {
-    // A remote turn's steers its provider never took go on with the thread's own.
-    const external = turn.takeExternalSteers?.() ?? []
-    if (external.length) turn.pendingSteer.push(...external)
-    if (turn.pendingSteer.length === 0) return false
-    this.withdrawSteerEchoes(session, turn.pendingSteer)
-    const pending = turn.pendingSteer
-    const carried = turn.carriedSteers ?? []
-    turn.pendingSteer = []
-    turn.carriedSteers = []
-    if (session.threadId !== '__unbound__' && !session.deleted) {
-      const mode = getLastUserChatMode(session.messages) ?? 'agent'
-      // What the turn never read goes on as turns of their own. A steer that carried subagent
-      // results is one turn per steer (it owns its rows and is rebuilt when it runs); the user's
-      // own text is a plain follow-up that nothing rebuilds.
-      // They are queued in the order they arrived.
-      const remaining = [...carried]
-      let plain: string[] = []
-      let plainSpoken = false
-      const flush = (): void => {
-        const leftover = plain.join('\n').trim()
-        const spoken = plainSpoken
-        plain = []
-        plainSpoken = false
-        if (!leftover) return
-        // The follow-up is a queued run from the start, so the thread stays held without memory (a restart included).
-        let runId: string | undefined
-        try {
-          runId = this.runEngine.store.createRun({ threadId: session.threadId, source: 'steer-followup' }).runId
-        } catch {
-          // Without a run the person's text is still queued; the thread is just not held for it.
-        }
-        try {
-          this.enqueueForThread(session.threadId, { content: leftover, mode, ...(spoken ? { spoken: true } : {}) }, { source: 'steer-followup', internal: true, runId })
-        } catch {
-          // Best-effort: settlement must not fail if the follow-up cannot queue.
-          this.cancelQueuedRuns([runId])
-        }
-      }
-      // A promoted queue item the turn never read goes back to being the queued message it was (or, if the
-      // item is gone, is queued again from the entry): the same limits, exactly one turn, in its place.
-      const items = pending.filter((entry) => entry.itemId)
-      if (items.length) this.settleUnreadItems(session, items, mode)
-      for (const steer of pending) {
-        if (steer.itemId) continue
-        const text = steer.text
-        // An agent's steer the turn never read is a turn of its own, never merged into a person's text: it
-        // keeps who sent it, and runs under the sender's mode (not the thread's own, which may be looser).
-        if (steer.origin) {
-          flush()
-          let agentRunId: string | undefined
-          try {
-            agentRunId = this.runEngine.store.createRun({
-              threadId: session.threadId,
-              source: 'steer-followup',
-              outcome: { sentByAgent: true, agentHops: steer.origin.hops ?? 1, ...(steer.origin.chain ? { agentChain: steer.origin.chain } : {}) }
-            }).runId
-          } catch {
-            // Without a run the text is still queued; the thread is just not held for it.
-          }
-          try {
-            this.enqueueForThread(session.threadId, { content: steer.text, mode }, { source: 'steer-followup', internal: true, runId: agentRunId, origin: steer.origin, ...(steer.permissionMode ? { permissionMode: steer.permissionMode } : {}) })
-          } catch {
-            this.cancelQueuedRuns([agentRunId])
-          }
-          continue
-        }
-        // A person's steer from another computer that the turn never read keeps that computer's limit: it is a
-        // turn of its own at no more than the limit, not merged into text that runs at the thread's mode.
-        if (steer.permissionMode) {
-          flush()
-          let limitedRunId: string | undefined
-          try {
-            limitedRunId = this.runEngine.store.createRun({ threadId: session.threadId, source: 'steer-followup' }).runId
-          } catch {
-            // Without a run the text is still queued; the thread is just not held for it.
-          }
-          try {
-            this.enqueueForThread(session.threadId, { content: steer.text, mode, ...(steer.spoken ? { spoken: true } : {}) }, { source: 'steer-followup', internal: true, runId: limitedRunId, permissionMode: steer.permissionMode, ...(steer.sentFrom ? { sentFrom: steer.sentFrom } : {}) })
-          } catch {
-            this.cancelQueuedRuns([limitedRunId])
-          }
-          continue
-        }
-        const at = remaining.findIndex((entry) => entry.text === text)
-        if (at < 0) {
-          plain.push(text)
-          if (steer.spoken) plainSpoken = true
-          continue
-        }
-        flush()
-        const [entry] = remaining.splice(at, 1)
-        // Notes sent with `attention: none` alone never start a turn: they wait for the thread's next one.
-        if (this.quietRowsOnly(entry.inboxIds)) {
-          this.runEngine.inbox.release(entry.inboxIds, entry.effectId)
-          continue
-        }
-        try {
-          this.enqueueCarrying(session.threadId, { content: entry.text, mode }, { source: 'steer-followup', internal: true }, [entry], entry.subagentNotice)
-        } catch {
-          // Settlement must not fail; the rows go back to pending so rule 4 delivers them instead.
-          this.runEngine.inbox.release(entry.inboxIds, entry.effectId)
-        }
-      }
-      flush()
-      for (const entry of remaining) this.runEngine.inbox.release(entry.inboxIds, entry.effectId)
-      // The follow-ups run once the turn settles, a remote turn's too (it does not drain the queue on its own).
-      session.drainAfterSettle = true
+  private handOffUnreadSteers(session: ThreadSession, turn: NonNullable<ThreadSession['activeTurn']>, aborted = false): boolean {
+    turn.delivery?.close()
+    if (!turn.runId || session.threadId === '__unbound__' || session.deleted) return false
+    this.dropQuietSteers(session, turn.runId)
+    const followUp = !aborted && !turn.abort.signal.aborted
+    const back = this.returnRunSteers(session, turn.runId, followUp)
+    if (back && followUp) session.drainAfterSettle = true
+    return back
+  }
+
+  /** Steers of run `runId` that only carry notes sent with `attention: none`: removed, their rows pending again. */
+  private dropQuietSteers(session: ThreadSession, runId: string): void {
+    let dropped: QueuedMessage[] = []
+    const drop = (items: QueuedMessage[]): QueuedMessage[] => {
+      dropped = items.filter((item) => item.intent === 'steer' && item.state === 'steering' && item.steerRunId === runId && item.inboxIds?.length && this.quietRowsOnly(item.inboxIds))
+      return dropped.length ? items.filter((item) => !dropped.includes(item)) : items
     }
-    return true
+    try {
+      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, drop) : drop(session.queue)
+    } catch {
+      return
+    }
+    if (dropped.length) this.releaseQueuedRows(dropped)
   }
 
   /**
@@ -16130,61 +15936,11 @@ export class OrchestratorService extends EventEmitter {
     turn.inputClosed = true
     if (aborted || turn.abort.signal.aborted) return
     try {
-      // The follow-ups are runs that hold the thread's tasks now; the turn no longer does (`hasUnreadSteers`).
+      // The returned messages hold the thread's tasks now; the turn no longer does (`hasUnreadSteers`).
       if (this.handOffUnreadSteers(session, turn)) this.reevaluateHold(session.threadId)
     } catch (error) {
       // What is left is handed off as the turn settles.
       console.warn('unread steers could not be handed off as the provider turn ended', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
-    }
-  }
-
-  /**
-   * Promoted queue items whose text the turn never read. One under the queue lock, so no reader sees a half-way
-   * state: an item still `steering` on disk is demoted (it keeps its origin and permission limit and is no longer bound
-   * to a run); an item that is gone, because an acknowledgement for a drain that was handed back dropped it, is
-   * queued again from its entry with the entry's ceiling and origin. Both go to the front of the queue: they were
-   * sent now, so they run next, not after what was queued behind them. An item that already is a pending or claimed
-   * message is left alone. Each runs exactly once, as a turn of its own narrowed at admission.
-   * Best-effort: settlement must not fail.
-   */
-  private settleUnreadItems(session: ThreadSession, entries: SteerEntry[], mode: ChatMode): void {
-    const threadId = session.threadId
-    const apply = (items: QueuedMessage[]): QueuedMessage[] => {
-      const byId = new Map(items.map((item) => [item.id, item]))
-      const steering = entries.filter((entry) => byId.get(entry.itemId!)?.state === 'steering').map((entry) => entry.itemId!)
-      let next = items
-      // An entry stands for one item, however often it was handed to the turn.
-      const seen = new Set<string>()
-      const requeued: string[] = []
-      for (const entry of entries) {
-        if (byId.has(entry.itemId!) || seen.has(entry.itemId!)) continue
-        seen.add(entry.itemId!)
-        const added = enqueueMessage(next, {
-          // Queued as the steer it was, then demoted with the others below.
-          intent: 'steer',
-          threadId,
-          content: entry.text,
-          // The message as it was: its own chat mode and its images, not the thread's latest mode.
-          mode: entry.mode ?? mode,
-          ...(entry.images?.length ? { images: entry.images } : {}),
-          ...(entry.spoken ? { spoken: true } : {}),
-          source: 'steer-followup',
-          ...(entry.permissionMode ? { permissionMode: entry.permissionMode } : {}),
-          ...(entry.origin ? { origin: entry.origin } : {})
-        })
-        next = added.items
-        requeued.push(added.item.id)
-      }
-      // They were sent now: they go next, ahead of what was queued, in the order they were steered.
-      const back = [...steering, ...requeued]
-      return back.length ? demoteSteerItems(next, back, { toFront: true }) : next
-    }
-    try {
-      if (this.queueStore) session.queue = this.queueStore.mutate(threadId, apply)
-      else session.queue = apply(session.queue)
-      this.emitQueueUpdated(threadId, session.queue)
-    } catch (error) {
-      console.warn('unread promoted steers could not be returned to the queue', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -16223,10 +15979,12 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * `item`: the queue item this steer is (a promotion), and the run it was checked against. A steer for another
-   * run than `item.runId` is refused, so a promotion never reaches a turn it was not checked against.
+   * A steer of the thread's running turn: saved as a steer row of the turn's run (`queue_messages`), which the turn's
+   * delivery takes (`DeliveryController`). An agent's note keeps its sender and the mode it may run in; a notice keeps
+   * the inbox rows it carries (`carried`), which are the row's own while it waits. False when no running turn takes
+   * steers (the caller makes the text a follow-up turn), or the row could not be saved.
    */
-  steerThread(threadId: string | undefined, text: string, subagentNotice?: SubagentNoticeItem[], carried?: { inboxIds: string[]; effectId: string }, origin?: AgentOrigin, permissionMode?: PermissionMode, item?: { id: string; runId?: string; mode?: ChatMode; images?: ChatImageAttachment[]; spoken?: true; byAgent?: boolean }, sender?: TurnSender, opts?: { durable?: boolean; spoken?: true }): boolean {
+  steerThread(threadId: string | undefined, text: string, subagentNotice?: SubagentNoticeItem[], carried?: { inboxIds: string[]; effectId: string }, origin?: AgentOrigin, permissionMode?: PermissionMode, sender?: TurnSender, opts?: { spoken?: true }): boolean {
     const trimmed = text.trim()
     if (!trimmed || !threadId) return false
     // Nothing is steered into a bot's turn: it runs exactly what its dispatch sent.
@@ -16236,78 +15994,41 @@ export class OrchestratorService extends EventEmitter {
         ? this.boundSession
         : this.sessions.get(threadId) ?? null
     // A turn whose provider has finished reads nothing more: the caller makes the text a follow-up turn at once.
-    if (session?.activeTurn && session.takesSteer()) {
-      if (item?.runId && session.activeTurn.runId !== item.runId) return false
-      if (this.answeredAsSteerRefusal(threadId, sender)) return false
-      const spoken = item?.spoken || opts?.spoken ? (true as const) : undefined
-      // An agent's steer is remembered with its sender and the mode it may run in, and a promoted item with its
-      // id and what it carried, so a turn that never reads it runs it as a turn of its own with the same limits.
-      const entry: SteerEntry = {
-        text: trimmed,
-        ...(item ? { itemId: item.id, ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(item.byAgent ? { byAgent: true as const } : {}) } : {}),
-        ...(spoken ? { spoken } : {}),
-        ...(origin ? { origin } : {}),
-        ...(origin || permissionMode ? { permissionMode: permissionMode ?? 'ask' } : {}),
-        ...(sender?.sentFrom ? { sentFrom: sender.sentFrom } : {})
-      }
-      // A person's steer sent where a window's would be a queue item (`opts.durable`: a device's limited steer, a
-      // run-bound `orchestrator.steer`) gets one now, bound to this run: it may wait for a running tool for as long as
-      // the tool runs, and a crash in that time must return it once (`returnOrphanedSteers`) rather than lose it while
-      // its Steer block shows. It still joins the turn at the turn's mode, and the row keeps the device's limit for a
-      // turn of its own; unread at the turn's end it is the queued message a window's steer would be. Plain text steered
-      // in process keeps its own follow-up (a queued run from the start, SPEC §14.7).
-      if (opts?.durable && !item && !origin && !carried && !subagentNotice) {
-        const durable = this.persistItemlessSteer(session, threadId, trimmed, permissionMode, sender, spoken)
-        if (durable) entry.itemId = durable
-      }
-      session.activeTurn.pendingSteer.push(entry)
-      if (carried) {
-        (session.activeTurn.carriedSteers ??= []).push({ ...carried, text: trimmed, subagentNotice })
-        // Marked before the turn can end: from here an unread steer is recoverable (`deliveryFailure`).
-        this.runEngine.inbox.markSteerHeld(carried.inboxIds, carried.effectId)
-      }
-      // Prefer ALS when already inside the turn; otherwise annotate bound if matching.
-      const run = (): void => {
-        // Mid-turn steers share the turn's mode — preserve tracking so the next
-        // real turn does not mistake this UI echo for a legacy agent turn.
-        const currentMode = getLastUserChatMode(this.messages)
-        entry.echoId = this.addMessage('user', trimmed, entry.images, undefined, undefined, currentMode, subagentNotice, true, origin, entry.itemId).id
-      }
-      if (this.sessionAls.getStore()?.threadId === threadId) {
-        run()
-      } else if (this.boundSession.threadId === threadId) {
-        run()
-      } else {
-        this.sessionAls.run(session, run)
-      }
-      this.emit('turn-steered', { threadId, text: trimmed })
-      return true
-    }
-    return false
-  }
-
-  /**
-   * A durable queue row for a person's steer that came with none: added and marked `steering` for the turn's run in one
-   * write, so it is never pending (nothing else runs it) and never needs a run of its own. Returns its id, or undefined
-   * when there is no thread store, no engine run, or the write fails (the steer then lives in memory, as before).
-   */
-  private persistItemlessSteer(session: ThreadSession, threadId: string, text: string, permissionMode?: PermissionMode, sender?: TurnSender, spoken?: true): string | undefined {
-    const runId = session.activeTurn?.runId
-    const queue = this.queueStore
-    if (!queue || threadId === '__unbound__' || !runId) return undefined
+    const runId = session?.takesSteer() ? session.activeTurn?.runId : undefined
+    if (!session || !runId) return false
+    if (this.answeredAsSteerRefusal(threadId, sender)) return false
+    const engine = this.runEngine
     try {
-      let id: string | undefined
-      session.queue = queue.mutate(threadId, (items) => {
-        const added = enqueueMessage(items, { threadId, content: text, intent: 'steer', source: 'steer', ...(spoken ? { spoken: true } : {}), ...(permissionMode ? { permissionMode } : {}), sentFrom: sender?.sentFrom, localSender: sender?.localSender })
-        const promoted = promoteQueuedMessageToSteer(added.items, added.item.id, { steerRunId: runId })
-        id = promoted.item.id
-        return promoted.items
+      let saved: QueuedMessage | undefined
+      engine.store.db.transaction(() => {
+        session.queue = engine.queue.mutate(threadId, (items) => {
+          const added = enqueueMessage(items, {
+            threadId,
+            content: trimmed,
+            intent: 'steer',
+            steerRunId: runId,
+            source: 'steer',
+            mode: getLastUserChatMode(session.messages) ?? 'agent',
+            ...(opts?.spoken ? { spoken: true } : {}),
+            ...(origin ? { origin } : {}),
+            ...(origin || permissionMode ? { permissionMode: permissionMode ?? 'ask' } : {}),
+            ...(carried ? { inboxIds: carried.inboxIds, inboxEffectId: carried.effectId, ...(subagentNotice?.length ? { subagentNotice } : {}) } : {}),
+            sentFrom: sender?.sentFrom,
+            localSender: sender?.localSender
+          })
+          saved = added.item
+          return added.items
+        })
+        // The rows are the steer's own while it waits: a turn that never reads it leaves a queued message that owns them.
+        if (carried && saved) engine.inbox.redirectDelivery(carried.inboxIds, queueOwner(saved.id), carried.effectId)
       })
-      return id
     } catch (error) {
-      console.warn('a steer could not be saved with the queue; it waits in memory only', { threadId, error: error instanceof Error ? error.message : String(error) })
-      return undefined
+      console.warn('a steer could not be saved for the running turn; it becomes a turn of its own', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return false
     }
+    this.emitQueueUpdated(threadId, session.queue)
+    this.emit('turn-steered', { threadId, text: trimmed })
+    return true
   }
 
   /**
@@ -16346,7 +16067,7 @@ export class OrchestratorService extends EventEmitter {
       }
       return { steered: false, queued: true, item }
     }
-    if (this.steerThread(threadId, text, undefined, undefined, undefined, opts?.permissionMode, undefined, opts, { durable: Boolean(opts?.permissionMode), ...(opts?.spoken ? { spoken: true } : {}) })) {
+    if (this.steerThread(threadId, text, undefined, undefined, undefined, opts?.permissionMode, opts, opts?.spoken ? { spoken: true } : undefined)) {
       return { steered: true, queued: false }
     }
     // The turn's answer is complete and it only saves it now: the text is the next turn, first in the queue, with the
@@ -16689,10 +16410,10 @@ export class OrchestratorService extends EventEmitter {
       const replayed = { runId: result.runId, sequence: result.sequence, replayed: true }
       if (result.steerDeliveredRunId)
         return { message: '', actions: [], ...replayed, accepted: true, runId: result.steerDeliveredRunId, steerApplied: true }
-      if (result.steerItemId && this.threadStore) {
-        const item = this.materializeSteerSend(session, result.steerItemId)
+      if (result.steerMessageId && this.threadStore) {
+        const item = this.materializeSteerSend(session, result.steerMessageId)
         if (!item) return this.steerSendAlreadySettled(threadId, clientRequestId, replayed)
-        const { queueItem, steerApplied } = this.applyQueuedSendSteer(session, item, item.steerOnStart?.runId, Boolean(item.steerOnStart) && !result.heldByPause)
+        const { queueItem, steerApplied } = this.applyQueuedSendSteer(session, item, item.steerRunId, item.intent !== 'steer' && !result.heldByPause)
         if (!session.isTurnRunning() && !item.heldAfterStop) this.scheduleQueueDrain(session)
         return {
           message: '', actions: [], queued: true, queueItem, ...replayed,
@@ -16708,7 +16429,7 @@ export class OrchestratorService extends EventEmitter {
         )
         if (item) {
           const [queueItem] = this.withQueueWait(threadId, [item])
-          return { message: '', actions: [], queued: true, queueItem, ...(result.heldByPause ? { heldByPause: true } : {}), ...(queueItem.sendsNext || item.intent === 'steer' ? { steerApplied: true } : {}), ...replayed }
+          return { message: '', actions: [], queued: true, queueItem, ...(result.heldByPause ? { heldByPause: true } : {}), ...(item.intent === 'steer' ? { steerApplied: true } : {}), ...replayed }
         }
       }
       // A replay of a send whose turn is still live waits for the same result (SPEC §12.7).
@@ -16734,7 +16455,7 @@ export class OrchestratorService extends EventEmitter {
       return { message: '', actions: [], ...(workflowRun ? { workflowRun } : {}), ...replayed }
     }
     const run = { runId: result.runId, sequence: result.sequence }
-    const steerItemId = result.steerItemId
+    const steerMessageId = result.steerMessageId
     const heldByPause = Boolean(result.heldByPause)
     if (opts?.sentFrom) this.recordSentFrom(threadId, run.runId, opts.sentFrom.node)
     // This message ended a usage-limit pause (it is a person's): the continue message that waited for the
@@ -16781,8 +16502,8 @@ export class OrchestratorService extends EventEmitter {
         this.cancelOrphanedAdmission(run.runId, busy.message, { refused: true })
         throw busy
       }
-      if (steerItemId) this.touchUserActivityAndNotify(threadId)
-      const item = steerItemId ? this.materializeSteerSend(session, steerItemId) : this.enqueueForThread(threadId, input, {
+      if (steerMessageId) this.touchUserActivityAndNotify(threadId)
+      const item = steerMessageId ? this.materializeSteerSend(session, steerMessageId) : this.enqueueForThread(threadId, input, {
         source: opts?.source,
         ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
         runId: run.runId,
@@ -16813,7 +16534,7 @@ export class OrchestratorService extends EventEmitter {
       if (this.isStopping(threadId) && !item.heldAfterStop && !opts?.forceQueue && !opts?.agent && !opts?.delegation && !opts?.schedule && !opts?.bindDelivery && !reuseLastUser &&
         opts?.source !== 'wake' && !externalLease && !waitingOnUser && !heldByPause && !heldByCompaction) {
         try {
-          this.queueAfterStop(session, item.id)
+          this.queueAfterStop(session)
         } catch (error) {
           logDebug('OrchestratorService', 'a message sent after a Stop could not go first', error, { threadId })
         }
@@ -16994,8 +16715,6 @@ export class OrchestratorService extends EventEmitter {
       if (opts?.queueItemId) this.releaseSessionClaim(session, opts.queueItemId, opts.claimOwnerToken)
       if (opts?.admissionHeld) {
         session.turnAdmitted = false
-        // Messages sent now while this admission was set up stay first in the queue and drain from there.
-        session.steerOnStart = []
         session.admissionRunId = undefined
         session.abortRequested = false
         this.effectWorker?.notify()
@@ -17020,7 +16739,6 @@ export class OrchestratorService extends EventEmitter {
     if (!session.abortRequested) {
       session.stopping = false
       session.stoppedBy = undefined
-      session.sentAfterStop = []
     }
     let turnResponse: OrchestratorResponse | undefined
     let turnFailure: unknown
@@ -17061,7 +16779,6 @@ export class OrchestratorService extends EventEmitter {
       this.clearTurnAdmission(session, opts?.runId, stoppedAtSettle)
       session.abortRequested = false
       session.stopping = false
-      session.sentAfterStop = []
       this.endSwitchedProvider(session)
       this.effectWorker?.notify()
       // Post-turn drains are deferred to here: while admission is held the drain would see a
@@ -17261,7 +16978,7 @@ export class OrchestratorService extends EventEmitter {
     opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; suppressAutoQueueDrain?: boolean; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
   ): Promise<OrchestratorResponse> {
     if (!this.workflowChat) throw new Error('Workflow command execution is unavailable')
-    const turn = { abort: turnAbort, pendingSteer: [] as SteerEntry[] }
+    const turn: ActiveTurnControl = { abort: turnAbort }
     const abort = () => turn.abort.abort()
     if (opts?.externalSignal?.aborted) abort()
     else opts?.externalSignal?.addEventListener('abort', abort, { once: true })
@@ -17700,7 +17417,6 @@ export class OrchestratorService extends EventEmitter {
     this.noteSetupOutcome(session.threadId, opts?.runId, true)
     // Pull any messages peers enqueued before we started.
     this.refreshSessionQueueFromDisk(session)
-    session.drainedExternalSteerIds.clear()
 
     const userContent = request.content
     const mode = request.mode
@@ -17922,14 +17638,7 @@ export class OrchestratorService extends EventEmitter {
       }, turnStartSha, turnStartCheck)
     }
     turnBoundaryMark(session.threadId, 'beginTurn')
-    const externalDrain = opts?.bot ? undefined : opts?.externalDrainSteer
-    const turn: ActiveTurnControl = {
-      abort: turnAbort,
-      pendingSteer: [] as SteerEntry[],
-      runId: engineRunId,
-      // A bot turn's notes wait for its dispatch's end on their own (`botSteerSource`); a remote turn's would be lost.
-      ...(externalDrain ? { takeExternalSteers: () => takeAllExternalSteers(externalDrain) } : {})
-    }
+    const turn: ActiveTurnControl = { abort: turnAbort, runId: engineRunId }
     // A turn has no limit on its total time; one whose runtime says nothing for `TURN_STALL_MS` is hung and ends as failed.
     let stallWatch: TurnProgressWatch | undefined
     const turnAuthority = session.executionLease ? new TaskWriterAuthority(session.executionLease) : undefined
@@ -18014,7 +17723,6 @@ export class OrchestratorService extends EventEmitter {
     if (this.threadStore?.getThread(session.threadId)?.archiveKept) this.threadStore.setThreadArchiveKept(session.threadId, undefined)
     // Authoritative turn lifecycle boundary (includes queue/background turns).
     this.emit('turn-started', { threadId: session.threadId })
-    if (session.steerOnStart.length || session.queue.some((item) => item.steerOnStart?.runId === turn.runId)) this.deliverSteersOnStart(session)
 
     const stagedApplets: AppletSubmission[] = []
     /** Files the model handed the person this turn (`files_attach`): the turn's last reply keeps them, however it ends. */
@@ -18190,8 +17898,10 @@ export class OrchestratorService extends EventEmitter {
       })
       this.persist(true)
     }
-    // The turn's steer hold, once its provider is known; the turn's end clears it.
-    let turnHold: { hold: SteerHold; runId?: string } | undefined
+    // The turn's delivery of queued messages, once its provider is known; the turn's end closes it.
+    let turnDelivery: DeliveryController | undefined
+    // Calls of the turn that wait for a person's answer (`TurnSink.toolAwaiting`).
+    const turnAwaitingPerson = new Set<string>()
     // The hosting run as its native helpers' mirror threads follow it; absent on a runtime Mousse does not mirror.
     let mirroredRun: MirroredRun | undefined
     try {
@@ -18235,9 +17945,6 @@ export class OrchestratorService extends EventEmitter {
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
       turnTimingMark(session.threadId, 'bind')
-      // Its mode is known now: the messages with a mode limit sent now while it was set up join it (with the ones sent
-      // after them).
-      if (session.activeTurn === turn && this.limitedSteerWaits(session, engineRunId)) this.deliverSteersOnStart(session)
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
       const contextSettings = normalizeContextSettings(this.settingsStore.get().context)
       // Every thread turn is admitted to its task tree's browser grant, so a subagent on another runtime still finds the
@@ -18298,134 +18005,14 @@ export class OrchestratorService extends EventEmitter {
         ...(planning.failed && !planning.nativeFork ? { handoffUnplanned: true } : {}),
         signal: turn.abort.signal
       }
-      // Every drain is remembered under its own token until the provider has accepted the text, so a drain
-      // the provider hands back restores exactly what that drain took, whatever was drained since, and an
-      // acceptance acknowledges exactly that drain's items. Tokens are unique to this turn: another turn's
-      // token is never mistaken for one of these.
-      const drained = new Map<string, { entries: SteerEntry[]; carried: NonNullable<ActiveTurnControl['carriedSteers']> }>()
-      // Drains the provider took (`steerTaken`) and has not reported read: still restorable whole, and accepted by token.
-      const takenDrains = new Map<string, { entries: SteerEntry[]; carried: NonNullable<ActiveTurnControl['carriedSteers']> }>()
-      // Drains the turn accepted (text saved, rows dropped): the model has them.
-      const acceptedDrains = new Set<string>()
-      // An acceptance with no token (`steerAccepted`, `nativeMessages`) saves every drained item: every taken drain is
-      // accepted with it.
-      /** A bot turn's own steers among `entries` were read: its engine marks them delivered, once. */
-      const botSteersRead = (entries: readonly SteerEntry[]): void => {
-        for (const entry of entries) if (entry.botSteer) opts?.bot?.steer?.accepted(entry.botSteer)
-      }
-      const acceptTakenDrains = (): void => {
-        for (const [token, entry] of takenDrains) {
-          acceptedDrains.add(token)
-          hold.accepted(token)
-          botSteersRead(entry.entries)
-        }
-        takenDrains.clear()
-      }
-      const drainScope = `${turnId}:${randomUUID().slice(0, 8)}`
-      let drains = 0
-      let returnedAhead = 0
-      // The steer hold (docs/design/steer-and-interruptions.md §2.2): a person's steer waits for a foreground tool and
-      // goes in once it has its result. A remote source that cannot be read without taking keeps the whole turn on the
-      // behaviour from before the hold: the peek could not see its steers.
       const assembler = this.transcript
-      // The instance's release: its own measured window, and strict where it asked for it or no window was measured.
-      const release = steerReleaseWindow(instance.caps, this.settingsStore.get().runs.steerRelease?.[instance.instanceId])
-      const hold = new SteerHold({
-        caps: opts?.externalDrainSteer && !opts.externalPeekSteer ? { ...instance.caps, steerBoundary: 'none' } : instance.caps,
-        strict: release.strict,
-        // A question Mousse itself asks (`question_ask`, an approval) holds a steer as a provider's does: while one waits,
-        // Mousse's own calls that ask the person are not foreground tools, and `asking` holds the steer instead.
-        foreground: (waiting) => assembler.foregroundTools(waiting, this.mousseCallsAskingPerson(session.threadId)),
-        openCalls: (waiting) => assembler.openCalls(waiting, this.mousseCallsAskingPerson(session.threadId)),
-        callLabel: (callId) => assembler.callLabel(callId),
-        // Such a question, asked by one of the turn's own calls, means the turn waits for a person, as a provider's own
-        // does: the steer waits for their answer, and never gives it. A question a subagent's call asks does not count.
-        asking: () => {
-          const asksPerson = this.mousseCallsAskingPerson(session.threadId)
-          return asksPerson !== undefined && assembler.ownCallMayAsk(asksPerson)
-        },
-        settleMs: this.steerSettleMs ?? release.settleMs,
-        ...(this.steerHoldLimitMs !== undefined ? { holdLimitMs: this.steerHoldLimitMs } : {}),
-        ...(this.steerWaitsForOutput !== undefined ? { waitsForOutput: this.steerWaitsForOutput } : {}),
-        // A bot's note waits for a compaction only so long: one whose end is never reported never holds it to the end.
-        ...(opts?.bot?.steer ? { compactionLimitMs: BOT_COMPACTION_HOLD_MS } : {})
-      })
-      this.steerHolds.set(engineRunId, hold)
-      turnHold = { hold, runId: engineRunId }
       // The runtime's own helpers are mirrored as watch-only threads as its events arrive (docs/plans/tool-api.md §2.7).
       mirroredRun = this.nativeMirrors.beginRun({ hostThreadId: session.threadId, runId: engineRunId, driver: binding.driver, instanceId: binding.instanceId, sessionEpoch: nativeSessionEpoch(binding) })
-      // A bot's notes reach its turn as it works on a runtime that takes steers; on one that does not, they wait for the
-      // dispatch's end, as before. Attached once the turn is set up and its runtime is called (not at its first output:
-      // a runtime that says nothing until its reply takes steers all along). A note taken while it was still being set up
-      // would be reported as sent, then lost if setting up failed.
-      let botSteerAttached = !(opts?.bot?.steer && opts.externalDrainSteer && instance.caps.steer !== 'queue_only')
-      const attachBotSteer = (): void => {
-        if (botSteerAttached) return
-        botSteerAttached = true
-        opts?.bot?.steer?.attached()
-      }
-      const steerKeys = new WeakMap<SteerEntry, string>()
-      let steerKeySeq = 0
-      // An entry's identity in a hold: its queue item, or one it keeps for as long as it exists (a hand-back restores the
-      // same entry, so the hold it left resumes).
-      const keyOf = (entry: SteerEntry): string => {
-        if (entry.itemId) return entry.itemId
-        let key = steerKeys.get(entry)
-        if (!key) steerKeys.set(entry, (key = `entry:${++steerKeySeq}`))
-        return key
-      }
-      /** The entries the last peek saw, for the transcript copies of a held batch (`keepHeldEchoesLast`). */
-      let pendingEntries: SteerEntry[] = []
-      /** What a drain now would take, without taking it: a remote turn's steers, then the thread's own. */
-      const pendingFacts = (): PendingSteerFacts | undefined => {
-        const raw = opts?.externalPeekSteer?.()
-        const external: SteerEntry[] = typeof raw === 'string' ? (raw.trim() ? [{ text: raw.trim() }] : []) : (raw ?? [])
-        // The journal is read only while a steer is held: a Send now names a hold windows were shown.
-        const own = this.peekSteerForSession(session, turn)
-        const notices = new Set((turn.carriedSteers ?? []).map((entry) => entry.text.trim()))
-        const entries = [
-          ...external.map((entry, index) => ({ entry, key: entry.itemId ?? steerKeys.get(entry) ?? `remote:${index}:${entry.text.trim()}` })),
-          ...own.map((entry) => ({ entry, key: keyOf(entry) }))
-        ].filter(({ entry }) => entry.text.trim())
-        pendingEntries = entries.map(({ entry }) => entry)
-        if (entries.length === 0) return undefined
-        return {
-          person: entries.some(({ entry }) => steersAsPerson(entry) && !notices.has(entry.text.trim())),
-          keys: entries.map(({ key }) => key),
-          itemIds: [...new Set(entries.flatMap(({ entry }) => (entry.itemId ? [entry.itemId] : [])))]
-        }
-      }
-      /**
-       * The decision for what is pending now. While it is `hold`, windows show what the steer waits for; a Send now
-       * request for the hold (a queue item's `steerNow`, or one made in this process) forces it once.
-       */
-      const decideSteer = (): { delivery: SteerDelivery; holdGeneration?: number; forced: boolean; forcedBy?: 'send_now' | 'limit' } | undefined => {
-        const facts = pendingFacts()
-        if (!facts) {
-          hold.clear()
-          this.setHeldSteer(session.threadId, undefined)
-          return undefined
-        }
-        let decision = hold.decide(facts)!
-        if (hold.adopted) {
-          // Windows show the wait line and Send now only for a person's steer: an agent's steer or a notice that waits for
-          // a tool is never forced (§2.2), so a click on it would do nothing.
-          if (decision.delivery === 'hold') {
-            const shown = hold.hold(facts, decision.tools, engineRunId)
-            // A steer that waits only for the model's first words is not shown as waiting: nothing runs to stop.
-            this.setHeldSteer(session.threadId, facts.person && !decision.quietOnly ? shown : undefined)
-            // What the agent writes while the steer waits reads above it: the Steer block stays after the newest row,
-            // so it sits where the steer went in once it does.
-            this.keepHeldEchoesLast(session, pendingEntries)
-          }
-          this.collectSteerNow(session, engineRunId, hold)
-          const settled = hold.settleForces(facts.person)
-          if (settled.applied.length || settled.stale.length) this.settleSteerNow(session, engineRunId, settled)
-          if (settled.applied.length) decision = hold.decide(facts)!
-        }
-        if (decision.delivery !== 'hold') this.setHeldSteer(session.threadId, undefined)
-        return { delivery: decision.delivery, forced: decision.forced, ...(decision.forcedBy ? { forcedBy: decision.forcedBy } : {}), ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) }
-      }
+      // The turn's single delivery path for queued steers, notes and notices (`DeliveryController`). Nothing is offered
+      // until the adapter registers; a bot's notes join it as an in-process source.
+      const delivery = this.createDelivery(session, engineRunId, instance.caps, assembler, turnAwaitingPerson, opts?.bot?.steer)
+      turn.delivery = delivery
+      turnDelivery = delivery
       // The turn's own thread and async context, whichever context the runtime calls from (`inTurn`). A late call,
       // made while a newer turn runs in the thread, would land in that turn's rows: it is dropped.
       let outputNotified = false
@@ -18435,8 +18022,9 @@ export class OrchestratorService extends EventEmitter {
         try { opts.bot.modelOutput() }
         catch (error) { console.warn('A bot work update could not be confirmed; it will be carried again.', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) }) }
       }
-      // Calls that wait for a person's answer (an approval inside the runtime): no progress is due meanwhile.
-      const awaitingPerson = new Set<string>()
+      // Calls that wait for a person's answer (an approval inside the runtime): no progress is due meanwhile, and nothing
+      // is delivered into the turn.
+      const awaitingPerson = turnAwaitingPerson
       stallWatch = watchTurnProgress({
         ...this.turnStall,
         waiting: () => awaitingPerson.size > 0 || this.questions.listPendingForThread(session.threadId).length > 0,
@@ -18449,12 +18037,10 @@ export class OrchestratorService extends EventEmitter {
       const sinkCalls = this.inTurn<TurnSink>(session, turn, turnId, 'sink', {
         text: (event) => {
           if (event.content) confirmBotOutput()
-          hold.modelOutput(event.phase)
           this.handleStreamingTextEvent(event)
         },
         thinking: (event) => {
           if (event.content) confirmBotOutput()
-          hold.modelOutput(event.phase)
           this.handleStreamingThinkingEvent(event)
         },
         tool: (event) => {
@@ -18463,19 +18049,14 @@ export class OrchestratorService extends EventEmitter {
           this.handleStreamingToolEvent(event)
           // A native helper's call is written to its mirror's log too; the hosting thread's log is unchanged.
           mirroredRun?.tool(event)
-          // After the assembler: the call's row is open (or closed) when the window restarts. Only the turn's own calls
-          // restart it (§2.3): a subagent's or a background call's events say nothing about the turn's next tool.
-          if (assembler.ownsForegroundCall(event.callId)) hold.toolEvent()
-          // The model's own call that holds nothing (a wait, a native subagent): it is writing.
-          else if (event.phase === 'start' && !event.parentCallId) hold.otherCall()
+          // After the assembler: the call's row is open (or closed) when the delivery decides again.
+          delivery.wake()
         },
         toolAwaiting: (callId, waiting) => {
           if (waiting) awaitingPerson.add(callId)
           else awaitingPerson.delete(callId)
-          hold.awaiting(callId, waiting)
+          delivery.wake()
         },
-        boundary: (at) => hold.boundary(at),
-        providerTurn: () => hold.providerTurn(),
         nativeMessages: (nativeMessages, checkpoint) => {
           nativeCheckpointed = true
           // A completed-turn measurement becomes stale as soon as the live loop
@@ -18483,28 +18064,17 @@ export class OrchestratorService extends EventEmitter {
           // response supplies a new authoritative prompt measurement.
           this.clearLastTurnUsage()
           this.commitActiveNativeMessages(handoffs && !checkpoint ? handoffs.canonical(nativeMessages) : nativeMessages, checkpoint)
-          if (session.drainedExternalSteerIds.size > 0) {
-            this.nativeContext = {
-              ...this.nativeContext,
-              acceptedSteerItemIds: Array.from(new Set([
-                ...(this.nativeContext.acceptedSteerItemIds ?? []),
-                ...session.drainedExternalSteerIds
-              ]))
-            }
-          }
           this.persist(true)
           // The fork or merge-back history this turn was handed is canonical now (SPEC §16.2).
           handoffs?.committed()
-          this.acknowledgeDrainedSteers(session)
-          acceptTakenDrains()
           if (session.executionLease) {
             heartbeatExecutionLease(session.executionLease)
           }
         },
         compaction: (phase) => {
-          // A person's steer waits for a compaction the provider runs inside the turn ("Waits for compaction").
+          // Nothing goes into the turn while the provider compacts its context ("Waiting for compaction").
           providerCompacted = true
-          hold.compacting(phase === 'start')
+          delivery.setCompacting(phase === 'start')
           onCompaction(phase)
           opts?.bot?.steer?.compacting?.(phase === 'start')
           // A bot's turn gets its memory pack and its job's brief again right after (at the next safe point).
@@ -18526,7 +18096,6 @@ export class OrchestratorService extends EventEmitter {
           providerProgress = true
           answeredAt = Date.now()
           runtimeRetried = false
-          attachBotSteer()
           this.setTurnStep(session.threadId, undefined)
           endRetries('recovered')
         },
@@ -18559,67 +18128,6 @@ export class OrchestratorService extends EventEmitter {
           catch (error) { logDebug('OrchestratorService', 'bot turn usage could not be recorded', error, { threadId: session.threadId }) }
         },
         providerRef: (ref) => this.markRun(engineRunId, (engine, id) => { engine.recordProviderRef(id, ref) }),
-        steerAccepted: (text, token) => {
-          // With a token, only that drain is accepted: its text and its items' ids are saved together, then its
-          // rows leave the queue. A drain still outstanding stays unread, so a crash or a Stop brings it back.
-          // A token this turn does not know (another turn's, or one already accepted or handed back) changes nothing.
-          // The drain is found whether or not the provider reported it taken (`steerTaken` moves it to `takenDrains`).
-          const entry = token === undefined ? undefined : drained.get(token) ?? takenDrains.get(token)
-          if (token !== undefined && !entry) {
-            // A provider bug if it happens: worth seeing without debug logging. Ids and counts only, never the text.
-            logWarn('OrchestratorService', 'steer acceptance for an unknown or already settled drain ignored', undefined, {
-              threadId: session.threadId,
-              runId: engineRunId,
-              // The drain token names a drain (`drain-<turn>-N`), not a credential; a key named `token` would be redacted.
-              drain: token,
-              outstandingDrains: drained.size + takenDrains.size,
-              alreadyAccepted: acceptedDrains.has(token),
-              drainsMade: drains
-            })
-            return
-          }
-          // Without a token, every drained item is accepted (correct only while one drain is outstanding).
-          const ids = entry
-            ? [...new Set(entry.entries.flatMap((steer) => (steer.itemId ? [steer.itemId] : [])))]
-            : [...session.drainedExternalSteerIds]
-          // What the model read with the text: this drain's images, or without a token every outstanding drain's.
-          const images = steerImages(entry ? entry.entries : [...drained.values(), ...takenDrains.values()].flatMap((held) => held.entries))
-          if (token !== undefined) {
-            // Settled now: a later hand-back of this drain is ignored, and its token is spent.
-            drained.delete(token)
-            takenDrains.delete(token)
-            acceptedDrains.add(token)
-            hold.accepted(token)
-          hold.accepted(token)
-            botSteersRead(entry!.entries)
-          } else if (opts?.bot?.steer) {
-            // Without a token every drained item is accepted: a bot turn's too.
-            for (const [drainToken, held] of drained) {
-              acceptedDrains.add(drainToken)
-              hold.accepted(drainToken)
-              botSteersRead(held.entries)
-            }
-            drained.clear()
-          }
-          // Keep only the user's words in history (without any per-turn spoken steer instruction).
-          const savedText = entry
-            ? entry.entries.map((steer) => steer.text.trim()).join('\n').trim()
-            : stripSpokenSteerPreamble(text).text
-          // The saved history keeps the images with the text, so a later turn sees them too.
-          this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(savedText, images))
-          this.nativeContext.acceptedSteerItemIds = Array.from(new Set([
-            ...(this.nativeContext.acceptedSteerItemIds ?? []), ...ids
-          ]))
-          this.persist(true)
-          if (token !== undefined) {
-            this.acknowledgeDrainedSteers(session, ids)
-          } else {
-            this.acknowledgeDrainedSteers(session)
-            acceptTakenDrains()
-          }
-          // The model has the steered message and has not answered it yet.
-          this.setTurnStep(session.threadId, { kind: 'waiting' })
-        },
         providerMetrics: (metrics) => {
           promptMetrics = metrics
           if (metrics.usage || metrics.context) lastUsageAt = Date.now()
@@ -18640,128 +18148,21 @@ export class OrchestratorService extends EventEmitter {
       const turnSink = Object.fromEntries(Object.entries(sinkCalls).map(([key, call]) => [key, typeof call === 'function'
         ? (...args: unknown[]): unknown => { watched.progress(); return (call as (...params: unknown[]) => unknown)(...args) }
         : call])) as unknown as TurnSink
-      /** Drains that cut in, with what forced them, for the note at their dispatch (`TurnControl.steerNote`). */
-      const cutDrains = new Map<string, 'send_now' | 'limit' | undefined>()
-      const drainEntry = (drainOpts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined => {
-        // An adapter on the hold takes only what it can deliver now: nothing while a steer is held.
-        let forced = false
-        let forcedBy: 'send_now' | 'limit' | undefined
-        let cutting = false
-        if (drainOpts?.expect !== undefined) {
-          const decision = decideSteer()
-          const expected = Array.isArray(drainOpts.expect) ? drainOpts.expect : [drainOpts.expect]
-          if (!decision || !expected.includes(decision.delivery)) return undefined
-          forced = decision.forced
-          forcedBy = decision.forcedBy
-          cutting = decision.delivery === 'cut'
-        }
-        // A remote turn's steers, then the thread's own (and the durable queue's).
-        const raw = opts?.externalDrainSteer?.()
-        const external: SteerEntry[] = typeof raw === 'string' ? (raw.trim() ? [{ text: raw.trim() }] : []) : (raw ?? [])
-        for (const steer of external) if (steer.itemId) session.drainedExternalSteerIds.add(steer.itemId)
-        const own = this.drainSteerForSession(session, turn)
-        const entries = [...external, ...(own?.entries ?? [])].filter((steer) => steer.text.trim())
-        if (entries.length === 0) return undefined
-        // A spoken steer makes the rest of the turn a spoken one: the voice settings tools are offered from its next call.
-        if (entries.some((steer) => steer.spoken)) this.appToolTurns.update(engineRunId, { spoken: true })
-        const token = `drain-${drainScope}-${++drains}`
-        // Each entry is kept as it was drained, identity and all, so a return restores them whole, never by cutting text apart.
-        drained.set(token, { entries, carried: own?.carried ?? [] })
-        returnedAhead = 0
-        // A person's message must reach the model now; subagent results and an agent's steer may wait for its next step.
-        const notices = new Set((own?.carried ?? []).map((entry) => entry.text.trim()))
-        const cut = entries.some((steer) => steersAsPerson(steer) && !notices.has(steer.text.trim()))
-        // A held batch goes in here: its Steer block moves after what the agent wrote while it waited (since the last poll).
-        if (hold.holdGeneration !== undefined) this.keepHeldEchoesLast(session, entries)
-        // The hold is over; the same steers handed back resume it in the same generation.
-        // The same keys the peek gives each entry (`pendingFacts`), so a hand-back finds its deadline and force again.
-        // Each external entry keeps the key it was held under: handed back, it is one of the turn's own (`keyOf`).
-        const externalKeys = external.map((entry, index) => {
-          const key = entry.itemId ?? steerKeys.get(entry) ?? `remote:${index}:${entry.text.trim()}`
-          if (!entry.itemId) steerKeys.set(entry, key)
-          return key
-        })
-        hold.drained(token, forced, [...externalKeys, ...(own?.entries ?? []).filter((steer) => steer.text.trim()).map(keyOf)], forcedBy)
-        this.setHeldSteer(session.threadId, undefined)
-        // The images go with the text: a steer sent with a screenshot reaches the model with it.
-        const images = steerImages(entries)
-        const rawText = entries.map((steer) => steer.text.trim()).join('\n').trim()
-        // A cut that may end one of the turn's calls says so to the model, which would otherwise read the runtime's
-        // "the user doesn't want…" as a refusal. Only the model reads it: the saved message keeps the user's words.
-        if (cutting) cutDrains.set(token, forcedBy)
-        const note = cutting ? steerCutNote(hold.openCalls(), forcedBy) : undefined
-        const spokenText = entries.some((steer) => steer.spoken) ? withSpokenSteerPreamble(rawText) : rawText
-        const text = note ? `${spokenText}\n\n${note}` : spokenText
-        return { text, token, cut, ...(note ? { note } : {}), ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
-      }
-      // A late drain would take the newer turn's steers into this one: dropped, as a late sink call is.
-      const turnControl = this.inTurn<TurnControl>(session, turn, turnId, 'control', {
-        drainSteer: () => drainEntry()?.text,
-        drainSteerEntry: drainEntry,
-        // Only for a turn on the hold: an adapter without it drains as before the hold, and so does a turn whose remote
-        // source cannot be read without taking (the peek would not see its steers, so they would never be drained).
-        ...(hold.adopted ? {
-          peekSteer: () => {
-            const decision = decideSteer()
-            return decision ? { delivery: decision.delivery, ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) } : undefined
-          },
-          mayCut: (token: string) => hold.mayCut(token),
-          steerNote: (token: string) => (cutDrains.has(token) ? steerCutNote(hold.openCalls(), cutDrains.get(token)) : undefined)
-        } : {}),
-        // Only a note that the provider has the text: the drain is kept, whole, until `steerAccepted` saves it or
-        // `returnSteer` hands it back.
-        steerTaken: (token) => {
-          const entry = token ? drained.get(token) : undefined
-          if (!token || !entry) return
-          drained.delete(token)
-          takenDrains.set(token, entry)
-        },
-        // Text the provider could not give its turn waits for the turn to end, then runs as the next turn.
-        // Rows a steer carried are held again, unread, and follow it into that turn.
-        //
-        // Exactly once: a hand-back must restore the drain's rows, never only its text. A drain the provider took and
-        // never reported read is restored whole, as one it never took: its rows go back first in the queue and its
-        // copy is hidden, so it runs once, as a turn of its own. Handing back only its text would leave its row
-        // `steering`, and the step before each claim (`returnOrphanedSteers`) would run that row as well as the text.
-        // A drain already accepted is never handed back: the model has it.
-        returnSteer: (text, token) => {
-          if (token && acceptedDrains.has(token)) {
-            logWarn('OrchestratorService', 'a steer the turn already accepted was handed back; it is not run again', undefined, {
-              threadId: session.threadId,
-              runId: engineRunId,
-              drain: token,
-              acceptedDrains: acceptedDrains.size
-            })
-            return
-          }
-          const entry = token ? drained.get(token) ?? takenDrains.get(token) : undefined
-          if (token) {
-            drained.delete(token)
-            takenDrains.delete(token)
-          }
-          // Returned drains go ahead of anything steered since, oldest first. A bot turn's own steers go back to its engine,
-          // which offers them again or leaves them for the dispatch's end: never to the thread's queue.
-          const put = (...items: SteerEntry[]): void => {
-            const own = items.filter((item) => !item.botSteer)
-            for (const item of items) if (item.botSteer) opts?.bot?.steer?.handedBack(item.botSteer)
-            turn.pendingSteer.splice(returnedAhead, 0, ...own)
-            returnedAhead += own.length
-          }
-          // Text with no drain of a bot turn is the engine's (unread, it waits there): nothing is queued for it.
-          if (!entry) {
-            if (opts?.bot) return undefined
-            const stripped = stripSpokenSteerPreamble(text)
-            return put({ text: stripped.text, ...(stripped.spoken ? { spoken: true } : {}) })
-          }
-          // The items these entries stand for are not taken: the next acknowledgement must not drop them.
-          for (const steer of entry.entries) if (steer.itemId) session.drainedExternalSteerIds.delete(steer.itemId)
-          // In the order they were drained: the external steers first, then the thread's own.
-          put(...entry.entries)
-          for (const carried of entry.carried) this.runEngine.inbox.unmarkSteerTaken(carried.inboxIds, carried.effectId)
-          turn.carriedSteers = [...entry.carried, ...(turn.carriedSteers ?? [])]
-        },
+      // A late report (made while a newer turn runs in the thread) names a token this turn's delivery no longer holds:
+      // it changes nothing. The delivery's own calls run in the turn's thread and async context.
+      const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
+        register: (adapterDelivery) => delivery.register(adapterDelivery),
+        atBoundary: () => delivery.atBoundary(),
+        providerOwned: (token) => delivery.providerOwned(token),
+        consumed: (token) => delivery.consumed(token),
+        rejected: (token, rejectOpts) => delivery.rejected(token, rejectOpts),
+        uncertain: (token) => delivery.uncertain(token),
+        held: (token) => delivery.held(token)
+      }, { dropLate: false })
+      const turnControl: TurnControl = {
+        delivery: deliveryPort,
         heartbeat: () => this.heartbeatRun(engineRunId)
-      }, { dropLate: true })
+      }
       const onPublishApplet = this.appletStore ? (value: unknown) => {
         if (stagedApplets.length >= 3) throw new Error('Only three applets may be published per response.')
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
@@ -18861,8 +18262,7 @@ export class OrchestratorService extends EventEmitter {
       const previous = this.runEngine.previousBinding(session.threadId, engineRunId, binding.instanceId)
       const attemptOrdinal = this.runEngine.activeAttemptOrdinal(engineRunId)
       let result: Awaited<ReturnType<HarnessGateway['startTurn']>['result']>
-      // The provider is called: the turn's start is logged here, and a bot's notes reach it from now on.
-      attachBotSteer()
+      // The provider is called: the turn's start is logged here.
       turnBoundaryStarted(session.threadId, 'harness')
       turnTimingMark(session.threadId, 'harness')
       // A request that failed on the provider is tried again after a capped, spread-out wait (`turnRetryPlan`), up to
@@ -18902,7 +18302,7 @@ export class OrchestratorService extends EventEmitter {
             retries,
             failingMs: now - failingSince,
             progressed: providerProgress || providerCompacted || nativeCheckpointed || conversationToolsUsed ||
-              drains > 0 || acceptedDrains.size > 0 || takenDrains.size > 0 || attemptInput !== turnInput,
+              delivery.anyOffered || attemptInput !== turnInput,
             sessionKept,
             runtimeRetried,
             bot: Boolean(opts?.bot)
@@ -18994,13 +18394,10 @@ export class OrchestratorService extends EventEmitter {
     } finally {
       // The provider's turn is over: the turn's end is measured from here.
       turnBoundaryReplyDone(session.threadId)
-      // Nothing is held once the provider's turn is over: what is still pending is an unread steer, and the turn's end
-      // handles it like any other (a follow-up turn, or back in the queue after a Stop).
-      if (turnHold) {
-        turnHold.hold.clear()
-        if (turnHold.runId && this.steerHolds.get(turnHold.runId) === turnHold.hold) this.steerHolds.delete(turnHold.runId)
-        this.setHeldSteer(session.threadId, undefined)
-      }
+      // The provider's turn is over: a batch it never settled is uncertain, and a steer still queued for the run is an
+      // unread one, which the turn's end handles like any other (a follow-up turn, or held after a Stop).
+      turnDelivery?.close()
+      if (turn.delivery === turnDelivery) turn.delivery = undefined
       appTurn.drop()
       // A helper whose end the runtime never reported reads unknown, never done.
       mirroredRun?.end()
@@ -19406,117 +18803,6 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Drain local pendingSteer plus any durable external steer-intent items once, as entries.
-   * External steers remain durable until the resulting native context checkpoint commits.
-   * An entry of a promoted queue item carries the item's id: it is excluded from the external scan and
-   * acknowledged exactly once the provider has taken its text.
-   *
-   * A steering item bound to a run (`steerRunId`, set when an agent or a person's promotion was checked
-   * against that run) is taken only by that run and only while the run's mode is no looser than the item
-   * allows. Any other run that meets it, because the run ended, the daemon restarted or a replacement run
-   * drains, reverts it to a pending message before any text is taken: it runs later as a turn of its own,
-   * narrowed at admission, and is never delivered to a run it was not checked against.
-   */
-  private drainSteerForSession(
-    session: ThreadSession,
-    turn: { runId?: string; pendingSteer: SteerEntry[]; carriedSteers?: ActiveTurnControl['carriedSteers'] }
-  ): { entries: SteerEntry[]; carried: NonNullable<ActiveTurnControl['carriedSteers']> } | undefined {
-    const entries: SteerEntry[] = []
-    let carried: NonNullable<ActiveTurnControl['carriedSteers']> = []
-    // Nothing an agent caused (its own steer, a message it promoted) goes in while the user is asked something: it waits
-    // in the turn's steer buffer until they have answered. A person's steer waits too, by the turn's hold (`SteerHold`).
-    const asking = this.questions.listPendingForThread(session.threadId).length > 0
-    const held = asking ? turn.pendingSteer.filter((entry) => entry.origin || entry.byAgent) : []
-    const taking = held.length ? turn.pendingSteer.filter((entry) => !held.includes(entry)) : turn.pendingSteer
-    if (taking.length > 0) {
-      entries.push(...taking)
-      // Remembered whole by the caller until the provider has taken the text (`returnSteer`).
-      carried = [...(turn.carriedSteers ?? [])]
-      turn.pendingSteer = held
-      // The model reads them now: the rows their steers carried are delivered to this run.
-      for (const entry of turn.carriedSteers ?? []) this.runEngine.inbox.markSteerTaken(entry.inboxIds, entry.effectId)
-      turn.carriedSteers = []
-      // These items are drained: the scan below must not take them again, and they are acknowledged with the others.
-      for (const entry of entries) if (entry.itemId) session.drainedExternalSteerIds.add(entry.itemId)
-    }
-
-    // Refresh durable queue so peer CLI/GUI steers are visible mid-turn.
-    this.refreshSessionQueueFromDisk(session)
-    const externalSteers = listPendingQueue(session.queue).filter(
-      (item) =>
-        item.intent === 'steer' &&
-        (item.state === 'pending' || item.state === 'steering') &&
-        !session.drainedExternalSteerIds.has(item.id) &&
-        !held.some((entry) => entry.itemId === item.id) &&
-        !(asking && item.origin?.kind === 'agent')
-    )
-    const revert: string[] = []
-    for (const item of externalSteers) {
-      // Inbox notices use the normal queue drain, which rebuilds their text from the rows still owned.
-      if (item.inboxIds?.length || this.answeredAsSteerRefusal(session.threadId, item) || (item.steerRunId && !this.mayTakePromotedItem(item, turn.runId))) {
-        revert.push(item.id)
-        continue
-      }
-      entries.push({
-        text: item.content,
-        itemId: item.id,
-        ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
-        ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}),
-        ...(item.mode ? { mode: item.mode } : {}),
-        ...(item.images?.length ? { images: item.images } : {}),
-        ...(item.spoken ? { spoken: true as const } : {})
-      })
-      session.drainedExternalSteerIds.add(item.id)
-    }
-    if (revert.length) {
-      try {
-        if (this.queueStore) session.queue = this.queueStore.mutate(session.threadId, (disk) => demoteSteerItems(disk, revert, { toFront: true }))
-        else session.queue = demoteSteerItems(session.queue, revert, { toFront: true })
-        this.emitQueueUpdated(session.threadId, session.queue)
-      } catch (error) {
-        // Nothing was taken from them: they stay as they are and are met by the next drain or demoted at the next claim.
-        console.warn('promoted queue items could not be returned to pending', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
-      }
-    }
-
-    if (session.executionLease) {
-      heartbeatExecutionLease(session.executionLease)
-    }
-
-    return entries.length || carried.length ? { entries, carried } : undefined
-  }
-
-  /**
-   * What `drainSteerForSession` would take now, without taking anything (docs/design/steer-and-interruptions.md §2.2,
-   * "What the peek reads"): the turn's own pending steers under the same question rule, and the queue's steer rows, read
-   * from the run database, so a row another process promoted for this run counts, with any Send now marked on it.
-   */
-  private peekSteerForSession(
-    session: ThreadSession,
-    turn: { runId?: string; pendingSteer: SteerEntry[] },
-  ): SteerEntry[] {
-    const asking = this.questions.listPendingForThread(session.threadId).length > 0
-    const own = asking ? turn.pendingSteer.filter((entry) => !entry.origin && !entry.byAgent) : [...turn.pendingSteer]
-    this.refreshSessionQueueFromDisk(session, { poll: true })
-    const disk = listPendingQueue(session.queue).filter(
-      (item) =>
-        item.intent === 'steer' &&
-        (item.state === 'pending' || item.state === 'steering') &&
-        !session.drainedExternalSteerIds.has(item.id) &&
-        !turn.pendingSteer.some((entry) => entry.itemId === item.id) &&
-        !item.inboxIds?.length &&
-        !(asking && item.origin?.kind === 'agent') &&
-        // A row bound to another run is reverted by the drain, never delivered here.
-        (!item.steerRunId || this.mayTakePromotedItem(item, turn.runId)) &&
-        !this.answeredAsSteerRefusal(session.threadId, item)
-    )
-    return [
-      ...own,
-      ...disk.map((item): SteerEntry => ({ text: item.content, itemId: item.id, ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}), ...(item.spoken ? { spoken: true as const } : {}) }))
-    ]
-  }
-
-  /**
    * While the thread has a question pending, which of the turn's calls may be the one asking it: Mousse's own tools
    * that ask the person (`asksUser`: `question_ask`, a quick action's approval), the ones that ask before they edit
    * (`editsWorkspace`), and the relay's (its approvals). A Mousse tool the registry does not know counts too. Such a
@@ -19530,86 +18816,24 @@ export class OrchestratorService extends EventEmitter {
     return (toolName) => mousseCallAsksPerson(toolName, (tool) => registry?.get(tool))
   }
 
-  /** Send now requests on held rows of `runId` (`QueuedMessage.steerNow`), handed to the run's hold to check. */
-  private collectSteerNow(session: ThreadSession, runId: string | undefined, hold: SteerHold): void {
-    if (!runId) return
-    const requests = new Map<string, { holdGeneration: number; itemIds: string[] }>()
-    for (const item of session.queue) {
-      const request = item.steerNow
-      if (!request || item.state !== 'steering' || request.runId !== runId) continue
-      const entry = requests.get(request.requestId) ?? { holdGeneration: request.holdGeneration, itemIds: [] }
-      entry.itemIds.push(item.id)
-      requests.set(request.requestId, entry)
-    }
-    for (const [requestId, request] of requests) hold.requestForce({ requestId, ...request })
-  }
-
   /**
-   * Send now requests the hold settled: the field leaves each held row under the queue lock, and each request gets its
-   * event (`steer.now_applied`: the hold goes in now; `steer.now_stale`: it matched nothing). Windows hear both.
+   * Interrupt & send (`queue.interrupt`): a person's click on the wait `waitRev` of run `runId`. Checked synchronously
+   * by the run's delivery against the wait it shows now: a stale revision, a wait that cannot be interrupted (a question,
+   * a compaction) or a run that is not live here changes nothing. Only a person calls it; an agent never does.
    */
-  private settleSteerNow(session: ThreadSession, runId: string | undefined, settled: { applied: Array<{ requestId: string; holdGeneration: number }>; stale: Array<{ requestId: string; holdGeneration: number }> }): void {
-    const ids = new Set([...settled.applied, ...settled.stale].map((force) => force.requestId))
-    const strip = (items: QueuedMessage[]): QueuedMessage[] => items.map((item) => (item.steerNow && ids.has(item.steerNow.requestId) ? withoutSteerNow(item) : item))
-    try {
-      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, strip) : strip(session.queue)
-    } catch (error) {
-      // The field is honoured once only: a later poll finds the generation consumed and records it stale.
-      console.warn('a Send now request could not be cleared from the queue', { threadId: session.threadId, error: error instanceof Error ? error.message : String(error) })
+  interruptSteer(input: { threadId: string; runId: string; waitRev: number }): { ok: true } | { ok: false; reason: 'run_not_active' | 'stale' | 'not_interruptible' } {
+    this.assertNotBotThread(input.threadId)
+    const session = this.boundSession.threadId === input.threadId ? this.boundSession : this.sessions.get(input.threadId)
+    const delivery = session?.activeTurn?.runId === input.runId && session.takesSteer() ? session.activeTurn.delivery : undefined
+    if (!delivery) return { ok: false, reason: 'run_not_active' }
+    const result = delivery.interrupt(input.waitRev)
+    if (result.ok) {
+      try {
+        this.runEngine.store.appendEvent({ threadId: input.threadId, runId: input.runId, type: 'person.action', payload: { action: 'steered_run', runId: input.runId, now: true, waitRev: input.waitRev } })
+      } catch {
+        /* The audit row only records it; the messages already go in. */
+      }
     }
-    const outcomes: Array<[{ requestId: string; holdGeneration: number }, 'applied' | 'stale']> = [
-      ...settled.applied.map((force) => [force, 'applied'] as [typeof force, 'applied']),
-      ...settled.stale.map((force) => [force, 'stale'] as [typeof force, 'stale'])
-    ]
-    for (const [force, outcome] of outcomes) this.recordSteerNow(session.threadId, runId ?? null, force, outcome)
-  }
-
-  /** A Send now request's outcome: its event in the run database, and the windows told. */
-  private recordSteerNow(threadId: string, runId: string | null, force: { requestId: string; holdGeneration: number }, outcome: 'applied' | 'stale'): void {
-    try {
-      this.runEngine.store.appendEvent({
-        threadId,
-        runId,
-        type: outcome === 'applied' ? 'steer.now_applied' : 'steer.now_stale',
-        payload: { runId, holdGeneration: force.holdGeneration, requestId: force.requestId }
-      })
-    } catch (error) {
-      console.warn('a Send now outcome could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
-    }
-    this.emit('steer-now', { threadId, requestId: force.requestId, outcome })
-  }
-
-  /**
-   * Send now on a held steer (docs/design/steer-and-interruptions.md §2.9): the run's hold `holdGeneration` goes in at
-   * once, and the provider stops the tool it waits for. Only the people who may steer the thread call it. The request
-   * is committed with its receipt (a repeated `clientRequestId` replays it), then marked on the held rows; the run
-   * that holds them forces the hold at its next poll, in this process or another. A run that is not the thread's
-   * active one is `ignored` (`run_not_active`).
-   */
-  async steerNow(input: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }): Promise<CommandResult> {
-    const engine = this.runEngine
-    // The run's own process: remembered before the journal applies, so a request about held text with no queue row
-    // (only this process can force that) is not announced stale.
-    const local = this.steerHolds.get(input.runId)
-    // Not applied until its command is recorded below (`ready`).
-    const force = { requestId: input.clientRequestId, holdGeneration: input.holdGeneration, itemIds: [...input.itemIds], ready: false }
-    const added = local?.requestForce(force) === true
-    let result: CommandResult
-    try {
-      result = await engine.dispatch({ kind: 'steer_now', threadId: input.threadId, clientRequestId: input.clientRequestId, runId: input.runId, holdGeneration: input.holdGeneration, itemIds: [...input.itemIds] })
-    } catch (error) {
-      // Nothing was recorded (no receipt, journal entry or audit event): the click must not stop the command either.
-      if (added) local?.dropForce(input.clientRequestId)
-      throw error
-    }
-    if (result.status !== 'accepted') {
-      if (added) local?.dropForce(input.clientRequestId)
-      return result
-    }
-    // Recorded, with its mark on the held rows: the run's next decision may apply it.
-    local?.readyForce(input.clientRequestId)
-    const session = this.sessions.get(input.threadId)
-    if (session) this.refreshSessionQueueFromDisk(session)
     return result
   }
 
@@ -19621,37 +18845,6 @@ export class OrchestratorService extends EventEmitter {
     const binding = this.runEngine.bindingForRun(runId)
     if (!binding) return false
     return !isStricter(item.permissionMode, binding.policy.permissionMode ?? 'ask')
-  }
-
-  private dropAcceptedSteers(items: QueuedMessage[], acceptedIds: ReadonlySet<string>): QueuedMessage[] {
-    if (!acceptedIds.size) return items
-    const store = this.runEngine.store
-    for (const item of items) {
-      if (item.state === 'steering' && acceptedIds.has(item.id) && item.clientRequestId && item.steerRunId)
-        store.recordSteerDelivery(item.threadId, item.clientRequestId, item.id, item.steerRunId)
-    }
-    return dropSteerItems(items, [...acceptedIds])
-  }
-
-  /**
-   * Remove steer queue entries only after their content and IDs are durable: the items `ids` names (one accepted
-   * drain), or every drained item.
-   */
-  private acknowledgeDrainedSteers(session: ThreadSession, ids: string[] = [...session.drainedExternalSteerIds]): void {
-    if (ids.length === 0) return
-    const acceptedIds = new Set(ids)
-    session.queue = this.queueStore
-      ? this.queueStore.mutate(session.threadId, (disk) => this.dropAcceptedSteers(disk, acceptedIds))
-      : this.dropAcceptedSteers(session.queue, acceptedIds)
-    for (const id of ids) session.drainedExternalSteerIds.delete(id)
-    this.emitQueueUpdated(session.threadId, session.queue)
-    const accepted = new Set(this.nativeContext.acceptedSteerItemIds ?? [])
-    for (const id of ids) accepted.delete(id)
-    this.nativeContext = {
-      ...this.nativeContext,
-      acceptedSteerItemIds: accepted.size > 0 ? [...accepted] : undefined
-    }
-    this.persist(true)
   }
 
   /**
@@ -19736,11 +18929,9 @@ export class OrchestratorService extends EventEmitter {
         const threadId = session.threadId
         // A message a provider read before a failed transcript write goes into the transcript now, never runs again.
         for (const row of queue.listConsumed(threadId)) this.finishConsumedRow(threadId, row.messageId)
-        // Steers a turn took (their ids are saved with the model context) leave the queue instead of running again.
-        // Read before the queue's transaction, which does no other I/O.
-        const acceptedSteerIds = new Set(this.threadStore!.loadThreadData(threadId).llmContext?.acceptedSteerItemIds ?? [])
         session.queue = queue.mutate(threadId, (disk) => {
-          const demoted = demoteSteerItems(this.dropAcceptedSteers(disk, acceptedSteerIds), undefined, { toFront: true })
+          // Steers no live turn takes any more are ordinary messages again, first in line.
+          const demoted = demoteSteerItems(disk, this.orphanedSteerIds(session, disk), { toFront: true })
           // The queue is held while the thread is paused (only the continue message of the pause goes), and while a
           // compaction runs. Read here, in the transaction the claim is written in.
           const held = this.pausedHoldsQueue(threadId, demoted) || this.compactionHoldsQueue(threadId)
@@ -19749,7 +18940,7 @@ export class OrchestratorService extends EventEmitter {
           return result.items
         })
       } else {
-        const demoted = demoteSteerItems(session.queue, undefined, { toFront: true })
+        const demoted = demoteSteerItems(session.queue, this.orphanedSteerIds(session, session.queue), { toFront: true })
         const held = this.pausedHoldsQueue(session.threadId, demoted) || this.compactionHoldsQueue(session.threadId)
         const result = held ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
         session.queue = result.items
@@ -20036,118 +19227,26 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Startup, and before each claim after a turn: messages sent with Steer into a turn that has ended (the previous
-   * daemon's, or one here that ended before it reported them read) are still `steering` on disk, and no turn will read
-   * them. One the provider accepted (its id is saved in `acceptedSteerItemIds`, the daemon died before
-   * the queue dropped it) is dropped now, as the drain's claim does. The others go back first in the queue, in the
-   * order they were steered, as a Stop hands them back (`returnUnreadSteerItems`), and the startup drain runs them
-   * once, as turns of their own, before what was queued behind them. That give-back is at-least-once: a steer handed
-   * to the provider and not yet reported accepted is known only to the dead process's memory, so a provider whose own
-   * session resumes may already have it. The copy each left inside the run it was steered into is hidden, so the
-   * message shows once, as its own turn's prompt. Called only while no turn of the thread runs here or elsewhere.
-   *
-   * Throws when the queue or the saved context cannot be read or written; nothing is changed then (fail closed).
+   * The steers of `items` that no turn of the session takes any more: bound to a run that is neither its live turn's
+   * nor the one being set up (it ended, or a crash left it).
    */
-  private returnOrphanedSteers(session: ThreadSession): void {
-    const steering = session.queue.filter((item) => item.state === 'steering')
-    if (!steering.length || session.isTurnRunning()) return
-    let taken: string[] = []
-    let returned: QueuedMessage[] = []
-    // Decided in the queue's transaction, from the items as they are in the run database.
-    const settle = (items: QueuedMessage[], accepted: ReadonlySet<string>): QueuedMessage[] => {
-      const onDisk = items.filter((item) => item.state === 'steering')
-      taken = onDisk.filter((item) => accepted.has(item.id)).map((item) => item.id)
-      returned = onDisk.filter((item) => !accepted.has(item.id))
-      const kept = this.dropAcceptedSteers(items, accepted)
-      return returned.length ? demoteSteerItems(kept, returned.map((item) => item.id), { toFront: true }) : kept
-    }
-    const queue = this.queueStore
-    if (queue) {
-      const threadId = session.threadId
-      // What was accepted is read from disk, as the claim reads it: another process may have accepted a steer and saved
-      // its id, then died before it dropped the row, and this process's memory never saw that id. A read that fails
-      // throws, and the queue is left as it was.
-      const accepted = new Set(this.threadStore!.loadThreadData(threadId).llmContext?.acceptedSteerItemIds ?? [])
-      session.queue = queue.mutate(threadId, (items) => settle(items, accepted))
-    } else {
-      session.queue = settle(session.queue, new Set(session.nativeContext.acceptedSteerItemIds ?? []))
-    }
-    if (taken.length) {
-      // As the acknowledgement would have: the ids leave this process's own record once their items have left the
-      // queue. Nothing is saved for it. Ids another process saved stay on disk, where they match no row any more,
-      // and this memory, which may be older than that process's, is not written back over them.
-      const own = session.nativeContext.acceptedSteerItemIds ?? []
-      const left = own.filter((id) => !taken.includes(id))
-      if (left.length !== own.length) session.nativeContext = { ...session.nativeContext, acceptedSteerItemIds: left.length ? left : undefined }
-    }
-    // The copy of each returned steer inside the turn it was steered into, found by the queue item it is a copy of
-    // (`steerItemId`), never by its words: an earlier message with the same text stays.
-    const returnedIds = new Set(returned.map((item) => item.id))
-    const copied = new Set<string>()
-    let hidden = false
-    session.messages.forEach((message, index) => {
-      if (message.role !== 'user' || !message.steered || !message.steerItemId || !returnedIds.has(message.steerItemId)) return
-      copied.add(message.steerItemId)
-      if (message.hidden) return
-      session.messages[index] = { ...message, hidden: true }
-      hidden = true
-    })
-    // A copy written before copies named their queue item (a daemon that crashed, then was updated) has no
-    // `steerItemId`, and is hidden only where it can be nothing else (`olderBuildSteerCopies`). Only an item an older
-    // build promoted can have such a copy: one this build promoted (`promotedWithCopyId`) and left with no named copy
-    // has none at all (another process promoted it, or the turn ended first), and a steered message with no item
-    // named is another steer (typed into the turn, sent by an agent) that must stay.
-    const olderBuild = returned.filter((item) => !copied.has(item.id) && !item.promotedWithCopyId)
-    for (const index of this.olderBuildSteerCopies(session.messages, olderBuild)) {
-      session.messages[index] = { ...session.messages[index], hidden: true }
-      hidden = true
-    }
-    if (hidden) {
-      this.sessionAls.run(session, () => this.persist(true))
-      // The app merges message updates by id and removes rows only on a full replacement.
-      this.emitThreadMessages(session.threadId, session.messages, true)
-    }
-    this.emitQueueUpdated(session.threadId, session.queue)
+  private orphanedSteerIds(session: ThreadSession, items: readonly QueuedMessage[]): string[] {
+    const live = this.steerTarget(session)
+    return items.filter((item) => item.intent === 'steer' && item.state === 'steering' && (!live || item.steerRunId !== live)).map((item) => item.id)
   }
 
   /**
-   * The indexes of the shown copies an older build wrote (no `steerItemId`) for `returned` steers an older build
-   * promoted (no `promotedWithCopyId`) and whose own copy carries no id. A copy counts only inside the run the steer was bound to (`steerRunId`), written no earlier than
-   * that run started and the steer was queued, with the steer's words. Every steer of the run with those words is
-   * matched against every such copy at once, and the copies are hidden only when there are no more of them than
-   * steers: one more is a message this method cannot tell apart (an earlier turn's steer, or one steered by hand), and
-   * then nothing with those words is hidden. Shown twice beats hiding another message. A steer whose run is unknown
-   * hides nothing.
+   * Steers a turn never read, left bound to a run that no longer takes them (a crash, a turn that ended in another
+   * process): ordinary queued messages again, first in the queue, in the order they were sent. Never while a turn of
+   * the thread runs here.
    */
-  private olderBuildSteerCopies(messages: readonly ChatMessage[], returned: readonly QueuedMessage[]): number[] {
-    const groups = new Map<string, { text: string; since: string; until: string | null; steers: number }>()
-    for (const item of returned) {
-      const run = item.steerRunId ? this.runEngine.getRun(item.steerRunId) : null
-      const runStart = run?.startedAt ?? run?.requestedAt
-      if (!item.steerRunId || !run || !runStart) continue
-      const text = item.content.trim()
-      const since = item.enqueuedAt > runStart ? item.enqueuedAt : runStart
-      const key = JSON.stringify([item.steerRunId, text])
-      const group = groups.get(key)
-      groups.set(key, {
-        text,
-        since: group && group.since < since ? group.since : since,
-        until: run.completedAt,
-        steers: (group?.steers ?? 0) + 1
-      })
-    }
-    const indexes: number[] = []
-    for (const group of groups.values()) {
-      const copies: number[] = []
-      messages.forEach((message, index) => {
-        if (message.role !== 'user' || !message.steered || message.hidden || message.steerItemId) return
-        if (message.timestamp < group.since || (group.until && message.timestamp > group.until)) return
-        if (message.content.trim() !== group.text) return
-        copies.push(index)
-      })
-      if (copies.length <= group.steers) indexes.push(...copies)
-    }
-    return indexes
+  private returnOrphanedSteers(session: ThreadSession): void {
+    if (session.isTurnRunning()) return
+    const orphaned = this.orphanedSteerIds(session, this.readQueue(session.threadId))
+    if (!orphaned.length) return
+    const back = (items: QueuedMessage[]): QueuedMessage[] => demoteSteerItems(items, this.orphanedSteerIds(session, items), { toFront: true })
+    session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, back) : back(session.queue)
+    this.emitQueueUpdated(session.threadId, session.queue)
   }
 
   /**
@@ -20742,7 +19841,6 @@ export class OrchestratorService extends EventEmitter {
         activeStartIndex: Math.max(0, Math.min(boundary.activeStartIndex ?? 0, cut)),
         revision: (context.revision ?? 0) + 1,
         compaction: boundary.compaction ? structuredClone(boundary.compaction) : undefined,
-        acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
         lastTurnUsage: undefined
       }
       // The window the runtime reported was of the history before this.
@@ -20785,7 +19883,6 @@ export class OrchestratorService extends EventEmitter {
         activeStartIndex: Math.max(0, Math.min(boundary.activeStartIndex ?? 0, boundary.messageIndex)),
         revision: (session.nativeContext.revision ?? 0) + 1,
         compaction: boundary.compaction ? structuredClone(boundary.compaction) : undefined,
-        acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
         lastTurnUsage: undefined
       }
       // The window the runtime reported was of the history before this.
@@ -21366,14 +20463,12 @@ export class OrchestratorService extends EventEmitter {
           sentFrom: opts?.sentFrom,
           externalSignal: signal,
           runId,
-          externalDrainSteer: opts?.drainSteer,
-          ...(opts?.peekSteer ? { externalPeekSteer: opts.peekSteer } : {}),
           modelOverride: opts?.modelOverride,
           onUserInputAccepted: opts?.onUserInputAccepted,
           onTurnSettled: (aborted) => {
             wasAborted = aborted
             try {
-              this.queueStore?.mutate(threadId, (disk) => demoteSteerItems(disk, undefined, { toFront: true }))
+              this.queueStore?.mutate(threadId, (disk) => demoteSteerItems(disk, disk.filter((item) => item.intent === 'steer' && item.steerRunId === runId).map((item) => item.id), { toFront: true }))
             } catch {
               // Best-effort while this turn still owns the execution lease.
             }
@@ -21399,8 +20494,6 @@ export class OrchestratorService extends EventEmitter {
       if (admittedSession) {
         this.releaseSessionExecutionLease(admittedSession)
         admittedSession.turnAdmitted = false
-        // Messages sent now while this admission was set up stay first in the queue and drain from there.
-        admittedSession.steerOnStart = []
         admittedSession.admissionRunId = undefined
         admittedSession.abortRequested = false
       }

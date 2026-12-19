@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
@@ -25,6 +25,8 @@ import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/persona
 import { NEUTRAL_TOOLS, type NeutralTool } from '../../src/shared/harness/tools'
 import type { RunPolicy } from '../../src/shared/harness/types'
 import { fakeOpencodeServer, type FakeOpencode } from './fakeOpencodeServer'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
+import { fakeDelivery } from '../support/deliveryControl'
 
 const dirs: string[] = []
 const cleanups: Array<() => Promise<void> | void> = []
@@ -175,8 +177,8 @@ describe('a bot’s turn on OpenCode', () => {
         model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask',
         prompt, messages: [], cwd, nativeHistory: history, signal: new AbortController().signal
       } as never,
-      { text: () => {}, thinking: () => {}, tool: (event: { phase: string; activity?: { output?: string } }) => tools.push(event), progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { text: () => {}, thinking: () => {}, tool: (event: { phase: string; activity?: { output?: string } }) => tools.push(event), progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
       {
         tools: {},
         bot,
@@ -212,14 +214,115 @@ describe('a bot’s turn on OpenCode', () => {
     const asked: string[] = []
     await runtime.adapter.startTurn(
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b2', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
-      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
-      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
+      { delivery: noDelivery(), heartbeat: () => {} } as never,
       { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
     )
     const [session] = [...fake.sessions.values()]
     expect(session!.permissions).toEqual(botSessionRules(mousseServerName('thread:bot:b2')))
     expect(asked).toEqual([])
   })
+  /**
+   * A turn whose run starts a tool and waits there, with the turn's delivery port: `steerPrompts` are the steers Mousse
+   * posted (each with its inbox id), `session` the turn's session once it runs.
+   */
+  async function steeredTurn(stop = new AbortController()) {
+    const { fake, runtime, files } = await setup()
+    const { bot } = botFor(files)
+    const delivery = fakeDelivery()
+    let session: { id: string } | undefined
+    fake.onPrompt = (prompted, body) => {
+      // A steer's prompt: OpenCode keeps it in the session's inbox until its loop reads it.
+      if (body.delivery === 'steer') return fake.emit('session.inbox.enqueued', { sessionID: prompted.id, inboxID: body.id })
+      session = prompted
+      fake.emit('session.execution.started', { sessionID: prompted.id })
+      fake.emit('session.tool.input.started', { sessionID: prompted.id, assistantMessageID: 'm', id: 'call_1', name: 'read' })
+    }
+    const turn = runtime.adapter.startTurn(
+      { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b3', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'read the notes', messages: [], cwd: files, nativeHistory: '', signal: stop.signal } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {}, compaction: () => {} } as never,
+      { delivery: delivery.port, heartbeat: () => {} } as never,
+      { tools: {}, bot, bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async () => 'once' } }, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+    )
+    turn.catch(() => undefined)
+    await vi.waitFor(() => expect(session).toBeDefined())
+    await vi.waitFor(() => expect(delivery.registered()).toBe(true))
+    const steerPrompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery === 'steer').map((call) => call.body!)
+    return { fake, delivery, turn, stop, session: () => session!, steerPrompts }
+  }
+
+  it('a queued message goes into the running run with `delivery: steer` under its own inbox id, and is read only when OpenCode delivers that id', async () => {
+    const { fake, delivery, turn, session, steerPrompts } = await steeredTurn()
+    // Offered while a tool runs: it goes in at once, and OpenCode waits for the tool itself.
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token]]))
+    const [steer] = steerPrompts()
+    expect(steer).toMatchObject({ text: 'use pnpm', delivery: 'steer', id: expect.stringMatching(/^msg_/) })
+    // Another item's delivery is not this one's.
+    fake.emit('session.inbox.delivered', { sessionID: session().id, inboxID: 'msg_other' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(delivery.reports).toEqual([['providerOwned', token]])
+    fake.emit('session.inbox.delivered', { sessionID: session().id, inboxID: steer!.id })
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]]))
+    fake.emit('session.tool.success', { sessionID: session().id, assistantMessageID: 'm', id: 'call_1', content: [{ type: 'text', text: 'hello' }], executed: true })
+    fake.reply(session().id, 'Using pnpm.')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(fake.calls.filter((call) => call.path.endsWith('/interrupt'))).toEqual([])
+  })
+
+  it("a refused steer is never read through another item's inbox events (the turn's own prompt's, arriving late)", async () => {
+    const { fake, delivery, session } = await steeredTurn()
+    // The steer's prompt is refused; before the refusal arrives, OpenCode reports its own earlier item enqueued and read.
+    fake.promptAnswer = (prompted) => {
+      fake.emit('session.inbox.enqueued', { sessionID: prompted.id, inboxID: 'msg_original_prompt' })
+      fake.emit('session.inbox.delivered', { sessionID: prompted.id, inboxID: 'msg_original_prompt' })
+      return new Promise((resolve) => setTimeout(() => resolve({ status: 409, value: { _tag: 'ConflictError', message: 'busy' } }), 30))
+    }
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['rejected', token]]))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(delivery.reports).toEqual([['rejected', token]])
+    fake.reply(session().id, 'done')
+  })
+
+  it('Interrupt & send for a steer OpenCode holds interrupts with `resume=true`, and the turn follows the resumed run until the steer is read', async () => {
+    const { fake, delivery, turn, session, steerPrompts } = await steeredTurn()
+    const owned = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', owned]]))
+    const inboxId = String(steerPrompts()[0]!.id)
+    // OpenCode stops the tool, then resumes with the steer in its inbox.
+    fake.onInterrupt = (interrupted, resume) => {
+      fake.emit('session.execution.interrupted', { sessionID: interrupted.id, reason: 'user' })
+      if (!resume) return
+      fake.emit('session.execution.started', { sessionID: interrupted.id })
+      fake.emit('session.inbox.delivered', { sessionID: interrupted.id, inboxID: inboxId })
+      fake.reply(interrupted.id, 'Switched to pnpm.')
+    }
+    const click = delivery.interruptOwned([owned])
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Switched to pnpm.') })
+    const interrupt = fake.calls.find((call) => call.path.endsWith('/interrupt'))
+    expect(interrupt?.search).toBe('?resume=true')
+    expect(delivery.reports).toEqual(expect.arrayContaining([['consumed', owned], ['consumed', click]]))
+    expect(delivery.reports.filter(([event]) => event === 'uncertain')).toEqual([])
+    // Nothing was sent again as a prompt of its own.
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt')).map((call) => call.body?.text)).toEqual(['read the notes', 'use pnpm'].map((text) => expect.stringContaining(text)))
+    expect(session()).toBeDefined()
+  })
+
+  it.each([
+    ['confirms it removed', 'held', true],
+    ['never confirms removing', 'uncertain', false]
+  ] as const)('Stop cancels a steer OpenCode has not read in its inbox: one it %s is %s', async (_name, fate, confirms) => {
+    const { fake, delivery, turn, stop, steerPrompts } = await steeredTurn()
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token]]))
+    const inboxId = String(steerPrompts()[0]!.id)
+    if (!confirms) fake.onInboxCancel = () => {}
+    stop.abort(new Error('Stopped'))
+    await turn.catch(() => undefined)
+    expect(fake.calls.filter((call) => call.method === 'DELETE' && call.path.endsWith(`/inbox/${inboxId}`))).toHaveLength(1)
+    expect(delivery.reports).toEqual([['providerOwned', token], [fate, token]])
+  }, 15_000)
 })
 
 describe('the gateway holds a bot on any runtime that says it can', () => {
@@ -254,7 +357,7 @@ describe('the gateway holds a bot on any runtime that says it can', () => {
   })
 
   it('a runtime registered with bot approvals holds a bot whatever it is called; one that approves tools itself does not', () => {
-    const adapter = { driver: 'acp', capabilities: { steer: 'none', steerBoundary: 'none', steerSettleMs: null, interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
+    const adapter = { driver: 'acp', capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
     const holds: HarnessDriver = { ...adapterDriver(adapter, { toolControl: 'approval_only' }), botAuthority: () => true, botApprovals: () => true }
     let stored: unknown = { 'acp:example': { driver: 'acp', enabled: true } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })

@@ -11,6 +11,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
 import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from '../fixtures/agyVerification'
+import { fakeDelivery } from '../support/deliveryControl'
 
 /** A fake agent process over NDJSON stdio, as `connectAcpProcess` reads a real one: messages go out in the order sent. */
 function stdioAgent() {
@@ -163,12 +164,18 @@ describe('a reply streamed through the ACP sessions', () => {
       launchGeneration: () => 0, signInGeneration: () => 0, markSignedOut: () => {}, signInRequiredMessage: 'Sign in'
     })
     opened.push(sessions)
-    let steered = false
     const shown: string[] = []
-    const outcome = await sessions.chat({
+    const delivery = fakeDelivery()
+    const chatting = sessions.chat({
       threadId: 't', instanceId: 'acp:fake', cwd: process.cwd(), model: 'default', prompt: 'hello', onText: (value) => shown.push(value),
-      drainSteer: () => (wrote && !steered ? (steered = true, 'and the tests?') : undefined)
-    }).then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
+      delivery: delivery.port
+    })
+    // A steer offered once the first prompt wrote: it rides as a second prompt.
+    void (async () => {
+      while (!wrote || !delivery.registered()) await new Promise((resolve) => setTimeout(resolve, 5))
+      delivery.offer('and the tests?', 'mid_turn')
+    })()
+    const outcome = await chatting.then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
     fake.close()
     expect(prompts).toBe(2)
     return { outcome, shown }

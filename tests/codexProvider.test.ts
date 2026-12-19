@@ -37,6 +37,7 @@ import { CODEX_ONE_SHOT_FEATURES_OFF, codexOneShotRunsOn } from '../src/mms/harn
 import type { OneShotSpec } from '../src/mms/harness/driver'
 import { CHATGPT_CODEX_BASE_URL, type CodexDirectStream, type CodexResponsesStream } from '../src/mms/harness/vendors/codex/directOneShot'
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream } from '@earendil-works/pi-ai'
+import { fakeDelivery } from './support/deliveryControl'
 
 type Message = { id?: number | string; method?: string; params?: unknown }
 type Reply = { result?: unknown; error?: { code: number; message: string } }
@@ -2186,10 +2187,12 @@ describe('CodexProviderService options (managed Codex)', () => {
       const service = managed(server)
       let boundary!: () => void
       const started = new Promise<void>((resolve) => { boundary = resolve })
-      const running = chat(service, { onProviderTurn: boundary, drainSteer: () => 'queued text' })
+      const delivery = fakeDelivery()
+      const running = chat(service, { onProviderTurn: boundary, delivery: delivery.port })
       void running.catch(() => undefined)
       await started
       update(server, 'chatgpt')
+      delivery.offer('queued text', 'mid_turn')
       await expect(running).rejects.toThrow()
       expect(server.requests('turn/steer')).toHaveLength(0)
       expect(server.requests('turn/start')).toHaveLength(1)
@@ -2198,16 +2201,16 @@ describe('CodexProviderService options (managed Codex)', () => {
     it('does not send queued text as a follow-up when the account changes at the turn boundary', async () => {
       const server = turnServer({ provider: () => MANAGED })
       const service = managed(server)
-      let queued: string | undefined
+      const delivery = fakeDelivery()
       const run = chat(service, {
-        onBoundary: () => {
-          queued = 'held follow-up'
-          update(server, 'chatgpt')
-        },
-        drainSteer: () => {
-          const text = queued
-          queued = undefined
-          return text
+        delivery: {
+          ...delivery.port,
+          // At the turn's end a follow-up is offered, just after the account changed.
+          atBoundary: async () => {
+            update(server, 'chatgpt')
+            delivery.offer('held follow-up', 'boundary')
+            return true
+          }
         }
       })
       await expect(run).rejects.toThrow()

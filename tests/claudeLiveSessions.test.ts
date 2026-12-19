@@ -12,9 +12,67 @@ import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService
 import { authCheckFailure, ClaudeSubscriptionProviderService, runClaudeAuthCommand, type ClaudeLiveHost, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { BackgroundObligations, LiveSession, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
-import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart } from './run/fakeClaudeCli'
+import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
+import type { DeliveryTrigger, TurnDeliveryPort } from '../src/mms/harness/adapter'
+import { deliveryControl, fakeDelivery } from './support/deliveryControl'
+import { CLAUDE_SUBSCRIPTION_CAPABILITIES, ClaudeSubscriptionAdapter } from '../src/mms/harness/drivers/claudeCode/adapter'
+import type { AdapterHost, TurnInput, TurnSink } from '../src/mms/harness/adapter'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * A turn's queued messages on its delivery port: each text in `queued` is offered as a batch of its own (a person's,
+ * mid-turn) as soon as the turn takes queued messages; `offer` offers one later. What became of each is recorded by its
+ * text: `read` (consumed), `returned` (held or rejected: handed back), `uncertain`, `owned` (providerOwned).
+ */
+type Seen = (text: string) => void
+function steers(queued: string[] = [], options: { person?: boolean; trigger?: DeliveryTrigger; read?: Seen; returned?: Seen; uncertain?: Seen; owned?: Seen } = {}) {
+  const d = fakeDelivery()
+  const texts = new Map<string, string>()
+  const pending = [...queued]
+  const read = options.read ?? vi.fn<Seen>()
+  const returned = options.returned ?? vi.fn<Seen>()
+  const uncertain = options.uncertain ?? vi.fn<Seen>()
+  const owned = options.owned ?? vi.fn<Seen>()
+  const offer = (text: string, trigger: DeliveryTrigger = options.trigger ?? 'mid_turn', canProceed?: () => boolean): string => {
+    const token = `batch-${texts.size + 1}`
+    texts.set(token, text)
+    expect(d.offer(text, trigger, { person: options.person ?? true, ...(canProceed ? { canProceed } : {}) })).toBe(token)
+    return token
+  }
+  const text = (token: string): string => texts.get(token) ?? token
+  const port: TurnDeliveryPort = {
+    ...d.port,
+    register: (delivery) => {
+      const off = d.port.register(delivery)
+      queueMicrotask(() => {
+        for (const entry of pending.splice(0)) offer(entry)
+      })
+      return off
+    },
+    providerOwned: (token) => {
+      d.port.providerOwned(token)
+      owned(text(token))
+    },
+    consumed: (token) => {
+      d.port.consumed(token)
+      read(text(token))
+    },
+    held: (token) => {
+      d.port.held(token)
+      returned(text(token))
+    },
+    rejected: (token, opts) => {
+      d.port.rejected(token, opts)
+      returned(text(token))
+    },
+    uncertain: (token) => {
+      d.port.uncertain(token)
+      uncertain(text(token))
+    }
+  }
+  return { port, offer, interruptOwned: d.interruptOwned, reports: d.reports, read, returned, uncertain, owned }
+}
 const homes: string[] = []
 beforeEach(() => {
   // The user's own Claude settings (which may forbid bypassing permissions) must not reach a test.
@@ -82,8 +140,8 @@ async function heldForDroppedSteer() {
   const read = vi.fn()
   const stop = new AbortController()
   const turn = f.chat({
-    prompt: 'go', signal: stop.signal, returnSteer: returned, onSteer: read,
-    drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('late steer').mockReturnValue(undefined)
+    prompt: 'go', signal: stop.signal, 
+    delivery: steers(['late steer'], { returned: returned, read: read }).port
   })
   turn.catch(() => undefined)
   await inputs(f.cli, 2)
@@ -598,10 +656,10 @@ describe('a live Claude query', () => {
   it('moves a steer into the live query as an immediate message and never interrupts, so helpers keep running', async () => {
     const { cli, service, chat, host } = fixture()
     silent(cli)
-    const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('also do X').mockReturnValue(undefined)
     const onSteer = vi.fn()
+    const queued = steers(['also do X'], { read: onSteer })
     let ended = false
-    const turn = chat({ drainSteer, onSteer }).finally(() => { ended = true })
+    const turn = chat({ delivery: queued.port }).finally(() => { ended = true })
     await inputs(cli, 1)
     const process = cli.last
     const first = process.uuid(0)
@@ -628,10 +686,10 @@ describe('a live Claude query', () => {
     const { cli, chat } = fixture()
     silent(cli)
     const events: string[] = []
-    const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('also do X').mockReturnValue(undefined)
     const onSteer = vi.fn((text: string) => void events.push(`steer:${text}`))
+    const queued = steers(['also do X'], { read: onSteer })
     const onText = vi.fn((text: string) => void events.push(`text:${text}`))
-    const turn = chat({ drainSteer, onSteer, onText })
+    const turn = chat({ delivery: queued.port, onText })
     await inputs(cli, 1)
     const process = cli.last
     const first = process.uuid(0)
@@ -702,6 +760,26 @@ describe('a live Claude query', () => {
     expect(process.permissionModes).toEqual(['acceptEdits', 'bypassPermissions'])
     expect(await hook('Bash')).toEqual({})
     expect(cli.processes).toHaveLength(1)
+  })
+
+  it('closes a process that switches to another permission mode than the one asked for, and starts one in the asked mode', async () => {
+    const { cli, turn } = fixture()
+    await turn({ permissionMode: 'ask' })
+    const first = cli.last
+    // Claude Code answers that the mode in effect is still `default`: the switch did not take.
+    first.permissionModeApplied = () => 'default'
+    await expect(turn({ permissionMode: 'accept_edits' })).rejects.toThrow(/default permission mode, not acceptEdits/)
+    expect(first.permissionModes).toEqual(['acceptEdits'])
+    expect(first.closed).toBe(true)
+    // The next turn does not trust the old process: a new one starts in the mode asked for.
+    await turn({ permissionMode: 'accept_edits' })
+    expect(cli.processes).toHaveLength(2)
+    expect(cli.last.options.permissionMode).toBe('acceptEdits')
+    // A host that names the mode asked for, or none, is switched as before.
+    cli.last.permissionModeApplied = (asked) => asked
+    await turn({ permissionMode: 'full' })
+    expect(cli.last.permissionModes).toEqual(['bypassPermissions'])
+    expect(cli.processes).toHaveLength(2)
   })
 
   it('never lets a live query bypass when Claude Code\'s settings forbid it', async () => {
@@ -1351,9 +1429,9 @@ describe('result routing and steering edge cases', () => {
   it('a steered turn ignores an abort result even when Claude echoes no id on it', async () => {
     const f = fixture()
     silent(f.cli)
-    const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('steer').mockReturnValue(undefined)
+    const queued = steers(['steer'])
     let ended = false
-    const turn = f.chat({ drainSteer }).finally(() => { ended = true })
+    const turn = f.chat({ delivery: queued.port }).finally(() => { ended = true })
     await inputs(f.cli, 1)
     const process = f.cli.last
     process.emit(textDelta('x', process.uuid(0)))
@@ -1369,17 +1447,17 @@ describe('result routing and steering edge cases', () => {
     const f = fixture()
     silent(f.cli)
     let open!: () => void
-    const drainSteer = vi.fn<() => string | undefined>(() => undefined)
     const onSteer = vi.fn()
     const returnSteer = vi.fn()
-    const turn = f.chat({ drainSteer, onSteer, returnSteer })
+    const queued = steers([], { read: onSteer, returned: returnSteer })
+    const turn = f.chat({ delivery: queued.port })
     await inputs(f.cli, 1)
     const process = f.cli.last
     process.backgroundGate = new Promise<void>((resolve) => { open = resolve })
     // A foreground subagent the steer moves to the background first.
     process.emit(toolStart('agent-1', 'Agent', process.uuid(0)), taskStarted('agent-1', 'task-agent-1'), textDelta('answer', process.uuid(0)))
     await later(30)
-    drainSteer.mockReturnValueOnce('late steer')
+    queued.offer('late steer')
     await vi.waitFor(() => expect(process.backgroundCalls).toEqual(['agent-1']))
     // The result arrives while the steer waits for the foreground work to move.
     process.emit(resultFrame({ uuids: [process.uuid(0)], text: 'answer' }))
@@ -1387,7 +1465,7 @@ describe('result routing and steering edge cases', () => {
     open()
     expect(await turn).toBe('answer')
     expect(process.inputs).toHaveLength(1)
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('late steer')
     expect(onSteer).not.toHaveBeenCalled()
   })
 
@@ -1398,12 +1476,12 @@ describe('result routing and steering edge cases', () => {
     // The turn switches the permission mode before it pushes its prompt; that takes a while.
     process.permissionGate = later(250)
     silent(f.cli)
-    const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('early steer').mockReturnValue(undefined)
     const onSteer = vi.fn()
-    const turn = f.chat({ history: 'h', drainSteer, onSteer })
+    const queued = steers(['early steer'], { read: onSteer })
+    const turn = f.chat({ history: 'h', delivery: queued.port })
     await later(150)
     // Nothing was collected, or dropped, while the prompt was not pushed yet.
-    expect(drainSteer).not.toHaveBeenCalled()
+    expect(queued.reports).toEqual([])
     await inputs(f.cli, 3)
     expect(process.inputs[2]).toMatchObject({ priority: 'now' })
     expect(process.text(2)).toContain('early steer')
@@ -1472,7 +1550,7 @@ describe('result routing and steering edge cases', () => {
     const second = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 2)
     process.emit(textDelta('working', process.uuid(1)), notification('bash-1'))
@@ -1505,7 +1583,7 @@ describe('result routing and steering edge cases', () => {
     const second = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 2)
     process.emit(textDelta('working', process.uuid(1)), notification('bash-1'))
@@ -1536,7 +1614,7 @@ describe('result routing and steering edge cases', () => {
     const second = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('steer').mockReturnValue(undefined)
+      delivery: steers(['steer']).port
     })
     await inputs(f.cli, 2)
     process.emit(textDelta('working', process.uuid(1)), notification('bash-1'))
@@ -1565,9 +1643,7 @@ describe('result routing and steering edge cases', () => {
     const turn = f.chat({
       prompt: 'go',
       signal: abort.signal,
-      onSteer,
-      returnSteer,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('steer').mockReturnValue(undefined)
+      delivery: steers(['steer'], { read: onSteer, returned: returnSteer }).port
     })
     await inputs(f.cli, 2)
     const process = f.cli.last
@@ -1626,7 +1702,7 @@ describe('result routing and steering edge cases', () => {
     const second = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 2)
     process.emit(textDelta('working', process.uuid(1)), notification('bash-1'))
@@ -1669,7 +1745,7 @@ describe('result routing and steering edge cases', () => {
     const third = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 4)
     abort.abort()
@@ -1706,7 +1782,7 @@ describe('result routing and steering edge cases', () => {
       const abort = new AbortController()
       const continuation = f.service.chat({
         threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText: () => undefined, signal: abort.signal,
-        drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+        delivery: steers(['queued steer']).port
       })
       // The steer reaches Claude's queue; Claude has not started it.
       await inputs(f.cli, 2)
@@ -1771,17 +1847,13 @@ describe('result routing and steering edge cases', () => {
     expect(f.service.hasBackgroundWork('thread')).toBe(false)
   })
 
-  it('tells the drain token to the provider when a steer is pushed, so the drain is never restored', async () => {
+  it('a pushed steer is the provider\'s from the push (providerOwned by its token), read only once the model answers it', async () => {
     const f = fixture()
     silent(f.cli)
-    const steerTaken = vi.fn()
-    const turn = f.chat({
-      drainSteer: () => undefined,
-      drainSteerEntry: vi.fn<() => { text: string; token: string } | undefined>().mockReturnValueOnce({ text: 'steer', token: 'drain-1' }).mockReturnValue(undefined),
-      steerTaken
-    })
+    const queued = steers(['steer'])
+    const turn = f.chat({ delivery: queued.port })
     await inputs(f.cli, 2)
-    expect(steerTaken).toHaveBeenCalledExactlyOnceWith('drain-1')
+    expect(queued.reports).toEqual([['providerOwned', 'batch-1']])
     const process = f.cli.last
     process.emit(resultFrame({ uuids: [process.uuid(0), process.uuid(1)], text: 'ok' }))
     await turn
@@ -1791,12 +1863,10 @@ describe('result routing and steering edge cases', () => {
     const f = fixture()
     silent(f.cli)
     const data = Buffer.from('png bytes').toString('base64')
-    const turn = f.chat({
-      drainSteer: () => undefined,
-      drainSteerEntry: vi.fn<NonNullable<ClaudeSubscriptionChatInput['drainSteerEntry']>>()
-        .mockReturnValueOnce({ text: 'look at this', token: 'drain-1', images: [{ mimeType: 'image/png', data, name: 'shot.png' }] })
-        .mockReturnValue(undefined)
-    })
+    const delivery = fakeDelivery()
+    const turn = f.chat({ delivery: delivery.port })
+    await inputs(f.cli, 1)
+    delivery.offer('look at this', 'mid_turn', { images: [{ mimeType: 'image/png', data, name: 'shot.png' }] })
     await inputs(f.cli, 2)
     const process = f.cli.last
     expect(process.inputs[1]!.message.content).toEqual([
@@ -1813,19 +1883,18 @@ describe('result routing and steering edge cases', () => {
     f.cli.reply = undefined
     let open!: () => void
     process.backgroundGate = new Promise<void>((resolve) => { open = resolve })
-    const drainSteer = vi.fn<() => string | undefined>(() => undefined)
+    const queued = steers()
     const mine = f.chat({
       prompt: 'mine',
       history: 'h',
-      drainSteer,
-      returnSteer: vi.fn()
+      delivery: queued.port
     })
     await inputs(f.cli, 3)
     const uuid = process.uuid(2)
     // A foreground subagent the steer moves to the background first.
     process.emit(toolStart('agent-1', 'Agent', uuid), taskStarted('agent-1', 'task-agent-1'))
     await later(30)
-    drainSteer.mockReturnValueOnce('late steer')
+    queued.offer('late steer')
     await vi.waitFor(() => expect(process.backgrounded).toBe(1))
     // The wake that folds the message in answers while the steer still waits for foreground work to move.
     process.emit(resultFrame({ uuids: [process.uuid(1)], terminalReason: 'aborted_streaming' }))
@@ -1846,7 +1915,7 @@ describe('result routing and steering edge cases', () => {
     const first = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 3)
     process.interruptGate = new Promise(() => undefined)
@@ -1897,7 +1966,7 @@ describe('result routing and steering edge cases', () => {
     let ended = false
     const wake = f.service.chat({
       threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, continuationId: id, onText: () => undefined,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('steer for the wake').mockReturnValue(undefined)
+      delivery: steers(['steer for the wake']).port
     }).finally(() => { ended = true })
     await inputs(f.cli, 2)
     const steerId = process.uuid(1)
@@ -1920,7 +1989,7 @@ describe('result routing and steering edge cases', () => {
     const first = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 3)
     process.interruptGate = new Promise(() => undefined)
@@ -1969,7 +2038,7 @@ describe('result routing and steering edge cases', () => {
     const first = f.chat({
       history: 'h',
       signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
+      delivery: steers(['queued steer']).port
     })
     await inputs(f.cli, 3)
     // The first interrupt's receipt is slow.
@@ -2040,7 +2109,7 @@ describe('result routing and steering edge cases', () => {
     await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
     const first = f.service.chat({
       threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, continuationId: f.host.continuationStarted.mock.calls[0][1].id, onText: () => undefined,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('steer for wake one').mockReturnValue(undefined)
+      delivery: steers(['steer for wake one']).port
     })
     await inputs(f.cli, 2)
     const steer = process.uuid(1)
@@ -2077,8 +2146,8 @@ describe('result routing and steering edge cases', () => {
       silent(f.cli)
       const returned = vi.fn()
       const turn = f.turn({
-        prompt: 'go', returnSteer: returned,
-        drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('late steer').mockReturnValue(undefined)
+        prompt: 'go', 
+        delivery: steers(['late steer'], { returned: returned }).port
       })
       await inputs(f.cli, 2)
       const process = f.cli.last
@@ -2088,7 +2157,7 @@ describe('result routing and steering edge cases', () => {
       process.emit(textDelta('the reply', process.uuid(0)), resultFrame({ uuids: [process.uuid(0)], text: 'the reply', queued: 0 }))
       expect(await turn).toBe('the reply')
       expect(returned).toHaveBeenCalledTimes(1)
-      expect(returned).toHaveBeenCalledWith('late steer', undefined)
+      expect(returned).toHaveBeenCalledWith('late steer')
       const session = (f.service as unknown as { live: Map<string, { owedResults: number }> }).live.get('thread')!
       // A stand-in owns the steer until the cutoff, then ends.
       expect(session.owedResults).toBe(1)
@@ -2112,8 +2181,8 @@ describe('result routing and steering edge cases', () => {
       silent(f.cli)
       const returned = vi.fn()
       const turn = f.turn({
-        prompt: 'go', returnSteer: returned,
-        drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('late steer').mockReturnValue(undefined)
+        prompt: 'go', 
+        delivery: steers(['late steer'], { returned: returned }).port
       })
       await inputs(f.cli, 2)
       const process = f.cli.last
@@ -2147,8 +2216,8 @@ describe('result routing and steering edge cases', () => {
         const read = vi.fn()
         const stop = new AbortController()
         const turn = f.chat({
-          prompt: 'go', signal: stop.signal, returnSteer: returned, onSteer: read,
-          drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('late steer').mockReturnValue(undefined)
+          prompt: 'go', signal: stop.signal, 
+          delivery: steers(['late steer'], { returned: returned, read: read }).port
         })
         await inputs(f.cli, 2)
         const process = f.cli.last
@@ -2164,7 +2233,7 @@ describe('result routing and steering edge cases', () => {
         await later(30)
         answer()
         await turn.catch(() => undefined)
-        expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+        expect(returned).toHaveBeenCalledExactlyOnceWith('late steer')
         expect(read).not.toHaveBeenCalled()
         // Still queued in the fake when it is dropped: Stop's sweep drops it first, and its receipt hands it back.
         if (how === 'taken') expect(warn).toHaveBeenCalledWith(expect.stringContaining('handed back'), expect.objectContaining({ messageIds: [steer] }))
@@ -2180,7 +2249,7 @@ describe('result routing and steering edge cases', () => {
       const { f, process, steer, turn, stop, returned, read } = await heldForDroppedSteer()
       stop.abort()
       await turn.catch(() => undefined)
-      expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+      expect(returned).toHaveBeenCalledExactlyOnceWith('late steer')
       expect(read).not.toHaveBeenCalled()
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('handed back'), expect.objectContaining({ messageIds: [steer] }))
       // A stand-in owns it, so a turn Claude Code runs for it after all is marked and reaches no other run.
@@ -2203,7 +2272,7 @@ describe('result routing and steering edge cases', () => {
       const { f, process, steer, turn, stop, returned, read } = await heldForDroppedSteer()
       stop.abort()
       await turn.catch(() => undefined)
-      expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+      expect(returned).toHaveBeenCalledExactlyOnceWith('late steer')
       const session = (f.service as unknown as { live: Map<string, { owedResults: number }> }).live.get('thread')!
       expect(session.owedResults).toBe(1)
       process.emit(resultFrame({ uuids: [steer], error: 'interrupted', terminalReason: 'aborted_streaming' }))
@@ -2224,7 +2293,7 @@ describe('result routing and steering edge cases', () => {
       if (how === 'stopThread') expect(f.service.stopThread('thread')).toBe('stopped')
       else (f.service as unknown as { live: Map<string, { close(): void }> }).live.get('thread')!.close()
       await turn.catch(() => undefined)
-      expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+      expect(returned).toHaveBeenCalledExactlyOnceWith('late steer')
       expect(read).not.toHaveBeenCalled()
     }
   )
@@ -2233,7 +2302,7 @@ describe('result routing and steering edge cases', () => {
     const { process, turn, returned, read } = await heldForDroppedSteer()
     process.end()
     await turn.catch(() => undefined)
-    expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+    expect(returned).toHaveBeenCalledExactlyOnceWith('late steer')
     expect(read).not.toHaveBeenCalled()
   })
 
@@ -2258,7 +2327,7 @@ describe('result routing and steering edge cases', () => {
     stop.abort()
     await turn.catch(() => undefined)
     expect(read).not.toHaveBeenCalled()
-    expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
+    expect(returned).toHaveBeenCalledExactlyOnceWith('late steer')
   })
 
   it('with no host, a message folded into the wake turn is not interrupted with it, and the abandoned wake ends', async () => {
@@ -2343,8 +2412,8 @@ describe('result routing and steering edge cases', () => {
     process.receipts = receipts
     silent(f.cli)
     const abort = new AbortController()
-    const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
-    const second = f.chat({ history: 'h', drainSteer, signal: abort.signal })
+    const queued = steers(['queued steer'])
+    const second = f.chat({ history: 'h', delivery: queued.port, signal: abort.signal })
     await inputs(f.cli, 2)
     process.emit(textDelta('go', process.uuid(1)))
     await inputs(f.cli, 3)
@@ -2615,7 +2684,7 @@ describe('background helpers as the real Claude Code reports them', () => {
     const abort = new AbortController()
     const wakeA = f.service.chat({
       threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText: () => undefined, signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('a steer').mockReturnValue(undefined)
+      delivery: steers(['a steer']).port
     })
     await inputs(f.cli, 2)
     // Claude took the steer into the turn and the model answered it: nothing is queued, so the cancel is the plain
@@ -2712,16 +2781,16 @@ describe('background helpers as the real Claude Code reports them', () => {
     let open!: () => void
     process.backgroundGate = new Promise<void>((resolve) => { open = resolve })
     const abort = new AbortController()
-    const drainSteer = vi.fn<() => string | undefined>(() => undefined)
+    const queued = steers()
     const wakeA = f.service.chat({
       threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText: () => undefined, signal: abort.signal,
-      drainSteer
+      delivery: queued.port
     })
     wakeA.catch(() => undefined)
     // A foreground subagent of the wake, which the steer moves to the background first.
     process.emit(toolStart('agent-1', 'Agent'), taskStarted('agent-1', 'task-agent-1'))
     await later(30)
-    drainSteer.mockReturnValueOnce('a steer')
+    queued.offer('a steer')
     // The steer waits for foreground work to move, and the wake's result arrives meanwhile: it is held back.
     await vi.waitFor(() => expect(process.backgrounded).toBe(1))
     process.emit(resultFrame({ text: 'A done', origin: 'task-notification' }))
@@ -3128,30 +3197,49 @@ describe('a plan usage limit', () => {
  * once Claude Code can no longer run it, so it is neither lost nor run twice.
  */
 describe('a steer Claude Code has not read when the turn ends', () => {
-  /** A turn running a command, steered with B under `drain-1`; B is pushed and Claude Code has not read it. */
+  /** A turn running a command, steered with B (batch `batch-1`); B is pushed and Claude Code has not read it. */
   const steeredDuringCommand = async (f: ReturnType<typeof fixture>) => {
     silent(f.cli)
     const abort = new AbortController()
     const onSteer = vi.fn()
     const returnSteer = vi.fn()
-    const steerTaken = vi.fn()
-    const turn = f.chat({
-      signal: abort.signal,
-      onSteer,
-      returnSteer,
-      steerTaken,
-      drainSteer: () => undefined,
-      drainSteerEntry: vi.fn<() => { text: string; token: string } | undefined>().mockReturnValueOnce({ text: 'B', token: 'drain-1' }).mockReturnValue(undefined)
-    })
+    const uncertain = vi.fn()
+    const queued = steers([], { read: onSteer, returned: returnSteer, uncertain })
+    const turn = f.chat({ signal: abort.signal, delivery: queued.port })
     turn.catch(() => undefined)
     await inputs(f.cli, 1)
     const process = f.cli.last
-    process.emit(textDelta('running sleep', process.uuid(0)), toolStart('bash-call', 'Bash'))
+    process.emit(textDelta('running sleep', process.uuid(0)), toolStart('bash-call', 'Bash'), toolUse('bash-call', 'Bash'))
+    await later(10)
+    queued.offer('B')
     await inputs(f.cli, 2)
-    expect(process.inputs[1]).toMatchObject({ priority: 'now' })
-    await vi.waitFor(() => expect(steerTaken).toHaveBeenCalledExactlyOnceWith('drain-1'))
-    return { process, abort, turn, onSteer, returnSteer, steer: process.uuid(1) }
+    // A person's message while a command runs goes in for Claude Code's next step: the command is not cut.
+    expect(process.inputs[1]).toMatchObject({ priority: 'next' })
+    await vi.waitFor(() => expect(queued.owned).toHaveBeenCalledExactlyOnceWith('B'))
+    return { process, abort, turn, onSteer, returnSteer, uncertain, queued, steer: process.uuid(1) }
   }
+
+  it('Interrupt & send for B stops the command by its task; the interrupt it falls back to is checked again, and sent only while it may', async () => {
+    const f = fixture()
+    const { process, abort, turn, queued, onSteer } = await steeredDuringCommand(f)
+    process.emit(taskStarted('bash-call', 'task-1'))
+    await later(10)
+    process.stopTaskFails = true
+    // Allowed at the click; by the time the stop failed a question appeared: no interrupt goes out.
+    let checks = 0
+    const first = queued.interruptOwned(['batch-1'], () => ++checks === 1)
+    await vi.waitFor(() => expect(queued.reports).toContainEqual(['consumed', first]))
+    await later(20)
+    expect(checks).toBeGreaterThan(1)
+    expect(process.interrupts).toBe(0)
+    // Still allowed when the stop failed: the interrupt goes out once.
+    queued.interruptOwned(['batch-1'])
+    await vi.waitFor(() => expect(process.interrupts).toBe(1))
+    // B is not read by the click itself (the clicks' own batches carry nothing): only by the model's answer.
+    expect(onSteer.mock.calls.map(([text]) => text)).toEqual(['batch-2', 'batch-3'])
+    abort.abort()
+    await expect(turn).rejects.toThrow()
+  })
 
   it('Stop hands B back once, never saves it as read, and Claude Code does not also run it', async () => {
     const f = fixture()
@@ -3161,7 +3249,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     f.service.stopThread('thread')
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     // Claude Code cannot run it as well: its process is gone, or it no longer has B queued.
     expect(process.closed || !process.queued.includes(steer)).toBe(true)
   })
@@ -3172,7 +3260,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     abort.abort()
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     expect(process.closed).toBe(false)
     expect(process.queued).not.toContain(steer)
   })
@@ -3187,7 +3275,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     f.service.stopThread('thread')
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
   })
 
   it('B Claude Code took for its next request, then a Stop before the model answered: B is handed back once and never accepted (#928)', async () => {
@@ -3204,7 +3292,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     f.service.stopThread('thread')
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     // The queue is swept in the interrupt itself, which also cancels a message taken for a request not yet sent.
     expect(process.interruptOptions[0]).toEqual({ cancelQueued: true })
   })
@@ -3216,7 +3304,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     await later(20)
     expect(onSteer).not.toHaveBeenCalled()
     process.emit(messageStart(steer))
-    await vi.waitFor(() => expect(onSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1'))
+    await vi.waitFor(() => expect(onSteer).toHaveBeenCalledExactlyOnceWith('B'))
     abort.abort()
     f.service.stopThread('thread')
     await expect(turn).rejects.toThrow()
@@ -3240,7 +3328,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     f.service.stopThread('thread')
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
   })
 
   it('B taken with no answer when the turn ends with its result is read: the request that carries it goes out', async () => {
@@ -3250,7 +3338,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     await later(20)
     process.emit(resultFrame({ uuids: [process.uuid(0)], text: 'done', queued: 0 }))
     await turn
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('B')
     expect(returnSteer).not.toHaveBeenCalled()
   })
 
@@ -3258,7 +3346,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     const f = fixture()
     const { process, abort, turn, onSteer, returnSteer, steer } = await steeredDuringCommand(f)
     process.emit(lifecycle(steer, 'completed'))
-    await vi.waitFor(() => expect(onSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1'))
+    await vi.waitFor(() => expect(onSteer).toHaveBeenCalledExactlyOnceWith('B'))
     abort.abort()
     f.service.stopThread('thread')
     await expect(turn).rejects.toThrow()
@@ -3275,7 +3363,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     process.emit(resultFrame({ uuids: [process.uuid(0), steer], error: 'request failed' }))
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
   })
 
   it('the cancel sweeps Claude Code\'s queue in the interrupt itself, so B cannot start between a plain interrupt and a second cancel', async () => {
@@ -3286,7 +3374,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     process.interruptGate = new Promise<void>((resolve) => { answer = resolve })
     abort.abort()
     await expect(turn).rejects.toThrow()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     expect(process.interruptOptions).toEqual([{ cancelQueued: true }])
     answer()
     await vi.waitFor(() => expect(process.queued).not.toContain(steer))
@@ -3311,7 +3399,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     abort.abort()
     await expect(turn).rejects.toThrow()
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     await vi.waitFor(() => expect(process.closed).toBe(true))
   })
 
@@ -3324,7 +3412,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
       abort.abort()
       if (how === 'stop') f.service.stopThread('thread')
       await expect(turn).rejects.toThrow()
-      expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+      expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
       await vi.waitFor(() => expect(process.closed).toBe(true))
       await later(30)
       expect(process.ranAfterInterrupt).not.toContain(steer)
@@ -3342,7 +3430,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     await later(10)
     abort.abort()
     await expect(turn).rejects.toThrow()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     await vi.waitFor(() => expect(process.closed).toBe(true))
     expect(process.interrupts).toBe(0)
     await later(30)
@@ -3363,7 +3451,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
       abort.abort()
       if (how === 'stop') expect(f.service.stopThread('thread')).toBe('stopped')
       await expect(turn).rejects.toThrow()
-      expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+      expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
       // Signalled at once, not after the SDK's delay, and its tree goes to the reap Stop uses, once.
       await vi.waitFor(() => expect(process.signals).toEqual(['SIGTERM']), { timeout: 200, interval: 5 })
       expect(process.interrupts).toBe(0)
@@ -3394,7 +3482,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     expect(process.cancelAsyncCalls).toEqual([steer])
     expect(process.queued).not.toContain(steer)
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
   })
 
   it('a turn that ends after Claude Code took B without naming it keeps B read and does not hand it back', async () => {
@@ -3407,7 +3495,7 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     process.emit(lifecycle(steer, 'started'))
     process.answer(steer, 'B answered')
     await turn
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('B')
     expect(returnSteer).not.toHaveBeenCalled()
   })
 
@@ -3421,23 +3509,99 @@ describe('a steer Claude Code has not read when the turn ends', () => {
       await turn
       expect(process.cancelAsyncCalls).toEqual([steer])
       expect(onSteer).not.toHaveBeenCalled()
-      expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
+      expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B')
     } finally {
       warn.mockRestore()
     }
   })
 
-  it('a Claude Code with no per-message cancel still gets B handed back at the turn\'s end: at least once, never lost', async () => {
+  it('a Claude Code with no per-message cancel leaves B uncertain at the turn\'s end: it may run there, so the person decides', async () => {
     const f = fixture()
-    const { process, turn, onSteer, returnSteer } = await steeredDuringCommand(f)
+    const { process, turn, onSteer, returnSteer, uncertain } = await steeredDuringCommand(f)
     process.cancelAsync = false
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     process.emit(toolResult('bash-call'), resultFrame({ uuids: [process.uuid(0)], text: 'done' }))
     await turn
     expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('may run twice'), expect.anything())
+    expect(returnSteer).not.toHaveBeenCalled()
+    expect(uncertain).toHaveBeenCalledExactlyOnceWith('B')
     warn.mockRestore()
+  })
+})
+
+/**
+ * Interrupt & send on Claude Code through the real `DeliveryController`: the steer B is pushed (`next`) while a command
+ * runs; the click asks Claude Code to stop the command by its task, and when that stop fails, falls back to one
+ * interrupt, decided then against what the turn does then.
+ */
+describe('Interrupt & send on Claude Code, through the real delivery controller', () => {
+  const noop = () => {}
+  const sinkOf = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
+  const hostOf = (): AdapterHost => ({
+    tools: {},
+    bridge: { mcp: null, turnToken: 'turn-1', sessionInstructions: '', turnPreamble: '', userMcp: 'native' },
+    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => text }
+  } as AdapterHost)
+
+  async function clicked() {
+    const f = fixture()
+    silent(f.cli)
+    const dc = deliveryControl(CLAUDE_SUBSCRIPTION_CAPABILITIES, { countedTokens: true })
+    const tools: string[] = []
+    const sink = dc.wrap({ ...sinkOf(), tool: (event) => void tools.push(`${event.phase}:${event.callId}`) })
+    const stop = new AbortController()
+    const input = {
+      runId: 'run', attemptId: 'attempt', threadId: 'thread', cwd: f.home, instanceId: 'claude-subscription', model: 'sonnet',
+      llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', permissionMode: 'full', prompt: 'run the tests', messages: [], signal: stop.signal
+    } as unknown as TurnInput
+    const turn = new ClaudeSubscriptionAdapter(() => f.service).startTurn(input, sink, dc.ctl, hostOf())
+    turn.catch(() => undefined)
+    await inputs(f.cli, 1)
+    const process = f.cli.last
+    process.emit(textDelta('running the tests', process.uuid(0)), toolStart('bash-call', 'Bash'), toolUse('bash-call', 'Bash', { command: 'npm test' }), taskStarted('bash-call', 'task-1'))
+    // The command runs: the turn's row for it is open.
+    await vi.waitFor(() => expect(tools.some((entry) => entry.startsWith('start:') && entry.includes('bash-call'))).toBe(true))
+    await later(10)
+    dc.steer('use pnpm')
+    // Pushed for Claude Code's next step: the command is not cut.
+    await inputs(f.cli, 2)
+    expect(process.inputs[1]).toMatchObject({ priority: 'next' })
+    await vi.waitFor(() => expect(dc.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true }))
+    // The stop by task fails, once Mousse lets it answer.
+    let answerStop!: () => void
+    process.stopTaskGate = new Promise<void>((resolve) => { answerStop = resolve })
+    process.stopTaskFails = true
+    expect(dc.interrupt()).toEqual({ ok: true })
+    await vi.waitFor(() => expect(process.stoppedTasks).toEqual(['task-1']))
+    return { f, dc, sink, process, stop, turn, answerStop }
+  }
+
+  it('falls back to one interrupt when the stop by task fails and the command still runs', async () => {
+    const { dc, process, stop, answerStop } = await clicked()
+    answerStop()
+    await vi.waitFor(() => expect(process.interrupts).toBe(1))
+    // The click's own batch is read once the stop is settled.
+    await vi.waitFor(() => expect(dc.log).toContainEqual(['consumed', 'batch-2']))
+    stop.abort()
+    dc.close()
+  })
+
+  it.each([
+    ['another command starts', 'tool'],
+    ['a person is asked about a call', 'approval'],
+    ['a compaction starts', 'compaction']
+  ] as const)('sends no interrupt when, before the stop fails, %s', async (_name, change) => {
+    const { dc, sink, process, stop, answerStop } = await clicked()
+    if (change === 'tool') process.emit(toolStart('bash-2', 'Bash'), toolUse('bash-2', 'Bash', { command: 'npm run lint' }))
+    if (change === 'approval') sink.toolAwaiting?.('bash-call', true)
+    if (change === 'compaction') sink.compaction('start')
+    await later(20)
+    answerStop()
+    await vi.waitFor(() => expect(dc.log).toContainEqual(['consumed', 'batch-2']))
+    await later(20)
+    expect(process.interrupts).toBe(0)
+    stop.abort()
+    dc.close()
   })
 })
 

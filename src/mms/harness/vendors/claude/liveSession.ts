@@ -514,8 +514,13 @@ class CancelTimedOut extends Error {
 
 /** How a steer is delivered (`LiveSession.steer`). */
 export interface SteerOptions {
-  /** Send now: pushed at once with no background move, and the foreground tools are stopped. */
-  forced?: boolean
+  /** Interrupt & send: pushed `now`, and the foreground tools are stopped (`stopTask`, else one interrupt). */
+  interrupt?: boolean
+  /**
+   * `now`: the message cuts the reply the model writes; `next` (SDK 0.3.353): Claude Code takes it at its next step,
+   * after a running tool ends on its own. Default `now`.
+   */
+  priority?: 'now' | 'next'
   /**
    * The turn's own subagent calls still in the foreground that Claude Code runs as a task (`task_started`): each is
    * moved to the background before the push. A subagent call with no task yet is not moved: Claude Code drops a call
@@ -526,9 +531,12 @@ export interface SteerOptions {
   moved?: (callId: string) => void
   /** A subagent that could not be moved: the steer is not pushed, and waits for it. */
   notMovable?: (callId: string) => void
-  /** The check at dispatch, right before the push; false: the steer is not pushed. */
-  mayCut?: () => boolean
-  /** Send now: the calls to stop, with the task each runs as when Claude Code reported one. */
+  /**
+   * Asked synchronously right before the push, and again right before an Interrupt & send's interrupt fallback
+   * (`stopTask` failed): false, and the steer is not pushed (or the turn is not interrupted).
+   */
+  canProceed?: () => boolean
+  /** Interrupt & send: the calls to stop, with the task each runs as when Claude Code reported one. */
   foreground?: () => ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>
 }
 
@@ -1014,7 +1022,7 @@ export class LiveSession<Turn = unknown> {
    *   moves: the call with no id also moves a running command, which then never ends for the person (#874). A subagent
    *   that cannot be moved (the call throws, answers false or does not answer in time) is reported
    *   (`options.notMovable`) and the steer is not pushed: it waits for that subagent. Right before the push,
-   *   `options.mayCut` is asked again; a tool that started meanwhile keeps the steer waiting.
+   *   `options.canProceed` is asked again; a question or a compaction since the offer keeps the steer back.
    * - `options.forced` (a person's steer, or Send now): foreground subagents are moved as above, then the steer is
    *   pushed; then the foreground tools left (commands, and a subagent that could not be moved) are stopped, since an
    *   immediate message waits for a running command on Claude Code (spike S1). Each is stopped as its task
@@ -1040,8 +1048,8 @@ export class LiveSession<Turn = unknown> {
           continue
         }
         options.notMovable?.(callId)
-        // Sent now: a subagent that stays in the foreground is stopped with the turn's commands below.
-        if (!options.forced) return false
+        // Interrupt & send: a subagent that stays in the foreground is stopped with the turn's commands below.
+        if (!options.interrupt) return false
       }
       // The turn's result may have arrived while the foreground work moved; settling waited for this
       // steer, but a steer never starts a turn the run no longer owns: it is the next queued turn.
@@ -1051,14 +1059,14 @@ export class LiveSession<Turn = unknown> {
         await this.afterCancel()
         if (run.settled || run.resultSeen || run.abandoned || this.dead || this.query !== query) return false
         // The check at dispatch: nothing may run between it and the push.
-        if (!options.forced && options.mayCut && !options.mayCut()) return false
+        if (options.canProceed && !options.canProceed()) return false
         try {
           id = this.push(run, {
             type: 'user',
             // Built at the push: what it says about the turn's calls is true now.
             message: { role: 'user', content: typeof content === 'function' ? content() : content },
             parent_tool_use_id: null,
-            priority: 'now',
+            priority: options.interrupt ? 'now' : options.priority ?? 'now',
             session_id: this.sessionId ?? ''
           })
           break
@@ -1070,7 +1078,7 @@ export class LiveSession<Turn = unknown> {
       run.deferredResult = undefined
       run.steerIds.add(id)
       pushed?.(id)
-      if (options.forced) this.stopForeground(run, query, id, options.foreground?.() ?? [])
+      if (options.interrupt) void this.stopForeground(run, query, id, options.foreground?.() ?? [], options.canProceed)
       return id
     } finally {
       run.steerInFlight--
@@ -1081,6 +1089,16 @@ export class LiveSession<Turn = unknown> {
         this.endAtResult(run, deferred, true)
       }
     }
+  }
+
+  /**
+   * Interrupt & send for the steer `id` already pushed (`next`): the tools the turn waits for stop, as for a new one.
+   * Resolves once the stop is settled: every `stopTask` answered, and the interrupt it falls back to sent or not.
+   */
+  stopFor(run: LiveRun, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean): Promise<void> {
+    const query = this.query
+    if (!query || run.settled || run.abandoned || this.dead || run.read.has(id)) return Promise.resolve()
+    return this.stopForeground(run, query, id, calls, canProceed)
   }
 
   /** Moves the foreground subagent `callId` to the background. False: it could not be moved (it stays in the foreground). */
@@ -1113,15 +1131,17 @@ export class LiveSession<Turn = unknown> {
    *   own request, whose aborted result the run waits past (a steered run ends at the steer's own result), so the run
    *   would never end.
    */
-  private stopForeground(run: LiveRun, query: Query, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>): void {
+  private stopForeground(run: LiveRun, query: Query, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean): Promise<void> {
     // WebFetch and WebSearch end at the push itself (spike S1): an interrupt would only stop background work too.
     const stoppable = calls.filter((call) => !call.toolName || !PUSH_ENDS_TOOLS.has(call.toolName))
-    if (stoppable.length === 0) return
+    if (stoppable.length === 0) return Promise.resolve()
     const stopTask = (query as { stopTask?: (taskId: string) => Promise<void> }).stopTask
     // At most one interrupt, whichever task stops failed.
     let interrupted = false
     const interrupt = (): void => {
       if (interrupted || run.read.has(id) || run.settled || run.abandoned || this.dead || this.query !== query) return
+      // The fallback comes later than the click: a question or a compaction since then keeps the turn running.
+      if (canProceed && !canProceed()) return
       interrupted = true
       // An earlier Send now's interrupt is still landing: it ends the command, and this steer goes in with that one. A
       // second interrupt could abort the request that carries both, after the command's aborted result had cleared them.
@@ -1131,10 +1151,10 @@ export class LiveSession<Turn = unknown> {
       void Promise.resolve(query.interrupt()).catch(() => undefined)
     }
     if (typeof stopTask === 'function' && stoppable.every((call) => call.taskId)) {
-      for (const call of stoppable) void Promise.resolve(stopTask.call(query, call.taskId!)).catch(interrupt)
-      return
+      return Promise.all(stoppable.map((call) => Promise.resolve(stopTask.call(query, call.taskId!)).catch(interrupt))).then(() => undefined)
     }
     interrupt()
+    return Promise.resolve()
   }
 
   /**
@@ -1572,8 +1592,15 @@ export class LiveSession<Turn = unknown> {
     this.shutdown(error ?? new Error('Claude Code session closed'), reason)
   }
 
-  setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
-    return this.query ? this.query.setPermissionMode(mode) : Promise.resolve()
+  /**
+   * Switches the running process's permission mode. Claude Code names the mode now in effect, which can differ from
+   * the one asked for: then this rejects, so the owner never believes the process runs in the mode it asked for. A
+   * Claude Code that names no mode is taken at its word.
+   */
+  async setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
+    if (!this.query) return
+    const applied = (await this.query.setPermissionMode(mode))?.mode
+    if (applied !== undefined && applied !== mode) throw new Error(`Claude Code switched to the ${applied} permission mode, not ${mode}`)
   }
   /**
    * Switches the running process's model and effort (issue #359). Rejects when there is no process to switch, so the
