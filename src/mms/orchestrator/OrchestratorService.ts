@@ -17776,8 +17776,9 @@ export class OrchestratorService extends EventEmitter {
     // first turn was stamped "Auto-accept edits" and its continuation "Ask before acting", so work that went on past
     // the turn cap was told, wrongly, that its edits now wait for the owner.)
     const turnPermission = !reuseLastUser && displayUserMessage && !opts?.bot ? this.previewTurnPermission(session, mode, opts) : undefined
-    // The approvals this run was started to deliver (a continue turn, or a message that denied them).
-    const approvalNote = !reuseLastUser ? this.approvalDecisionNote(opts?.runId) : undefined
+    // The approvals this run was started to deliver (a continue turn, or a message that denied them). A run started again
+    // after a crash reuses its saved message, and its prompt still carries them.
+    const approvalNote = this.approvalDecisionNote(opts?.runId)
     try {
       if (!reuseLastUser) {
         // Automatic orchestration wakes belong in model context, not the user-facing timeline.
