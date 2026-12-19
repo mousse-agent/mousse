@@ -57,7 +57,8 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
   const known = loading.get(path)
   // A read under way that began before this hash was asked for may have the older bytes: the one after it reads again.
   if (known) return version && asking.get(path)?.has(version) ? known.then(() => loading.get(path)) : known
-  let failed = false
+  /** The hashes a failed read was for: they wait for its retries, not for the next read at once. */
+  let carried: ReadonlySet<string> = new Set()
   const done = (image: FileImage) => {
     const was = fileImages.get(path)
     fileImages.set(path, image)
@@ -95,7 +96,7 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
     } catch {
       // Not read for those hashes after all: they wait for the next read (a retry, or the next look), which reads the
       // file itself for them.
-      failed = true
+      carried = asked
       const waiting = asking.get(path) ?? new Set<string>()
       for (const version of asked) waiting.add(version)
       if (waiting.size) asking.set(path, waiting)
@@ -107,9 +108,9 @@ export function loadFileImage(path: string, version?: string): Promise<void> {
   })().finally(() => {
     loading.delete(path)
     readingFor.delete(path)
-    // Hashes asked for while it was read, that it did not read for: read for them now. After a failure the retries
-    // (`retryLater`) and the next look read for them instead.
-    if (!failed && asking.get(path)?.size) void loadFileImage(path)
+    // Hashes asked for while it was read, that it did not read for: read for them now. The ones a failed read was for
+    // wait for its retries (`retryLater`) and the next look instead.
+    if ([...(asking.get(path) ?? [])].some((version) => !carried.has(version))) void loadFileImage(path)
   })
   loading.set(path, read)
   return read

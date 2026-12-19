@@ -971,6 +971,22 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBe('/home/me/.mousse/bots/remote-files/b-chart.png')
   })
 
+  it('shows no older copy for a newer picture whose own read failed, though the older read answered first', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    const answers = new Map<string, { resolve: () => void; reject: (error: unknown) => void }>()
+    vi.mocked(fake.client.remoteFile).mockImplementation((_botId, path, hash) => new Promise((resolve, reject) => {
+      answers.set(hash!, { resolve: () => resolve({ path: `/home/me/.mousse/bots/remote-files/${hash!.slice(0, 1)}-${path.split('/').pop()}`, name: 'chart.png', size: 4 }), reject })
+    }))
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => answers.get('a'.repeat(64))!.resolve())
+    await act(async () => answers.get('b'.repeat(64))!.reject({ code: 'stream_unknown', message: 'This file is no longer on the computer.' }))
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBeUndefined()
+  })
+
   it('reads no file here for a full path or a file link its reply names, and offers none to open', async () => {
     const readAsset = vi.fn(async () => { throw new Error('not here') })
     const assetStamp = vi.fn(async () => { throw new Error('not here') })
@@ -1662,6 +1678,28 @@ describe('a picture a bot of another computer names in its words by its full pat
     await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
     await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
     expect(document.querySelector('.image-preview-overlay')?.getAttribute('aria-label')).toContain('System instructions')
+  })
+
+  it('opens a picture from a menu left open while it was read again as it shows when Open is chosen', async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const panel = () => host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    let made = 0
+    URL.createObjectURL = vi.fn(() => `blob:picture-${++made}`)
+    // The drawings come at once; the picture itself, for the preview, never does, so the preview shows the drawing.
+    vi.mocked(fake.client.remoteFile).mockImplementation((_botId, path, hash, width) => width
+      ? Promise.resolve({ path: `/home/me/.mousse/bots/remote-files/thumb-${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'panel.png', size: 4 })
+      : new Promise(() => {}))
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'c'.repeat(64) } } })])
+    await settle()
+    await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+    // Described with other bytes while the menu is open: the picture shown changes.
+    const before = panel().querySelector('img')!.getAttribute('src')
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'e'.repeat(64) } } })))
+    await settle()
+    const now = panel().querySelector('img')!.getAttribute('src')
+    expect(now).not.toBe(before)
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
+    expect(document.querySelector('.image-preview-overlay img')?.getAttribute('src')).toBe(now)
   })
 
   it("keeps the copy the newest message's file shows when the preview opens an older message's picture at the same place", async () => {

@@ -138,12 +138,16 @@ function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, ur
     const set = lightboxSet(images, botId, infoOf)
     gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, info) }, set.length ? set : undefined)
   }
-  const menu = (event: MouseEvent<HTMLElement>) => { event.preventDefault(); onMenu({ image, url, x: event.clientX, y: event.clientY, open }) }
+  // The menu's Open opens the picture as it is when chosen, though it changed since the menu opened.
+  const openNow = useRef(open)
+  openNow.current = open
+  const openFromMenu = useCallback(() => openNow.current(), [])
+  const menu = (event: MouseEvent<HTMLElement>) => { event.preventDefault(); onMenu({ image, url, x: event.clientX, y: event.clientY, open: openFromMenu }) }
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
     event.preventDefault()
     const box = event.currentTarget.getBoundingClientRect()
-    onMenu({ image, url, x: box.left + 12, y: box.top + 12, open })
+    onMenu({ image, url, x: box.left + 12, y: box.top + 12, open: openFromMenu })
   }
   if (hidden) return null
   const box = pictureBoxStyle(shape, single)

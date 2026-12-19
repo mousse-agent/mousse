@@ -155,6 +155,24 @@ describe('image files read again', () => {
     await loadFileImage(path, 'c')
     expect(stamped).toHaveBeenCalledTimes(4)
   })
+
+  it('reads a file for a hash asked for during a read that fails right after it, without waiting for that read\'s retries', async () => {
+    const { loadFileImage } = await import('../../src/renderer/components/bots/fileImageCache')
+    const assetStamp = vi.fn(async () => ({ size: 3, mtimeMs: 1 }))
+    const stamped = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3, mtimeMs: 1 }))
+    installPreload(fake, { fs: { readAsset: stamped, assetStamp } })
+    const path = '/home/me/shots/panel.png'
+    await loadFileImage(path, 'a')
+    let fail: (error: Error) => void = () => {}
+    stamped.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const failing = loadFileImage(path, 'b')
+    // A newer message names other bytes while the read for the last ones is under way, and that read then fails.
+    const newer = loadFileImage(path, 'c')
+    fail(new Error('busy'))
+    await failing
+    await newer
+    expect(stamped).toHaveBeenCalledTimes(3)
+  })
 })
 
 describe('image sources', () => {
