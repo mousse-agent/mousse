@@ -244,6 +244,17 @@
       "expiresAt": "2026-12-19T07:30:21.870Z"
     },
     {
+      "task": "perf/async-snapshot-hydration",
+      "session": "animatrix-k-3e806e",
+      "machine": "animatrix-k",
+      "branch": "perf/async-snapshot-hydration",
+      "paths": [
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-19T10:38:08.467Z",
+      "expiresAt": "2026-12-19T12:38:08.467Z"
+    },
+    {
       "task": "perf/thread-db-page-count-index",
       "session": "animatrix-k-3e806e",
       "machine": "animatrix-k",
