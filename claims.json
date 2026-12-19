@@ -228,6 +228,19 @@
       "expiresAt": "2026-12-19T07:30:21.870Z"
     },
     {
+      "task": "preserve-thread-reading-position",
+      "session": "animatrix-k-afc8d9",
+      "machine": "animatrix-k",
+      "branch": "preserve-thread-reading-position",
+      "paths": [
+        "src/renderer/chat/components/agent-elements/message-list.tsx",
+        "src/renderer/chat/components/agent-elements/virtual/use-turn-window.ts",
+        "src/renderer/chat/components/agent-elements/thread-reading-position.ts"
+      ],
+      "claimedAt": "2026-12-19T12:56:34.541Z",
+      "expiresAt": "2026-12-19T14:56:34.541Z"
+    },
+    {
       "task": "prompt-prefix-hygiene",
       "session": "animatrix-k-492823",
       "machine": "animatrix-k",
