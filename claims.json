@@ -197,17 +197,6 @@
       "expiresAt": "2026-12-18T05:54:19.291Z"
     },
     {
-      "task": "owned-deps",
-      "session": "animatrix-k-29eba0",
-      "machine": "animatrix-k",
-      "branch": "owned-deps",
-      "paths": [
-        "package.json"
-      ],
-      "claimedAt": "2026-12-19T04:42:57.993Z",
-      "expiresAt": "2026-12-19T06:42:57.993Z"
-    },
-    {
       "task": "remove-provider-compatibility",
       "session": "animatrix-k-167a12",
       "machine": "animatrix-k",
