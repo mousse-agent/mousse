@@ -552,9 +552,9 @@ export interface AppState {
    */
   threadsSidebarView: SidebarTab
   setThreadsSidebarView: (view: SidebarTab) => void
-  /** Switches the sidebar to a thread list temporarily without overwriting `lastThreadListView`. */
+  /** Shows a thread list for now (a reveal, not the person's choice): `lastThreadListView` stays as it is. */
   revealThreadsSidebarView: (view: ThreadListTab) => void
-  /** Projects or Threads, whichever the sidebar showed last: where it goes when a thread opens from the Chats workspace. */
+  /** Projects or Threads, whichever the person picked last: where the sidebar goes when a thread opens from the Chats workspace. */
   lastThreadListView: ThreadListTab
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
   threadFeedOrder: string[]
@@ -1161,6 +1161,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
           saved.openedSurfaceKinds = panel?.openedSurfaceKinds ?? []
           saved.viewedPullRequest = panel?.viewedPullRequest ?? null
         }
+        // Saved before only a tab click wrote it: the Threads tab was then also the list view used last.
+        if (saved.lastThreadListView === undefined && saved.threadsSidebarView === 'threads') saved.lastThreadListView = 'threads'
         next = sanitizeSavedWorkspace({ ...next, ...saved })
       }
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
@@ -1405,8 +1407,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   reviewIgnoreWhitespace: false,
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
   threadsSidebarView: 'projects',
-  setThreadsSidebarView: (threadsSidebarView) => set({ threadsSidebarView }),
-  revealThreadsSidebarView: (threadsSidebarView) => set((state) => ({ threadsSidebarView, lastThreadListView: state.lastThreadListView })),
+  // A tab the person picks is the list view they come back to; Chats is not a list view.
+  setThreadsSidebarView: (view) => set(view === 'chats' ? { threadsSidebarView: view } : { threadsSidebarView: view, lastThreadListView: view }),
+  revealThreadsSidebarView: (threadsSidebarView) => set({ threadsSidebarView }),
   lastThreadListView: 'projects',
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),

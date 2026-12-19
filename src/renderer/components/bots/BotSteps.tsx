@@ -12,8 +12,7 @@ import { BotFilesContext } from './botFilesHost'
 /** Shows a thread the bot started, messaged or stopped, with its project's threads in the sidebar. */
 function openThread(threadId: string, botId: string, event: ClickModifiers, started: boolean): void {
   if ((started || isBotStartedThread(botId, threadId)) && showBotSideThread(botId, threadId, event)) return
-  useAppStore.getState().revealThreadsSidebarView('projects')
-  void selectThread(threadId).catch(() => undefined)
+  void selectThread(threadId, { reveal: 'projects' }).catch(() => undefined)
 }
 
 /**

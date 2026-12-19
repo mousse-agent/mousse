@@ -24,8 +24,9 @@ export function workspaceModeFor(tab: SidebarTab): WorkspaceMode {
  * thread on screen) leaves the tab where the person put it, and so does one that names both (a saved pair restored at
  * launch or on a profile switch).
  *
- * `lastThreadListView` follows the tab whenever it is Projects or Threads, unless the update names `lastThreadListView`
- * itself (a temporary reveal that keeps the person's saved list view).
+ * `lastThreadListView` is never written here: only the person's own choice of list (`setThreadsSidebarView`) saves it.
+ * A temporary reveal (a project's path, a bot's "See all", a thread link) changes only the tab, so the next update of
+ * any kind keeps the saved list view.
  */
 export function tabFollowsWorkspace<T extends SidebarTabPair>(before: T, patch: Partial<T>): Partial<T> {
   const mode = patch.sidebarMode ?? before.sidebarMode
@@ -36,7 +37,6 @@ export function tabFollowsWorkspace<T extends SidebarTabPair>(before: T, patch: 
     tab = mode === 'chats' ? 'chats' : last
     fixed = { threadsSidebarView: tab }
   }
-  if (tab !== 'chats' && tab !== last && !('lastThreadListView' in patch)) fixed = { ...fixed, lastThreadListView: tab }
   return fixed ? { ...patch, ...fixed } : patch
 }
 
