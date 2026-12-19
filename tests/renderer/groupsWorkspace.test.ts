@@ -3056,6 +3056,8 @@ it('shows 0-day retention as Forever and allows saving 0 while refusing blank in
   expect(document.body.textContent).toContain('Forever')
   expect(document.body.textContent).not.toContain('0 days')
   await click('Manage Group')
+  await type('Retention days', '00')
+  expect(find('Change retention')).toBeUndefined()
   await type('Retention days', '')
   expect(find('Change retention')?.disabled).toBe(true)
   await type('Retention days', '1')
