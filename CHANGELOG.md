@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message you send while Claude starts a turn by itself, after a background task, now goes into that turn instead of waiting until it ends.
+- Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
 - The phone app lists archived threads under Archived again, not with the open ones.
 - A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
 - A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
