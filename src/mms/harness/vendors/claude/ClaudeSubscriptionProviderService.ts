@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
 import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
 import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
+import { recordSessionReplaced } from '../../sessionTelemetry'
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -4098,6 +4099,16 @@ export class ClaudeSubscriptionProviderService {
       else if (saved && !saved.fork && !resume && sameSetup && branching && !input.continuation && !locked) {
         const cut = cutForHistory(saved, historyNow, claudeHomeOf(env))
         if (cut) branch = { from: saved.sessionId, at: cut.at, id: randomUUID(), turns: cut.turns, fork: false }
+      }
+      if (!resume && !branch && candidate) {
+        const reason = !saved
+          ? 'credential_changed'
+          : fresh
+            ? 'provider_switched'
+            : !sameSetup
+              ? 'runtime_key_changed'
+              : 'head_mismatch'
+        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason, previousSessionId: candidate.sessionId })
       }
       metrics.beginQuery(resume ?? branch?.from, saved?.usageBaseline)
       turnTimingMark(input.threadId, 'signIn')

@@ -1089,6 +1089,8 @@ export class ToolRegistry {
    * description, up to `MCP_ENTRY_TOOLS` a server, each read by name.
    */
   threadCatalogueEntry(args: Record<string, unknown>, turn: AppToolTurn, caller: McpCaller): string {
+    const subagent = this.options.subagentThread?.(turn.threadId) === true || turn.subagent === true
+    const role = subagent ? { subagent: true } : undefined
     const listed = new Map(this.listForThread(turn.threadId, turn.runId).map((tool) => [tool.name, tool]))
     const entryTool = (tool: MousseTool): EntryTool => {
       const why = this.notUsableNow(tool, turn, caller)
@@ -1105,11 +1107,11 @@ export class ToolRegistry {
       }
       const mcp = this.offeredUserMcpOf(turn).find((tool) => tool.providerName === one)
       if (mcp) return [`# ${mcp.providerName}`, `A tool of the user's MCP server ${mcp.serverName}.`, userMcpDescription(mcp), argumentsLine(userMcpSchema(mcp)), '', `Call it with use_tool {"tool": "${mcp.providerName}", "arguments": {...}}.`].join('\n')
-      return unknownToolAnswer(one, this.catalogueNames(turn))
+      return unknownToolAnswer(one, this.catalogueNames(turn), role)
     }
     const asked = typeof args.group === 'string' ? args.group.trim() : ''
-    const group = asked ? threadCatalogueGroup(asked) : undefined
-    if (!group) return `${asked ? `There is no group named ${asked}. ` : ''}${threadCatalogueIndex()}`
+    const group = asked ? threadCatalogueGroup(asked, role) : undefined
+    if (!group) return `${asked ? `There is no group named ${asked}. ` : ''}${threadCatalogueIndex(role)}`
     if (group.id === THREAD_MCP_GROUP) {
       const servers = new Map<string, McpToolDescriptor[]>()
       for (const tool of this.offeredUserMcpOf(turn)) servers.set(tool.serverName, [...(servers.get(tool.serverName) ?? []), tool])
@@ -1142,7 +1144,8 @@ export class ToolRegistry {
     const turn = this.options.turns?.get(at.runId)
     if (piBotCatalogueTurn(turn, at.threadId)) return this.botCatalogueAnswer(name, kind, turn)
     if (!threadCatalogueTurn(turn, at.threadId)) return undefined
-    if (kind === 'unknown') return unknownToolAnswer(name, this.catalogueNames(turn))
+    const subagent = this.options.subagentThread?.(turn.threadId) === true || turn.subagent === true
+    if (kind === 'unknown') return unknownToolAnswer(name, this.catalogueNames(turn), subagent ? { subagent: true } : undefined)
     if (threadCoreTool(name)) return undefined
     const tool = this.listForThread(turn.threadId, turn.runId).find((listed) => listed.name === name)
     const caller: McpCaller = { threadId: at.threadId, runId: at.runId, provider: '', accessLevel: 'manage' }

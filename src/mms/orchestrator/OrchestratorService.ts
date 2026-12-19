@@ -5789,7 +5789,7 @@ export class OrchestratorService extends EventEmitter {
     // (Claude Code's replaced one, Codex's developer instructions, added to Pi's), with none of the owner's own
     // settings, plugins or servers; a compaction keeps it. The text is the same on every turn of the activation (no
     // time or per-turn value in it), so the prompt cache holds across them.
-    const appletCatalogue = this.appletStore && !turn.bot ? this.appletCatalogue() : undefined
+    const appletCatalogue = this.appletStore && !turn.bot && !turn.subagent ? this.appletCatalogue() : undefined
     const [relay, running] = await Promise.all([relayRead, runningRead])
     // The list the thread holds now; a definition's list is its turn's, and a bot's follows its grant.
     const capabilityRevision = turn.definition || turn.bot ? undefined : this.capabilityRevisionOf(turn.threadId)
@@ -5808,16 +5808,22 @@ export class OrchestratorService extends EventEmitter {
       // the turn runs with no tool (`TurnBridge.catalogueOff`).
       instructions: (mcpAttached, relayAttached, catalogue = true) => turn.definition ? { sessionInstructions: '', turnPreamble: '' } : ({
         sessionInstructions: turn.bot ? input.botInstructions?.trim() ?? '' : [
-          sessionInstructions({ mcp: mcpAttached, relay: relayAttached, appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined, ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}) }),
+          sessionInstructions({
+            mcp: mcpAttached,
+            appletGuidance: this.appletStore ? APPLET_GENERATION_GUIDANCE : undefined,
+            ...(turn.threadCatalogue && catalogue ? { threadCatalogue: true } : {}),
+            ...(turn.subagent ? { subagent: true } : {})
+          }),
           // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
-          ...(mcpAttached && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
+          ...(mcpAttached && !turn.subagent && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
         ].filter(Boolean).join('\n\n'),
         turnPreamble: [withBotPack(turnPreamble({
           loadedSkills: turn.loadedSkills,
           modePrompt,
           appletCatalogue,
           ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld, catalogue) : {}),
-          running
+          running,
+          ...(mcpAttached && relayAttached ? { relay: true } : {})
         }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n')
       })
     }
@@ -5849,7 +5855,7 @@ export class OrchestratorService extends EventEmitter {
   private usableToolsLine(turn: AppToolTurn, botToolsHeld: ((names: readonly string[]) => boolean) | undefined, catalogue = true): { usableTools?: string[]; usableGroups?: string[] } {
     const usable = botUsableTools(this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn), botToolsHeld)
     if (!turn.threadCatalogue || !catalogue || !usable) return { usableTools: usable }
-    const { tools, groups } = threadCatalogueUsable(usable)
+    const { tools, groups } = threadCatalogueUsable(usable, turn.subagent ? { subagent: true } : undefined)
     return { usableTools: tools, usableGroups: groups }
   }
 

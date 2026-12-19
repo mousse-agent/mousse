@@ -9,6 +9,7 @@ import { redactCursorText, type CursorAgentSetup, type CursorHostMethods, type C
 import { providerReportedError } from '../../orchestrator/providerErrors'
 import { interruptWithDeadline, LOAD_DEADLINE_MS, loadWithDeadline, recoverActiveRun, SessionLoadTimeoutError } from '../supervise'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../idleCloseFromEnv'
+import { recordSessionReplaced } from '../sessionTelemetry'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
 import { CursorHostCallError, CursorHostExitedError, type CursorHostClient, type CursorRunListener } from './hostClient'
 
@@ -609,6 +610,10 @@ export class CursorSessions {
     // An agent reads the instructions in its first prompt only: a bot's agent given other ones is replaced.
     const stale = input.bot === true && instructionsHash !== undefined && saved?.instructionsHash !== instructionsHash
     const matches = saved?.cwd === input.cwd && saved.historyKey === historyKey && !stale
+    if (saved && !matches) {
+      const reason = stale ? 'bot_authority_changed' : saved.cwd !== input.cwd ? 'runtime_key_changed' : 'head_mismatch'
+      recordSessionReplaced({ provider: label, threadId: input.threadId, reason, previousSessionId: saved.agentId })
+    }
     this.closedAfterTurn.delete(input.threadId)
     const live = this.live.get(input.threadId)
     if (live && live.generation === this.generation && matches && live.agentId === saved?.agentId) {
