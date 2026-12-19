@@ -2,9 +2,10 @@ import { useEffect } from 'react'
 import type { LocalSttModelId } from '../../shared/dictation'
 import type { LocalTtsModelId } from '../../shared/readAloud'
 import { useDictationStore } from '../dictation/dictationStore'
+import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
 import { transcribeRecording } from '../dictation/transcribe'
 import { useComputersStore } from '../lib/computers'
-import { synthesizeWithLocalModel } from '../readAloud/localEngine'
+import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
@@ -54,6 +55,8 @@ const windowDeps: PhoneSpeechDeps = {
   },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
+  warmLocal: (kind, modelId, voice) =>
+    kind === 'dictation' ? warmLocalDictation(modelId as LocalSttModelId) : warmLocalReadAloud(modelId as LocalTtsModelId, voice),
   // A phone uses the computer this window runs speech on ("Run on"), as this window does.
   route: {
     call: (node, method, params, options) => remoteSpeechCall(node, method, params, options),

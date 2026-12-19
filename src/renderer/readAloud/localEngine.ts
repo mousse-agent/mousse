@@ -131,6 +131,24 @@ export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () =>
   }
 }
 
+/**
+ * Loads `modelId` now, so a read that starts soon does not wait for it, then leaves it to the usual idle
+ * unload (restarted when it is already loaded). Never touches a model a read is using.
+ */
+export function warmLocalEngine(modelId: LocalTtsModelId, voice?: string): void {
+  const model = findLocalTtsModel(modelId)
+  if (!model || (pool && activeSessions > 0)) return
+  if (pool?.model.id !== model.id) {
+    const lease = {}
+    const workers = ensurePool(model, Infinity, lease)
+    for (const worker of workers) {
+      send(worker, { type: 'speak', id: ++lastRequestId, text: WARM_UP_TEXT, voice: voice ?? model.defaultVoice, speed: 1, cut: { startsMidSentence: false, endsMidSentence: false } })
+    }
+    releaseWorkers(lease, workers, new Map())
+  }
+  scheduleIdleDispose()
+}
+
 /** Drops the loaded model and stops every active read using it. */
 export function disposeLocalEngine(reason = 'The voice model was unloaded while reading'): void {
   cancelIdleDispose()

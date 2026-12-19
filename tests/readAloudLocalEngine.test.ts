@@ -289,3 +289,32 @@ describe('local synthesis for a phone', () => {
     expect(FakeAudioContext.sources).toHaveLength(0)
   })
 })
+
+describe('warming a model before voice mode reads', () => {
+  it('loads the model once, and the read that follows uses it', async () => {
+    engine.warmLocalEngine('kokoro-82m', 'bm_george')
+    engine.warmLocalEngine('kokoro-82m', 'bm_george')
+    await answerAll()
+    expect(engines).toHaveLength(1)
+    expect(engines[0].speakRequests().map((request) => [request.text, request.voice])).toEqual([['Hi.', 'bm_george']])
+
+    const read = startRead(SHORT)
+    await answerAll()
+    for (const source of FakeAudioContext.sources) source.onended?.()
+    await read.done
+    expect(engines).toHaveLength(1)
+    expect(engines[0].terminated).toBe(0)
+  })
+
+  it('never replaces the model a read is using', async () => {
+    const read = startRead(SHORT)
+    await flush()
+    engine.warmLocalEngine('supertonic-3')
+    await answerAll()
+    for (const source of FakeAudioContext.sources) source.onended?.()
+    await read.done
+    expect(engines).toHaveLength(1)
+    expect(engines[0].terminated).toBe(0)
+    expect(FakeAudioContext.sources).toHaveLength(1)
+  })
+})

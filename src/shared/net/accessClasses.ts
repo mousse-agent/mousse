@@ -113,6 +113,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.upload': 'speech',
   'speech.transcribe': 'speech',
   'speech.speak': 'speech',
+  'speech.warm': 'speech',
 
   // ---------------------------------------------------------------- Bridge: streams, lists, agent chats, hub
   'bridge.thread.open': 'view',
