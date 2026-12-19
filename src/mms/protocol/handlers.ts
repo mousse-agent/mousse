@@ -3113,7 +3113,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { ok: true }
     }
     case 'threads.compact': {
-      // `/compact`: its own run, so a message sent meanwhile waits in the queue instead of racing the compaction.
+      // `/compact`: serialized as a durable `'compact'` run via `RunEngine.runCompaction`, so messages sent meanwhile wait in the queue.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'focus'])
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3122,16 +3122,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Never beside work in progress: a running turn, or subagents whose results come back to this conversation.
       const refusal = ctx.mms.orchestrator.compactionRefusal(threadId)
       if (refusal) throw new DomainRpcError('thread_busy', refusal, { threadId })
-      let started = false
+      if (ctx.mms.runEngine.getActiveRun(threadId)) {
+        throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.', { threadId })
+      }
       try {
-        const ran = await localActionRun(ctx, threadId, 'compact', () => {
-          started = true
-          return ctx.mms.orchestrator.compactConversationContext(threadId, focus)
-        })
-        return { outcome: 'result' in ran ? ran.result : 'unchanged' }
-      } finally {
-        // The run has ended: what waited in the queue goes now, however the compaction ended.
-        if (started) ctx.mms.orchestrator.drainQueueAfterCompaction(threadId)
+        const outcome = await ctx.mms.orchestrator.compactConversationContext(threadId, focus)
+        return { outcome }
+      } catch (error) {
+        if (error instanceof CommandRejection && error.reason === 'thread_busy') {
+          throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.', { threadId })
+        }
+        throw error
       }
     }
     case 'threads.stopCompaction': {

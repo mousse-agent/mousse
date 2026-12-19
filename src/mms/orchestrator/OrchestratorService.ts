@@ -422,18 +422,6 @@ import {
 } from '../queue/ThreadExecutionLease'
 import { isProcessAlive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import {
-  clearQueueHold,
-  clearStaleQueueHold,
-  isQueueHoldLive,
-  QUEUE_HOLD_RENEW_MS,
-  readQueueHold,
-  renewQueueHold,
-  requestQueueHoldStop,
-  setQueueHold,
-  takeQueueHold,
-  type QueueHold
-} from '../queue/queueHold'
-import {
   completeClaimDurable,
   mutateDurableQueue,
   peekUnchangedDurableQueue,
@@ -3246,10 +3234,6 @@ export class OrchestratorService extends EventEmitter {
   private readonly takenCompactions = new WeakSet<AbortController>()
   /** How long a `/compact` waits for the runtime's own compaction (tests shorten it). */
   private nativeCompactTimeoutMs = CONTEXT_COMPACTION_TIME_LIMIT_MS
-  /** How often a running compaction renews its saved queue hold (tests shorten it). */
-  private queueHoldRenewMs = QUEUE_HOLD_RENEW_MS
-  /** The clock saved queue holds are renewed and judged by (tests move it). */
-  private queueHoldClock: () => number = () => Date.now()
 
   /** The turn state a thread was in when it asked the person something (`setAwaitingInput`, `inputAnswered`). */
   private readonly phaseBeforeInput = new Map<string, { state: TurnState; blockedOnWait?: boolean }>()
@@ -12828,8 +12812,8 @@ export class OrchestratorService extends EventEmitter {
     // A `/compact` this daemon runs keeps its row open until it ends.
     if (session.isTurnRunning() || this.compactions.has(session.threadId)) return
     let open = session.messages.filter(isOpenActivityRow)
-    // A compaction another live process runs (its saved queue hold) keeps its row open too.
-    if (open.some((message) => message.kind === 'context_compaction') && session.threadId !== '__unbound__' && this.peerCompactionHold(session.threadId))
+    // A compaction currently serialized as an active SQLite `'compact'` run keeps its row open too.
+    if (open.some((message) => message.kind === 'context_compaction') && session.threadId !== '__unbound__' && this.compactionHoldsQueue(session.threadId))
       open = open.filter((message) => message.kind !== 'context_compaction')
     const stale = new Set(open.map((message) => message.id))
     if (!stale.size) return
@@ -13467,10 +13451,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Send now on a message the queue holds while a compaction runs: the message moves to the front of the queue and
-   * the compaction stops, with nothing cut ("Compaction stopped · full history kept"). Its hold lifts as it ends, and
-   * the queue drains as usual from the front, so this message is the first to go, with the full history. A
-   * compaction another process runs is asked to stop through its saved hold, which that process reads when it
-   * renews the hold.
+   * the compaction stops, with nothing cut ("Compaction stopped · full history kept"). Once the compaction run ends,
+   * the queue drains from the front so this message goes first with the full history.
    */
   private sendNowSkippingCompaction(session: ThreadSession, itemId: string, expectedRevision?: string): SendNowOutcome {
     const threadId = session.threadId
@@ -13478,9 +13460,8 @@ export class OrchestratorService extends EventEmitter {
     // Too late once its result was taken: the message then goes first with the compacted context, and says so.
     const running = this.compactions.get(threadId)
     if (running && this.takenCompactions.has(running)) return { ok: true, notice: 'compaction_finished' }
-    // A Stop already on its way ends it the same way.
-    if (this.stopCompaction(threadId)) return { ok: true }
-    return this.requestPeerCompactionStop(threadId) === 'taken' ? { ok: true, notice: 'compaction_finished' } : { ok: true }
+    this.stopCompaction(threadId)
+    return { ok: true }
   }
 
   /**
@@ -13818,23 +13799,6 @@ export class OrchestratorService extends EventEmitter {
     const toFront = (items: QueuedMessage[]): QueuedMessage[] => (opts?.releaseStopHold ? releaseStopHold(move(items)) : move(items))
     session.queue = this.threadStore ? mutateDurableQueue(this.threadStore, session.threadId, toFront) : toFront(session.queue)
     this.emitQueueUpdated(session.threadId, session.queue)
-  }
-
-  /**
-   * Asks the process that runs the thread's compaction (its saved queue hold names it) to stop it. `taken` when
-   * that compaction's result was already taken: too late to stop.
-   */
-  private requestPeerCompactionStop(threadId: string): 'requested' | 'taken' | 'gone' {
-    const threadDir = this.resolveThreadDir(threadId)
-    if (!threadDir) return 'gone'
-    try {
-      const hold = readQueueHold(threadDir)
-      return hold && hold.ownerInstance !== PROCESS_INSTANCE_ID ? requestQueueHoldStop(threadDir, hold.id) : 'gone'
-    } catch (error) {
-      // The message is first in the queue all the same, and goes when the compaction ends.
-      console.warn('[orchestrator] the compaction in another process could not be asked to stop', { threadId, error: error instanceof Error ? error.message : String(error) })
-      return 'gone'
-    }
   }
 
   /**
@@ -19982,79 +19946,17 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether a compaction holds the thread's queue: one runs here (`/compact`, Compact now), its run has not
-   * ended yet (the local action ends a moment after the compaction), or another live process saved a hold for
-   * one it runs. Nothing queued starts meanwhile, so nothing is sent with the history the compaction replaces.
+   * Whether a compaction holds the thread's queue: one runs here (`/compact`, Compact now) or a durable
+   * `'compact'` run is active in SQLite. Nothing queued starts meanwhile, so nothing is sent with the
+   * history the compaction replaces.
    */
   private compactionHoldsQueue(threadId: string): boolean {
     if (this.compactions.has(threadId)) return true
     try {
-      if (this.runEngine.getActiveRun(threadId)?.source === 'compact') return true
-    } catch (error) {
-      console.warn('the active run of a thread could not be read; the saved hold decides', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return this.runEngine.getActiveRun(threadId)?.source === 'compact'
+    } catch {
+      return false
     }
-    return this.peerCompactionHold(threadId)
-  }
-
-  /**
-   * A hold another live process saved on the thread's queue and still renews. A hold its process left behind, or
-   * that nobody renewed in time (a hung process, a pid another program now has), is removed and holds nothing.
-   */
-  private peerCompactionHold(threadId: string): boolean {
-    const threadDir = this.resolveThreadDir(threadId)
-    if (!threadDir) return false
-    const hold = readQueueHold(threadDir)
-    if (!hold) return false
-    const live = (current: QueueHold): boolean => isQueueHoldLive(current, () => this.compactions.has(threadId), this.queueHoldClock())
-    if (live(hold)) return true
-    try {
-      // Read again under the lock: the owner may have renewed it meanwhile, or a new hold replaced it.
-      if (!clearStaleQueueHold(threadDir, hold.id, live)) {
-        const current = readQueueHold(threadDir)
-        return current !== null && live(current)
-      }
-      // Outside the caller's locks (a drain reads this under the queue lock).
-      setImmediate(() => {
-        try {
-          this.settleLeftCompactionRow(threadId, hold.id)
-        } catch (error) {
-          logDebug('OrchestratorService', 'the row of a compaction left behind could not be settled', error, { threadId })
-        }
-      })
-    } catch (error) {
-      logDebug('OrchestratorService', 'a stale queue hold could not be removed', error, { threadId })
-    }
-    return false
-  }
-
-  /**
-   * The row of a compaction whose saved hold was left behind (its process gone, or no longer renewing it): that
-   * compaction never finished, so the row says so (interrupted, full history kept), on disk and in a loaded session.
-   */
-  private settleLeftCompactionRow(threadId: string, rowId: string): void {
-    const settle = (messages: readonly ChatMessage[]): Map<string, ChatMessage> =>
-      closeStaleActivity(messages.filter((message) => message.id === rowId && message.kind === 'context_compaction'), new Date().toISOString())
-    let saved: ChatMessage | undefined
-    const store = this.threadStore
-    if (store?.getThread(threadId)) {
-      try {
-        store.mutateThreadData(threadId, (current) => {
-          const closed = settle(current.messages)
-          if (!closed.size) throw new StaleActivitySkipped()
-          saved = closed.get(rowId)
-          return { messages: current.messages.map((message) => closed.get(message.id) ?? message) }
-        })
-      } catch (error) {
-        if (!(error instanceof StaleActivitySkipped)) throw error
-      }
-    }
-    const session = this.sessions.get(threadId)
-    const row = session?.messages.find((message) => message.id === rowId)
-    if (!session || !row || !isOpenActivityRow(row)) return
-    const closed = saved ?? settle([row]).get(rowId)
-    if (!closed) return
-    session.messages = session.messages.map((message) => (message.id === rowId ? closed : message))
-    this.sessionAls.run(session, () => this.emitMessageUpdated(closed))
   }
 
   /**
@@ -21021,46 +20923,35 @@ export class OrchestratorService extends EventEmitter {
       this.emitMessageUpdated(note)
       this.persist(true)
     })
-    // The queue waits while the compaction runs (see `compactionHoldsQueue`); the hold is saved, so another process
-    // that drains this thread's queue waits too.
-    const threadDir = this.resolveThreadDir(threadId)
-    try {
-      if (threadDir) setQueueHold(threadDir, { kind: 'compaction', id: note.id }, this.queueHoldClock())
-    } catch (error) {
-      this.compactions.delete(threadId)
-      clearTimeout(timeout)
-      throw error
-    }
-    // The hold is renewed while the compaction runs: one nobody renews is taken as left behind.
-    const renewal = threadDir ? setInterval(() => this.renewCompactionHold(threadId, threadDir, note.id, stop), this.queueHoldRenewMs) : undefined
-    renewal?.unref?.()
     let native = false
-    let instanceId: string | undefined
     let taken = false
-    // From here on the hold and the Stop are released however this ends, a failed write of the row included.
+    let rowAdded = false
     try {
-      this.sessionAls.run(session, () => {
-        session.messages.push(note)
-        this.emitMessageAdded(note)
-        this.persist(true)
-      })
-      native = false
-      instanceId = targetInstanceId
-      if (instanceId) {
-        // Cold only when the cache record is this instance's for the current head and its lifetime ran out; with no
-        // such record nothing is known, and the runtime keeps caching (a warm history read uncached costs ten times).
-        const headEntryId = latestModelHeadEntryId(session.messages)
-        const cache = session.cacheObservation
-        const cacheCold = cache.kind !== 'unknown' && cache.instanceId === instanceId && cache.headEntryId === headEntryId &&
-          promptCacheGoneCold(
-            { lastRequestAt: cache.lastRequestAt, ...(cache.kind === 'expiry' ? { ttlMs: cache.ttlMs } : {}) },
-            Date.now()
-          ) === true
-        const activeCompactRun = this.runEngine.getActiveRun(threadId)
-        const runNativeCompact = async (signal: AbortSignal) => {
+      const instanceId = targetInstanceId
+      const headEntryId = latestModelHeadEntryId(session.messages)
+      // Cold only when the cache record is this instance's for the current head and its lifetime ran out; with no
+      // such record nothing is known, and the runtime keeps caching (a warm history read uncached costs ten times).
+      const cache = session.cacheObservation
+      const cacheCold = cache.kind !== 'unknown' && cache.instanceId === instanceId && cache.headEntryId === headEntryId &&
+        promptCacheGoneCold(
+          { lastRequestAt: cache.lastRequestAt, ...(cache.kind === 'expiry' ? { ttlMs: cache.ttlMs } : {}) },
+          Date.now()
+        ) === true
+      const ran = await this.runEngine.runCompaction(
+        { threadId, instanceId },
+        async ({ signal }) => {
+          this.sessionAls.run(session, () => {
+            session.messages.push(note)
+            rowAdded = true
+            this.emitMessageAdded(note)
+            this.persist(true)
+          })
+          let checkpoint: Awaited<ReturnType<HarnessGateway['compactConversation']>>
           try {
-            return await this.harness.compactConversation({
-              threadId, instanceId: instanceId!, focus,
+            checkpoint = await this.harness.compactConversation({
+              threadId,
+              instanceId,
+              focus,
               headEntryId,
               ...(cacheCold ? { cacheCold: true } : {}),
               signal
@@ -21069,64 +20960,19 @@ export class OrchestratorService extends EventEmitter {
             if (!signal.aborted) throw error
             return null
           }
-        }
-        if (activeCompactRun?.source === 'compact' && activeCompactRun.activeAttemptId) {
-          const checkpoint = await runNativeCompact(stop.signal)
-          if (checkpoint && !stop.signal.aborted) {
-            if (!this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
-              this.forgetNativeCompaction(threadId, instanceId)
-              finish(COMPACTION_STOPPED_TEXT, 'stopped')
-              return 'stopped'
-            }
-            taken = true
-            try {
-              this.runEngine.publishCheckpoint({
-                runId: activeCompactRun.runId,
-                attemptId: activeCompactRun.activeAttemptId,
-                expectedEpoch: activeCompactRun.epoch,
-                checkpoint
-              })
-              native = true
-            } catch {
-              this.forgetNativeCompaction(threadId, instanceId)
-              finish(COMPACTION_STOPPED_TEXT, 'stopped')
-              return 'stopped'
-            }
-          }
-        } else {
-          const ran = await this.runEngine.runCompaction(
-            { threadId, instanceId },
-            async ({ signal }) => {
-              const checkpoint = await runNativeCompact(signal)
-              if (!checkpoint || signal.aborted) return null
-              if (!this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
-                this.forgetNativeCompaction(threadId, instanceId!)
-                stop.abort()
-                return null
-              }
-              taken = true
-              return checkpoint
-            },
-            { signal: stop.signal }
-          )
-          if (ran.status === 'stopped') {
-            if (taken) this.forgetNativeCompaction(threadId, instanceId)
-            finish(COMPACTION_STOPPED_TEXT, 'stopped')
-            return 'stopped'
-          }
-          native = ran.status === 'compacted'
-        }
-      }
-      // Stopped or out of time before the runtime finished: nothing is cut.
-      if (!native && stop.signal.aborted) {
+          if (!checkpoint || signal.aborted) return null
+          this.takenCompactions.add(stop)
+          taken = true
+          return checkpoint
+        },
+        { signal: stop.signal }
+      )
+      if (ran.status === 'stopped' || (ran.status !== 'compacted' && stop.signal.aborted)) {
+        if (taken) this.forgetNativeCompaction(threadId, instanceId)
         finish(COMPACTION_STOPPED_TEXT, 'stopped')
         return 'stopped'
       }
-      if (!taken && !this.takeCompactionResult(threadId, threadDir, note.id, stop)) {
-        finish(COMPACTION_STOPPED_TEXT, 'stopped')
-        return 'stopped'
-      }
-      taken = true
+      native = ran.status === 'compacted'
       const outcome = native ? 'native' as const : 'unchanged' as const
       if (outcome !== 'unchanged') this.sessionAls.run(session, () => {
         // The measured size is the context before compaction, and the provider's cache held that context.
@@ -21149,27 +20995,21 @@ export class OrchestratorService extends EventEmitter {
         } catch (restoreError) {
           logDebug('OrchestratorService', 'the context before a failed compaction could not be restored', restoreError, { threadId })
         }
-        if (native && instanceId) this.forgetNativeCompaction(threadId, instanceId)
+        if (native) this.forgetNativeCompaction(threadId, targetInstanceId)
       }
-      const reason = error instanceof Error ? error.message : String(error)
-      try {
-        finish(reason ? `Context not compacted · ${reason}` : 'Context not compacted', 'failed')
-      } catch (finishError) {
-        // The write that failed first may fail again; the caller gets the first error.
-        logDebug('OrchestratorService', 'the row of a failed compaction could not be saved', finishError, { threadId })
+      if (rowAdded) {
+        const reason = error instanceof Error ? error.message : String(error)
+        try {
+          finish(reason ? `Context not compacted · ${reason}` : 'Context not compacted', 'failed')
+        } catch (finishError) {
+          // The write that failed first may fail again; the caller gets the first error.
+          logDebug('OrchestratorService', 'the row of a failed compaction could not be saved', finishError, { threadId })
+        }
       }
       throw error
     } finally {
       clearTimeout(timeout)
-      clearInterval(renewal)
       this.compactions.delete(threadId)
-      try {
-        if (threadDir) clearQueueHold(threadDir, note.id)
-      } catch (error) {
-        // Left behind, the hold names this process, which no longer runs the compaction: it holds nothing.
-        logDebug('OrchestratorService', 'the queue hold of a compaction could not be removed', error, { threadId })
-      }
-      // After the callers' own steps (the run of `threads.compact` ends once this returns).
       setImmediate(() => {
         try {
           this.drainQueueAfterCompaction(threadId)
@@ -21178,56 +21018,6 @@ export class OrchestratorService extends EventEmitter {
         }
       })
     }
-  }
-
-  /**
-   * The heartbeat of a running compaction's queue hold. A hold that is gone was found stale by another process,
-   * whose queue may already have gone on with the full history: the compaction stops, so nothing it cut follows. A
-   * hold another process asked to stop (Send now there) stops it too.
-   */
-  private renewCompactionHold(threadId: string, threadDir: string, holdId: string, stop: AbortController): void {
-    if (stop.signal.aborted) return
-    try {
-      const hold = renewQueueHold(threadDir, holdId, this.queueHoldClock())
-      if (!hold) {
-        console.warn('[orchestrator] the queue hold of a running compaction was lifted elsewhere; stopping the compaction', { threadId })
-        stop.abort()
-      } else if (hold.stopRequested) {
-        // Send now on a held message in another process: stopped as a Stop here would.
-        this.stopCompaction(threadId)
-      }
-    } catch (error) {
-      // A missed renewal is retried on the next beat; the hold stays well within its lifetime meanwhile.
-      logDebug('OrchestratorService', 'the queue hold of a compaction could not be renewed', error, { threadId })
-    }
-  }
-
-  /**
-   * Whether a finished compaction's result may be taken: it was not stopped, and its saved hold is still its own
-   * with no stop asked for. The hold is then marked taken, so a stop asked for later comes too late instead of being
-   * lost. A stop found here ends the compaction as a Stop would.
-   */
-  private takeCompactionResult(threadId: string, threadDir: string | null | undefined, holdId: string, stop: AbortController): boolean {
-    if (stop.signal.aborted) return false
-    if (!threadDir) {
-      this.takenCompactions.add(stop)
-      return true
-    }
-    let taken: ReturnType<typeof takeQueueHold>
-    try {
-      taken = takeQueueHold(threadDir, holdId, this.queueHoldClock())
-    } catch (error) {
-      console.warn('[orchestrator] the queue hold of a compaction could not be checked; its result is not taken', { threadId, error: error instanceof Error ? error.message : String(error) })
-      taken = 'gone'
-    }
-    if (taken !== 'taken') {
-      if (taken === 'gone') console.warn('[orchestrator] the queue hold of a compaction was lifted elsewhere; its result is not taken', { threadId })
-      if (!stop.signal.aborted) stop.abort()
-      return false
-    }
-    if (stop.signal.aborted) return false
-    this.takenCompactions.add(stop)
-    return true
   }
 
   /** A runtime's compaction whose result was not taken: its session is dropped, so the next turn has the full history. */
