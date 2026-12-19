@@ -1,6 +1,6 @@
 /**
  * The credential variables Pi reads from its environment, by provider: pi-ai's `getApiKeyEnvVars`
- * table in the pinned 1.4.0 (`pi-ai/dist/env-api-keys.js`). A test diffs this copy against the
+ * table in the pinned 1.10.0 (`pi-ai/dist/env-api-keys.js`). A test diffs this copy against the
  * table in the bundled runtime, so an upgrade that adds a key fails until it is listed here.
  *
  * Ambient cloud credentials (`AWS_*`, Google ADC) are not keys and are not listed: they stay in
@@ -10,9 +10,10 @@ export const PI_PROVIDER_ENV_KEYS: Readonly<Record<string, readonly string[]>> =
   'github-copilot': ['COPILOT_GITHUB_TOKEN'],
   anthropic: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'],
   'ant-ling': ['ANT_LING_API_KEY'],
-  'qwen-token-plan': ['QWEN_TOKEN_PLAN_API_KEY'],
-  'qwen-token-plan-cn': ['QWEN_TOKEN_PLAN_CN_API_KEY'],
-  'qwen-token-plan-individual': ['QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan': ['QWEN_TOKEN_PLAN_TEAM_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan-cn': ['QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
+  'qwen-token-plan-individual': ['QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan-individual-cn': ['QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
   openai: ['OPENAI_API_KEY'],
   azure: ['AZURE_OPENAI_API_KEY'],
   nvidia: ['NVIDIA_API_KEY'],

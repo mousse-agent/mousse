@@ -3,12 +3,12 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Thread } from '../src/shared/types'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
-import { withQueueMutationLock, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
+import { withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { archived } from './support/archived'
 
 describe('stale producer acceptance', () => {
-  it('fences cached data and queue lock paths before callbacks can recreate trashed data', async () => {
+  it('fences cached data and thread-data lock paths before callbacks can recreate trashed data', async () => {
     const f = await lifecycleHarness()
     try {
       const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'stale callbacks' })
@@ -17,7 +17,6 @@ describe('stale producer acceptance', () => {
       let called = false
       const staleWrite = () => { called = true; writeFileSync(join(path, 'late-output.txt'), 'late effect') }
       expect(() => withThreadDataMutationLock(path, staleWrite)).toThrow()
-      expect(() => withQueueMutationLock(path, staleWrite)).toThrow()
       expect(() => atomicWriteJsonSync(join(path, 'messages.json'), [])).toThrow()
       expect(called).toBe(false)
       expect(existsSync(path)).toBe(false)

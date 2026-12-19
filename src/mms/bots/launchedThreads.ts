@@ -192,8 +192,8 @@ function pauseEndsByItself(engine: Pick<RunEngine, 'outbox'>, run: RunRecord, qu
  * questions, each queue read at most once and only for a run that may wait on a person (`runStanding`).
  */
 export function launchedThreadsIn(profile: {
-  threads: { listAllThreads(): readonly LaunchedThreadMeta[]; loadMessageQueue(threadId: string): QueuedMessage[] }
-  engine: Pick<RunEngine, 'store' | 'outbox' | 'remoteSubagents'>
+  threads: { listAllThreads(): readonly LaunchedThreadMeta[] }
+  engine: Pick<RunEngine, 'store' | 'outbox' | 'remoteSubagents' | 'queue'>
   asks(threadId: string): boolean
   projectName?(projectId: string): string | undefined
 }, creators: ReadonlySet<string>, options: { doneSince?: string } = {}): BotLaunchedThread[] {
@@ -203,7 +203,7 @@ export function launchedThreadsIn(profile: {
     let items = queues.get(threadId)
     if (!items) {
       try {
-        items = profile.threads.loadMessageQueue(threadId)
+        items = profile.engine.queue.list(threadId)
       } catch {
         // A queue that cannot be read holds nothing: its runs read as waiting in it, as they did before it was read.
         items = []
@@ -358,7 +358,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const creator = thread.createdByThreadId ?? `job:${threadId}`
   const own = { ...thread, createdByThreadId: creator }
   const below = all.filter((candidate) => candidate.lineage?.rootThreadId === threadId)
-  const listed = launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below], loadMessageQueue: (id) => profile.threads.loadMessageQueue(id) } }, new Set([creator]))[0]
+  const listed = launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below] } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
   // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never

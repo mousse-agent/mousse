@@ -32,6 +32,8 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { useSidebarShowMoreStore } = await import('../../src/renderer/lib/sidebarShowMore')
+const { showProjectInSidebar } = await import('../../src/renderer/lib/sidebarReveal')
+const { showBotThreads } = await import('../../src/renderer/lib/showBotThreads')
 const { hasMoreBelow, revealDelta } = await import('../../src/renderer/lib/sidebarScroll')
 const { startRenderCounts, stopRenderCounts } = await import('../../src/renderer/chat/components/agent-elements/render-counts')
 const { ARCHIVED_FIRST_ROWS } = await import('../../src/renderer/components/sidebar/ArchivedList')
@@ -62,7 +64,7 @@ function preload(): unknown {
   })
 }
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'composerDrafts', 'composerWorkspaceDrafts'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'lastThreadListView', 'threadsSidebarOpen', 'sidebarMode', 'composerDrafts', 'composerWorkspaceDrafts'] as const
 const appInitial = useAppStore.getInitialState()
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
 
@@ -225,6 +227,25 @@ describe('the Projects tree', () => {
     expect(row('unticked')).toBeNull()
     show(threads, { projects, view: 'threads' })
     expect(row('unticked')).not.toBeNull()
+  })
+
+  it.each([
+    ['showing a project in the sidebar', 'threads', () => showProjectInSidebar('p1'), 'projects'],
+    ["a bot's See all", 'projects', () => showBotThreads('bot-1'), 'threads']
+  ] as const)('keeps the picked list view after %s, through later updates and a trip to Chats', (_, picked, reveal, revealed) => {
+    show([thread('a', 'Fix tests')])
+    act(() => useAppStore.getState().setThreadsSidebarView(picked))
+    act(() => useAppStore.getState().setThreadsSidebarOpen(false))
+    act(() => reveal())
+    expect(useAppStore.getState()).toMatchObject({ threadsSidebarOpen: true, threadsSidebarView: revealed, lastThreadListView: picked })
+    // Any later update, such as a thread's activity, leaves the picked view alone.
+    act(() => useAppStore.setState({ threadActivity: {} }))
+    expect(useAppStore.getState().lastThreadListView).toBe(picked)
+    const tab = (label: string) => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((entry) => entry.textContent?.includes(label))!
+    click(tab('Chats'))
+    expect(useAppStore.getState().threadsSidebarView).toBe('chats')
+    click(tab('Threads'))
+    expect(useAppStore.getState()).toMatchObject({ threadsSidebarView: picked, lastThreadListView: picked })
   })
 })
 

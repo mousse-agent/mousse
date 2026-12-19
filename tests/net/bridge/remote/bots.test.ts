@@ -269,7 +269,7 @@ describe('the bot level of the calling device', () => {
       'bots.botMessage.outboxOutcome': { botId: BOT, id: '00000000-0000-4000-8000-000000000000', state: 'delivered', clientRequestId: '00000000-0000-4000-8000-000000000003' },
       'bots.threadMessage.send': { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
       'bots.offers.outcome': { botId: BOT, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered', to: 'Alpha' },
-      'bots.chat.stop': { botId: BOT },
+      'bots.chat.stop': { botId: BOT, activationId: 'act_00000000-0000-0000-0000-000000000000' },
       'bots.work.stop': { botId: BOT, workId: 'act_00000000-0000-0000-0000-000000000000' },
       'bots.chat.markRead': { botId: BOT, seq: 1 },
       'bots.asks.answer': { botId: BOT, askId: ASK, answer: 'allow' },

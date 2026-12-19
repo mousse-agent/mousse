@@ -1,4 +1,5 @@
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import {
   BOT_MEMORY_SEARCH_LIMIT,
   MAX_BOT_MEMORY_READ_AROUND,

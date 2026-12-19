@@ -71,7 +71,7 @@ describe('agent definition turns on the Pi RPC engine (real pinned Pi child)', (
     recorder.respond(script([{ text: 'one line' }]))
     const before = recorder.requests.length
     for (const [index, history] of [['', ''], ['user: earlier question\nassistant: earlier answer', 'earlier answer']].entries()) {
-      const turn = harness(project, { ...definitionInput, runId: `d${index}`, attemptId: `d${index}`, nativeHistory: history[0] }, { definition: definition(project, 'read') })
+      const turn = harness(project, { ...definitionInput, runId: `d${index}`, attemptId: `d${index}`, priorHistory: history[0] }, { definition: definition(project, 'read') })
       const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
       expect(result).toMatchObject({ text: 'one line', aborted: false })
       // The turn's process is gone when it ends; the thread's own warm process is still there.

@@ -10,6 +10,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
 import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
+import { BotFilesProvider, BotLink } from '../../src/renderer/components/bots/BotFiles'
+import { useBotsStore } from '../../src/renderer/stores/botsStore'
 import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useBrowserDock } from '../../src/renderer/lib/browserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -48,9 +50,11 @@ function Harness({ bot }: { bot: BotSummary }) {
   side = useBotSidePanel(bot.id)
   const browser = useBotBrowser(bot.id)
   useEffect(() => { side.show('browser') }, [])
-  // The workspace as App.tsx lays it out: the chat (with its side panel), then the one Browser panel.
+  // The workspace as App.tsx lays it out: the chat (with its side panel, and a web link in it), then the one Browser panel.
   return createElement('div', { className: 'app-workspace' },
-    createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot)),
+    createElement(Fragment, null,
+      createElement(BotFilesProvider, { botId: bot.id, open: () => undefined, openBrowser: () => side.show('browser') }, createElement(BotLink, { href: 'https://news.example.com/' }, 'the news')),
+      createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot)),
     createElement(BrowserPanelDock))
 }
 
@@ -148,5 +152,29 @@ describe('a bot of this computer, its browser in its side panel', () => {
     act(() => useAppStore.getState().closeBrowserTab(opened.id))
     await settle()
     expect(current()).toEqual(['Mail'])
+  })
+
+  it("opens a web link in its chat in its own browser while a started thread's browser shows; Ctrl/Cmd+click opens it outside", async () => {
+    useBotsStore.setState({ bots: [loki] })
+    titled('Mail')
+    act(() => root.render(createElement(Harness, { bot: loki })))
+    await settle()
+    choose('GitHub App setup')
+    await settle()
+    expect(current()).toEqual(['GitHub App setup'])
+
+    const link = host.querySelector('a.an-md-link') as HTMLAnchorElement
+    act(() => { link.click() })
+    await settle()
+    expect(homeTabs().map((entry) => entry.url)).toEqual(['https://mail.example.com/', 'https://news.example.com/'])
+    expect(current()).toEqual(['news.example.com'])
+
+    const external = vi.spyOn(window, 'open').mockReturnValue(null)
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }])
+      act(() => { link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...modifier })) })
+    expect(external.mock.calls).toEqual([['https://news.example.com/', '_blank', 'noopener,noreferrer'], ['https://news.example.com/', '_blank', 'noopener,noreferrer']])
+    expect(homeTabs()).toHaveLength(2)
+    external.mockRestore()
+    useBotsStore.setState({ bots: [] })
   })
 })

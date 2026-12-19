@@ -40,7 +40,7 @@ import {
   routeClass,
   routeText,
   ticketDestinations,
-  type RouteClass
+  type RouteClass, QUIC_ROUTE, storedRoute, storedRoutes
 } from '../../shared/netEngine/routes'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
@@ -1322,8 +1322,8 @@ export class NetEngineService implements EngineDirectoryPort {
       const gone = removed.get(row.endpoint.toLowerCase())
       if (!gone) continue
       const addresses = row.addresses ?? []
-      if (addresses.some((address) => gone.has(address))) {
-        started.peers.setAddresses(row.localId, addresses.filter((address) => !gone.has(address)))
+      if (addresses.some((address) => gone.has(storedRoute(address)))) {
+        started.peers.setAddresses(row.localId, addresses.filter((address) => !gone.has(storedRoute(address))))
         changed = true
       }
       const approved = row.approved ?? []
@@ -2013,7 +2013,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
     // Direct QUIC is a way with no address: the helper refuses it without a relay route, and says why.
-    const route = address.trim().toLowerCase() === 'quic' ? 'quic' : this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
+    const route = address.trim().toLowerCase() === 'quic' || address.trim() === QUIC_ROUTE ? QUIC_ROUTE : this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
     if (!route)
       throw new NetError(
         'bad_request',
@@ -2022,7 +2022,7 @@ export class NetEngineService implements EngineDirectoryPort {
           : 'Use an address and port, like 192.168.1.20:47100, or a tunnel URL.',
         { details: { reason: 'bad_address' } }
       )
-    const addresses = [...(row.addresses ?? []).filter((known) => known !== route), route]
+    const addresses = storedRoutes([...(row.addresses ?? []).filter((known) => storedRoute(known) !== route), route])
     await this.setAddresses(row, addresses)
   }
 
@@ -2065,10 +2065,10 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     // Read again: an add while the helper answered is kept.
     const current = started.peers.serving(node) ?? row
-    if ((current.addresses ?? []).includes(target))
+    if ((current.addresses ?? []).some((known) => storedRoute(known) === storedRoute(target)))
       started.peers.setAddresses(
         current.localId,
-        (current.addresses ?? []).filter((known) => known !== target)
+        (current.addresses ?? []).filter((known) => storedRoute(known) !== storedRoute(target))
       )
     // A pairing's own route that was removed is no longer one of its approved routes either.
     if ((current.approved ?? []).includes(target))
@@ -2806,6 +2806,8 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       fromAccount: (endpoint) => peers.byEndpoint(endpoint)?.source === 'account',
+      // A row that became a Plus computer's: its managed relay may now be allowed without asking.
+      grantsReconciled: () => this.autoAllowRelays(),
       automaticComputers: () => this.automaticComputers(),
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)

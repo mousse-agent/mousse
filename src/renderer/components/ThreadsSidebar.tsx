@@ -1181,7 +1181,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // pinned threads, where a new thread lands once sent; they are not part of the dragged order.
   // With "Group by status" on, the threads at work (Working or Waiting, their subagents' too) fold into a Working
   // section under the others, so the list leads with the threads that are free for a next task. A thread moves back
-  // up, to its own place in the order, as soon as its work ends.
+  // up, to its own place in the order, as soon as its work ends. Pinned threads never fold: they stay on top.
   const feedByStatus = useAppStore((s) => s.threadFeedGroupByStatus)
   const groupByStatus = feedByStatus && !filterArchived
   // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
@@ -1203,8 +1203,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const attention = threadAttention(rolledUpActivity[thread.id] ?? listedActivity[thread.id])
       const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
       if (needsInput) waiting.add(thread.id)
-      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput)
-      const atWork = held ? lastWorkingIds.current.has(thread.id) : !needsInput && attention === 'working'
+      // A pin moves the open thread up at once; a row being renamed waits for the rename to end.
+      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput && !thread.pinnedAt)
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : !thread.pinnedAt && !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working, waitingIds: waiting }

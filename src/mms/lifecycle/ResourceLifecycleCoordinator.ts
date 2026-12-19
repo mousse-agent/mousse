@@ -50,7 +50,7 @@ export interface ResourceLifecycleHooks {
 
 const running = new Set<string>()
 const LOCATION_MARKER = '.lifecycle-location.json'
-const MOVABLE_LOCKS = ['execution.lease', 'queue.mut.lock', 'thread-data.mut.lock']
+const MOVABLE_LOCKS = ['execution.lease', 'thread-data.mut.lock']
 
 /** Phase 1 only: reversible metadata moves. No resource deletion, ref updates or Git maintenance. */
 export class ResourceLifecycleCoordinator {
