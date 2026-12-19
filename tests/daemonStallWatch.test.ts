@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { startDaemonStallWatch, type DaemonStallWatch } from '../src/cli/daemonStallWatch'
+import { mainThreadHeldMs } from '../src/mms/diagnostics/mainThreadHeld'
 
 let watch: DaemonStallWatch | null = null
 let dir = ''
@@ -29,7 +30,10 @@ it('logs a hold of the main thread under the stall threshold once, with how long
   watch = startDaemonStallWatch({ logPath: log, heartbeatMs: 50, pollMs: 50, noteMs: 300, thresholdMs: 5_000, maxNotesPerHour: 1 })
   expect(watch).not.toBeNull()
   await new Promise((resolve) => setTimeout(resolve, 300))
+  const heldBefore = mainThreadHeldMs()!
   hold(800)
+  // The 50 ms heartbeat is at least 750 ms late: the turns' held time counts it (`mainThreadHeld.ts`).
+  expect(mainThreadHeldMs()! - heldBefore).toBeGreaterThanOrEqual(700)
   await vi.waitFor(() => expect(lines(log)).toHaveLength(1), { timeout: 3_000 })
   const [line] = lines(log)
   expect(line).toMatch(/main thread was held 0\.[6-9] s|main thread was held 1\.\d s/)
@@ -39,6 +43,10 @@ it('logs a hold of the main thread under the stall threshold once, with how long
   hold(800)
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(lines(log)).toHaveLength(1)
+  // A stopped watch counts nothing: a turn's lines then carry no held time.
+  watch!.stop()
+  watch = null
+  expect(mainThreadHeldMs()).toBeUndefined()
 }, 15_000)
 
 it('reads holds on the monotonic clock: a wall clock set back is not a hold', async () => {

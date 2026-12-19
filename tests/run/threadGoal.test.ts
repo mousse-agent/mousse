@@ -11,7 +11,6 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { goalTools } from '../../src/mms/run/mcp/appTools/goal'
 import type { ToolCallContext } from '../../src/mms/run/mcp/appTools'
 import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
@@ -68,7 +67,7 @@ describe('a thread goal', () => {
 
   const goalOf = (d: Phase6Daemon, threadId: string) => d.store.getThread(threadId)?.goal
   const visibleUserTexts = (d: Phase6Daemon, threadId: string) => d.orch.getMessages(threadId).filter((message) => message.role === 'user' && !message.hidden).map((message) => message.content)
-  const idle = (d: Phase6Daemon, threadId: string) => !d.engine.getActiveRun(threadId) && readDurableQueue(d.store, threadId).length === 0
+  const idle = (d: Phase6Daemon, threadId: string) => !d.engine.getActiveRun(threadId) && d.engine.queue.list(threadId).length === 0
   /** Lets a decision that would queue another turn happen, if it was going to. */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 150))
 
@@ -163,7 +162,7 @@ describe('a thread goal', () => {
     await settle()
     await settle()
     expect(goalOf(again, id)).toMatchObject({ state: 'stopped', stoppedBy: 'restart', text: 'Ship it' })
-    expect(readDurableQueue(again.store, id).filter((item) => item.source === 'goal')).toEqual([])
+    expect(again.engine.queue.list(id).filter((item) => item.source === 'goal')).toEqual([])
     expect(second.turns).toHaveLength(0)
 
     again.orch.threadGoal(id, 'continue')

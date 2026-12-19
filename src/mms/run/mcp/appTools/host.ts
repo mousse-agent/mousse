@@ -319,6 +319,8 @@ export interface QueueSnapshot {
   /** Pending and steering items, in order; internal items are left out. */
   items: QueuedMessage[]
   claimed: QueuedMessage[]
+  /** Messages handed to a provider whose delivery is unknown (a daemon stopped): they wait for a person to resend or dismiss them. */
+  uncertain?: QueuedMessage[]
   /** Changes with every change to `items` and `claimed`; a command that names an older one is refused. */
   revision: string
   /** False while the queue takes no new messages (a merge-back waits for the thread's next turn). */
@@ -348,8 +350,6 @@ export interface AgentQueueResult {
   recorded?: boolean
   /** The change had been made before: nothing new happened. */
   replayed: boolean
-  /** The side effects (ending the queued run the item owned, giving its notice rows back) are committed. False for a result returned while they are still being retried. */
-  effectsSettled: boolean
 }
 
 /** A request that waits for an answer (or was answered), as `approval_respond` reads it before answering. */

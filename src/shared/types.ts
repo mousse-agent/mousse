@@ -1263,9 +1263,11 @@ export type QueuedMessageIntent = 'normal' | 'steer'
 
 /**
  * Lifecycle state of a durable thread message queue entry.
- * `claimed` means an owner has atomically reserved the item for execution without removing it.
+ * `claimed` means an owner has atomically reserved the item for execution without removing it (handed to a provider,
+ * or owned by one). `uncertain`: it was handed to a provider and whether the provider read it is unknown (the daemon
+ * stopped meanwhile); it is never sent again on its own, only when a person resends it, or dismissed.
  */
-export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'drained' | 'removed'
+export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'uncertain' | 'drained' | 'removed'
 
 /**
  * Minimal durable claim metadata for a normal queue item reserved by an execution owner.
@@ -2160,8 +2162,8 @@ export interface ThreadData {
   mousseAgentSessions?: MousseAgentSessionSnapshot[]
   /**
    * Pending/claimed user messages for this thread (FIFO). Omitted on legacy threads.
-   * Loaded from dedicated `queue.json` via the queue API. Callers must not rely on
-   * `saveThreadData` to persist this field — use `saveMessageQueue` / `mutateDurableQueue`.
+   * Read from the run database's queue (`MessageQueue`). Callers must not rely on
+   * `saveThreadData` to persist this field.
    */
   messageQueue?: QueuedMessage[]
 }

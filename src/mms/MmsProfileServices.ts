@@ -2341,7 +2341,7 @@ export class MmsProfileServices {
       {
         orchestrator: this.orchestrator,
         runEngine: this.runEngine,
-        pendingQueueLength: (id) => listPendingQueue(this.threads.loadMessageQueue(id)).length,
+        pendingQueueLength: (id) => listPendingQueue(this.runEngine.queue.list(id)).length,
         questions: this.questions,
         ptyManager: this.ptyManager,
         threadRuntimes: this.threadRuntimes,
@@ -4081,7 +4081,7 @@ export class MmsProfileServices {
   /**
    * Persist orchestrator messages + native context for a thread.
    * Merges existing agents, tasks, and Mousse-agent sessions from disk.
-   * Never passes messageQueue — queue persistence is exclusively via saveMessageQueue.
+   * Never passes messageQueue — the queue lives in the run database (`MessageQueue`).
    *
    * Missing/deleted threads are a safe no-op. Real I/O/persistence failures propagate
    * so queue acceptance cannot complete a claim after a silent write failure.

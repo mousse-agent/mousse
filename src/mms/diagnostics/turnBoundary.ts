@@ -1,25 +1,33 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ChildProcess } from 'node:child_process'
 import { logMeasurement } from '../log/diag'
+import { mainThreadHeldMs } from './mainThreadHeld'
 
 /**
- * Where every thread's turn boundaries spend their time: the turn's start, from `executeTurn` to its provider call, and
- * its end, from the provider's reply to the turn's settle. Each is logged once, as one line in the daemon log
- * (`logs/daemon.log` in Mousse's home) and on the service's standard output. A provider that says when its prompt went
- * out (`turnBoundaryPromptSent`, Claude) logs a third line, `provider`, from its call to then: its sign-in check, its
- * process start, its tools and its prompt.
+ * Where every thread's turn spends its time, as three lines in the daemon log (`logs/daemon.log` in Mousse's home) and
+ * on the service's standard output, whatever its provider: `start`, from `executeTurn` to its provider call;
+ * `provider`, from that call to the reply's first text (`"ended":"firstText"`), or to the reply's end when no text came
+ * (`"replyDone"`); and `end`, from the reply's end to the turn's settle.
  *
- * `[turn-boundary] {"threadId":…,"runId":…,"edge":"start","ms":…,"waitedMs":…,"phases":{"folders":{"ms":…},"lease":{"ms":…,"git":4,…},…}}`
+ * `[turn-boundary] {"threadId":…,"runId":…,"edge":"start","ms":…,"waitedMs":…,"heldMs":…,"phases":{"folders":{"ms":…},"lease":{"ms":…,"git":4,…},…}}`
  *
- * A phase runs from one mark to the next (`turnBoundaryMark`, and every `turnTimingMark`), named by the mark that ends
- * it. Each lists its milliseconds and, when it has any, its Git commands: how many were started (`git`), their summed
- * lifetimes (`gitMs`), the time the caller spent synchronously starting or dispatching them (`spawnMs`), and the commands run synchronously and
- * the time they held it (`sync`, `syncMs`), and the time spent waiting for a repository's lease (`leaseMs`). A command
- * belongs to the phase it started in. `waitedMs` is the time between the run's request and the start of its setup.
+ * A phase runs from one mark to the next (`turnBoundaryMark`), named by the mark that ends it. Each lists its
+ * milliseconds and, when it has any, its Git commands: how many were started (`git`), their summed lifetimes (`gitMs`),
+ * the time the caller spent synchronously starting or dispatching them (`spawnMs`), and the commands run synchronously
+ * and the time they held it (`sync`, `syncMs`); the time spent waiting for a repository's lease (`leaseMs`); and a
+ * lower bound on how long the service's main thread was held (`heldMs`, from the stall watch's heartbeat,
+ * `mainThreadHeld.ts`: it counts only how late each 250 ms beat came, and only lateness over 50 ms, so a hold under
+ * about 300 ms counts as 0 and a counted hold reads up to 250 ms short; the line has the total wherever that watch
+ * runs). A command belongs to the phase it started in. The provider's phases end with
+ * `firstOutput` (its first thinking, tool call or text) and `firstText`, marked from the events every provider streams
+ * (`turnBoundaryOutput`), after the marks the provider makes itself (Claude's `prompt`, `firstFrame`, `messageStart`,
+ * Codex's `codex:…`). `waitedMs` is the time from the run's request, or for a bot's chat turn from its owner's message,
+ * to the start of its setup.
  *
- * Counting is an `AsyncLocalStorage` lookup and a few additions per Git command, at its spawn site
- * (`timeGitChild`, `timeGitSync`), whatever executable it names; outside a boundary it is the lookup alone. Nothing
- * waits for it and nothing reads it back.
+ * A mark names its thread and reaches that thread's open turn from any callback: a provider's stream runs in the async
+ * context it started in, often an earlier turn's. Git and lease counting reach the boundary their caller runs in, by an
+ * `AsyncLocalStorage` lookup and a few additions per Git command at its spawn site (`timeGitChild`, `timeGitSync`),
+ * whatever executable it names; outside a boundary it is the lookup alone. Nothing waits for it and nothing reads it back.
  */
 
 interface Counts {
@@ -30,12 +38,17 @@ interface Counts {
   sync?: number
   syncMs?: number
   leaseMs?: number
+  heldMs?: number
 }
 
 interface Boundary {
   edge: 'start' | 'provider' | 'end'
   start: number
   last: number
+  /** The main thread's held time at the last mark; undefined where the stall watch does not run. */
+  heldAt: number | undefined
+  /** The provider's first output was marked. */
+  output?: true
   current: Counts
   phases: [string, Counts][]
 }
@@ -50,6 +63,8 @@ interface TurnScope {
 }
 
 const scope = new AsyncLocalStorage<TurnScope>()
+/** Each thread's running turn, for the marks that name their thread. */
+const turns = new Map<string, TurnScope>()
 
 /** Phases past this many are folded into the last one: a boundary's line stays bounded whatever marks it meets. */
 const MAX_PHASES = 24
@@ -67,20 +82,20 @@ export async function inTurnBoundary<T>(
 ): Promise<T> {
   const requestedAt = turn.requestedAt ? Date.parse(turn.requestedAt) : NaN
   const state: TurnScope = { threadId: turn.threadId, ...(turn.runId ? { runId: turn.runId } : {}), ...(Number.isFinite(requestedAt) ? { requestedAt } : {}), log }
+  turns.set(turn.threadId, state)
   open(state, 'start')
   try {
     return await scope.run(state, work)
   } finally {
-    if (state.boundary?.edge === 'provider') state.boundary = undefined
     if (state.boundary) close(state, state.boundary.edge === 'start' ? 'beforeProvider' : 'settled')
+    if (turns.get(turn.threadId) === state) turns.delete(turn.threadId)
   }
 }
 
-/** A step of the current turn's open boundary on `threadId` was reached: the phase up to here is named `label`. */
+/** A step of the open boundary of `threadId`'s turn was reached: the phase up to here is named `label`. */
 export function turnBoundaryMark(threadId: string, label: string): void {
-  const state = scope.getStore()
-  if (!state?.boundary || state.threadId !== threadId) return
-  mark(state.boundary, label)
+  const boundary = turns.get(threadId)?.boundary
+  if (boundary) mark(boundary, label)
 }
 
 /** A step inside a service the turn calls (a snapshot, a checkpoint), which does not know the thread: marks whichever
@@ -92,28 +107,33 @@ export function turnBoundaryStep(label: string): void {
 
 /** The turn's provider is called: its start boundary is logged, with `label` as its last phase, and its provider's begins. */
 export function turnBoundaryStarted(threadId: string, label: string): void {
-  const state = scope.getStore()
-  if (state?.boundary?.edge !== 'start' || state.threadId !== threadId) return
+  const state = turns.get(threadId)
+  if (state?.boundary?.edge !== 'start') return
   mark(state.boundary, label)
   close(state)
   open(state, 'provider')
 }
 
-/** The provider's prompt went out (handed to its process): the provider boundary is logged, with `label` as its last phase. */
-export function turnBoundaryPromptSent(threadId: string, label: string): void {
-  const state = scope.getStore()
-  if (state?.boundary?.edge !== 'provider' || state.threadId !== threadId) return
-  mark(state.boundary, label)
-  close(state)
+/**
+ * The provider streamed output on `threadId`: the reply's text (`text`), or thinking or a tool call. The first marks
+ * `firstOutput`; the first text marks `firstText` and logs the provider boundary. After that it is a lookup and a check.
+ */
+export function turnBoundaryOutput(threadId: string, text: boolean): void {
+  const state = turns.get(threadId)
+  const boundary = state?.boundary
+  if (boundary?.edge !== 'provider') return
+  if (!boundary.output) {
+    boundary.output = true
+    mark(boundary, 'firstOutput')
+  }
+  if (text) close(state!, 'firstText')
 }
 
-/** The provider's turn is over (answered, failed or stopped): the end boundary begins. */
+/** The provider's turn is over (answered, failed or stopped): a provider boundary with no text yet is logged, and the end boundary begins. */
 export function turnBoundaryReplyDone(threadId: string): void {
-  const state = scope.getStore()
-  if (!state || state.threadId !== threadId) return
-  // A provider that never said its prompt went out logs no provider line.
-  if (state.boundary?.edge === 'provider') state.boundary = undefined
-  if (state.boundary) close(state, 'beforeProvider')
+  const state = turns.get(threadId)
+  if (!state) return
+  if (state.boundary) close(state, state.boundary.edge === 'provider' ? 'replyDone' : 'beforeProvider')
   open(state, 'end')
 }
 
@@ -182,7 +202,7 @@ export function timeRepositoryLeaseWait<T>(waiting: Promise<T>): Promise<T> {
 
 function open(state: TurnScope, edge: Boundary['edge']): void {
   const now = performance.now()
-  state.boundary = { edge, start: now, last: now, current: { ms: 0 }, phases: [] }
+  state.boundary = { edge, start: now, last: now, heldAt: mainThreadHeldMs(now), current: { ms: 0 }, phases: [] }
 }
 
 function mark(boundary: Boundary, label: string): void {
@@ -190,6 +210,9 @@ function mark(boundary: Boundary, label: string): void {
   const counts = boundary.current
   counts.ms = now - boundary.last
   boundary.last = now
+  const held = boundary.heldAt === undefined ? undefined : mainThreadHeldMs(now)
+  if (held !== undefined && held > boundary.heldAt!) counts.heldMs = held - boundary.heldAt!
+  boundary.heldAt = held
   boundary.current = { ms: 0 }
   const previous = boundary.phases.length >= MAX_PHASES ? boundary.phases.at(-1) : undefined
   if (!previous) {
@@ -202,12 +225,12 @@ function mark(boundary: Boundary, label: string): void {
   previous[0] = label
 }
 
-function close(state: TurnScope, ended?: 'beforeProvider' | 'settled'): void {
+function close(state: TurnScope, ended?: 'beforeProvider' | 'firstText' | 'replyDone' | 'settled'): void {
   const boundary = state.boundary
   if (!boundary) return
   state.boundary = undefined
   if (ended) mark(boundary, ended)
-  const total = { ms: 0, git: 0, gitMs: 0, leaseMs: 0 }
+  const total = { ms: 0, git: 0, gitMs: 0, leaseMs: 0, heldMs: 0 }
   const phases: Record<string, Record<string, number>> = {}
   for (const [label, counts] of boundary.phases) {
     const shown: Record<string, number> = {}
@@ -220,16 +243,18 @@ function close(state: TurnScope, ended?: 'beforeProvider' | 'settled'): void {
     total.git += counts.git ?? 0
     total.gitMs += counts.gitMs ?? 0
     total.leaseMs += counts.leaseMs ?? 0
+    total.heldMs += counts.heldMs ?? 0
   }
   const line = {
     threadId: state.threadId,
     ...(state.runId ? { runId: state.runId } : {}),
     edge: boundary.edge,
-    ...(ended === 'beforeProvider' && boundary.edge === 'start' ? { ended: 'beforeProvider' } : {}),
+    ...(ended && boundary.edge !== 'end' ? { ended } : {}),
     ms: Math.round(total.ms),
     git: total.git,
     gitMs: Math.round(total.gitMs),
     ...(total.leaseMs ? { leaseMs: Math.round(total.leaseMs) } : {}),
+    ...(boundary.heldAt !== undefined ? { heldMs: Math.round(total.heldMs) } : {}),
     ...(boundary.edge === 'start' && state.requestedAt !== undefined ? { waitedMs: Math.max(0, Math.round(Date.now() - total.ms - state.requestedAt)) } : {}),
     phases
   }
