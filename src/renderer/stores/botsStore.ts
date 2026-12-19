@@ -1104,11 +1104,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set((state) => {
           if (removed.has(botId)) return {}
           const chatLoad = withoutKey(state.chatLoad, botId)
-          // A page short of the start that does not reach what is held leaves a gap (rows were missed): it starts the chat over.
+          // A page from the bot short of the start that does not reach what is held leaves a gap (rows were missed), and
+          // so may what a stale copy was mixed with: it starts the chat over. A stale copy never drops a row held.
+          const current = state.chats[botId]
           const first = Math.min(...page.messages.map((message) => message.seq))
           const more = !reachesStart(botId, page)
-          const gap = more && !(state.chats[botId]?.messages ?? []).some((message) => message.seq === first)
-          const held = (state.chats[botId]?.messages ?? []).filter((message) => !gap || message.seq > first)
+          const gap = !page.stale && more && (Boolean(current?.stale) || !(current?.messages ?? []).some((message) => message.seq === first))
+          const held = (current?.messages ?? []).filter((message) => !gap || message.seq > first)
           const { [botId]: _old, ...live } = state.live
           return {
             // A stale copy short of a page is not the whole chat: `stale` keeps it from reading as such.
@@ -1145,10 +1147,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const owner = epoch
       const beforeSeq = cache.messages[0]!.seq
       set((state) => ({ chats: { ...state.chats, [botId]: { ...cache, loadingOlder: true } } }))
-      const operation: Promise<BotOlderLoad> = (async () => {
+      const operation: Promise<BotOlderLoad> = (async (): Promise<BotOlderLoad | 'moved'> => {
         try {
           const page = await bots().messages(botId, { beforeSeq, limit: BOT_CHAT_PAGE })
           if (owner !== epoch || removed.has(botId)) return 'cancelled'
+          // The chat started over meanwhile (`loadChat`): the page is older than a chat that no longer starts at its cursor.
+          if (cacheOf(botId).messages[0]?.seq !== beforeSeq) {
+            set((state) => (state.chats[botId] ? { chats: { ...state.chats, [botId]: { ...state.chats[botId]!, loadingOlder: false } } } : {}))
+            return 'moved'
+          }
           const start = reachesStart(botId, page)
           const older = page.messages.some((message) => message.seq < beforeSeq)
           // A page from the bot that reaches the start ends the chat; nothing older from a copy, or short of the start, proves nothing.
@@ -1167,7 +1174,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
         } finally {
           if (owner === epoch) olderLoads.delete(botId)
         }
-      })()
+        // A dropped page is asked for again, from where the chat starts now.
+      })().then((outcome) => (outcome === 'moved' ? get().loadOlder(botId) : outcome))
       olderLoads.set(botId, operation)
       return operation
     },

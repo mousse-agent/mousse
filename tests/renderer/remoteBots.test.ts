@@ -794,6 +794,52 @@ describe('a page of its chat cut short to fit one reply', () => {
     expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
   })
 
+  it('an older page answered after the chat started over is dropped, and the next one is asked for from where the chat now starts', async () => {
+    await open(remote(), [message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    let answer!: () => void
+    let holding = true
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      if (holding && page?.beforeSeq !== undefined) {
+        holding = false
+        await new Promise<void>((resolve) => { answer = resolve })
+      }
+      const read = await original(botId, page)
+      return { ...read, messages: read.messages.slice(-3) }
+    })
+    const store = useBotsStore.getState
+    const older = store().loadOlder('n_laptop:b_inbox')
+    // The bot went on to message 13: the chat is read again, and starts over from its newest page.
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    answer()
+    expect(await older).toBe('loaded')
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([8, 9, 10, 11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+  })
+
+  it('a newest page from the copy keeps the messages held, and the next page read from the bot starts the chat over', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    // Its computer stops answering: the copy here already holds 11-13.
+    vi.mocked(fake.client.messages).mockImplementation(async (_botId, page) => ({ messages: page?.beforeSeq === undefined ? [message(11), message(12), message(13)] : [], stale: true as const }))
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([1, 2, 3, 11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+    // It answers again, a page at a time: the chat starts over from it, and the messages between are read.
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const read = await original(botId, page)
+      return { ...read, messages: read.messages.slice(-3) }
+    })
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false, hasMore: true })
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
+  })
+
   it('an older page answered from a copy with nothing older leaves older history to ask for again', async () => {
     await open(remote(), Array.from({ length: 60 }, (_, index) => message(index + 1)))
     const original = vi.mocked(fake.client.messages).getMockImplementation()!
