@@ -223,7 +223,7 @@ export const NET_ENGINE_CLI_METHODS = {
   joinCode: 'netEngine.join.code',
   remove: 'netEngine.remove',
   addressAdd: 'netEngine.address.add',
-  addressRemove: 'netEngine.address.remove',
+  routeRemove: 'netEngine.route.remove',
   routes: 'netEngine.routes.config',
   routesTest: 'netEngine.routes.test',
   sshResolve: 'netEngine.ssh.resolve',
@@ -368,7 +368,7 @@ async function addresses(
   const had = device.addresses ?? []
   for (const address of had)
     if (!request.routes.includes(address))
-      await client.request(NET_ENGINE_CLI_METHODS.addressRemove, { node: device.node, address })
+      await client.request(NET_ENGINE_CLI_METHODS.routeRemove, { node: device.node, destination: address })
   let value: NetEngineStatus | undefined
   for (const address of request.routes)
     if (!had.includes(address))

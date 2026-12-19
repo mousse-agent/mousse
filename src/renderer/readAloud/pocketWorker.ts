@@ -2,7 +2,6 @@ import * as ort from 'onnxruntime-web'
 import type { PocketTtsModel } from '../../shared/readAloud'
 import { runLocalTtsWorker } from './localTtsWorker'
 import { createPocketSynthesizer } from './pocketTts'
-import { spokenEnglish } from './spokenEnglish'
 import { stretchSpeech } from './timeStretch'
 
 /**
@@ -28,7 +27,7 @@ runLocalTtsWorker<PocketTtsModel>({
     })
     return {
       synthesize: async (segment, voice, speed, cut) => {
-        const audio = await pocket.synthesize(model.language === 'en' ? spokenEnglish(segment) : segment, voice, cut)
+        const audio = await pocket.synthesize(segment, voice, cut)
         return { samples: stretchSpeech(audio, pocket.sampleRate, speed), sampleRate: pocket.sampleRate }
       }
     }

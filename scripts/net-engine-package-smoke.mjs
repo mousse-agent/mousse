@@ -21,12 +21,13 @@
 //
 // Waits: MOUSSE_CHECK_PACKAGE_START_MS (180000) for the packaged app to be ready.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getConfig } from 'app-builder-lib/out/util/config/config.js'
 import { CheckFailed } from './check-packaged-net-helper.mjs'
+import { ensureDeps } from './ensure-deps.mjs'
 import { findUnpackedApp, helperFileName, HELPER_TARGETS, packagedLayout, parseHelperVersion } from './net-helper-build.mjs'
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -180,6 +181,13 @@ async function main(argv) {
     if (!runsHere(flags.target))
       throw new CheckFailed('wrong_host', `${flags.target} is not packaged and run on ${process.platform} ${process.arch}`)
 
+    // Reject linked node_modules and ensure checkout-owned dependencies before any staging or build mutation.
+    try {
+      ensureDeps(project)
+    } catch (error) {
+      throw new CheckFailed('package_failed', error instanceof Error ? error.message : String(error))
+    }
+
     // The helper under test, as the package will carry it.
     const version = spawnSync(helper, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
     const said = parseHelperVersion(version.stdout)
@@ -193,10 +201,6 @@ async function main(argv) {
     chmodSync(staged, 0o755)
     writeFileSync(join(helperDir, 'TARGET'), `${triple}\n`)
 
-    // electron-builder reads the dependency tree from npm, which counts a linked node_modules' packages as
-    // extraneous and leaves their dependencies out of the package: the app would not start.
-    if (lstatSync(join(project, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink())
-      throw new CheckFailed('package_failed', `${join(project, 'node_modules')} is a link to another folder; run npm ci in this checkout`)
     if (!flags.noBuild) step('npm', ['run', 'build'], 'build_failed')
 
     const [os, arch] = flags.target.split('-')

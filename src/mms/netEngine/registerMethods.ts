@@ -30,7 +30,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.removeEverywhere.plan': ['node'],
   'netEngine.removeEverywhere': ['node'],
   'netEngine.removeEverywhere.answer': ['identity', 'host'],
-  'netEngine.address.remove': ['node', 'address'],
+  'netEngine.route.remove': ['node', 'destination'],
   'netEngine.address.use': ['node'],
   'netEngine.join.preview': ['ticket'],
   'netEngine.join.check': ['ticket'],
@@ -359,8 +359,8 @@ export function registerNetEngineMethods(
             case 'netEngine.plusAddress':
               await engine.setPlusAddress(p.address)
               return engine.status()
-            case 'netEngine.address.remove':
-              await engine.removeAddress(p.node, p.address)
+            case 'netEngine.route.remove':
+              await engine.removeRoute(p.node, p.destination)
               return engine.status()
             case 'netEngine.address.use':
               await engine.useOffered(p.node)

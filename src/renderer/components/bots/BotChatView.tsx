@@ -1,6 +1,8 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
-import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { ArrowDown, Brain, ChevronRight, CircleAlert, Clock, Image as ImageIcon, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { findSentChips } from '../../../shared/inlineAttachments'
+import { isImageFile } from '../../../shared/replyImages'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
@@ -272,25 +274,57 @@ async function showFile(botId: string, id: string, key: string): Promise<void> {
 
 /** Whose message a quote is, in its label: the owner's or the bot's. */
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
+/**
+ * A quote's words and the photos it names, which read as "photo" or "N photos" rather than by file name: each
+ * `[image: shot.png]` in its words, or, for a message of files alone (quoted by their names), its names when all are images.
+ */
+function quoteParts(text: string, source?: BotChatMessage): { words: string; photos: number } {
+  const images = findSentChips(text).filter((chip) => chip.kind === 'image')
+  let words = text
+  for (const chip of [...images].reverse()) words = words.slice(0, chip.index) + words.slice(chip.index + chip.length)
+  words = words.replace(/\s+/g, ' ').trim()
+  if (images.length) return { words, photos: images.length }
+  if (source) {
+    const own = (source.plainFrom === undefined ? source.text : source.text.slice(0, source.plainFrom)).trim()
+    const files = source.attachments ?? []
+    if (!own && !source.error?.text && !source.cards?.length && !source.applets?.length && files.length && files.every((file) => isImageFile(file.name))) {
+      return { words: '', photos: files.length }
+    }
+    return { words, photos: 0 }
+  }
+  const names = words.split(', ')
+  return words && names.every((name) => !/\s/.test(name) && isImageFile(name)) ? { words: '', photos: names.length } : { words, photos: 0 }
+}
+
+const photosLabel = (photos: number) => (photos === 1 ? 'photo' : `${photos} photos`)
+
 /** A quote's one line: the message's first line, "Files" for files alone, or that it was removed. */
-const quoteLine = (quote: BotChatQuote) => (quote.gone ? 'This message was removed.' : quote.text || 'Files')
+function quoteLine(quote: BotChatQuote, source?: BotChatMessage): string {
+  if (quote.gone) return 'This message was removed.'
+  const { words, photos } = quoteParts(quote.text, source)
+  if (!photos) return words || 'Files'
+  return words ? `${words} · ${photosLabel(photos)}` : photosLabel(photos)
+}
 
 /**
  * A quote's mark and line, shared by the quote in the transcript and the one above the composer. The owner's
  * messages are told by the accent tint and the bot's by its own colour (styles/bots.css); only the bot's carry a name.
  */
-function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string }) {
+function QuoteLine({ quote, botName, source }: { quote: BotChatQuote; botName: string; source?: BotChatMessage }) {
+  const { words, photos } = quote.gone ? { words: '', photos: 0 } : quoteParts(quote.text, source)
   return <>
     <Reply size={14} className="bot-quote-mark" aria-hidden />
     {quote.author === 'bot' && <strong>{botName}</strong>}
-    <span>{quoteLine(quote)}</span>
+    {photos > 0
+      ? <span>{words && `${words} `}<ImageIcon size={13} className="bot-quote-photo" aria-hidden />{photosLabel(photos)}</span>
+      : <span>{quoteLine(quote, source)}</span>}
   </>
 }
 
 /** The quote at the top of a message that answers an earlier one, not the one right above it: who wrote it and its first line. */
-export function BotReplyQuote({ botId, quote, botName }: { botId: string; quote: BotChatQuote; botName: string }) {
-  return <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => void showMessage(botId, quote.id)} aria-label={`Replying to ${quoteOwner(quote, botName)}: ${quoteLine(quote)}`}>
-    <QuoteLine quote={quote} botName={botName} />
+export function BotReplyQuote({ botId, quote, botName, source }: { botId: string; quote: BotChatQuote; botName: string; source?: BotChatMessage }) {
+  return <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => void showMessage(botId, quote.id)} aria-label={`Replying to ${quoteOwner(quote, botName)}: ${quoteLine(quote, source)}`}>
+    <QuoteLine quote={quote} botName={botName} source={source} />
   </button>
 }
 
@@ -372,13 +406,13 @@ function WorkedToggle({ ms, open, onToggle }: { ms?: number; open: boolean; onTo
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
-interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; asked?: BotChatMessage; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
-const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
+const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, asked, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
-    {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} />}
+    {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
       {!pending && onReply && <span className="bot-you-actions">
         {message.text && <CopyButton text={message.text} />}
@@ -599,7 +633,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {fromThread && <div className="bot-thread-sender">
         <ThreadChip botId={bot.id} threadId={chatThreadId(fromThread.threadId, bot.id, remote, false)} sender={fromThread} />
       </div>}
-      {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
+      {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} source={asked} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
       {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
@@ -1809,7 +1843,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
@@ -1859,8 +1893,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           {remote && <BotChatGrantNotice botName={bot.name} state={chatGrant} onEnd={endGrant} />}
           <ComposerNoticeSlot />
           <BotBackgroundWork key={`background:${bot.id}`} bot={bot} />
-          {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
-            <QuoteLine quote={replying} botName={bot.name} />
+          {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying, byId.get(replying.id))}`}>
+            <QuoteLine quote={replying} botName={bot.name} source={byId.get(replying.id)} />
             <button type="button" aria-label="Don't reply to this message" title="Cancel reply" onClick={() => store().setReplyingTo(bot.id, null)}><X size={14} aria-hidden /></button>
           </div>}
           {/* A bot picks its own model: no model picker, context ring, permission mode or skills. Its `/` commands are

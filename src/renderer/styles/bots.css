@@ -383,6 +383,8 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-quote > .bot-quote-mark { flex-shrink: 0; color: var(--quote-mark); }
 .bot-quote > strong { flex-shrink: 0; font-weight: 600; color: var(--text-primary); }
 .bot-quote > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A photo the quoted message carries: its icon, then "photo" or "N photos", in place of its file name. */
+.bot-quote-photo { display: inline-block; margin-right: 4px; vertical-align: -2px; }
 /* The header, the quote and the reply sit the same 7px apart (.chat-message-meta's margin). */
 .bot-reply-quote { max-width: min(100%, 520px); margin-bottom: 7px; text-align: left; }
 .bot-you > .bot-reply-quote { margin-bottom: 3px; }

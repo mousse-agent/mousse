@@ -270,6 +270,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     self: { user: SyncSession['peer']['user']; node: SyncSession['peer']['node'] } | undefined
   }
   private helloReceived = false
+  private refusingHello = false
   private ackReceived = false
   private ackSent = false
   private preauthMessageBytes = 0
@@ -1258,6 +1259,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         this.preauthMessageBytes += encodeMessage(h, message.parts).length
         if (this.preauthMessageBytes > PREAUTH_MAX_BYTES) throw new NetError('too_large')
       }
+      // An in-flight helloAck must not replace the refusal with incompatible_peer while goAway flushes.
+      if (this.refusingHello) return
       if (h.t === 'hello') {
         await this.hello(h)
         return
@@ -1658,7 +1661,15 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       user: delegation.owner,
       delegation: current.document
     }
-    if (h.routes) this.options.onPeerRoutes?.(h.routes, this.authenticatedPeer)
+    if (h.routes) {
+      try {
+        this.options.onPeerRoutes?.(h.routes, this.authenticatedPeer)
+      } catch (error) {
+        if (!(error instanceof NetError) || error.code !== 'clock_skew') throw error
+        this.refusingHello = true
+        return this.goAway(error)
+      }
+    }
     if (this.options.admitPeer) {
       try {
         this.options.admitPeer(this.authenticatedPeer)

@@ -938,7 +938,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         expect(all.textContent).toBe('See all 2 threads')
         await click(all)
         expect(document.querySelector('.bot-work')).toBeNull()
-        expect(useThreadFilterStore.getState().botId).toBe(inbox.id)
+        expect(useThreadFilterStore.getState().botIds).toEqual([inbox.id])
         expect(useAppStore.getState().threadsSidebarView).toBe('threads')
       } finally {
         useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
@@ -987,7 +987,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
         const all = () => document.querySelector<HTMLButtonElement>('.bot-thread-all')
         expect(all()?.textContent).toBe('See all 2 threads')
         await click(all())
-        expect(useThreadFilterStore.getState().botId).toBe(desk.id)
+        expect(useThreadFilterStore.getState().botIds).toEqual([desk.id])
 
         await act(async () => useChatsStore.getState().openBot(inbox.id))
         await click(presence())

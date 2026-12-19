@@ -98,7 +98,7 @@ describe('phone speech jobs', () => {
     const channel = io()
     expect(await runPhoneSpeechJob(job('speak', 'readAloud', { text: '# Title\n\nSome **bold** words.' }), fake.deps, channel.io)).toEqual({ ok: true, clips: 2 })
     expect(synthesizeLocal.mock.calls[0][0]).toBe('kokoro-82m')
-    expect(synthesizeLocal.mock.calls[0][1]).toBe('Title.\n\nSome bold words.')
+    expect(synthesizeLocal.mock.calls[0][1]).toBe('# Title\n\nSome **bold** words.')
     expect(synthesizeLocal.mock.calls[0][2]).toMatchObject({ voice: 'bm_george', speed: 1.25 })
     const parts = channel.sent as PhoneSpeechAudioPart[]
     // The first clip has 2 bytes per sample plus the header, so it needs three pieces.

@@ -158,7 +158,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     const rows = (await t.dispatch('threads.list', {})).threads as Thread[]
     expect(launchedThreadsOf(rows, thread.id).map((row) => row.id)).toEqual([qualifyId(t.node, far!.id)])
     const row = rows.find((entry) => entry.id === qualifyId(t.node, far!.id))!
-    const filter = { query: '', projectId: null, botId: null, computerIds: [], archived: false }
+    const filter = { query: '', projectId: null, botIds: [], computerIds: [], archived: false }
     const context = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
     expect(threadInFilter(row, { ...filter, show: 'all' }, context)).toBe(true)
     expect(threadInFilter(row, { ...filter, show: 'all', query: 'Linux tests' }, context)).toBe(true)
@@ -546,7 +546,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(chat.id)
     expect(far).toMatchObject({ startedByBot: { botId: 'bot-pip', name: 'Pip', node: t.callerNode } })
-    expect(threadInFilter(far!, { query: '', show: 'bots', projectId: null, botId: null, computerIds: [], archived: false }, { groupOf: (id) => id, projectName: () => undefined, botName: () => undefined })).toBe(true)
+    expect(threadInFilter(far!, { query: '', show: 'bots', projectId: null, botIds: [], computerIds: [], archived: false }, { groupOf: (id) => id, projectName: () => undefined, botName: () => undefined })).toBe(true)
     // No bot there has that id: what the thread's agents may do is any agent's.
     expect(computerUseAllowed(far!.id, (id) => t.owner.threads.getThread(id) ?? undefined, () => false)).toBe(true)
     // That computer can't tell who may know the bot: to a third it is "a bot".

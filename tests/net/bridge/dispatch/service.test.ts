@@ -905,13 +905,13 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
   const DAY = 24 * 60 * 60 * 1000
   /** What the agent leaves behind that Git ignores: a build output with bytes no text conversion survives, and a log. */
   const outputs = (): Record<string, Buffer> => ({
-    'build/app.bin': Buffer.concat([randomBytes(3000), Buffer.from('\r\n\0\xff end\n', 'latin1')]),
+    'artifacts/app.bin': Buffer.concat([randomBytes(3000), Buffer.from('\r\n\0\xff end\n', 'latin1')]),
     'run.log': Buffer.from('step one\r\nstep two\n')
   })
   /** Ignored through the repository's own exclude file, which every worktree of it reads. */
   async function ignoreOutputs(repo: string) {
     await mkdir(join(repo, '.git', 'info'), { recursive: true })
-    await writeFile(join(repo, '.git', 'info', 'exclude'), 'build/\n*.log\n')
+    await writeFile(join(repo, '.git', 'info', 'exclude'), 'artifacts/\n*.log\n')
   }
   async function writeOutputs(worktree: string, files: Record<string, Buffer>) {
     for (const [path, bytes] of Object.entries(files)) {
@@ -1039,7 +1039,7 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     expect(existsSync(worktree)).toBe(false)
     // A save into what is left before Storage runs.
     const saved = Buffer.from('saved into what was left 31be\n')
-    await mkdir(join(left[0]!, 'build'), { recursive: true }); await writeFile(join(left[0]!, 'build', 'after.bin'), saved)
+    await mkdir(join(left[0]!, 'artifacts'), { recursive: true }); await writeFile(join(left[0]!, 'artifacts', 'after.bin'), saved)
 
     const report = await storage(f).run('schedule')
     expect(report.items).toContainEqual(expect.objectContaining({ rule: 'worktree-orphan', outcome: 'removed', reason: expect.stringMatching(/^Finished a cleanup that stopped part way/) }))
@@ -1049,7 +1049,7 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
     for (const [path, bytes] of Object.entries(files)) expect(restore(f.repo, record.worktreeCopy!.ref, path).equals(bytes)).toBe(true)
     const owner = threadPreservedIndex(dispatchKeptFilesOwner(f.profile, record.id))
     const late = (await preservedRefs(f.repo)).filter((ref) => owner.owns(ref) && ref !== record.worktreeCopy!.ref && !execFileSync('git', ['cat-file', 'commit', ref], { cwd: f.repo, encoding: 'utf8' }).includes("Git's own data"))
-    expect(late.some((ref) => { try { return restore(f.repo, ref, 'build/after.bin').equals(saved) } catch { return false } })).toBe(true)
+    expect(late.some((ref) => { try { return restore(f.repo, ref, 'artifacts/after.bin').equals(saved) } catch { return false } })).toBe(true)
 
     // The dispatch's next start finds nothing left to do.
     await f.service.recover()
@@ -1069,7 +1069,7 @@ describe('worktree cleanup keeps the ignored files a dispatch made', () => {
       KEEP_COPY_LIMITS.bytes = limit
     }
     const record = f.service.query(f.execution, f.context)!
-    expect(record).toMatchObject({ state: 'completed', phase: 'complete', worktreeKept: { ignoredFiles: 2, reason: expect.stringMatching(/^Kept, 2 ignored files: .*build\/app\.bin/) } })
+    expect(record).toMatchObject({ state: 'completed', phase: 'complete', worktreeKept: { ignoredFiles: 2, reason: expect.stringMatching(/^Kept, 2 ignored files: .*artifacts\/app\.bin/) } })
     expect(record.worktreeCopy).toBeUndefined()
     expect(record.cleanupError).toBeUndefined()
     for (const [path, bytes] of Object.entries(files)) expect(readFileSync(join(record.worktree!.path, path)).equals(bytes)).toBe(true)
