@@ -93,7 +93,7 @@ describe('Stop while the thread\'s repository is busy', () => {
     const project = d.projects.openProject(projectDir)
     const thread = (name: string) => {
       const made = d.store.createThread(name, project.id)
-      d.orch.setThreadModelOverride(made.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+      d.orch.setThreadModelOverride(made.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' })
       return made
     }
     const holdRepository = async () => { held = await acquireRepositoryLease(resolveRepositoryIdentity(projectDir)) }

@@ -21,7 +21,7 @@
 //
 // Waits: MOUSSE_CHECK_PACKAGE_START_MS (180000) for the packaged app to be ready.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -42,7 +42,7 @@ export function runsHere(target, platform = process.platform, arch = process.arc
 }
 
 /**
- * electron-builder's config for the smoke: this checkout's `build` from package.json, output in `<out>/release`, the
+ * electron-builder's resolved app config, with output in `<out>/release`, the
  * helper from `helperDir`, and only the extra resources that exist here (`exists`). Electron comes from
  * node_modules only when it is this computer's architecture.
  */
@@ -57,6 +57,7 @@ export function smokeConfig(build, { out, helperDir, sameArch, root = project, e
     extraResources: resources(build.extraResources),
     publish: null
   }
+  delete config.extends
   if (build.afterPack) config.afterPack = resolve(root, build.afterPack)
   for (const os of ['win', 'mac', 'linux'])
     if (build[os]) config[os] = { ...build[os], extraResources: resources(build[os].extraResources), extraFiles: resources(build[os].extraFiles) }
@@ -202,7 +203,8 @@ async function main(argv) {
     if (!flags.noBuild) step('npm', ['run', 'build'], 'build_failed')
 
     const [os, arch] = flags.target.split('-')
-    const build = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).build
+    const { getConfig } = await import('app-builder-lib/out/util/config/config.js')
+    const build = await getConfig(project)
     const config = smokeConfig(build, { out, helperDir, sameArch: arch === process.arch })
     const configFile = join(out, 'electron-builder.json')
     rmSync(join(out, 'release'), { recursive: true, force: true })

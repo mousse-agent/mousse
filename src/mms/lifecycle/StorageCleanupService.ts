@@ -189,7 +189,6 @@ const worktreeKey = (taskId: string): string => `worktree:${taskId}`
 export const DELETED_CHAT_CLEANUP_KEY_PREFIX = 'deleted-chat-'
 const deletedChatWorktreeKey = (taskId: string): string => `${DELETED_CHAT_CLEANUP_KEY_PREFIX}worktree:${taskId}`
 const deletedChatSnapshotKey = (taskId: string): string => `${DELETED_CHAT_CLEANUP_KEY_PREFIX}snapshots:${taskId}`
-const deletedThreadWorktreeKey = (record: TaskLifecycleRecord): string => record.conversationDeleted ? deletedChatWorktreeKey(record.taskId) : worktreeKey(record.taskId)
 const trashKey = (taskId: string): string => `trash:${taskId}`
 const captureKey = (sessionId: string): string => `capture:${sessionId}`
 const dispatchWorktreeKey = (dispatchId: string): string => `dispatch-worktree:${dispatchId}`
@@ -525,7 +524,7 @@ export class StorageCleanupService {
 
   private async planDeletedThreadWorktrees(snapshot: PolicySnapshot): Promise<PlannedCleanup[]> {
     const planned: PlannedCleanup[] = []
-    for (const record of this.deletedRoots(snapshot, true)) {
+    for (const record of this.deletedChatRoots()) {
       const { label, projectId } = this.labelFor(record.taskId)
       const base = { rule: 'worktree-deleted' as const, threadId: record.taskId, projectId, label }
       let verdict: DeletedVerdict
@@ -534,7 +533,7 @@ export class StorageCleanupService {
       if ('skip' in verdict) continue
       planned.push('keep' in verdict
         ? { ...base, action: 'keep', reason: verdict.keep, bytes: 0 }
-        : { ...base, key: deletedThreadWorktreeKey(record), action: 'remove', reason: 'Thread was deleted', bytes: verdict.measurement.bytes, ...approximate(verdict.measurement) })
+        : { ...base, key: deletedChatWorktreeKey(record.taskId), action: 'remove', reason: 'Thread was deleted', bytes: verdict.measurement.bytes, ...approximate(verdict.measurement) })
       await yieldToLoop()
     }
     return planned
@@ -797,7 +796,7 @@ export class StorageCleanupService {
 
   private async worktreePhase(snapshot: PolicySnapshot, timeRulesEnabled: boolean, now: number, trigger: StorageCleanupReport['trigger'], allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    if (snapshot.policy.worktrees.removeWithDeletedThreads || allowed) items.push(...await this.deletedThreadWorktrees(snapshot, allowed))
+    if (allowed) items.push(...await this.deletedThreadWorktrees(snapshot, allowed))
     const evaluations = await this.evaluateWorktrees(snapshot, timeRulesEnabled, now, trigger === 'schedule', allowed)
     for (const entry of evaluations) {
       if (this.stopping) break
@@ -810,18 +809,16 @@ export class StorageCleanupService {
     return items
   }
 
-  private deletedRoots(snapshot: PolicySnapshot, includeDeletedChats: boolean): TaskLifecycleRecord[] {
-    return this.deps.store.list().filter((entry) =>
-      (includeDeletedChats && entry.state === 'purged' && entry.conversationDeleted === true)
-      || (snapshot.policy.worktrees.removeWithDeletedThreads && entry.state === 'trashed' && !entry.chatDelete && !entry.parentTaskId))
+  private deletedChatRoots(): TaskLifecycleRecord[] {
+    return this.deps.store.list().filter((entry) => entry.state === 'purged' && entry.conversationDeleted === true)
   }
 
-  /** Worktrees of threads already in the trash, for a policy turned on after the thread was deleted. */
-  private async deletedThreadWorktrees(snapshot: PolicySnapshot, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+  /** Cleans up worktrees explicitly selected after their chats were permanently deleted. */
+  private async deletedThreadWorktrees(snapshot: PolicySnapshot, allowed: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    for (const record of this.deletedRoots(snapshot, allowed !== undefined)) {
+    for (const record of this.deletedChatRoots()) {
       if (this.stopping) break
-      if (allowed && !allowed.has(deletedThreadWorktreeKey(record))) continue
+      if (!allowed.has(deletedChatWorktreeKey(record.taskId))) continue
       // A policy saved while this loop was waiting on an earlier thread no longer authorizes the rest of it.
       if (this.deps.policy.digest() !== snapshot.digest) {
         items.push({ rule: 'worktree-deleted', label: 'Worktrees of deleted threads', bytes: 0, outcome: 'kept', reason: 'Settings changed since check' })
@@ -832,25 +829,6 @@ export class StorageCleanupService {
       await yieldToLoop()
     }
     return items
-  }
-
-  /**
-   * Removes the worktree of a thread that was just deleted, if the rule is on and the usual keep reasons
-   * do not apply. `trashThread` calls this instead of retiring the checkout unconditionally, so the
-   * immediate removal honours the same rules as the hourly one. The outcome is added to the history.
-   */
-  async retireDeletedWorktree(taskId: string): Promise<StorageCleanupItem | undefined> {
-    const record = this.deps.store.get(taskId)
-    if (!record || record.state !== 'trashed' || record.parentTaskId) return undefined
-    const snapshot = this.deps.policy.snapshot()
-    if (!snapshot.policy.worktrees.removeWithDeletedThreads) return undefined
-    // The rename probe and the removal both need the disk measurement out of the way.
-    const resume = await this.deps.quiesceDisk?.()
-    try {
-      const item = await this.retireDeleted(record, snapshot)
-      if (item) this.recordOutcomes(new Date(this.now()).toISOString(), 'trash', [item])
-      return item
-    } finally { resume?.() }
   }
 
   private async deletedFingerprint(record: TaskLifecycleRecord, workspace: ThreadWorkspaceMetadata, snapshot: PolicySnapshot): Promise<string | undefined> {

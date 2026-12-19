@@ -3,9 +3,8 @@
  * Talks to the read-only win-unpacked candidate. Never installs OS startup,
  * never downloads a managed browser, never calls paid models.
  */
-import { spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
-import { createConnection } from 'node:net'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   createReadStream,
   existsSync,
@@ -16,41 +15,14 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { execFileSync } from 'node:child_process'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import { homedir } from 'node:os'
-import {
-  plantLegacyHome,
-  LEGACY_THREAD_ID,
-  LEGACY_AUTH_KEY,
-  LEGACY_MOUSSE_CONF
-} from '../../../tests/fixtures/agent-platform/package-windows/plantLegacy.mjs'
 import { ensureConsoleCliExe } from '../../windows-console-exe.mjs'
-
-export {
-  plantLegacyHome,
-  LEGACY_THREAD_ID,
-  LEGACY_AUTH_KEY,
-  LEGACY_MOUSSE_CONF
-}
-
-export const DEFAULT_WINDOWS_PACKAGE =
-  'C:\\Users\\bubbl\\Documents\\Projects\\RYSPA\\mousse\\orchestration\\windows-candidate-20260911\\win-unpacked'
-
-export const REVIEWED_ASAR_SHA256 =
-  'ABD6769ECF92657F0F54F655F61B6C77A990FD41870366E9F1C68ADE6D8A99EE'
-export const REVIEWED_ASAR_BYTES = 209_391_401
-
-/** The daemon protocol (`MMS_PROTOCOL_VERSION`), kept in sync by `tests/protocolVersionConstants`. */
-export const PROTOCOL_VERSION = 2
-export const MAX_FRAME_BYTES = 4 * 1024 * 1024
-const REQUESTED_CAPABILITIES = [
-  'profiles-v1',
-  'workflows.definitions.v1',
-  'browser.setup.v1',
-  'workflowRuns.v1'
-]
+import { loadLocalMmsClient } from '../../load-local-mms-client.mjs'
+import { qualificationCliEnv } from '../cli-environment.mjs'
+import { lastJson } from '../json-lines.mjs'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = resolve(SCRIPT_DIR, '../../..')
@@ -111,82 +83,6 @@ function gitHeadSync(repoRoot = REPO_ROOT) {
     }).trim()
   } catch (err) {
     return `unresolved: ${err instanceof Error ? err.message : String(err)}`
-  }
-}
-
-export function encodeFrame(value, maxBytes = MAX_FRAME_BYTES) {
-  const body = Buffer.from(JSON.stringify(value), 'utf8')
-  if (body.length > maxBytes) throw new Error(`Frame size ${body.length} exceeds max ${maxBytes}`)
-  const header = Buffer.allocUnsafe(4)
-  header.writeUInt32BE(body.length, 0)
-  return Buffer.concat([header, body])
-}
-
-export class FrameDecoder {
-  constructor(maxBytes = MAX_FRAME_BYTES) {
-    this.maxBytes = maxBytes
-    this.buffer = Buffer.alloc(0)
-  }
-  push(chunk) {
-    if (!chunk.length) return
-    this.buffer = this.buffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.buffer, chunk])
-    if (this.buffer.length >= 4) {
-      const len = this.buffer.readUInt32BE(0)
-      if (len > this.maxBytes) {
-        this.buffer = Buffer.alloc(0)
-        throw new Error(`Frame size ${len} exceeds max ${this.maxBytes}`)
-      }
-    }
-    if (this.buffer.length > this.maxBytes + 4) {
-      this.buffer = Buffer.alloc(0)
-      throw new Error('Decode buffer exceeded maximum without a complete frame')
-    }
-  }
-  shift() {
-    if (this.buffer.length < 4) return null
-    const len = this.buffer.readUInt32BE(0)
-    if (this.buffer.length < 4 + len) return null
-    const body = this.buffer.subarray(4, 4 + len)
-    this.buffer = this.buffer.subarray(4 + len)
-    return JSON.parse(body.toString('utf8'))
-  }
-  shiftAll() {
-    const out = []
-    for (;;) {
-      const next = this.shift()
-      if (next === null) break
-      out.push(next)
-    }
-    return out
-  }
-}
-
-export function parseJsonLines(text) {
-  const objects = []
-  const raw = String(text || '')
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    try {
-      objects.push(JSON.parse(trimmed))
-    } catch {
-      /* keep scanning */
-    }
-  }
-  return objects
-}
-
-export function lastJson(text) {
-  const objects = parseJsonLines(text)
-  return objects.length ? objects[objects.length - 1] : null
-}
-
-export function readJsonFile(filePath) {
-  if (!existsSync(filePath)) return null
-  try {
-    return JSON.parse(readFileSync(filePath, 'utf8'))
-  } catch {
-    return { unreadable: true, path: filePath }
   }
 }
 
@@ -281,12 +177,8 @@ export async function inspectPackage(packageDir) {
     asarExists: existsSync(asar),
     asarBytes: existsSync(asar) ? statSync(asar).size : null,
     asarSha256: existsSync(asar) ? await sha256File(asar) : null,
-    nodePtyUnpacked: existsSync(unpackedPty),
-    reviewedAsarSha256: REVIEWED_ASAR_SHA256,
-    asarMatchesReview: false
+    nodePtyUnpacked: existsSync(unpackedPty)
   }
-  identity.asarMatchesReview =
-    identity.asarSha256 === REVIEWED_ASAR_SHA256 && identity.asarBytes === REVIEWED_ASAR_BYTES
   return identity
 }
 
@@ -294,17 +186,14 @@ export function buildCliEnv(options) {
   if (!options.appDataDir || !options.localAppDataDir) {
     throw new Error('Task-owned APPDATA and LOCALAPPDATA directories are required')
   }
-  const env = { ...process.env }
-  env.MOUSSE_HOME = options.homeDir
+  const env = { ...process.env, ...qualificationCliEnv(options.homeDir, options.userDataDir) }
   env.MOUSSE_CLI = '1'
-  env.MOUSSE_ELECTRON_USER_DATA = options.userDataDir
   env.ELECTRON_NO_ATTACH_CONSOLE = '1'
   // Packaged CLI mode does not call app.setPath. Isolate Electron's default
   // %APPDATA%/<product> by pointing APPDATA at the task-owned tree instead of
   // passing --user-data-dir (workflow/browser reject unknown flags).
   env.APPDATA = options.appDataDir
   env.LOCALAPPDATA = options.localAppDataDir
-  delete env.ELECTRON_RUN_AS_NODE
   for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY', 'CURSOR_API_KEY']) {
     delete env[key]
   }
@@ -377,211 +266,6 @@ export function spawnPackagedCli(options) {
   })
 }
 
-class FallbackMmsClient {
-  constructor(opts) {
-    this.opts = opts
-    this.socket = null
-    this.decoder = new FrameDecoder()
-    this.pending = new Map()
-    this.hello = null
-    this.connected = false
-    this.closing = false
-  }
-
-  connect() {
-    return new Promise((resolveConnect, reject) => {
-      const socket = createConnection(this.opts.endpoint)
-      this.socket = socket
-      let settled = false
-      const fail = (err) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        try {
-          socket.removeAllListeners()
-          socket.destroy()
-        } catch {
-          /* ignore */
-        }
-        this.socket = null
-        reject(err)
-      }
-      const timer = setTimeout(() => fail(new Error('Hello timeout')), this.opts.helloTimeoutMs ?? 10_000)
-      socket.on('connect', () => {
-        try {
-          socket.write(
-            encodeFrame({
-              kind: 'hello',
-              protocolVersion: PROTOCOL_VERSION,
-              ownerToken: this.opts.ownerToken,
-              clientType: this.opts.clientType ?? 'cli',
-              requestedCapabilities: this.opts.requestedCapabilities ?? REQUESTED_CAPABILITIES
-            })
-          )
-        } catch (err) {
-          fail(err instanceof Error ? err : new Error(String(err)))
-        }
-      })
-      const onData = (chunk) => {
-        try {
-          this.decoder.push(chunk)
-          for (const frame of this.decoder.shiftAll()) {
-            if (!settled) {
-              if (frame && frame.kind === 'hello_ok') {
-                settled = true
-                clearTimeout(timer)
-                this.hello = frame
-                this.connected = true
-                resolveConnect(frame)
-                continue
-              }
-              if (frame && frame.kind === 'hello_err') {
-                fail(new Error(`Hello rejected: ${frame.code || ''} ${frame.message || ''}`.trim()))
-                return
-              }
-            } else {
-              this.handleFrame(frame)
-            }
-          }
-        } catch (err) {
-          if (settled) this.rejectAll(err instanceof Error ? err : new Error(String(err)))
-          else fail(err instanceof Error ? err : new Error(String(err)))
-        }
-      }
-      socket.on('data', onData)
-      socket.on('error', (err) => (settled ? this.rejectAll(err) : fail(err)))
-      socket.on('close', () => {
-        if (!settled) fail(new Error('Connection closed before hello'))
-        else this.rejectAll(new Error('Connection closed'))
-      })
-    })
-  }
-
-  handleFrame(frame) {
-    if (!frame || typeof frame !== 'object') return
-    if (frame.kind === 'res' && typeof frame.id === 'string') {
-      const pending = this.pending.get(frame.id)
-      if (!pending) return
-      clearTimeout(pending.timer)
-      this.pending.delete(frame.id)
-      if (frame.ok) pending.resolve(frame.result)
-      else {
-        const error = frame.error || {}
-        pending.reject(new Error(`${error.code || 'request_failed'}: ${error.message || 'Request failed'}`))
-      }
-    }
-  }
-
-  request(method, params, timeoutMs) {
-    if (!this.connected || !this.socket) return Promise.reject(new Error('Not connected'))
-    const id = randomBytes(8).toString('hex')
-    const waitMs = timeoutMs ?? this.opts.requestTimeoutMs ?? 15_000
-    const result = new Promise((resolveReq, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`Request timeout: ${method}`))
-      }, waitMs)
-      this.pending.set(id, { resolve: resolveReq, reject, timer, method })
-    })
-    this.socket.write(encodeFrame({ kind: 'req', id, method, params }))
-    return result
-  }
-
-  async close() {
-    this.closing = true
-    this.rejectAll(new Error('Client closed'))
-    if (this.socket) {
-      try {
-        this.socket.destroy()
-      } catch {
-        /* ignore */
-      }
-    }
-    this.socket = null
-    this.connected = false
-  }
-
-  rejectAll(err) {
-    for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(err)
-    }
-    this.pending.clear()
-    this.connected = false
-  }
-}
-
-export async function bundleSourceClient(outfile) {
-  mkdirSync(dirname(outfile), { recursive: true })
-  let esbuild
-  try {
-    esbuild = await import('esbuild')
-  } catch (err) {
-    return { ok: false, error: `esbuild unavailable: ${err instanceof Error ? err.message : String(err)}` }
-  }
-  const entry = join(SCRIPT_DIR, 'source-client-entry.ts')
-  try {
-    const result = await esbuild.build({
-      absWorkingDir: REPO_ROOT,
-      entryPoints: [entry],
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      outfile,
-      logLevel: 'silent',
-      sourcemap: false,
-      packages: 'external'
-    })
-    if (result.errors?.length) {
-      return { ok: false, error: result.errors.map((item) => item.text).join('; ') }
-    }
-    return { ok: true, outfile, bytes: statSync(outfile).size }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) }
-  }
-}
-
-export async function createFixtureClient(options) {
-  const Client = options.SourceClient
-  if (Client) {
-    const client = new Client({
-      homeDir: options.homeDir,
-      ownerToken: options.ownerToken,
-      endpoint: options.endpoint,
-      clientType: 'cli',
-      requestedCapabilities: REQUESTED_CAPABILITIES,
-      requestTimeoutMs: options.requestTimeoutMs ?? 15_000
-    })
-    const hello = await client.connect()
-    return { client, hello, kind: 'source-LocalMmsClient' }
-  }
-  const client = new FallbackMmsClient(options)
-  const hello = await client.connect()
-  return { client, hello, kind: 'fallback-framed-client' }
-}
-
-export function readOwner(homeDir) {
-  return readJsonFile(join(homeDir, 'mms.owner.json'))
-}
-
-export function readRuntime(homeDir) {
-  return readJsonFile(join(homeDir, 'mms.runtime.json'))
-}
-
-export async function connectOwnedClient(homeDir, sourceClient, timeoutMs = 10_000) {
-  const owner = await waitUntil('owner token', timeoutMs, 100, async () => {
-    const record = readOwner(homeDir)
-    if (record && typeof record.token === 'string' && record.token && record.endpoint) return record
-    return null
-  })
-  return createFixtureClient({
-    homeDir,
-    ownerToken: owner.token,
-    endpoint: owner.endpoint,
-    SourceClient: sourceClient
-  })
-}
-
 function killExactPid(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return { attempted: false }
   if (pid === process.pid) throw new Error('Refusing to signal the qualification runner pid')
@@ -603,10 +287,8 @@ function killExactPid(pid) {
 }
 
 export async function stopOwnedDaemon(ctx, options = {}) {
-  const homeDir = ctx.homeDir
-  const runtime = readRuntime(homeDir)
-  const owner = readOwner(homeDir)
-  const pid = runtime?.pid ?? owner?.pid ?? null
+  const { homeDir, protocol } = ctx
+  const pid = protocol.readOwnerRecord(homeDir)?.pid ?? null
   const result = await spawnPackagedCli({
     packageDir: ctx.packageDir,
     homeDir,
@@ -644,34 +326,50 @@ function countBy(files, predicate) {
 }
 
 async function withClient(ctx, fn) {
-  const session = await connectOwnedClient(ctx.homeDir, ctx.SourceClient)
+  const { homeDir, protocol } = ctx
+  const {
+    LocalMmsClient, readOwnerRecord, PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
+    BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+  } = protocol
+  const owner = await waitUntil('owner endpoint', 10_000, 100, () => {
+    const record = readOwnerRecord(homeDir)
+    return record?.endpoint ? record : null
+  })
+  const client = new LocalMmsClient({
+    homeDir,
+    ownerToken: owner.token,
+    endpoint: owner.endpoint,
+    clientBuild: 'windows-qualification',
+    requestedCapabilities: [
+      PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
+      BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+    ],
+    requestTimeoutMs: 15_000
+  })
   try {
-    const status = await session.client.request('profiles.status', {})
+    const hello = await client.connect()
+    const status = await client.request('profiles.status', {})
     const profile = ctx.profileId || status.defaultProfileId
     if (profile) {
-      await session.client.request('profiles.bind', { profile })
+      await client.request('profiles.bind', { profile })
     }
-    return await fn(session, status)
+    return await fn({ client, hello }, status)
   } finally {
-    await session.client.close().catch(() => undefined)
+    await client.close()
   }
 }
 
-async function waitForOwnedReady(homeDir, timeoutMs = 20_000) {
+async function waitForOwnedReady({ homeDir, protocol }, timeoutMs = 20_000) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
-    const runtime = readRuntime(homeDir)
-    const owner = readOwner(homeDir)
-    if (runtime?.pid && runtime?.token && owner?.token && owner?.endpoint) {
-      return { runtime, owner, waitedMs: Date.now() - started }
+    const runtime = protocol.readRuntimeRecord(homeDir)
+    const owner = protocol.readOwnerRecord(homeDir)
+    if (runtime && owner?.endpoint && runtime.pid === owner.pid && runtime.token === owner.token) {
+      return { pid: owner.pid, waitedMs: Date.now() - started }
     }
     await sleep(150)
   }
-  return {
-    runtime: readRuntime(homeDir),
-    owner: readOwner(homeDir),
-    waitedMs: timeoutMs
-  }
+  return { waitedMs: timeoutMs }
 }
 
 async function waitPtyOutput(client, ptyId, needle, timeoutMs) {
@@ -691,16 +389,14 @@ export async function runWindowsPackageQualification(input) {
   if (process.platform !== 'win32') {
     throw new Error(`Windows package qualification requires win32, got ${process.platform}`)
   }
-  const packageDir = resolve(input.packageDir || DEFAULT_WINDOWS_PACKAGE)
+  const packageDir = resolve(input.packageDir)
   const workRoot = resolve(input.workRoot)
-  if (!isAbsolute(workRoot)) throw new Error('workRoot must be absolute')
   assertNotDefaultUserHome(workRoot)
   // A win-unpacked folder has no mousse-cli.exe; the installer makes it. Make the same copy.
   ensureConsoleCliExe(packageDir)
   const startedAt = nowIso()
   const evidenceDir = join(workRoot, 'evidence')
   const logsDir = join(evidenceDir, 'logs')
-  const bundlePath = join(evidenceDir, 'bundled-local-mms-client.mjs')
   mkdirSync(logsDir, { recursive: true })
   const cases = []
   const defaultUserStateBefore = snapshotDefaultMousseState()
@@ -713,8 +409,6 @@ export async function runWindowsPackageQualification(input) {
     workRoot,
     evidenceDir,
     package: null,
-    clientKind: null,
-    sourceClientBundle: null,
     cases,
     resultCounts: { passed: 0, failed: 0, unsupported: 0 },
     ownedPids: [],
@@ -722,21 +416,13 @@ export async function runWindowsPackageQualification(input) {
     defaultUserStateBefore,
     defaultUserStateAfter: null
   }
-  /** @type {Array<{ packageDir: string, homeDir: string, userDataDir: string }>} */
-  const stopTargets = []
+  let cleanCtx
 
   const push = (record) => {
     cases.push(record)
     if (record.status === 'passed') report.resultCounts.passed += 1
     else if (record.status === 'failed') report.resultCounts.failed += 1
     else report.resultCounts.unsupported += 1
-  }
-
-  const writeReport = () => {
-    report.finishedAt = nowIso()
-    report.ok = report.resultCounts.failed === 0
-    writeFileSync(join(evidenceDir, 'report.json'), JSON.stringify(report, null, 2))
-    return report
   }
 
   try {
@@ -747,49 +433,29 @@ export async function runWindowsPackageQualification(input) {
         error: 'Packaged CLI or app.asar is missing',
         identity
       }))
-      return writeReport()
+      return report
     }
-    push(caseRecord('package-identity', identity.asarMatchesReview ? 'passed' : 'failed', {
-      identity,
-      note: identity.asarMatchesReview
-        ? 'ASAR hash matches final-windows-package.md'
-        : 'ASAR hash/size differs from reviewed candidate; still attempting runtime cases'
-    }))
-
-    const bundle = await bundleSourceClient(bundlePath)
-    report.sourceClientBundle = bundle
-    let SourceClient = null
-    if (bundle.ok) {
-      const mod = await import(pathToFileURL(bundlePath).href)
-      SourceClient = mod.LocalMmsClient
-    }
+    push(caseRecord('package-identity', 'passed', { identity }))
+    const protocol = await loadLocalMmsClient(REPO_ROOT)
 
     const cleanHome = join(workRoot, 'homes', 'clean')
-    const migrateHome = join(workRoot, 'homes', 'migrate')
     const cleanUserData = join(workRoot, 'electron-user-data', 'clean')
-    const migrateUserData = join(workRoot, 'electron-user-data', 'migrate')
     const cleanAppData = join(workRoot, 'appdata', 'clean')
-    const migrateAppData = join(workRoot, 'appdata', 'migrate')
     const cleanLocalAppData = join(workRoot, 'localappdata', 'clean')
-    const migrateLocalAppData = join(workRoot, 'localappdata', 'migrate')
-    mkdirSync(cleanHome, { recursive: true })
-    mkdirSync(migrateHome, { recursive: true })
+    mkdirSync(dirname(cleanHome), { recursive: true })
+    mkdirSync(cleanHome)
     mkdirSync(cleanUserData, { recursive: true })
-    mkdirSync(migrateUserData, { recursive: true })
     mkdirSync(cleanAppData, { recursive: true })
-    mkdirSync(migrateAppData, { recursive: true })
     mkdirSync(cleanLocalAppData, { recursive: true })
-    mkdirSync(migrateLocalAppData, { recursive: true })
 
-    const cleanCtx = {
+    cleanCtx = {
       packageDir,
       homeDir: cleanHome,
       userDataDir: cleanUserData,
       appDataDir: cleanAppData,
       localAppDataDir: cleanLocalAppData,
-      SourceClient
+      protocol
     }
-    stopTargets.push(cleanCtx)
 
     const help = await spawnPackagedCli({
       ...cleanCtx,
@@ -846,18 +512,18 @@ export async function runWindowsPackageQualification(input) {
     let startOk = start.exitCode === 0 && start.json?.started === true && Number.isInteger(start.json?.pid)
     let startLate = null
     if (!startOk) {
-      startLate = await waitForOwnedReady(cleanHome, 20_000)
-      if (startLate.runtime?.pid && startLate.owner?.endpoint) {
+      startLate = await waitForOwnedReady(cleanCtx)
+      if (startLate.pid) {
         startOk = true
         start.json = start.json || {
           started: true,
-          pid: startLate.runtime.pid,
+          pid: startLate.pid,
           lateReady: true,
           waitedMs: startLate.waitedMs
         }
       }
     }
-    const startPid = start.json?.pid || startLate?.runtime?.pid || startLate?.owner?.pid
+    const startPid = start.json?.pid || startLate?.pid
     if (startPid) report.ownedPids.push(startPid)
     push(caseRecord('service-start', start.exitCode === 0 && Number.isInteger(start.json?.pid) && !start.json?.lateReady ? 'passed' : 'failed', {
       exitCode: start.exitCode,
@@ -887,40 +553,34 @@ export async function runWindowsPackageQualification(input) {
         allowExactPidKill: true,
         logs: { stdout: join(logsDir, 'cleanup-stop.stdout.txt'), stderr: join(logsDir, 'cleanup-stop.stderr.txt') }
       }).catch(() => undefined)
-      return writeReport()
+      return report
     }
 
     try {
       const auth = await withClient(cleanCtx, async (session) => {
-        report.clientKind = session.kind
         const health = await session.client.request('health', {})
         const capabilities = await session.client.request('capabilities', {})
-        return { hello: session.hello, health, capabilities, kind: session.kind }
+        return { hello: session.hello, health, capabilities }
       })
       const authOk =
         auth.hello?.kind === 'hello_ok' &&
         Array.isArray(auth.hello?.capabilities) &&
-        auth.hello.capabilities.includes('profiles-v1') &&
+        auth.hello.capabilities.includes(protocol.PROFILES_V1_CAPABILITY) &&
         auth.health &&
         Array.isArray(auth.capabilities?.methods)
       push(caseRecord('authenticated-local-client', authOk ? 'passed' : 'failed', {
-        clientKind: auth.kind,
         hello: {
           protocolVersion: auth.hello?.protocolVersion,
           instanceId: auth.hello?.instanceId,
           capabilities: auth.hello?.capabilities
         },
         health: auth.health,
-        methodCount: auth.capabilities?.methods?.length ?? 0,
-        sourceBundle: bundle
+        methodCount: auth.capabilities?.methods?.length ?? 0
       }))
     } catch (err) {
-      report.clientKind = SourceClient ? 'source-LocalMmsClient' : 'fallback-framed-client'
       push(caseRecord('authenticated-local-client', 'failed', {
-        clientKind: report.clientKind,
         error: err instanceof Error ? err.message : String(err),
-        stack: err instanceof Error ? err.stack : undefined,
-        sourceBundle: bundle
+        stack: err instanceof Error ? err.stack : undefined
       }))
     }
 
@@ -1160,185 +820,24 @@ export async function runWindowsPackageQualification(input) {
       logs: { stdout: join(logsDir, 'service-stop-after-restart.stdout.txt'), stderr: join(logsDir, 'service-stop-after-restart.stderr.txt') }
     })
 
-    plantLegacyHome(migrateHome)
-    const migrateCtx = {
-      packageDir,
-      homeDir: migrateHome,
-      userDataDir: migrateUserData,
-      appDataDir: migrateAppData,
-      localAppDataDir: migrateLocalAppData,
-      SourceClient
-    }
-    stopTargets.push(migrateCtx)
-    const migrateStart = await spawnPackagedCli({
-      ...migrateCtx,
-      args: ['--mode', 'json', 'service', 'start'],
-      timeoutMs: 45_000,
-      stdioLogs: { stdout: join(logsDir, 'migrate-start.stdout.txt'), stderr: join(logsDir, 'migrate-start.stderr.txt') }
-    })
-    let migrateReady = migrateStart.exitCode === 0 && migrateStart.json?.started === true
-    let migrateLate = null
-    if (!migrateReady) {
-      migrateLate = await waitForOwnedReady(migrateHome, 20_000)
-      if (migrateLate.runtime?.pid && migrateLate.owner?.endpoint) {
-        migrateReady = true
-        migrateStart.json = {
-          started: true,
-          pid: migrateLate.runtime.pid,
-          lateReady: true,
-          productionStartError: lastJson(migrateStart.stderr),
-          waitedMs: migrateLate.waitedMs
-        }
-      }
-    }
-    const migratePid = migrateStart.json?.pid || migrateLate?.runtime?.pid || migrateLate?.owner?.pid
-    if (migratePid) report.ownedPids.push(migratePid)
-    let migrateDetails = null
-    if (migrateReady) {
-      try {
-        migrateDetails = await withClient(migrateCtx, async (session) => {
-          const listed = await session.client.request('profiles.list', {})
-          const defaultId = listed.defaultProfileId
-          await session.client.request('profiles.bind', { profile: defaultId })
-          const threads = await session.client.request('threads.list', {})
-          const settings = await session.client.request('settings.get', {})
-          const manifest = readJsonFile(join(migrateHome, 'installation.json'))
-          const installConf = readJsonFile(join(migrateHome, 'mousse.conf'))
-          const profileConf = readJsonFile(join(migrateHome, 'profiles', defaultId, 'mousse.conf'))
-          const authInstall = readJsonFile(join(migrateHome, 'auth.json'))
-          const authInProfile = existsSync(join(migrateHome, 'profiles', defaultId, 'auth.json'))
-          const transcriptMigrated = existsSync(
-            join(migrateHome, 'profiles', defaultId, 'thread-data', 'standalone', LEGACY_THREAD_ID, 'transcript.json')
-          )
-          return {
-            defaultId,
-            profileCount: listed.profiles?.length,
-            slugs: (listed.profiles || []).map((row) => row.slug),
-            threadIds: (threads.threads || []).map((row) => row.id),
-            threadNames: (threads.threads || []).map((row) => row.name || row.title),
-            username: settings.settings?.profile?.username,
-            manifestStatus: manifest?.migration?.status,
-            installProviders: installConf?.providers ?? null,
-            profileProviders: profileConf?.providers ?? null,
-            sharedAuthKey: authInstall?.[ 'openai']?.key ?? authInstall?.openai?.key,
-            authInProfile,
-            transcriptMigrated
-          }
-        })
-      } catch (err) {
-        migrateDetails = { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined }
-      }
-    }
-    const migrateOk =
-      migrateStart.exitCode === 0 &&
-      migrateDetails &&
-      migrateDetails.profileCount === 1 &&
-      migrateDetails.manifestStatus === 'committed' &&
-      migrateDetails.sharedAuthKey === LEGACY_AUTH_KEY &&
-      migrateDetails.authInProfile === false &&
-      migrateDetails.transcriptMigrated === true &&
-      migrateDetails.profileProviders?.llmProvider === 'openrouter' &&
-      migrateDetails.installProviders == null
-    push(caseRecord('legacy-migration', migrateOk ? 'passed' : 'failed', {
-      exitCode: migrateStart.exitCode,
-      json: migrateStart.json,
-      migrateDetails,
-      durationMs: migrateStart.durationMs,
-      error: migrateStart.error,
-      stderr: migrateStart.stderr.slice(0, 4000)
-    }))
-
-    await stopOwnedDaemon(migrateCtx, {
-      timeoutMs: 45_000,
-      allowExactPidKill: false,
-      logs: { stdout: join(logsDir, 'migrate-stop.stdout.txt'), stderr: join(logsDir, 'migrate-stop.stderr.txt') }
-    })
-    const migrateAgain = await spawnPackagedCli({
-      ...migrateCtx,
-      args: ['--mode', 'json', 'service', 'start'],
-      timeoutMs: 45_000,
-      stdioLogs: { stdout: join(logsDir, 'migrate-rerun.stdout.txt'), stderr: join(logsDir, 'migrate-rerun.stderr.txt') }
-    })
-    let migrateAgainReady = migrateAgain.exitCode === 0 && migrateAgain.json?.started === true
-    if (!migrateAgainReady) {
-      const late = await waitForOwnedReady(migrateHome, 20_000)
-      if (late.runtime?.pid && late.owner?.endpoint) {
-        migrateAgainReady = true
-        migrateAgain.json = {
-          started: true,
-          pid: late.runtime.pid,
-          lateReady: true,
-          productionStartError: lastJson(migrateAgain.stderr),
-          waitedMs: late.waitedMs
-        }
-      }
-    }
-    const migrateAgainPid = migrateAgain.json?.pid
-    if (migrateAgainPid) report.ownedPids.push(migrateAgainPid)
-    let rerunDetails = null
-    if (migrateAgainReady) {
-      try {
-        rerunDetails = await withClient(migrateCtx, async (session) => {
-          const listed = await session.client.request('profiles.list', {})
-          await session.client.request('profiles.bind', { profile: listed.defaultProfileId })
-          const threads = await session.client.request('threads.list', {})
-          return {
-            defaultProfileId: listed.defaultProfileId,
-            profileCount: listed.profiles?.length,
-            threadCount: threads.threads?.length,
-            threadIds: (threads.threads || []).map((row) => row.id)
-          }
-        })
-      } catch (err) {
-        rerunDetails = { error: err instanceof Error ? err.message : String(err) }
-      }
-    }
-    const authCopies = listRelativeFiles(migrateHome).filter((path) => /(^|\/)auth\.json$/.test(path))
-    const profileDirs = listRelativeFiles(join(migrateHome, 'profiles')).filter((path) => path.endsWith('profile.json'))
-    const rerunOk =
-      migrateAgain.exitCode === 0 &&
-      rerunDetails?.profileCount === 1 &&
-      rerunDetails?.defaultProfileId === migrateDetails?.defaultId &&
-      authCopies.length === 1 &&
-      profileDirs.length === 1
-    push(caseRecord('migration-rerun-no-duplicate', rerunOk ? 'passed' : 'failed', {
-      exitCode: migrateAgain.exitCode,
-      json: migrateAgain.json,
-      rerunDetails,
-      previousDefaultId: migrateDetails?.defaultId,
-      authCopies,
-      profileManifests: profileDirs,
-      durationMs: migrateAgain.durationMs,
-      error: migrateAgain.error,
-      stderr: migrateAgain.stderr.slice(0, 4000)
-    }))
-
-    await stopOwnedDaemon(migrateCtx, {
-      timeoutMs: 45_000,
-      allowExactPidKill: true,
-      logs: { stdout: join(logsDir, 'migrate-final-stop.stdout.txt'), stderr: join(logsDir, 'migrate-final-stop.stderr.txt') }
-    })
-
-    return writeReport()
   } catch (err) {
     push(caseRecord('runner-unhandled', 'failed', {
       error: err instanceof Error ? err.message : String(err),
       stack: err instanceof Error ? err.stack : undefined
     }))
-    return writeReport()
   } finally {
-    for (const target of stopTargets) {
+    if (cleanCtx) {
       try {
-        await stopOwnedDaemon(target, {
+        await stopOwnedDaemon(cleanCtx, {
           timeoutMs: 20_000,
           allowExactPidKill: true,
           logs: {
-            stdout: join(logsDir, `final-stop-${target.homeDir === join(workRoot, 'homes', 'clean') ? 'clean' : 'migrate'}.stdout.txt`),
-            stderr: join(logsDir, `final-stop-${target.homeDir === join(workRoot, 'homes', 'clean') ? 'clean' : 'migrate'}.stderr.txt`)
+            stdout: join(logsDir, 'final-stop.stdout.txt'),
+            stderr: join(logsDir, 'final-stop.stderr.txt')
           }
         })
       } catch {
-        const pid = readRuntime(target.homeDir)?.pid ?? readOwner(target.homeDir)?.pid
+        const pid = cleanCtx.protocol.readOwnerRecord(cleanCtx.homeDir)?.pid
         if (pid) killExactPid(pid)
       }
     }
@@ -1357,8 +856,11 @@ export async function runWindowsPackageQualification(input) {
       before: report.defaultUserStateBefore,
       after: report.defaultUserStateAfter
     }))
-    writeReport()
+    report.finishedAt = nowIso()
+    report.ok = report.resultCounts.failed === 0
+    writeFileSync(join(evidenceDir, 'report.json'), JSON.stringify(report, null, 2))
   }
+  return report
 }
 
 function quotePowerShell(value) {
@@ -1385,26 +887,18 @@ function assertNotDefaultUserHome(workRoot) {
   }
 }
 
-export function parseRunnerArgs(argv) {
-  const out = {
-    packageDir: DEFAULT_WINDOWS_PACKAGE,
-    workRoot: null
-  }
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg === '--package' || arg === '--package-dir') {
-      out.packageDir = argv[++i]
-    } else if (arg.startsWith('--package=')) {
-      out.packageDir = arg.slice('--package='.length)
-    } else if (arg === '--work-root' || arg === '--workRoot') {
-      out.workRoot = argv[++i]
-    } else if (arg.startsWith('--work-root=')) {
-      out.workRoot = arg.slice('--work-root='.length)
-    } else if (arg === '--help' || arg === '-h') {
-      out.help = true
-    } else {
-      throw new Error(`Unknown argument: ${arg}`)
+export function parseRunnerArgs(args) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      package: { type: 'string' },
+      'work-root': { type: 'string' },
+      help: { type: 'boolean', short: 'h' }
     }
+  })
+  if (values.help) return { help: true }
+  if (!values.package || !values['work-root']) {
+    throw new Error('--package and --work-root are required')
   }
-  return out
+  return { packageDir: values.package, workRoot: values['work-root'] }
 }

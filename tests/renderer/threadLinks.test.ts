@@ -86,7 +86,7 @@ describe('a thread link in a bot\'s message', () => {
     async function showRemote(chat: ReturnType<typeof message>[], answer?: (method: string, params: unknown) => unknown) {
       const here = { node: SELF, name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
       const request = vi.fn(async (method: string, params: unknown) => answer?.(method, params) ?? (method === 'net.status'
-        ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+        ? { enabled: true, self: { node: SELF }, keystore: 'unlocked' }
         : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] }))
       installPreload(fake, { threads: { select }, platformRequest: { request } })
       useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })

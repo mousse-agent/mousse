@@ -3,7 +3,7 @@
  * are (no seed bump), built-in instances keep their ids, and the vendor launch settings are copied
  * into the instance config once, leaving the vendor files as they were.
  */
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -52,12 +52,12 @@ function legacyProfile(claudeSettings: Record<string, unknown>, instances: Recor
   }
 }
 
-describe('legacy profiles', () => {
+describe('stored provider instances', () => {
   it('a stored Claude binaryPath is the override the snapshot reports, and a toggled instance stays off', async () => {
     const binary = fakeClaude()
     const profile = legacyProfile(
-      { loginPolicy: 'cli', binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } },
-      { antigravity: { driver: 'antigravity', enabled: true }, claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: false } }
+      { loginPolicy: 'cli' },
+      { antigravity: { driver: 'antigravity', enabled: true }, claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } } }, codex: { driver: 'codex', enabled: false } }
     )
     try {
       const snapshots = await profile.harness.instances.snapshots({ kind: 'device' })
@@ -74,17 +74,16 @@ describe('legacy profiles', () => {
       const codex = snapshots.find((entry) => entry.instanceId === 'codex')!
       expect(codex.enabled).toEqual({ device: false, effective: false, setBy: 'device' })
       expect(describeStatus(codex).headline).toBe('Disabled')
-      // No seed bump and no toggle changed; the launch settings were copied into the instance once.
+      // No seed bump or write was needed to resolve the current configuration.
       expect(profile.section()).toMatchObject({
         instances: {
           antigravity: { driver: 'antigravity', enabled: true },
-          claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' }, signedOutInMousse: false, vendorMirror: expect.any(String) } },
-          codex: { driver: 'codex', enabled: false, config: { signedOutInMousse: false, vendorMirror: expect.any(String) } }
+          claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } } },
+          codex: { driver: 'codex', enabled: false }
         },
         instancesSeedVersion: 1
       })
-      // The vendor settings file is untouched: an older build still reads its own settings.
-      expect(JSON.parse(readFileSync(join(profile.home, 'providers', 'claude-subscription', 'settings.json'), 'utf8'))).toMatchObject({ loginPolicy: 'cli', binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } })
+      expect(profile.writes).toEqual([])
     } finally {
       profile.stop()
     }
@@ -92,7 +91,7 @@ describe('legacy profiles', () => {
 
   it('a stored binaryPath that no longer exists is "Override not found", never a PATH fallback', async () => {
     const missing = join(tempDir('mousse-gone-'), process.platform === 'win32' ? 'claude.exe' : 'claude')
-    const profile = legacyProfile({ loginPolicy: 'cli', binaryPath: missing }, { claude: { driver: 'claude', enabled: true } })
+    const profile = legacyProfile({ loginPolicy: 'cli' }, { claude: { driver: 'claude', enabled: true, config: { binaryPath: missing } } })
     try {
       const claude = (await profile.harness.instances.snapshots({ kind: 'device' })).find((entry) => entry.instanceId === 'claude')!
       expect(claude).toMatchObject({ runs: { state: 'no', failure: 'override_not_found' }, binary: { path: missing, source: 'override' } })

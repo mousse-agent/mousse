@@ -301,7 +301,7 @@ export class AgentResolver {
     // The issues of a model that cannot be reached; an optional one is skipped, not blocking.
     const unreachable = (issue: AgentDefinitionIssue): AgentDefinitionIssue =>
       optional ? { ...issue, details: { ...issue.details, blocking: false } } : issue
-    if (!ref.providerId || !ref.modelId) {
+    if (!ref.instanceId || !ref.modelId) {
       const missing: AgentModelCapabilityProfile = {
         ref,
         available: false,

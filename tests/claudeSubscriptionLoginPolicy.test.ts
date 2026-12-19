@@ -151,14 +151,13 @@ describe('Claude disconnect', () => {
     const { service, calls, stored, home, setSignedOut } = profile({})
     await service.status()
     expect(service.configured()).toBe(true)
-    // The gateway sets the flag, then the service drops its sessions; the mirror records the flag.
+    // The gateway sets the flag, then the service drops its sessions.
     setSignedOut(true)
     await service.logout()
-    service.vendorMirror(['signedOut']).write({ signedOut: true })
     expect(calls.some((call) => call.args.includes('logout'))).toBe(false)
     expect(service.configured()).toBe(false)
     await expect(service.status()).resolves.toMatchObject({ state: 'disconnected' })
-    expect(stored()).toMatchObject({ loginPolicy: 'cli', cliDisconnected: true })
+    expect(stored()).toMatchObject({ loginPolicy: 'cli', sessions: {} })
 
     setSignedOut(false)
     await expect(service.login(new LoginSession('login'), home)).resolves.toMatchObject({ success: true })
@@ -198,9 +197,6 @@ describe('Claude settings safety', () => {
         { runAuth: f.runAuth, query: f.query }
       )
       await expect(fresh.status()).resolves.toMatchObject({ state: 'error' })
-      // The mirror refuses before it assigns anything: nothing is written over the file.
-      expect(fresh.vendorMirror(['binaryPath', 'args', 'env', 'signedOut']).read()).toBe('unreadable')
-      expect(() => fresh.vendorMirror(['args']).write({ args: ['--verbose'] })).toThrow(/could not read/)
       await fresh.logout()
       expect(fresh.configured()).toBe(false)
       expect(f.runAuth).not.toHaveBeenCalled()

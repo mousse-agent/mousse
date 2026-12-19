@@ -1575,7 +1575,7 @@ describe('ACP thought_level reasoning options', () => {
     })
   })
 
-  it('sends model and thought_level config options on turns, resets stale levels on reused sessions, and handles legacy and no-thinking models', async () => {
+  it('sets the reasoning level for each turn, resets stale levels, and supports models with no reasoning options', async () => {
     const calls: Array<{ configId: string; value: string }> = []
     let activeModel = 'gemini-4-neon'
     let activeThought: string | undefined = 'high'
@@ -1667,14 +1667,7 @@ describe('ACP thought_level reasoning options', () => {
     expect(calls.splice(0)).toEqual([{ configId: 'model', value: 'gpt-oss-120b-medium' }])
     sessions.commitConversation('t', 'h4')
 
-    // 5. Legacy saved model id (`gemini-4-neon-xhigh`) maps onto base model + thought_level on native agy.
-    expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'gemini-4-neon-xhigh', prompt: '5', history: 'h4', onText: vi.fn() })).toBe('gemini-4-neon@xhigh')
-    expect(calls.splice(0)).toEqual([
-      { configId: 'model', value: 'gemini-4-neon' },
-      { configId: 'thought_level', value: 'xhigh' }
-    ])
-
-    // 6. One-shot requests also apply the chosen reasoning level.
+    // 5. One-shot requests also apply the chosen reasoning level.
     expect(await sessions.oneShot({ cwd: process.cwd(), model: 'gemini-4-neon:low', system: 'Title', prompt: 'hi', signal: new AbortController().signal, onActivity: vi.fn() })).toBe('gemini-4-neon@low')
     expect(calls.splice(0)).toEqual([
       { configId: 'model', value: 'gemini-4-neon' },

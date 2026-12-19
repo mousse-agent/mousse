@@ -225,7 +225,7 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
       store.setMainAreaOpen(true)
       if (!readingBrowser.has(threadId)) {
         readingBrowser.add(threadId)
-        const read = useThreadBrowserStore.getState().load(threadId, false).catch(() => undefined)
+        const read = useThreadBrowserStore.getState().load(threadId).catch(() => undefined)
         void Promise.race([read, new Promise((resolve) => setTimeout(resolve, BROWSER_READ_CAP_MS))]).then(() => {
           readingBrowser.delete(threadId)
           // The person moved on to another thread meanwhile: nothing opens there.

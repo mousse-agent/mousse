@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Provider launch settings and sign-out state are saved with each provider entry.
+- Antigravity uses agy, and Grok Build is the Grok agent in Providers.
+- Requests to another computer now ask for an update when that computer cannot do what you asked.
 - Thread links wrapped alone in inline code now appear as clickable thread chips.
 - Agent notes fold behind the turn summary and group into one expandable row when shown.
 - Markdown checklists now keep normal text styling, nesting, bullets, hanging alignment, and themed checkboxes.
@@ -20,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After you submit a sign-in code, Mousse shows progress and confirms when you are signed in.
 - Finished background helpers no longer show as working again when a new turn starts.
 - Antigravity sign-in no longer opens a blank page: sign in with Google, then paste the code it shows.
+- This computer uses one switch for thread access, and bot faces use one style with no Labs toggle.
 - Phones you allow on your Mousse ID account appear in Devices, where you can inspect and remove the routes they use.
 - On Linux, the window uses less GPU while a thread works or a reply streams, with the same rounded corners.
 - A bot message that was sent just before the computer stopped can be recovered when the device reconnects.

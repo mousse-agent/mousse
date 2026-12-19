@@ -962,9 +962,8 @@ export interface RpcContext {
 export interface RpcMethod {
   method: string
   /**
-   * Current profile feature policy; omitted only for shared Net operations. `routed` is the
-   * thread API for the user's other computers: it follows the Bridge feature flag, and like
-   * `bridge` it is refused to a device the owner blocked.
+   * Method family for access policy. `routed` is the thread API for the user's other computers.
+   * Both `routed` and `bridge` calls are refused to devices the owner blocked.
    */
   family?: 'bridge' | 'routed' | 'spaces'
   capability: NodeCapability

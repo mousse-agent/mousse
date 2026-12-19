@@ -5,7 +5,7 @@ import { join, posix, win32 } from 'node:path'
 import { NetError } from '../../../shared/net/errors'
 import type { NetEngineService } from '../NetEngineService'
 import { findNetHelper } from '../helper/process'
-import { engineControl, engineLimits } from '../limits'
+import { engineLimits } from '../limits'
 import { NET_HELPER_SWITCH, runningAppImage, shLauncherText, writeLauncher, writePrivate } from './launcherShims'
 import { prepare, type PrepareRequest, type PrepareStep } from './prepare'
 import { SshRequestStore } from './requests'
@@ -184,9 +184,6 @@ export class SshRemote {
       if (!profile.active) continue
       const engine = await this.host.engine(profile.id)
       const identity = engine.status().identity
-      // The control hides a profile already paired elsewhere, which the list must never do (PLAN).
-      if (engineControl('refuse-if-paired') && engine.peerRows().some((row) => row.state !== 'removed'))
-        continue
       profiles.push({
         selector: this.selectorOf(profile.root),
         label: profile.label,

@@ -28,16 +28,6 @@ export type ThemeId =
   | 'github-dark'
   | 'high-contrast'
 
-/** @deprecated Legacy theme ids persisted before acrylic was decoupled. */
-export type LegacyThemeId = 'dark-acrylic' | 'light-acrylic' | 'system-acrylic'
-
-/** Removed themes, mapped to the closest one that remains. */
-export const REMOVED_THEME_IDS: Readonly<Record<string, ThemeId>> = {
-  'dark-modern': 'dark',
-  'one-dark': 'github-dark',
-  monokai: 'dark'
-}
-
 export type ThemeScheme = 'dark' | 'light' | 'system'
 
 export type LlmProviderId = string
@@ -268,7 +258,6 @@ export const DEFAULT_CONTEXT_COMPACTION_TOKENS: ContextCompactionTokens = 'model
  * Marker on the stored context section: the default above has been applied once. Every install wrote
  * the previous default (128k) to disk, so a stored 128k without this marker is that old default.
  */
-export const CONTEXT_COMPACTION_DEFAULT_MARKER = 'modelMaxDefault'
 
 export function normalizeContextSettings(raw?: Partial<ContextSettings> | null): ContextSettings {
   // A size from an older build or a hand-edited file that is out of range or not whole: the default.
@@ -400,12 +389,6 @@ export interface RunSettings {
    * end, or Send now. Absent or `best_effort`: it goes in shortly after the tool. No UI sets it.
    */
   steerRelease?: Record<string, SteerRelease>
-  /**
-   * Whether the title bar's New thread asks for the project first, in a grid of projects, instead of opening a blank
-   * thread in the last project at once. A new profile starts with it on; a profile already in use when the picker came
-   * starts with it off (`settleNewThreadPickerDefault`). Absent counts as on.
-   */
-  newThreadPicker?: boolean
 }
 
 export type SteerRelease = 'best_effort' | 'strict'
@@ -420,7 +403,6 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
     : []
   return {
     ...(release.length ? { steerRelease: Object.fromEntries(release) } : {}),
-    ...(typeof raw?.newThreadPicker === 'boolean' ? { newThreadPicker: raw.newThreadPicker } : {}),
     resumeAfterUsageLimit: raw?.resumeAfterUsageLimit === true,
     usageLimitPauseCap:
       typeof cap === 'number' && Number.isInteger(cap) && cap >= 1 && cap <= MAX_USAGE_LIMIT_PAUSE_CAP
@@ -496,11 +478,6 @@ export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMa
 export interface ExperimentalSettings {
   botAsksFirstOff: boolean
   subagentWorktrees: boolean
-  /**
-   * Performance (Settings → Labs), off unless turned on: moving bot faces are a body picture drawn once per state with
-   * flat 2D eyes animated over it, instead of the whole face drawn in 3D every frame.
-   */
-  hybridBotFaces: boolean
   sidebarAnimations: boolean
   newChatAnimations: boolean
   shimmerAnimations: boolean
@@ -512,7 +489,6 @@ export function normalizeExperimentalSettings(raw?: Partial<ExperimentalSettings
   return {
     botAsksFirstOff: raw?.botAsksFirstOff === true,
     subagentWorktrees: raw?.subagentWorktrees === true,
-    hybridBotFaces: raw?.hybridBotFaces === true,
     sidebarAnimations: raw?.sidebarAnimations !== false,
     newChatAnimations: raw?.newChatAnimations !== false,
     shimmerAnimations: raw?.shimmerAnimations !== false,
@@ -615,11 +591,8 @@ export interface MousseSettings {
     effort?: string
     /** The model's name when it was chosen, for the CLI and devices that have no listing of it. */
     name?: string
-    /**
-     * Provider instance of the default selection. Authoritative when set; a later update that names
-     * only `llmProvider` clears it (see `SettingsStore.set`).
-     */
-    instanceId?: string
+    /** Provider instance of the default model. */
+    instanceId: string
     /** Provider instances (`providers.instances` in the profile config); owned by the daemon. */
     instances?: Record<string, unknown>
   }
@@ -631,8 +604,8 @@ export interface MousseSettings {
     llmProvider: LlmProviderId
     model: string
     effort?: string
-    /** Provider instance of the title model; absent on records from before instances (legacy mapping). */
-    instanceId?: string
+    /** Blank when naming is Automatic or First line only. */
+    instanceId: string
     /** The person's own instructions for the title model (`titleSystemPrompt`); absent or blank for none. */
     prompt?: string
     /**
@@ -648,7 +621,7 @@ export interface MousseSettings {
   botModel: {
     llmProvider: LlmProviderId
     model: string
-    instanceId?: string
+    instanceId: string
   }
   agents: {
     enabled: Record<AgentTypeId, boolean>
@@ -1096,14 +1069,17 @@ export function getDefaultSettings(): MousseSettings {
     branches: normalizeBranchNamingSettings(),
     errorReports: normalizeErrorReportSettings(),
     provider: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
     title: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
     botModel: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
@@ -1154,46 +1130,17 @@ export function getDefaultSettings(): MousseSettings {
   }
 }
 
-/**
- * Normalize appearance from disk / partial updates.
- * Migrates legacy theme ids (`*-acrylic`) into theme + acrylic boolean.
- */
-export function normalizeAppearance(
-  raw: (Omit<Partial<AppearanceSettings>, 'threadProjectColors'> & { threadProjectColors?: ThreadProjectColorStyle | boolean; theme?: string }) | null | undefined
-): AppearanceSettings {
+/** Normalize appearance from disk or partial updates. */
+export function normalizeAppearance(raw?: Partial<AppearanceSettings> | null): AppearanceSettings {
   const defaults = getDefaultSettings().appearance
   if (!raw || typeof raw !== 'object') {
     return { ...defaults }
   }
 
-  let theme: string = typeof raw.theme === 'string' ? raw.theme : defaults.theme
-  let acrylic = typeof raw.acrylic === 'boolean' ? raw.acrylic : undefined
-
-  if (theme === 'dark-acrylic') {
-    theme = 'dark'
-    if (acrylic === undefined) acrylic = true
-  } else if (theme === 'light-acrylic') {
-    theme = 'light'
-    if (acrylic === undefined) acrylic = true
-  } else if (theme === 'system-acrylic') {
-    theme = 'system'
-    if (acrylic === undefined) acrylic = true
-  }
-
-  theme = REMOVED_THEME_IDS[theme] ?? theme
-
-  if (!VALID_THEME_IDS.has(theme)) {
-    theme = defaults.theme
-  }
-
-  if (acrylic === undefined) {
-    acrylic = defaults.acrylic
-  }
-
   // A user theme in use sets the built-in theme to its base, so everything that reads `theme` sees the right one.
   const userThemes = normalizeUserThemes(raw.userThemes)
   const active = typeof raw.userTheme === 'string' ? userThemes.find((entry) => entry.id === raw.userTheme) : undefined
-  if (active) theme = active.base
+  const theme = active?.base ?? (raw.theme && VALID_THEME_IDS.has(raw.theme) ? raw.theme : defaults.theme)
 
   const accentColor =
     typeof raw.accentColor === 'string' && raw.accentColor.trim()
@@ -1201,11 +1148,11 @@ export function normalizeAppearance(
       : defaults.accentColor
 
   return {
-    theme: theme as ThemeId,
+    theme,
     userThemes,
     userTheme: active?.id ?? '',
     accentColor,
-    acrylic,
+    acrylic: typeof raw.acrylic === 'boolean' ? raw.acrylic : defaults.acrylic,
     acrylicIntensity: clampAcrylicIntensity(
       raw.acrylicIntensity !== undefined ? raw.acrylicIntensity : defaults.acrylicIntensity
     ),
@@ -1216,10 +1163,8 @@ export function normalizeAppearance(
     interfaceFont: normalizeFontChoice(raw.interfaceFont),
     codeFont: normalizeFontChoice(raw.codeFont),
     threadProjectColors:
-      raw.threadProjectColors === false ? 'off'
-        : raw.threadProjectColors === true ? 'fill'
-          : raw.threadProjectColors === 'off' || raw.threadProjectColors === 'outline' || raw.threadProjectColors === 'fill' || raw.threadProjectColors === 'gradient'
-            ? raw.threadProjectColors : defaults.threadProjectColors,
+      raw.threadProjectColors === 'off' || raw.threadProjectColors === 'outline' || raw.threadProjectColors === 'fill' || raw.threadProjectColors === 'gradient'
+        ? raw.threadProjectColors : defaults.threadProjectColors,
     replyPreviews: typeof raw.replyPreviews === 'boolean' ? raw.replyPreviews : defaults.replyPreviews,
     threadPathInTitleBar:
       typeof raw.threadPathInTitleBar === 'boolean' ? raw.threadPathInTitleBar : defaults.threadPathInTitleBar,
@@ -1243,61 +1188,37 @@ export function appearanceUsesAcrylic(appearance: Pick<AppearanceSettings, 'acry
   return Boolean(appearance.acrylic)
 }
 
-/** @deprecated Use appearanceUsesAcrylic — kept for any stray imports during transition. */
-export function themeUsesAcrylic(theme: string): boolean {
-  return theme.endsWith('-acrylic') || theme === 'system-acrylic'
-}
-
 export function resolveSkillModelSettings(
   settings: MousseSettings,
   skillId: string
 ): SkillModelSettings | undefined {
   const skillModel = settings.integrations.skills.model[skillId]
-  if (!skillModel?.llmProvider || !skillModel.model) return undefined
-  // The skill's own instance, so a second account of one provider runs the skill (legacy records
-  // name only `llmProvider` and map to its built-in instance when the turn resolves).
-  const instanceId = skillModel.instanceId?.trim()
-  return { ...(instanceId ? { instanceId } : {}), llmProvider: skillModel.llmProvider, model: skillModel.model, ...(skillModel.effort ? { effort: skillModel.effort } : {}) }
+  if (!skillModel?.instanceId?.trim() || !skillModel.model) return undefined
+  return skillModel
 }
 
 /** Last composer/chat model. Used as the default for newly created threads. */
 export function lastUsedChatModel(
   settings: Pick<MousseSettings, 'provider'>
 ): ModelOverride | undefined {
-  const llmProvider = settings.provider.llmProvider?.trim() ?? ''
-  const model = settings.provider.model?.trim() ?? ''
-  if (!llmProvider || !model) return undefined
-  const { instanceId: rawInstance, effort, name } = settings.provider
-  const instanceId = rawInstance?.trim()
-  return { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
+  const { instanceId, llmProvider, model, effort, name } = settings.provider
+  const id = instanceId?.trim()
+  const modelId = model?.trim()
+  if (!id || !modelId) return undefined
+  return { instanceId: id, llmProvider, model: modelId, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
 }
 
 export function resolveModelForMode(
   settings: MousseSettings,
   mode: ChatMode,
-  connectedProviderIds: Set<string> | string[] = []
+  isConfigured: (instanceId: string) => boolean = () => false
 ): ModelOverride {
-  const connected = connectedProviderIds instanceof Set
-    ? connectedProviderIds
-    : new Set(connectedProviderIds)
-
   const skillId = getSkillIdFromMode(mode)
   if (skillId) {
     const skillModel = resolveSkillModelSettings(settings, skillId)
-    if (skillModel && connected.has(skillModel.llmProvider)) {
-      return skillModel
-    }
+    if (skillModel && isConfigured(skillModel.instanceId)) return skillModel
   }
-
-  // The default keeps its provider instance so a turn resolves the instance that was picked.
-  const { llmProvider, model, effort, name } = settings.provider
-  const instanceId = settings.provider.instanceId?.trim()
-  const selection = { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
-  if (llmProvider && model && connected.has(llmProvider)) {
-    return selection
-  }
-
-  return selection
+  return lastUsedChatModel(settings) ?? { instanceId: '', llmProvider: '', model: '' }
 }
 
 /** A read aloud playback speed. */

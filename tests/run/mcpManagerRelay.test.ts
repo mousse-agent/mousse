@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import type { McpServerConfig } from '../../src/shared/integrations'
 import { McpManager, type InjectedMcpClient, type McpClientFactory } from '../../src/mms/integrations/mcp/McpManager'
 import { settingsStore, testServerConfig } from '../fixtures/agent-platform/integrations/helpers'
@@ -43,7 +44,7 @@ function manager(factory: McpClientFactory, servers: McpServerConfig[] = [testSe
     settings.integrations.mcp.enableForMainAgent = true
     settings.integrations.mcp.enabledServers = servers.map((server) => server.installationId!)
   })
-  return new McpManager({ discover: async () => ({ servers, sources: [], diagnostics: [] }) } as never, store as never, async () => {}, { clientFactory: factory })
+  return new McpManager({ context: testProfileContext(), discover: async () => ({ servers, sources: [], diagnostics: [] }) }, store as never, async () => {}, { clientFactory: factory })
 }
 
 describe('McpManager for the MCP relay', () => {

@@ -5,7 +5,7 @@ import { AgentExecutionService } from '../src/mms/agentDefinitions/AgentExecutio
 
 function resolved(overrides: Partial<ResolvedAgentDefinition> = {}): ResolvedAgentDefinition {
   const settings = defaultAgentSettings({ name: 'Review', slug: 'review' })
-  settings.primaryModel.ref = { providerId: 'fixture-provider', modelId: 'fixture-model' }
+  settings.primaryModel.ref = { instanceId: 'pi:fixture-provider', providerId: 'fixture-provider', modelId: 'fixture-model' }
   return {
     definitionId: 'def-1',
     profileId: 'profile-1',

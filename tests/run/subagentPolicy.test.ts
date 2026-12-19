@@ -212,8 +212,6 @@ describe('delegated child policy', () => {
         const delegation = host.tools.delegation!
         nested.shared = await delegate(delegation, { workspace: 'shared', role: 'review', readOnly: true, instanceId: 'claude' }, 'nest-shared')
         nested.isolated = await delegate(delegation, { workspace: 'isolated', role: 'implement', instanceId: 'claude' }, 'nest-isolated')
-        nested.named = await delegation.named.create({ name: 'writer', task: 'edit it', access: 'write' }, { toolCallId: 'nest-named' }) as Record<string, unknown>
-        nested.result = await delegation.reportResult({ delegationId: 'delegation:any' }) as Record<string, unknown>
         return 'Nested.'
       }
     )
@@ -222,10 +220,7 @@ describe('delegated child policy', () => {
     await d.orch.send('Nest', false, { threadId: child!.childThreadId, clientRequestId: 'nest' })
     expect(nested.shared.started).not.toBe(false)
     expect(d.engine.delegations.get(nested.shared.delegationId as string)).toMatchObject({ parentThreadId: child!.childThreadId, workspace: 'shared' })
-    for (const key of ['isolated', 'named'])
-      expect(nested[key], key).toMatchObject({ started: false, code: 'read_only_caller_requires_shared', message: expect.stringContaining('readOnly true') })
-    // Asking for a result changes no workspace, so a read-only child may: an unknown task is a refusal value, not an error.
-    expect(nested.result).not.toMatchObject({ code: 'mousse_read_only' })
+    expect(nested.isolated).toMatchObject({ started: false, code: 'read_only_caller_requires_shared', message: expect.stringContaining('readOnly true') })
     // Only the read-only grandchild exists.
     expect(d.engine.delegations.listForParentThread(child!.childThreadId)).toHaveLength(1)
   }, 30_000)

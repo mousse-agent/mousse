@@ -15,15 +15,22 @@ const SEPARATOR = '#'
 /** Strings that mark a transcript row as embedding an artifact; see `ResourceInventory`. */
 export const ARTIFACT_MARKERS = ['"sha256"', '"artifactId"', '"artifactRef"', '"blobId"']
 
+export const DURABLE_SESSION_RECORD = 'mousse-agent-sessions.json'
+
 /** Where a thread's record lives: the JSON file, or the record inside the thread's database. */
 export function threadRecordPath(location: string, name: string): string {
-  return existsSync(join(location, THREAD_DB_FILE)) ? `${join(location, THREAD_DB_FILE)}${SEPARATOR}${name}` : join(location, name)
+  const database = join(location, THREAD_DB_FILE)
+  return name === DURABLE_SESSION_RECORD || existsSync(database) ? `${database}${SEPARATOR}${name}` : join(location, name)
 }
 
 function split(path: string): { location: string; name: string } | undefined {
   const index = path.lastIndexOf(`${THREAD_DB_FILE}${SEPARATOR}`)
   if (index < 0) return undefined
   return { location: dirname(path.slice(0, index + THREAD_DB_FILE.length)), name: path.slice(index + THREAD_DB_FILE.length + 1) }
+}
+
+function assertStandaloneRecordSupported(path: string): void {
+  if (basename(path) === DURABLE_SESSION_RECORD) throw new Error(`Unsupported standalone session record: ${path}`)
 }
 
 /** The file name a record path stands for (`agents.json` for both a file and a database record). */
@@ -49,6 +56,7 @@ export function threadRecordFile(path: string): string {
 export function readThreadRecordSync(path: string): { raw: string; data: unknown } | undefined {
   const parts = split(path)
   if (!parts) {
+    assertStandaloneRecordSupported(path)
     if (!existsSync(path)) return undefined
     const raw = readFileSync(path, 'utf8')
     return { raw, data: JSON.parse(raw) as unknown }
@@ -119,6 +127,9 @@ export function readThreadLifecycleRecordsSync(location: string): {
 /** `readThreadRecordSync` for a caller that can wait; a file is read without blocking. */
 export async function readThreadRecord(path: string): Promise<unknown> {
   const parts = split(path)
-  if (!parts) return JSON.parse(await readFile(path, 'utf8')) as unknown
+  if (!parts) {
+    assertStandaloneRecordSupported(path)
+    return JSON.parse(await readFile(path, 'utf8')) as unknown
+  }
   return sharedThreadDbClient().call('readRecord', parts.location, parts.name, parts.name === 'messages.json' ? ARTIFACT_MARKERS : [])
 }

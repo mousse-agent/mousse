@@ -106,7 +106,7 @@ describe('a thread\'s tool catalogue in the registry', () => {
     const { registry, run } = await setup()
     expect(registry.resolveCall('use_tool', { tool: 'thread_list', arguments: '{"limit": "3"}', clientRequestId: 'pi-9' }, { threadId: 'parent', runId: run.runId }))
       .toEqual({ name: 'thread_list', variant: 'thread_list', args: { limit: 3 }, via: 'use_tool' })
-    expect(registry.resolveCall('use_tool', { tool: 'delegate_task', arguments: { prompt: 'x' } }, { threadId: 'parent', runId: run.runId }))
+    expect(registry.resolveCall('use_tool', { tool: 'thread_create', arguments: { kind: 'subagent', title: 'Reader', message: 'x' } }, { threadId: 'parent', runId: run.runId }))
       .toMatchObject({ name: 'thread_create', via: 'use_tool' })
     expect(registry.resolveCall('use_tool', { tool: 'nope' }, { threadId: 'parent', runId: run.runId })).toHaveProperty('refused')
   })

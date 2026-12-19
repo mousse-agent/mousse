@@ -82,7 +82,7 @@ function world(): World {
   const alive = new Set<number>()
   const journal = createBotJournal({ store: memory, readThread: (threadId) => ({ messages: threads.get(threadId) ?? [] }), listThreads: () => botThreadsForCatchUp(store.allThreads()) })
   let engine!: BotEngine
-  const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('no agent jobs here') } }, new ScheduledJobStore(MousseConfigStore.load(join(base, 'mousse-home'))))
+  const scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('no agent jobs here') } }, new ScheduledJobStore(MousseConfigStore.loadProfile(join(base, 'mousse-home'))))
   scheduler.setClock(() => new Date(clock.now))
   const book = new BotScheduleBook({ jobs: scheduler, label: (when) => botScheduleLabel(when), now: () => new Date(clock.now) })
   const context = createBotContextProvider({
@@ -143,7 +143,6 @@ function world(): World {
     clearContext: () => {},
     oneShot: async () => 'Dinner Helper',
     instructions: (bot) => botInstructions(bot),
-    scheduleLabel: (when) => botScheduleLabel(when),
     schedules: book
   }
   engine = new BotEngine(host)

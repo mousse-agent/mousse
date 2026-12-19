@@ -62,7 +62,7 @@ export interface ProjectListFacts {
  * nothing can be shown and no answer is on the way.
  */
 export function projectListOf(facts: ProjectListFacts): ProjectListState {
-  if (facts.hidden) return { kind: 'failed', failure: 'update' }
+  if (facts.hidden || facts.error === 'computer_outdated') return { kind: 'failed', failure: 'update' }
   if (facts.refused) return { kind: 'failed', failure: 'denied', ...(facts.error ? { code: facts.error } : {}) }
   if (facts.listed && facts.matched) return { kind: 'ready', live: facts.live }
   if (facts.error && !facts.reading) return { kind: 'failed', failure: 'error', code: facts.error }

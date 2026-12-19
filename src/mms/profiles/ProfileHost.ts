@@ -13,11 +13,6 @@ import type { ProfilePublicDto, ProfileRecord, ProfileRemovePreview } from '../.
 import { ProfileError, ProfileNotFoundError, ProfileRevisionConflictError } from '../../shared/profiles/errors'
 import { createInstallationPaths, createProfilePaths, type InstallationPaths } from './paths'
 import { ProfileManager } from './ProfileManager'
-import { ProfileMigrationService } from './migration/MigrationService'
-import {
-  createControlStoreCredentialAdapter,
-  createRetainingGitWorktreeAdapter
-} from './migration/adapters'
 import { assertOwnedPath, assertProfileId, canonicalizeAbsolutePath } from './pathSafety'
 
 interface PendingProfileRemoval {
@@ -71,30 +66,6 @@ export class ProfileHost {
     this.installationConfig = shared.installationConfig ?? MousseConfigStore.loadInstallation(this.installation.homeDir)
   }
 
-  static async bootstrap(
-    installationHome: string,
-    shared: Omit<ProfileHostShared, 'options'> & { options?: MmsOptions }
-  ): Promise<ProfileHost> {
-    const installation = createInstallationPaths(installationHome)
-    const manager = ProfileManager.open(installation)
-    const migration = new ProfileMigrationService(installation, manager)
-    migration.run({
-      adapters: {
-        credentials: createControlStoreCredentialAdapter(),
-        gitWorktrees: createRetainingGitWorktreeAdapter()
-      }
-    })
-    if (!manager.isInitialized()) {
-      manager.initializeFresh()
-    }
-    const host = new ProfileHost({
-      ...shared,
-      options: { ...shared.options, homeDir: installationHome }
-    })
-    host.defaultProfileId = manager.getDefaultProfileId()
-    return host
-  }
-
   getDefaultProfileId(): ProfileId {
     if (!this.defaultProfileId) this.defaultProfileId = this.manager.getDefaultProfileId()
     return this.defaultProfileId
@@ -107,21 +78,6 @@ export class ProfileHost {
     this.defaultProfileId = profileId
     this.live.set(profileId, services)
     this.cache.set(profileId, Promise.resolve(services))
-  }
-
-  /**
-   * Whether a profile other than `profileId` still has an unmoved provider entry `instanceId`. The
-   * sign-in of a model API is shared by the device's profiles, so a profile that moved away keeps
-   * it while one does. A profile that is not running cannot be read, so it counts as using it.
-   */
-  otherProfilesUse(profileId: string, instanceId: string): boolean {
-    return this.manager.list().some((profile) => {
-      if (profile.id === profileId) return false
-      const services = this.live.get(profile.id)
-      if (!services) return true
-      const entry = services.providerInstances.list()[instanceId]
-      return entry !== undefined && !(entry.config as { movedTo?: unknown } | undefined)?.movedTo
-    })
   }
 
   activeProfileCount(): number {
@@ -152,7 +108,7 @@ export class ProfileHost {
     }
   }
 
-  /** The running services of an active profile, started when needed. `current`: its record, when the caller just read it. */
+  /** Opens an active profile. After daemon readiness, waits for its startup before exposing it to a caller. */
   async getProfileServices(profileId: string, current?: ProfileRecord): Promise<MmsProfileServices> {
     const record = current?.id === profileId ? current : this.manager.get(profileId)
     this.assertAvailable(record.id)
@@ -162,14 +118,11 @@ export class ProfileHost {
         status: record.status
       })
     }
-    const existing = this.cache.get(record.id)
-    if (existing) {
-      const services = await existing
-      this.assertAvailable(record.id)
-      return services
+    let created = this.cache.get(record.id)
+    if (!created) {
+      created = this.compose(record)
+      this.cache.set(record.id, created)
     }
-    const created = this.compose(record)
-    this.cache.set(record.id, created)
     let services: MmsProfileServices
     try {
       services = await created
@@ -177,8 +130,13 @@ export class ProfileHost {
       if (this.cache.get(record.id) === created) this.cache.delete(record.id)
       throw error
     }
-    this.live.set(record.id, services)
     this.assertAvailable(record.id)
+    this.live.set(record.id, services)
+    // Creation and restore publish the active record before startup has finished.
+    if (this.daemonReady && services !== this.defaultServices) {
+      await services.start()
+      this.assertAvailable(record.id)
+    }
     return services
   }
 
@@ -573,9 +531,6 @@ export class ProfileHost {
       personal: true,
       profileId: record.id,
       listProfiles: () => this.manager.list().map((profile) => ({ id: profile.id, displayName: profile.displayName })),
-      // A sign-in the profiles share stays while another profile still uses it.
-      otherProfilesUse: (instanceId) => this.otherProfilesUse(record.id, instanceId),
-      allowLegacyProjectData: isDefault,
       inheritProcessEnvironment: isDefault,
       includeExternalCliConfigs: isDefault
     })

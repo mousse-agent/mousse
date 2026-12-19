@@ -13,7 +13,8 @@ import {
 } from '../src/mms/queue/durableQueue'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { getExecutionLeasePath } from '../src/mms/queue/ThreadExecutionLease'
 

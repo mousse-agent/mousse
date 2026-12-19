@@ -19,7 +19,7 @@ vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { ThisComputerSection } = await import('../../src/renderer/components/netEngine/ThisComputerSection')
-const { takePendingSettingsAnchor, takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
+const { takePendingSettingsRequest } = await import('../../src/renderer/lib/settingsNavigation')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
 const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -142,6 +142,7 @@ function daemon(
       helper: { state: 'running' },
       devices: [],
       approvals: [],
+      workOnThreads: true,
       ...initial
     }
   }
@@ -341,16 +342,12 @@ describe('Settings → Devices, new networking', () => {
     expect(host.textContent).toContain("This build can't read this computer's network key")
   })
 
-  it('shows "Let my other devices work here" while v1 is off, and turning it off goes to the daemon', async () => {
+  it.each([false, true])('controls thread access from This computer with Bridge enabled=%s', async (enabled) => {
     const label = "Let my other devices work on this device's threads"
     const toggle = () => host.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)
-    // v1 on: its own Devices group has the switch, so this one does not.
-    daemon({})
-    await mount()
-    expect(toggle()).toBeNull()
-    act(() => root.unmount())
-    root = createRoot(host)
-    const d = daemon({ workOnThreads: true })
+    const d = daemon({ workOnThreads: true }, {
+      'net.status': () => ({ enabled, self: { isAuthority: true }, keystore: 'unlocked', workOnThreads: false })
+    })
     await mount()
     expect(toggle()?.getAttribute('aria-checked')).toBe('true')
     await click(toggle()!)
@@ -1367,8 +1364,7 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
     // Reach this computer is on This computer, so Settings opens there with it in view.
-    expect(takePendingSettingsSection()).toBe('this-computer')
-    expect(takePendingSettingsAnchor()).toBe('devices-engine-reach')
+    expect(takePendingSettingsRequest()).toEqual({ section: 'this-computer', anchor: 'devices-engine-reach' })
   })
 
   it('forgets a Cloudflare connection in one click', async () => {

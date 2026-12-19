@@ -179,6 +179,7 @@ describe('RunEngine', () => {
     engine.markStarting(sent.runId)
     const result = await engine.dispatch({
       kind: 'steer',
+      delivery: { text: 'steer' },
       threadId: 't1',
       clientRequestId: 'steer-1',
       runId: sent.runId
@@ -1028,7 +1029,7 @@ describe('RunEngine pause (SPEC §5)', () => {
     it('a steer for a paused run is ignored: only a message or a Stop reaches it', async () => {
       fixture()
       const run = await paused()
-      const steer = await f!.engine.dispatch({ kind: 'steer', threadId: 't1', clientRequestId: 'steer-1', runId: run.runId })
+      const steer = await f!.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 't1', clientRequestId: 'steer-1', runId: run.runId })
       expect(steer).toMatchObject({ status: 'ignored', reason: 'run_not_active' })
       expect(f!.store.getRun(run.runId)!.status).toBe('paused')
     })

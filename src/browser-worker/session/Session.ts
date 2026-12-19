@@ -1634,10 +1634,8 @@ export class ManagedSession {
   }
 
   /**
-   * A live picture of a tab for a view that asks each time (`frame`, the bot browser view of an
-   * older app): a JPEG of the visible viewport, and the agent cursor while it is recent. It is the
-   * tab's latest painted picture, from the same capture as `frame.next`, so asking often costs a
-   * local read; only before the first one is a picture taken here. It never brings the tab to the front.
+   * The visible viewport and current agent cursor for a one-shot read. Uses the same capture as
+   * `frame.next` and takes a screenshot if the first paint has yet to arrive.
    */
   async frame(params: Record<string, unknown>): Promise<BrowserViewerFrame> {
     const tab = this.requireTab(typeof params.tabId === 'string' ? params.tabId : this.activeTabId)

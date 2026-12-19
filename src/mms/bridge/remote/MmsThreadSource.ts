@@ -4,7 +4,6 @@ import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegatio
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { mmsJson } from './jsonOutput'
 import { cursorIndex } from '../../../shared/pageCursor'
-import { withLegacySettledAt } from '../../../shared/archivedAt'
 import { withHiddenBots } from './botReach'
 import { MmsRemoteBackend, remoteThreadEventData } from './MmsBackend'
 import type {
@@ -149,10 +148,9 @@ export class MmsThreadSource implements ThreadSourcePort {
     const metadata = (thread: { id: string }): void => {
       if (thread.id !== threadId) return
       // A shared stream (any device may read it) names a bot that started the thread only if every device reaches it.
-      // An older computer or phone reads the archive time only as `settledAt`.
       const reach = this.services.botReach
       const reader = this.options.private?.reader
-      const data = { thread: withLegacySettledAt(withHiddenBots(thread, reach?.hiddenFor(reader), !reach || !reader)) },
+      const data = { thread: withHiddenBots(thread, reach?.hiddenFor(reader), !reach || !reader) },
         fingerprint = JSON.stringify(data)
       if (fingerprint === lastMetadata) return
       lastMetadata = fingerprint

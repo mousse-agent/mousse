@@ -50,7 +50,7 @@ describe('Settings > Appearance > Window', () => {
     const { applyAppearance } = await import('../../src/renderer/hooks/useTheme')
     const { MousseConfigStore } = await import('../../src/mms/config/MousseConfigStore')
     const { SettingsStore } = await import('../../src/mms/settings/SettingsStore')
-    const store = new SettingsStore(MousseConfigStore.load(home))
+    const store = new SettingsStore(MousseConfigStore.loadProfile(home))
     const previews: number[] = []
     const draw = () => act(() => view.render(createElement(AppearanceSettings, {
       settings: store.get(),

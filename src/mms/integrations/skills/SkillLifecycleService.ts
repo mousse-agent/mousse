@@ -26,10 +26,7 @@ import {
   getManagedProjectSkillRoot,
   getProjectIdentity
 } from '../nativePaths'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { sha256Bytes } from '../revision'
 import { inspectRelativePath } from '../pathSafety'
 import { exportSkillDirectory, exportSkillMarkdown } from './skillExport'
@@ -59,14 +56,11 @@ interface SkillStateEntry {
 }
 
 export class SkillLifecycleService {
-  private readonly context: IntegrationRuntimeContext
-
   constructor(
-    private readonly registry: SkillsRegistry,
-    context?: IntegrationRuntimeContext
-  ) {
-    this.context = context ?? createLegacySingleProfileContext()
-  }
+    private readonly registry: SkillsRegistry
+  ) {}
+
+  private get context(): IntegrationRuntimeContext { return this.registry.context }
 
   async create(input: SkillCreateInput): Promise<ManagedSkillRecord> {
     await this.readState()

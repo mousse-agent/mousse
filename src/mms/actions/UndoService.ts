@@ -9,8 +9,8 @@ import { UndoRetentionService } from './UndoRetentionService'
 import { ChangeReceiptService } from './ChangeReceiptService'
 import { withGitMutationLocks } from './GitOperationCoordinator'
 import { ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
-import { changedPathsAsync, commitParentsAsync, gitAsync, refuseUnsafeChangesAsync, treeOfAsync } from './git'
-import { describeGitAsync, exactBytesNotice, gitLeftInPlaceNoticeAsync, leftAsIsNotice, preservedNotice, coverageNotice, namedGapsAsync, moveOutcome, moveProgressAsync, plannedExactAsync, plannedExactGapsAsync, recordedSnapshotAsync, snapshotOfTreeAsync, restoreChangeAsync, sameTreeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
+import { changedPathsAsync, refuseUnsafeChangesAsync } from './git'
+import { describeGitAsync, exactBytesNotice, gitLeftInPlaceNoticeAsync, leftAsIsNotice, preservedNotice, coverageNotice, namedGapsAsync, recoverRestoreSnapshot, restoreChangeAsync, sameTreeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
 
 export type RestoreActionContext = (action: ThreadAction, kind: 'undo' | 'redo') => void | Promise<void>
 interface UndoRecovery {
@@ -31,11 +31,11 @@ interface UndoIntent {
   kind: 'undo' | 'redo'
   compensationId: string
   restoreContext: boolean
-  /** The snapshot of the files before the restore; absent in intents written before snapshots. */
-  ours?: string
+  /** The snapshot of the files before the restore. */
+  ours: string
   /** The tree the restore turns the files into. */
-  expectedTree?: string
-  /** Its exact tree (see `snapshots.ts`), when the restore was exact; absent in intents written before. */
+  expectedTree: string
+  /** Its exact tree when the restore was exact. */
   expectedExactTree?: string
   /** What the turn did to Git that the restore leaves in place (`gitLeftInPlaceNotice`), so a recovered restore says it too. */
   gitNotice?: string
@@ -176,7 +176,7 @@ export class UndoService {
 
   /** Called before another turn and by explicit operation recovery. The restore is never replayed: the files tell whether it landed. */
   async recoverPending(workspacePath: string, restoreContext: RestoreActionContext, heldThreadLease?: ThreadLeaseHandle, signal?: AbortSignal): Promise<void> {
-    const interrupted = (entry: { operationType: string; state: string }) => ['undo', 'redo', 'change-undo', 'change-redo'].includes(entry.operationType) && ['prepared', 'git_applied', 'context_pending'].includes(entry.state)
+    const interrupted = (entry: { operationType: string; state: string }) => ['undo', 'redo'].includes(entry.operationType) && ['prepared', 'git_applied', 'context_pending'].includes(entry.state)
     // Nothing to finish takes no lock: a worktree the agent removed or emptied does not stop the next turn here.
     if (!this.journal.unsettled().some(interrupted)) return
     return withGitMutationLocks(this.threadDirectory, workspacePath, 'context-recovery', async () => {
@@ -185,10 +185,14 @@ export class UndoService {
         const entries = this.journal.history(record.operationId)
         const prepared = entries.find((item) => item.state === 'prepared')
         const intent = prepared?.details as UndoIntent | undefined
-        if (!intent?.target) throw new Error('Undo recovery intent is missing.')
+        if (!intent?.target || !intent.ours || !intent.expectedTree) throw new Error('Undo recovery intent is missing.')
         let recovery = record.details as UndoRecovery
         if (!recovery.compensation) {
-          const applied = intent.ours ? await this.provenApplied(workspacePath, record.operationId, intent) : await this.legacyApplied(workspacePath, record.operationId, intent)
+          const receipts = new ChangeReceiptService(this.threadDirectory)
+          const known = receipts.list().find((item) => item.operationId === record.operationId)
+          const applied = await recoverRestoreSnapshot(workspacePath, intent, {
+            reason: `${intent.kind} turn ${intent.target.turnId}`, operationId: record.operationId
+          }, known)
           if (!applied) {
             const all = this.actions.list(); const target = all.find((item) => item.id === intent.target.id)
             if (target) { target.state = intent.target.state; this.actions.replace(all) }
@@ -196,11 +200,7 @@ export class UndoService {
             continue
           }
           const target = { ...intent.target, state: 'undone' as const, compensationActionId: intent.compensationId }
-          // An intent written before this line was recorded has it built again from the turn.
-          const gitNotice = intent.gitNotice ?? await gitLeftInPlaceNoticeAsync(workspacePath, intent.kind === 'redo' ? 'Redo' : 'Undo', turnBehind(this.actions.list(), intent.target), this.branchRenamedTo())
-          const compensation = await this.compensationFor(workspacePath, { target, contextAction: intent.contextAction, kind: intent.kind, compensationId: intent.compensationId }, applied.startSha, applied.end, prepared!.createdAt, [gitNotice ?? '', coverageNotice(intent.target.git?.coverageGaps, await namedGapsAsync(workspacePath, applied.startSha, applied.end.sha, applied.end.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
-          const receipts = new ChangeReceiptService(this.threadDirectory)
-          const known = receipts.list().find((item) => item.operationId === record.operationId)
+          const compensation = await this.compensationFor(workspacePath, { target, contextAction: intent.contextAction, kind: intent.kind, compensationId: intent.compensationId }, applied.startSha, applied.end, prepared!.createdAt, [intent.gitNotice ?? '', coverageNotice(intent.target.git?.coverageGaps, await namedGapsAsync(workspacePath, applied.startSha, applied.end.sha, applied.end.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
           const receipt = known ? await receipts.replay(workspacePath, known) : await receipts.record(workspacePath, { operationId: record.operationId, kind: intent.kind, actor: { kind: 'user' }, actionId: compensation.id, beforeSha: applied.startSha, afterSha: applied.end.sha, introducedCommits: compensation.commits, contributions: [], externalEffects: target.externalEffects, reversesReceiptId: target.receiptId, ...(compensation.git ? { git: compensation.git } : {}) })
           compensation.receiptId = receipt.id
           recovery = { actionId: target.id, preUndoSha: applied.startSha, endSha: applied.end.sha, target, compensation, contextAction: intent.contextAction, kind: intent.kind, restoreContext: intent.restoreContext }
@@ -215,35 +215,5 @@ export class UndoService {
         await this.completeContext(record.operationId, recovery, restoreContext)
       }
     }, signal, heldThreadLease)
-  }
-
-  /**
-   * Whether an interrupted restore landed, read from the files: the receipt when it was recorded; otherwise every path
-   * the restore writes is as planned (landed) or none is (did not). Some written and some not is not Mousse's to guess
-   * at, so recovery stays pending for a person to look at.
-   */
-  private async provenApplied(workspacePath: string, operationId: string, intent: UndoIntent): Promise<{ startSha: string; end: Snapshot } | undefined> {
-    const known = new ChangeReceiptService(this.threadDirectory).list().find((item) => item.operationId === operationId)
-    if (known) return { startSha: known.beforeSha, end: await recordedSnapshotAsync(workspacePath, known.afterSha) }
-    // Only the paths the restore writes are read, straight from disk: an ignored file it wrote counts, and an unrelated new file does not.
-    const exact = await plannedExactAsync(workspacePath, intent.ours!, intent.expectedExactTree)
-    const outcome = moveOutcome(await moveProgressAsync(workspacePath, await treeOfAsync(workspacePath, intent.ours!), intent.expectedTree!, exact))
-    // The end is the planned result, not the files now: an edit made since stays an edit made since.
-    if (outcome === 'applied') return { startSha: intent.ours!, end: await snapshotOfTreeAsync(workspacePath, intent.expectedTree!, { reason: `${intent.kind} turn ${intent.target.turnId}`, operationId }, exact?.to, await plannedExactGapsAsync(workspacePath, intent.ours!, intent.expectedTree!)) }
-    if (outcome === 'not-applied') return undefined
-    throw new Error('Undo recovery found files that match neither the state before nor the state after the restore; resolve the differences by hand.')
-  }
-
-  /** The proof for an intent written before snapshots: the restore was a commit on the branch. */
-  private async legacyApplied(workspacePath: string, operationId: string, intent: UndoIntent): Promise<{ startSha: string; end: Snapshot } | undefined> {
-    const head = await gitAsync(workspacePath, ['rev-parse', 'HEAD'])
-    const preUndoSha = intent.target.endSha
-    const known = new ChangeReceiptService(this.threadDirectory).list().find((item) => item.operationId === operationId)
-    const landed = head !== preUndoSha && (await commitParentsAsync(workspacePath, head))[0] === preUndoSha && (await gitAsync(workspacePath, ['log', '-1', '--format=%B'])).includes(operationId)
-    if (!known && !landed && intent.target.startSha !== intent.target.endSha) {
-      if (head !== preUndoSha) throw new Error('Undo recovery HEAD changed outside the recorded operation.')
-      return undefined
-    }
-    return { startSha: preUndoSha, end: { sha: head, tree: await treeOfAsync(workspacePath, head), head } }
   }
 }

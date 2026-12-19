@@ -5,7 +5,6 @@
 
 import type { MousseMainService } from './contract'
 import type { MmsProtocolServer } from '../mms/protocol/server'
-import { readOwnerRecord } from '../mms/ownership/MmsOwnerLease'
 import { drainGitSpawnWorkers } from '../mms/git/gitSpawn'
 import {
   clearStopRequest,
@@ -77,46 +76,17 @@ export async function sendDaemonStop(
   opts: { reason?: string; retryMs?: number; intervalMs?: number } = {}
 ): Promise<DaemonStopTarget> {
   const target = await resolveDaemonStopTargetSettled(homeDir, opts)
-  if (target.kind === 'running') requestDaemonShutdown(homeDir, target.token, opts.reason ?? 'client-request', { shared: true })
+  if (target.kind === 'running') requestDaemonShutdown(homeDir, target.token, opts.reason ?? 'client-request')
   return target
 }
 
-/**
- * Asks the daemon for `homeDir` to shut down and waits until it has, also while it is
- * still starting. Uses protocol `daemon.shutdown` when the endpoint answers and always
- * writes the fenced stop request as the fallback. Never kills the process or removes
- * its ownership.
- */
+/** Writes the fenced stop request and waits for the selected daemon to release the home. */
 export async function stopRunningDaemon(
   homeDir: string,
   opts: { reason?: string; timeoutMs?: number; intervalMs?: number } = {}
 ): Promise<DaemonStopResult> {
-  const reason = opts.reason ?? 'service-stop'
-  const target = await resolveDaemonStopTargetSettled(homeDir, opts)
+  const target = await sendDaemonStop(homeDir, { reason: opts.reason ?? 'service-stop', intervalMs: opts.intervalMs })
   if (target.kind !== 'running') return target
-  try {
-    const owner = readOwnerRecord(homeDir)
-    // Only the daemon chosen above: another may have taken the home since.
-    if (owner?.token === target.token && owner.endpoint) {
-      const { LocalMmsClient } = await import('../mms/protocol/client')
-      const client = new LocalMmsClient({
-        homeDir,
-        ownerToken: owner.token,
-        endpoint: owner.endpoint,
-        clientType: 'cli',
-        requestTimeoutMs: 5_000
-      })
-      try {
-        await client.connect()
-        await client.request('daemon.shutdown', { reason })
-      } finally {
-        await client.close().catch(() => undefined)
-      }
-    }
-  } catch {
-    /* fall through to the stop request */
-  }
-  requestDaemonShutdown(homeDir, target.token, reason, { shared: true })
   const result = await pollUntilRuntimeStopped(homeDir, target.token, {
     timeoutMs: opts.timeoutMs ?? SERVICE_STOP_TIMEOUT_MS,
     ...(opts.intervalMs === undefined ? {} : { intervalMs: opts.intervalMs })
@@ -130,18 +100,16 @@ export async function stopRunningDaemon(
 
 /**
  * Write an owner-token-fenced stop request. Single source of truth for graceful stop signaling.
- * `shared` is for a daemon that holds the home and may be an earlier version (see `writeStopRequest`).
  */
 export function requestDaemonShutdown(
   homeDir: string,
   ownerToken: string,
-  reason = 'client-request',
-  opts: { shared?: boolean } = {}
+  reason = 'client-request'
 ): { accepted: true; reason: string; stopRequest: MmsStopRequest } {
   if (!ownerToken || !ownerToken.trim()) {
     throw new Error('owner token required for daemon shutdown')
   }
-  const stopRequest = writeStopRequest(homeDir, ownerToken, opts)
+  const stopRequest = writeStopRequest(homeDir, ownerToken)
   return { accepted: true, reason, stopRequest }
 }
 

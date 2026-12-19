@@ -9,7 +9,8 @@ import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
-import { createOrchestrator, piAdapter } from '../run/phase6Fixture'
+import { piAdapter } from '../run/phase6Fixture'
+import { createOrchestrator } from '../run/testOrchestrator'
 
 it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms delivery on %s model output through the real turn sink', async kind => {
   const home = mkdtempSync(join(tmpdir(), 'mousse-bot-delivery-output-'))
@@ -19,10 +20,11 @@ it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms de
   const db = new ProfileDatabase({ profileHome: home })
   try {
     const threads = new ThreadDataStore(new ProjectManager())
-    const orch = createOrchestrator(home, threads)
+    const engine = new RunEngine({ store: new RunStore(db) })
+    const orch = createOrchestrator(home, threads, [], engine)
     const thread = threads.createThread('Bot output')
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    stop = () => warning.mockRestore()
+    stop = () => { orch.detachRunEngine(); warning.mockRestore() }
     const modelOutput = vi.fn(() => { if (kind === 'throw') throw new Error('database closed') })
     let calls = 0
     const adapter = piAdapter(() => 'Completed normally.')
@@ -50,14 +52,10 @@ it.each(['empty', 'text', 'thinking', 'tool', 'throw'] as const)('N2 confirms de
       authority: { time: { signal: new AbortController().signal }, appTools: new Set<string>(), check: () => ({ ok: true }) },
       scratch: home, skills: [], history: 'none'
     }
-    const engine = new RunEngine({ store: new RunStore(db) })
-    orch.setRunEngine(engine)
-    stop = () => { orch.setRunEngine(null); warning.mockRestore() }
     const sent = await engine.sendWithStart({ kind: 'send', threadId: thread.id, clientRequestId: 'model-output', source: 'bot' }, runId => ({ kind: 'bot', runId, threadId: thread.id, activationId: 'work', dispatchN: 2 }))
     if (sent.status !== 'accepted') throw new Error('run refused')
     const result = await (orch as any).runTurnOnSession(orch.getOrCreateSession(thread.id), { content: 'Continue', mode: 'agent' }, false, true, { bot, runId: sent.runId, source: 'bot' })
     await new Promise(resolve => setImmediate(resolve))
-    orch.setRunEngine(null)
     expect(calls, JSON.stringify(result)).toBe(1)
     expect(modelOutput).toHaveBeenCalledTimes(kind === 'empty' ? 0 : 1)
     if (kind === 'throw') {

@@ -211,7 +211,7 @@ commands are the older Bridge Hub commands, which name the computer and the thre
 
 ## automation
 
-Manage the profile's automations (stored in `mousse.conf` → `scheduled.jobs`; the code calls each one a job). `schedule` is an alias: `mousse-cli schedule …` works the same.
+Manage the profile's automations (stored in `mousse.conf` → `scheduled.jobs`; the code calls each one a job).
 
 ```bash
 mousse-cli automation list
@@ -357,7 +357,7 @@ mousse-cli service install
 | Config | `~/.mousse/mousse.conf` | Same file |
 | Secrets | `~/.mousse/auth.json` | Same file |
 | Orchestrator chat | Renderer UI | Interactive TUI (TTY) or `-p` one-shot |
-| Automations | Automations page (the inbox) | `automation` subcommands (alias `schedule`) |
+| Automations | Automations page (the inbox) | `automation` subcommands |
 | Agents | Delegated from a turn, terminals | `agents` subcommands |
 | Startup | Optional MMS autostart | `service install` |
 

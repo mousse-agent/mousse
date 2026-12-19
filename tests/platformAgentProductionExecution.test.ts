@@ -8,6 +8,7 @@ import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { LocalMmsClient, MmsProtocolServer } from '../src/mms/protocol'
 import { AGENT_DEFINITION_CAPABILITY } from '../src/shared/agentPlatform'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
+import type { AgentModelRef } from '../src/shared/agents/types'
 import { createAgentDefinitionsClient } from '../src/renderer/services/agentDefinitionsClient'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from './fixtures/agent-platform/exactDefinitionRuntime'
@@ -35,18 +36,17 @@ async function fixture(outputs: AssistantMessage[]) {
   const alice = host.manager.create({ displayName: 'Alice', slug: 'alice' })
   const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
   const services = await main.getProfileServices(alice.id)
+  await services.start()
   const captured: Context[] = []
   const provider = services.providerAuth.models.getProviders().find((entry) => services.providerAuth.models.getModels(entry.id).length > 0)!
   const model = services.providerAuth.models.getModels(provider.id)[0]
   vi.spyOn(services.providerAuth, 'has').mockReturnValue(true)
   // Its stored sign-in: the gateway catalogue lists the models of signed-in instances.
   vi.spyOn(services.providerAuth.credentials, 'listProviderIds').mockReturnValue([provider.id])
-  // The profile's Mousse MCP server, as far as the gateway sees it: a definition's app tools need a bearer.
-  services.orchestrator.setMcpAttachment({ bearerForTurn: () => ({ url: 'http://127.0.0.1:9/mcp', token: 'fake-bearer', tokenHash: 'fake-hash' }), turnEnded: () => undefined, revokeThread: () => {} })
   // Definition turns run on the exact stand-in for Pi RPC, the profile's `pi:<provider>` instance; the
   // model's replies are `outputs` (or `setNext`).
   let custom: ((context: Context, signal: AbortSignal) => Promise<AssistantMessage>) | undefined
-  installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: provider.id, profileHome: services.getProfileHomeDir(), captured,
+  const { instanceId } = installExactDefinitionRuntime({ orchestrator: services.orchestrator, providerId: provider.id, profileHome: services.getProfileHomeDir(), captured,
     next: async (context, signal) => {
       if (custom) return custom(context, signal)
       const next = outputs.shift()
@@ -63,14 +63,14 @@ async function fixture(outputs: AssistantMessage[]) {
     clients.push(rpc); await rpc.connect(); await rpc.request('profiles.bind', { profile })
     return { rpc, agents: createAgentDefinitionsClient(rpc) }
   }
-  return { root, homeDir, main, alice, bob, services, captured, modelRef: { providerId: provider.id, modelId: model.id }, connect,
+  return { root, homeDir, main, alice, bob, services, captured, modelRef: { instanceId, providerId: provider.id, modelId: model.id }, connect,
     setNext: (next: typeof custom) => { custom = next }, close: async () => {
     await Promise.allSettled(clients.map((client) => client.close()))
     await server.stop(); await main.stop()
   } }
 }
 
-function settings(name: string, modelRef: { providerId: string; modelId: string }, approval: 'inherit' | 'always' = 'inherit') {
+function settings(name: string, modelRef: AgentModelRef, approval: 'inherit' | 'always' = 'inherit') {
   const value = defaultAgentSettings({ name, slug: name.toLowerCase().replaceAll(' ', '-') })
   value.primaryModel.ref = modelRef
   value.context.includeProjectInstructions = false

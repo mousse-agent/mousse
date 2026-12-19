@@ -132,7 +132,7 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     home = undefined
   })
 
-  const MODEL = { llmProvider: 'claude-subscription', model: 'vendor-model' }
+  const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
 
   /** A daemon over `home` (a fresh one unless given) whose threads run on one scripted runtime that talks to the real MCP server. */
   const daemon = (script: Script, at?: string, pid = 1) => {

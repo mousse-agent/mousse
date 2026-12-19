@@ -101,7 +101,6 @@ describe('an owner from before these rows', () => {
       signal: new AbortController().signal,
       // A wait for the computer listens to the router's own directory, as the router's client does.
       changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
-      stager: (real as unknown as { deps: { stager?: never } }).deps.stager
     })
     const inside = t.router.attached as unknown as { options: { client: RoutedClient } }
     ;(t.router as unknown as { client: RoutedClient }).client = older

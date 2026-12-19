@@ -68,7 +68,8 @@ describe('a keyless local server keeps its Pi session between turns', () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-pi-local-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
-    orch = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
+    orch = new OrchestratorService(engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(), { get: () => getDefaultSettings() } as never, {} as never)
     orch.setThreadStore(store)
     forgotten = []
     connections = new Map([['local-ollama', 'http://127.0.0.1:11434'], ['local-vllm', 'http://127.0.0.1:8000']])
@@ -98,8 +99,6 @@ describe('a keyless local server keeps its Pi session between turns', () => {
     })
     harness = testHarness({ drivers: [pi], instances, profileHome: home, now: () => clock })
     orch.setHarness(harness)
-    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    orch.setRunEngine(engine)
     orch.recoverRunEngineOnBoot()
     worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
     worker.start()
@@ -109,7 +108,7 @@ describe('a keyless local server keeps its Pi session between turns', () => {
   afterEach(async () => {
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()
     rmSync(home, { recursive: true, force: true })

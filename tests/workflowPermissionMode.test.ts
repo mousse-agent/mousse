@@ -63,6 +63,8 @@ async function fixture() {
   const homeDir = join(root, 'home')
   const main = await MousseMainService.create({ homeDir, repoRoot: root, requireOwnership: false, headless: true })
   const alice = main.getInstallationHost()!.manager.create({ displayName: 'Alice', slug: 'alice' })
+  const services = await main.getProfileServices(alice.id)
+  await services.start()
   const server = new MmsProtocolServer({ mms: main, ownerToken: 'fixture-owner' })
   const endpoint = await server.start()
   const rpc = new LocalMmsClient({
@@ -72,7 +74,6 @@ async function fixture() {
   await rpc.connect()
   await rpc.request('profiles.bind', { profile: alice.id })
   const workflows = createWorkflowDefinitionsClient(rpc)
-  const services = await main.getProfileServices(alice.id)
   const publish = async (slug: string) => {
     const draft = await workflows.create({ profileId: alice.id, bundle: writing(slug) })
     return workflows.publish({ profileId: alice.id, id: draft.id, expectedDraftSemanticHash: draft.semanticHash })

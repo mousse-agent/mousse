@@ -2,7 +2,7 @@ import type { EffectClass, ExecutionContext, ExecutionPolicyLayer, ExecutionPoli
 import { MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
 import { isPlainObject, stableStringify, type CompiledGraph, type StartWorkflowRequest, type ToolExecutorAdapter, type WorkflowRunManifest } from '../../shared/workflows'
 import type { MmsProfileServices } from '../MmsProfileServices'
-import { ProjectGitTools } from '../workflows/tools/ProjectGitTools'
+import { runProjectGitTool } from '../git/scopedRead'
 import { ProjectFileTools } from '../workflows/tools/ProjectFileTools'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { WorkflowRecordSnapshot } from '../workflows/registry/WorkflowRegistry'
@@ -20,7 +20,6 @@ const WRITE_TOOL_IDS = new Set(['write', 'edit'])
 export class MmsWorkflowTools {
   readonly adapter: ToolExecutorAdapter = { kind: 'tool', invoke: (request) => this.invoke(request) }
   private readonly coding: ProjectFileTools
-  private readonly build: ProjectGitTools
   private stopped = false
 
   constructor(
@@ -28,7 +27,6 @@ export class MmsWorkflowTools {
     private readonly run: (context: ExecutionContext) => Promise<WorkflowRunManifest>
   ) {
     this.coding = new ProjectFileTools(services.lineEditStats)
-    this.build = new ProjectGitTools(services.fileService, services.gitService, services.lineEditStats)
   }
 
   dispose(): void { this.stopped = true }
@@ -78,7 +76,7 @@ export class MmsWorkflowTools {
     const projectPath = workspace?.cwd ?? registeredPath
     try {
       const result = GIT_TOOL_IDS.has(request.toolId)
-        ? await this.build.execute(request.toolId, request.input, projectPath)
+        ? await runProjectGitTool(request.toolId, request.input, { projectPath, roots: [projectPath] })
         : await this.coding.execute(request.toolId, request.input, projectPath, request.idempotencyKey, request.signal)
       const workspaceRevision = await writer?.complete(result.isError ? 'failed' : 'completed')
       if (result.isError) throw new DomainRpcError('tool_error', result.text.slice(0, 2000) || 'Built-in tool returned an error')

@@ -94,6 +94,7 @@ export class EffectWorker {
   private readonly pollMs: number
   private stopController: AbortController | null = null
   private loops: Array<Promise<void>> = []
+  private stopping?: Promise<void>
   private unsubscribe: (() => void) | null = null
   private readonly wakers = new Set<() => void>()
   private generation = 0
@@ -116,8 +117,12 @@ export class EffectWorker {
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS
   }
 
+  get signal(): AbortSignal | undefined {
+    return this.stopController?.signal
+  }
+
   start(): void {
-    if (this.stopController) return
+    if (this.stopController || this.stopping) return
     const controller = new AbortController()
     this.stopController = controller
     this.unsubscribe = this.outbox.subscribe(() => this.notify())
@@ -133,14 +138,20 @@ export class EffectWorker {
    * claimer started and for every executor promise to settle: an aborted executor may still be unwinding (writing
    * its run's terminal state) after its execution has moved on.
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping
     const controller = this.stopController
-    if (!controller) return
+    if (!controller) return Promise.resolve()
     this.stopController = null
     this.unsubscribe?.()
     this.unsubscribe = null
+    this.stopping = this.drain().finally(() => { this.stopping = undefined })
     controller.abort(new WorkerStoppedError())
     this.notify()
+    return this.stopping
+  }
+
+  private async drain(): Promise<void> {
     await Promise.all(this.loops)
     this.loops = []
     while (this.turns.size) await Promise.allSettled([...this.turns])
@@ -267,7 +278,10 @@ export class EffectWorker {
       const executor = this.executors[effect.kind]
       if (!executor) error = 'no executor'
       else {
-        const work = Promise.resolve().then(() => executor(effect, { signal, renewLease }))
+        const work = Promise.resolve().then(() => {
+          signal.throwIfAborted()
+          return executor(effect, { signal, renewLease })
+        })
         this.executing.add(work)
         const settled = (): void => {
           this.executing.delete(work)

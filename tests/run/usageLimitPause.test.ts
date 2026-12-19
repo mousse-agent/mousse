@@ -366,7 +366,7 @@ describe('a usage limit pauses the run', () => {
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
-      for (const source of ['wake', 'provider-continuation', 'integration', 'delegation', 'steer-late']) {
+      for (const source of ['wake', 'provider-continuation', 'delegation', 'steer-late']) {
         const result = await d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `behalf:${source}`, source })
         expect(result).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
       }
@@ -492,18 +492,29 @@ describe('a usage limit pauses the run', () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const { thread, run } = await paused(d, pi)
-      const startTurn = vi.spyOn(d.orch as any, 'startTurn')
-      startTurn.mockImplementationOnce(() => { throw new Error('crash before the turn.start was recorded') })
+      const enqueue = d.engine.outbox.enqueue.bind(d.engine.outbox)
+      const failed = vi.fn()
+      vi.spyOn(d.engine.outbox, 'enqueue').mockImplementation((effect) => {
+        if (effect.kind === 'turn.start' && !failed.mock.calls.length) {
+          failed()
+          throw new Error('crash before the turn.start was recorded')
+        }
+        return enqueue(effect)
+      })
 
       await d.orch.resumePausedRun(run.runId)
-      await waitFor(() => d.engine.getRun(run.runId)!.status === 'interrupted', 'the hand-over')
-      expect(runsOf(d, thread.id)[1]).toMatchObject({ status: 'queued', source: 'resume_now' })
+      await waitFor(() => failed.mock.calls.length === 1 && queueOf(d, thread.id)[0]?.state === 'pending', 'the continuation to return to the queue')
+      expect(d.engine.getRun(run.runId)!.status).toBe('interrupted')
+      const continuation = runsOf(d, thread.id)[1]
+      expect(continuation).toMatchObject({ status: 'queued', source: 'resume_now' })
+      expect(effectsOf(d, continuation.runId, 'turn.start')).toEqual([])
       expect(pi.turns).toHaveLength(1)
 
       // The queue's own recovery: the item is still on the disk queue and its dispatch replays the same run.
       d.orch.recoverAndDrainPendingQueues()
       await waitFor(() => runsOf(d, thread.id)[1].status === 'completed', 'the continuation')
       expect(runsOf(d, thread.id)).toHaveLength(2)
+      expect(runsOf(d, thread.id)[1].runId).toBe(continuation.runId)
       expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT])
       expect(queueOf(d, thread.id)).toEqual([])
     })

@@ -26,7 +26,7 @@ describe('the title prompt row', () => {
     document.body.append(host)
     root = createRoot(host)
     home = mkdtempSync(join(tmpdir(), 'mousse-title-prompt-'))
-    store = new SettingsStore(MousseConfigStore.load(home))
+    store = new SettingsStore(MousseConfigStore.loadProfile(home))
     store.set({ title: { llmProvider: 'claude-subscription', model: 'haiku', instanceId: 'claude' } })
   })
 
@@ -50,7 +50,7 @@ describe('the title prompt row', () => {
   }
   const box = () => host.querySelector<HTMLTextAreaElement>('#agents-title-prompt')
   const add = () => [...host.querySelectorAll<HTMLButtonElement>('[data-settings-anchor="agents-title-prompt"] button')].find((button) => button.textContent === 'Add')
-  const saved = () => new SettingsStore(MousseConfigStore.load(home)).get().title.prompt
+  const saved = () => new SettingsStore(MousseConfigStore.loadProfile(home)).get().title.prompt
   const type = (text: string) => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
     act(() => {
@@ -62,7 +62,7 @@ describe('the title prompt row', () => {
 
   it('keeps the prompt when the title model changes or goes back to Automatic', () => {
     store.set({ title: { prompt: 'Always in English' } })
-    store.set({ title: { llmProvider: '', model: '' } })
+    store.set({ title: { instanceId: '', llmProvider: '', model: '' } })
     expect(saved()).toBe('Always in English')
     store.set({ title: { llmProvider: 'claude-subscription', model: 'haiku', instanceId: 'claude' } })
     expect(saved()).toBe('Always in English')

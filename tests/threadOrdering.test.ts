@@ -20,7 +20,7 @@ function withTemporaryMousseHome(run: (root: string) => void): void {
 }
 
 describe('persisted sidebar ordering', () => {
-  it('keeps a thread archived whose saved metadata names its archive time settledAt, as an older Mousse wrote it', () => {
+  it('keeps threads archived when the store reopens', () => {
     withTemporaryMousseHome((root) => {
       const projects = new ProjectManager()
       const threads = new ThreadDataStore(projects)
@@ -30,40 +30,13 @@ describe('persisted sidebar ordering', () => {
       const inProject = threads.setThreadArchived(threads.createThread('In a project', project.id).id, true)
       const open = threads.createThread('Still open', project.id)
       threads.flushStandaloneIndex()
-      // Every file that holds a thread's metadata, as an older Mousse left it: the time under `settledAt`.
-      const files: string[] = []
-      const walk = (dir: string): void => {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          const path = join(dir, entry.name)
-          if (entry.isDirectory()) walk(path)
-          else if (entry.name === 'meta.json' || entry.name === 'threads-index.json') files.push(path)
-        }
-      }
-      walk(process.env.MOUSSE_HOME!)
-      let rewritten = 0
-      for (const path of files) {
-        const text = readFileSync(path, 'utf8')
-        if (!text.includes('"archivedAt"')) continue
-        writeFileSync(path, text.replaceAll('"archivedAt"', '"settledAt"'))
-        rewritten += 1
-      }
-      // The standalone thread's folder and index entry, and the project thread's folder.
-      expect(rewritten).toBeGreaterThanOrEqual(3)
-
-      const upgraded = new ThreadDataStore(projects)
-      projects.setThreadStore(upgraded)
+      const reopened = new ThreadDataStore(projects)
+      projects.setThreadStore(reopened)
       for (const [id, at] of [[standalone.id, standalone.archivedAt], [inProject.id, inProject.archivedAt]] as const) {
-        expect(upgraded.getThread(id)).toMatchObject({ archivedAt: at })
-        expect(upgraded.getThread(id)).not.toHaveProperty('settledAt')
-        expect(upgraded.listAllThreads().find((thread) => thread.id === id)?.archivedAt).toBe(at)
+        expect(reopened.getThread(id)).toMatchObject({ archivedAt: at })
+        expect(reopened.listAllThreads().find((thread) => thread.id === id)?.archivedAt).toBe(at)
       }
-      expect(upgraded.getThread(open.id)?.archivedAt).toBeUndefined()
-      // The next write of the thread stores the time under its new name only.
-      upgraded.updateThreadMeta(inProject.id, { name: 'Renamed after the upgrade' })
-      upgraded.flushStandaloneIndex()
-      const meta = files.map((path) => readFileSync(path, 'utf8')).find((text) => text.includes('Renamed after the upgrade'))!
-      expect(JSON.parse(meta)).toMatchObject({ archivedAt: inProject.archivedAt })
-      expect(JSON.parse(meta)).not.toHaveProperty('settledAt')
+      expect(reopened.getThread(open.id)?.archivedAt).toBeUndefined()
     })
   })
 

@@ -19,10 +19,10 @@ describe('the guardrail settings', () => {
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 
   it('are saved in mousse.conf and read back after a reload, with the run settings left as they were', () => {
-    const store = new SettingsStore(MousseConfigStore.load(home))
+    const store = new SettingsStore(MousseConfigStore.loadProfile(home))
     const runs = store.get().runs
     store.set({ guardrails: { ...store.get().guardrails, chainPauseAt: 25, commandMaxHours: 0 } })
-    const reloaded = new SettingsStore(MousseConfigStore.load(home)).get()
+    const reloaded = new SettingsStore(MousseConfigStore.loadProfile(home)).get()
     expect(reloaded.guardrails).toMatchObject({ chainNudgeAt: 50, chainPauseAt: 25, commandMaxHours: 0 })
     expect(reloaded.runs).toEqual(runs)
   })

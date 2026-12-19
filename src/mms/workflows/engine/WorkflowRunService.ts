@@ -3,6 +3,7 @@ import { extname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ExecutionContext, ExecutionPolicyLayer, ExecutionPolicySnapshot, ExecutionWorkspaceRevision } from '../../../shared/execution/types'
 import type {
+  BoundedJsonSchema,
   CompiledGraph,
   CompiledNode,
   CompiledWorkflow,
@@ -86,7 +87,7 @@ type ExecutionWait = {
   state: Extract<WorkflowRunState, 'waiting-approval' | 'waiting-input' | 'waiting-condition'>
   instanceKey?: string
   approvalId?: string
-  pendingInput?: RunCheckpoint['pendingInput']
+  pendingInput?: WorkflowPendingWait['pendingInput']
   wakeAt?: string
   childRunId?: string
   childState?: Extract<WorkflowRunState, 'unknown-effect'>
@@ -441,7 +442,8 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const input = JSON.parse(readFileSync(join(this.store.runDir(runId), 'input.json'), 'utf8'))
       const policy = JSON.parse(readFileSync(join(this.store.runDir(runId), 'policy.json'), 'utf8')) as ExecutionPolicySnapshot
       const hasReadyWork = this.allInstances(checkpoint).some((instance) => instance.status === 'ready' && (!instance.retryAt || Date.parse(instance.retryAt) <= this.nowFn().getTime()))
-      if (manifest.state === 'waiting-condition' && checkpoint.wakeAt && Date.parse(checkpoint.wakeAt) > this.nowFn().getTime() && !hasReadyWork) {
+      const wakeAt = this.nextWakeAt(checkpoint)
+      if (manifest.state === 'waiting-condition' && wakeAt && Date.parse(wakeAt) > this.nowFn().getTime() && !hasReadyWork) {
         return this.snapshot(runId)
       }
       this.store.setState(manifest, 'running', this.iso())
@@ -514,12 +516,12 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     const lease = await this.acquireAfterCancellation(runId)
     try {
       const checkpoint = this.store.readCheckpoint(runId)
-      const pending = checkpoint.waits?.[answer.instanceKey]?.pendingInput ?? checkpoint.pendingInput
+      const pending = checkpoint.waits?.[answer.instanceKey]?.pendingInput
       if (!pending || pending.instanceKey !== answer.instanceKey) {
         throw new Error('No matching pending input')
       }
       if (pending.schema) {
-        const check = workflowJsonSchemaValidator.validateData(pending.schema as never, answer.data)
+        const check = workflowJsonSchemaValidator.validateData(pending.schema, answer.data)
         if (!check.ok) throw new Error(check.diagnostics[0]?.message ?? 'invalid answer')
       }
       if (checkpoint.waits) delete checkpoint.waits[answer.instanceKey]
@@ -567,7 +569,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           this.enqueueReady(checkpoint, { instance: parent, instanceKey: parentKey })
         }
       }
-      this.refreshWaitProjection(checkpoint)
       this.store.writeCheckpoint(runId, checkpoint, lease.token)
     } finally {
       this.store.release(runId, lease.token)
@@ -669,9 +670,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.store.setState(manifest, 'running', this.iso())
     this.append(manifest, { token } as RunLease, 'run-started', {})
     this.store.writeManifest(manifest, token)
-    this.requeueWaiting(checkpoint, manifest)
-    if (checkpoint.wakeAt && Object.values(checkpoint.instances).some((inst) => inst.retryAt === checkpoint.wakeAt) &&
-      Date.parse(checkpoint.wakeAt) <= this.nowFn().getTime()) checkpoint.wakeAt = undefined
+    this.requeueWaiting(checkpoint)
     const ctx = this.executionContext(manifest)
     if (manifest.parentCancellationId) {
       this.cancellation.restore(this.profileId, manifest.parentCancellationId)
@@ -692,7 +691,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           .filter((at) => at > nowMs)
           .sort((a, b) => a - b)[0]
         if (retryAt) {
-          checkpoint.wakeAt = new Date(retryAt).toISOString()
           manifest.state = 'waiting-condition'
           break
         }
@@ -1238,7 +1236,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         }
         const wakeAt = checkpoint.waits?.[inst.instanceKey]?.wakeAt ?? new Date(this.nowFn().getTime() + durationMs).toISOString()
         if (this.nowFn().getTime() >= Date.parse(wakeAt)) {
-          checkpoint.wakeAt = undefined
           return { kind: 'ok', output: { elapsedMs: durationMs }, port: 'success' }
         }
         checkpoint.ready.unshift(inst.instanceKey)
@@ -1271,7 +1268,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
             instanceKey: inst.instanceKey,
             nodeId: node.id,
             prompt: String(cfg.prompt),
-            schema: cfg.answerSchema
+            schema: cfg.answerSchema as BoundedJsonSchema | undefined
           }
         }
       case 'approval':
@@ -1986,8 +1983,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           result: saved.terminal,
           nested: rootCheckpoint?.nested,
           intents: rootCheckpoint?.intents,
-          results: rootCheckpoint?.results,
-          wakeAt: rootCheckpoint?.wakeAt
+          results: rootCheckpoint?.results
         }
       : {
           seq: 0,
@@ -1996,8 +1992,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           outputs: { ...(rootCheckpoint?.outputs ?? {}) },
           nested: rootCheckpoint?.nested,
           intents: rootCheckpoint?.intents,
-          results: rootCheckpoint?.results,
-          wakeAt: rootCheckpoint?.wakeAt
+          results: rootCheckpoint?.results
         }
     if (rootCheckpoint && !rootCheckpoint.nested) rootCheckpoint.nested = {}
     if (rootCheckpoint && !saved) rootCheckpoint.nested![nestedKey] = {
@@ -2130,7 +2125,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
             terminal,
             phase: 'waiting'
           }
-          rootCheckpoint.wakeAt = inst.retryAt
           await this.persistCheckpoint(runId, rootCheckpoint, token)
         }
         try {
@@ -2372,21 +2366,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     return compileFromRunBundle(this.store.runDir(runId))
   }
 
-  private requeueWaiting(checkpoint: RunCheckpoint, manifest: WorkflowRunManifest): void {
-    if (!checkpoint.waits) {
-      const legacy: Record<string, WorkflowPendingWait> = {}
-      if (checkpoint.pendingInput) {
-        const pending = checkpoint.pendingInput
-        legacy[pending.instanceKey] = { instanceKey: pending.instanceKey, nodeId: pending.nodeId, state: 'waiting-input', pendingInput: pending as WorkflowPendingWait['pendingInput'] }
-      } else if (checkpoint.pendingApprovalId) {
-        const approval = this.approvals.get(checkpoint.pendingApprovalId, this.profileId)
-        if (approval) legacy[approval.instanceKey] = { instanceKey: approval.instanceKey, nodeId: approval.nodeId, state: 'waiting-approval', approvalId: approval.approvalId }
-      } else if (checkpoint.wakeAt) {
-        const instance = this.allInstances(checkpoint).find((candidate) => candidate.status === 'waiting' || candidate.retryAt === checkpoint.wakeAt)
-        if (instance) legacy[instance.instanceKey] = { instanceKey: instance.instanceKey, nodeId: instance.nodeId, state: 'waiting-condition', wakeAt: checkpoint.wakeAt }
-      }
-      if (Object.keys(legacy).length) checkpoint.waits = legacy
-    }
+  private requeueWaiting(checkpoint: RunCheckpoint): void {
     const waits = checkpoint.waits ?? {}
     for (const wait of Object.values(waits)) {
       const location = this.findInstance(checkpoint, wait.instanceKey)
@@ -2423,18 +2403,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         if (parentKey) this.removeReady(checkpoint, parentKey)
       }
     }
-    if (!Object.keys(waits).length) {
-      checkpoint.waits = undefined
-      if (checkpoint.pendingApprovalId) {
-        const record = this.approvals.get(checkpoint.pendingApprovalId, this.profileId)
-        if (record?.decision) checkpoint.pendingApprovalId = undefined
-      }
-      if (checkpoint.pendingInput && !checkpoint.waits) checkpoint.pendingInput = undefined
-      if (!checkpoint.wakeAt || Date.parse(checkpoint.wakeAt) <= this.nowFn().getTime()) checkpoint.wakeAt = undefined
-    }
-    this.refreshWaitProjection(checkpoint)
     this.repairReadyQueues(checkpoint)
-    void manifest
   }
 
   private repairReadyQueues(checkpoint: RunCheckpoint): void {
@@ -2501,20 +2470,18 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       nodeId: inst.nodeId,
       state: wait.state,
       approvalId: wait.approvalId,
-      pendingInput: wait.pendingInput as WorkflowPendingWait['pendingInput'],
+      pendingInput: wait.pendingInput,
       wakeAt: wait.wakeAt,
       childRunId: wait.childRunId,
       childState: wait.childState
     }
     this.removeReady(checkpoint, instanceKeyValue)
-    this.refreshWaitProjection(checkpoint)
   }
 
-  private refreshWaitProjection(checkpoint: RunCheckpoint): void {
-    const waits = Object.values(checkpoint.waits ?? {}).sort((a, b) => a.instanceKey.localeCompare(b.instanceKey))
-    checkpoint.pendingApprovalId = waits.find((wait) => wait.approvalId)?.approvalId
-    checkpoint.pendingInput = waits.find((wait) => wait.pendingInput)?.pendingInput as RunCheckpoint['pendingInput']
-    checkpoint.wakeAt = waits.map((wait) => wait.wakeAt).filter((value): value is string => Boolean(value)).sort()[0]
+  private nextWakeAt(checkpoint: RunCheckpoint): string | undefined {
+    const waits = Object.values(checkpoint.waits ?? {}).map((wait) => wait.wakeAt)
+    const retries = this.allInstances(checkpoint).filter((instance) => instance.status === 'ready').map((instance) => instance.retryAt)
+    return [...waits, ...retries].filter((value): value is string => value !== undefined).sort()[0]
   }
 
   /**
@@ -2587,7 +2554,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           }
         }
         if (changed) {
-          this.refreshWaitProjection(freshCheckpoint)
           this.store.writeCheckpoint(parent.runId, freshCheckpoint, lease.token)
           this.store.writeManifest(freshManifest, lease.token)
         }
@@ -2717,6 +2683,8 @@ export class WorkflowRunService implements WorkflowRuntimePort {
             : undefined
         }
       })
+    const pendingWaits = Object.values(checkpoint.waits ?? {})
+    const orderedWaits = [...pendingWaits].sort((a, b) => a.instanceKey.localeCompare(b.instanceKey))
     return {
       manifest,
       compiled,
@@ -2724,10 +2692,10 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       artifacts: checkpoint.artifacts ?? [],
       outputs: checkpoint.outputs,
       result: checkpoint.result,
-      pendingApprovalId: checkpoint.pendingApprovalId,
-      pendingInput: checkpoint.pendingInput as WorkflowRunSnapshot['pendingInput'],
-      wakeAt: checkpoint.wakeAt,
-      pendingWaits: Object.values(checkpoint.waits ?? {}) as WorkflowRunSnapshot['pendingWaits']
+      pendingApprovalId: orderedWaits.find((wait) => wait.approvalId)?.approvalId,
+      pendingInput: orderedWaits.find((wait) => wait.pendingInput)?.pendingInput,
+      wakeAt: this.nextWakeAt(checkpoint),
+      pendingWaits
     }
   }
 

@@ -13,9 +13,6 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 /** The layout of `quick-actions.json` this Mousse writes. */
 export const QUICK_ACTIONS_SCHEMA_VERSION = 1
 
-/** The most removed ids kept, newest last: far more than anyone removes, so a removed action never comes back. */
-export const REMOVED_KEPT = 100_000
-
 /** The built-in actions as this Mousse has them, shown unless a profile changed or removed them. */
 const BUILT_IN_LIST = builtInQuickActions(new Date(0).toISOString())
 const BUILT_IN_IDS = new Set(BUILT_IN_LIST.map((action) => action.id))
@@ -25,7 +22,7 @@ interface Kept {
   version: number
   /** The profile's own actions, and its changed copies of built-in ones, in the order they came. */
   actions: QuickAction[]
-  /** Every id removed here, built-in ones among them: never shown again, and never brought back by a window's list. */
+  /** Removed built-in actions. */
   removed: string[]
 }
 
@@ -35,10 +32,6 @@ interface Kept {
  * and other devices read them with the projects' actions (`ProjectManager.sideCardQuickActions`).
  *
  * The built-in actions are not stored: each shows, first, unless the profile keeps a changed copy of it or removed it.
- * Windows kept these actions in their own storage before: each window hands its own list over once (`adopt`), and it
- * is merged by id. An action whose id is kept or removed here is left as it is here; a built-in one the window's list
- * lacks was removed there, and is removed here too unless the profile changed it; every other action is added, beyond
- * the limit too (which holds for adding one). As a merge only adds, a list sent again, or in parts, adds nothing twice.
  * A file from a newer Mousse (a higher schema version) is read but not changed.
  */
 export class ProfileQuickActions {
@@ -77,18 +70,11 @@ export class ProfileQuickActions {
 
   private apply(change: QuickActionChange): Omit<Kept, 'version'> | undefined {
     const { actions, removed } = this.kept
-    if (change.op === 'adopt') {
-      const known = new Set([...actions.map((action) => action.id), ...removed])
-      const added = readActions(change.actions).filter((action) => !action.projectId && !known.has(action.id) && !sameAsBuiltIn(action))
-      const gone = [...new Set(change.removed ?? [])].filter((id) => BUILT_IN_IDS.has(id) && !known.has(id))
-      if (!added.length && !gone.length) return undefined
-      return { removed: [...removed, ...gone].slice(-REMOVED_KEPT), actions: [...actions, ...added.map(marked)] }
-    }
     const shown = this.shown()
     if (change.op === 'remove') {
       if (!shown.some((action) => action.id === change.id)) return undefined
       return {
-        removed: [...removed.filter((id) => id !== change.id), change.id].slice(-REMOVED_KEPT),
+        removed: BUILT_IN_IDS.has(change.id) ? [...removed, change.id] : removed,
         actions: actions.filter((action) => action.id !== change.id)
       }
     }
@@ -119,7 +105,7 @@ export class ProfileQuickActions {
         throw new Error('quick-actions.json is not a list of quick actions')
       this.readOnly = (schemaVersion as number) > QUICK_ACTIONS_SCHEMA_VERSION
       const version = Number.isSafeInteger(saved.version) && (saved.version as number) >= 0 ? (saved.version as number) : 0
-      const removed = Array.isArray(saved.removed) ? saved.removed.filter((id): id is string => typeof id === 'string' && id.length <= 256).slice(-REMOVED_KEPT) : []
+      const removed = Array.isArray(saved.removed) ? saved.removed.filter((id): id is string => typeof id === 'string' && BUILT_IN_IDS.has(id)) : []
       return { version, actions: readActions(saved.actions).filter((action) => !action.projectId).map(marked), removed }
     } catch (error) {
       quarantineUnreadableFileSync(this.path, error)
@@ -137,12 +123,6 @@ function marked(action: QuickAction): QuickAction {
 /** Whether two actions say the same: name, kind and content (their times aside). */
 function sameContent(one: QuickAction, other: QuickAction): boolean {
   return one.label === other.label && one.kind === other.kind && one.payload === other.payload
-}
-
-/** A window's copy of a built-in action it never changed: it stays built in, so it is not kept as a change. */
-function sameAsBuiltIn(action: QuickAction): boolean {
-  const builtIn = BUILT_INS.find((entry) => entry.id === action.id)
-  return !!builtIn && sameContent(builtIn, action)
 }
 
 /** The actions that keep the rules, at most once per id. */

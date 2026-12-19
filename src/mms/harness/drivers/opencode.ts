@@ -34,9 +34,6 @@ export const OPENCODE_LABEL = 'OpenCode'
 /** The ACP registry entry a managed copy is installed from, and its folder under `agents/`. */
 export const OPENCODE_AGENT_ID = 'opencode'
 
-/** The ACP registry's ids of OpenCode: its own and the legacy alias of the same release. */
-const OPENCODE_REGISTRY_IDS: ReadonlySet<string> = new Set([OPENCODE_AGENT_ID, 'opencode-v2'])
-
 /** Set on every process of a managed copy: OpenCode must not replace files Mousse checks against its receipt. */
 export const OPENCODE_MANAGED_ENV: Readonly<Record<string, string>> = Object.freeze({ OPENCODE_DISABLE_AUTOUPDATE: '1' })
 
@@ -249,12 +246,7 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     // OpenCode asks about the relay's tools through its own permission flow, which Mousse answers.
     relay: { approvals: 'runtime' },
     standaloneWorkspaces: ({ stateDir }, threadId) => [threadWorkspaceFolder(stateDir, threadId)],
-    decodeConfig: (raw) => {
-      const config = decodeInstanceConfig(raw, { privateHome: false })
-      // Kept for an entry moved from the ACP list: its managed copy is found under the id it was installed with.
-      if (typeof raw?.registryAgentId === 'string' && OPENCODE_REGISTRY_IDS.has(raw.registryAgentId)) config.registryAgentId = raw.registryAgentId
-      return config
-    },
+    decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     versionArgs: () => ['--version'],
     caps: () => ({ ...OPENCODE_CAPS }),
     // A bot's turn asks about every tool it is offered, and the bot's authority answers each ask (`opencode/botApprovals.ts`).
@@ -280,32 +272,10 @@ interface OpencodeState {
   connected?: { providers: string[]; checkedAt: string; signIns?: Record<string, OpencodeSignIn> }
   /** OpenCode's own free models, as the last model listing priced them. */
   freeModels?: string[]
-  /** The ACP state of this entry (`acp.json`) was read in once: its saved sessions are OpenCode sessions. */
-  importedAcp?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * The sessions an entry saved while it ran OpenCode over ACP (`acp.json`): OpenCode's ACP session ids are its own
- * session ids, and the history fingerprint is the same, so a thread resumes its session on the server.
- */
-export function sessionsFromAcpState(raw: unknown): Record<string, SavedOpencodeSession> {
-  const sessions = isRecord(raw) && isRecord(raw.sessions) ? raw.sessions : {}
-  const out: Record<string, SavedOpencodeSession> = {}
-  for (const [threadId, value] of Object.entries(sessions)) {
-    if (!isRecord(value) || typeof value.sessionId !== 'string' || typeof value.cwd !== 'string') continue
-    out[threadId] = {
-      sessionId: value.sessionId,
-      cwd: value.cwd,
-      ...(typeof value.historyKey === 'string' ? { historyKey: value.historyKey } : {}),
-      ...(typeof value.instanceId === 'string' ? { instanceId: value.instanceId } : {}),
-      ...(typeof value.instructionsHash === 'string' ? { instructionsHash: value.instructionsHash } : {})
-    }
-  }
-  return out
 }
 
 function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOptions, oneShotCache: Map<string, OpencodeOneShotCache>): DriverRuntime {
@@ -327,31 +297,10 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     oneShotCache.set(context.instanceId, { ...(state.connected?.signIns ? { signIns: state.connected.signIns } : {}), ...(state.freeModels ? { free: state.freeModels } : {}) })
   }
   cacheOneShot()
-  if (!state.importedAcp) {
-    try {
-      const acp = JSON.parse(readFileSync(join(context.stateDir, 'acp.json'), 'utf8')) as unknown
-      state.sessions = { ...sessionsFromAcpState(acp), ...(state.sessions ?? {}) }
-      state.importedAcp = true
-      save()
-    } catch {
-      // Nothing saved over ACP.
-    }
-  }
-
-  /**
-   * The registry id this entry's managed copy was installed under: `opencode`, or the alias an entry moved from the ACP
-   * list was installed with, until it installs again.
-   */
-  const registryId = (): string => {
-    if (agents?.reference(OPENCODE_AGENT_ID, context.instanceId)) return OPENCODE_AGENT_ID
-    const alias = context.config.registryAgentId
-    return alias && agents?.reference(alias, context.instanceId) ? alias : OPENCODE_AGENT_ID
-  }
   /** The source of the version this entry installed (it may predate the registry's current one). */
   const ownSource = (): RegistrySource | undefined => {
-    const agentId = registryId()
-    const ref = agents?.reference(agentId, context.instanceId)
-    return ref && agents ? agents.packageSource({ agentId, version: ref.version }) : undefined
+    const ref = agents?.reference(OPENCODE_AGENT_ID, context.instanceId)
+    return ref && agents ? agents.packageSource({ agentId: OPENCODE_AGENT_ID, version: ref.version }) : undefined
   }
   /** The managed copy this entry installed, when it is on disk. Another entry's copy is never picked up. */
   const installedNow = (): InstalledAgent | undefined => {
@@ -620,8 +569,6 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
         onProgress({ message: `Checking the ACP registry for ${label}…` })
         const agent = await registry.agent(OPENCODE_AGENT_ID)
         if (!agent) throw new Error(`The ACP registry no longer lists ${label}.`)
-        // A copy installed under the registry's alias is let go once the entry has its own.
-        const aliased = registryId() !== OPENCODE_AGENT_ID ? ownSource() : undefined
         await agents.install({
           instanceId: context.instanceId,
           source: agents.packageSource({ agentId: OPENCODE_AGENT_ID, version: agent.version }),
@@ -629,17 +576,16 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
           label,
           onProgress
         })
-        if (aliased) await agents.release(context.instanceId, aliased).catch(() => undefined)
         filesChanged = undefined
         stopServers()
       },
       keptInstall: () => {
-        const version = agents.kept(registryId(), context.instanceId)?.receipt.version
+        const version = agents.kept(OPENCODE_AGENT_ID, context.instanceId)?.receipt.version
         return version ? { version } : undefined
       },
       restoreInstall: async (onProgress) => {
         onProgress({ message: `Rolling back ${label}…` })
-        await agents.restore({ instanceId: context.instanceId, agentId: registryId(), label })
+        await agents.restore({ instanceId: context.instanceId, agentId: OPENCODE_AGENT_ID, label })
         filesChanged = undefined
         stopServers()
       },

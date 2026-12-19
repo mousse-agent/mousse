@@ -17,9 +17,7 @@ import { AgentInstalls, resetAgentInstallState } from '../../src/mms/harness/age
 import { DIST_DIR } from '../../src/mms/harness/agents/receipt'
 import type { RegistryAgent } from '../../src/mms/harness/agents/registry'
 import { type DriverContext, type DriverRuntime, type HarnessDriver } from '../../src/mms/harness/driver'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import { OPENCODE_AGENT_ID, opencodeBrewFormulaOf, opencodeDriver, opencodeNpmPackageOf } from '../../src/mms/harness/drivers/opencode'
-import { acpEntryForOpencode, opencodeEntryFromAcp } from '../../src/shared/providerInstances'
 import { findOnPath, instanceEnv, opencodeStandalonePaths, type InstanceEnv } from '../../src/mms/harness/env'
 import { latestSourceFor } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -367,53 +365,6 @@ describe('a managed OpenCode', () => {
     await second.runtime.install!(() => {})
     await second.runtime.release!()
     expect(shared.agents.reference(OPENCODE_AGENT_ID, 'opencode:opencode')).toBeUndefined()
-  })
-
-  it.each(['opencode', 'opencode-v2'])('an OpenCode added from the ACP list (registry `%s`) runs as an OpenCode entry on the same installed files, and an older build still runs it over ACP', async (agentId) => {
-    const shared = installation({ ...entry('2.4.1'), id: agentId })
-    // An entry added through "More ACP agents…" before OpenCode had its own.
-    const acp = acpDriver({ agents: shared.agents })
-    const acpRoot = tempDir('mousse-opencode-acp-entry-')
-    const context = (driver: HarnessDriver, config: DriverContext['config'], kind: 'acp' | 'opencode'): DriverContext => ({
-      instanceId: 'acp:opencode',
-      builtIn: false,
-      config,
-      env: instanceEnv({ instanceId: 'acp:opencode', driver: kind, configRevision: 0, searchPath: [], base: { PATH: '' } }),
-      profileHome: acpRoot,
-      installationHome: acpRoot,
-      stateDir: acpRoot,
-      questions: new UserQuestionService(),
-      findBinary: () => undefined,
-      changed: () => {},
-      signedOut: () => false,
-      saveLaunch: async () => {}
-    })
-    const stored = { driver: 'acp', enabled: true, config: { displayName: 'My OpenCode', source: { kind: 'registry', agentId, version: '2.4.1', distribution: 'binary' }, args: ['--print-logs'], env: { OPENCODE_X: '1' } } }
-    const acpRuntime = acp.create(context(acp, acp.decodeConfig(stored.config), 'acp'))
-    runtimes.push(acpRuntime)
-    await acpRuntime.install!(() => {})
-    const files = acpRuntime.managed!()!.path
-
-    const moved = opencodeEntryFromAcp(stored)!
-    expect(moved).toEqual({ driver: 'opencode', enabled: true, config: { displayName: 'My OpenCode', args: ['--print-logs'], env: { OPENCODE_X: '1' }, registryAgentId: agentId } })
-    const driver = opencodeDriver({ agents: shared.agents, registry: shared.registry })
-    const runtime = driver.create(context(driver, driver.decodeConfig(moved.config), 'opencode'))
-    runtimes.push(runtime)
-    expect(runtime.managed!()!.path).toBe(files)
-    await runtime.handshake!(new AbortController().signal).catch(() => undefined)
-    expect(spawned.at(-1)).toMatchObject({ purpose: 'opencode-serve', command: files, args: ['--print-logs', ...SERVE] })
-    expect(variableOf(spawned.at(-1)!.env, 'OPENCODE_X')).toBe('1')
-    expect(autoupdateOf(spawned.at(-1)!.env)).toBe('1')
-
-    // A change saved on this build is stored on the ACP entry: an older build, which reads it with the ACP driver,
-    // still finds the copy it installed and starts it over ACP.
-    const written = acpEntryForOpencode(stored, { ...moved, config: { ...moved.config, displayName: 'Renamed' } })!
-    expect(written.driver).toBe('acp')
-    const older = acp.create(context(acp, acp.decodeConfig(written.config), 'acp'))
-    runtimes.push(older)
-    expect(older.managed!()!.path).toBe(files)
-    await older.handshake!(new AbortController().signal).catch(() => undefined)
-    expect(spawned.at(-1)).toMatchObject({ command: files, args: ['acp', '--print-logs'] })
   })
 
   describe('in Settings → Providers', () => {

@@ -174,7 +174,7 @@ export class PublishService {
       }
       // Another publish that did not finish is settled first; one that cannot be settled yet stops only this publish.
       for (const entry of this.journal.latestByOperation().values()) {
-        if (entry.operationId === options.operationId || !['publish', 'change-publish'].includes(entry.operationType) || !PENDING_STATES.includes(entry.state)) continue
+        if (entry.operationId === options.operationId || entry.operationType !== 'publish' || !PENDING_STATES.includes(entry.state)) continue
         const intent = this.intentOf(entry.operationId)
         const recorded = intent?.paths.primaryCheckout
         const checkout = recorded && await exists(recorded) ? recorded : primaryCheckout
@@ -362,7 +362,7 @@ export class PublishService {
   async recoverPending(_threadWorkspace: string, primaryCheckout: string, heldThreadLease?: ThreadLeaseHandle, signal?: AbortSignal): Promise<PublishRecovery[]> {
     // Recovery only records what an interrupted publish did; it never runs under the user's request.
     return withoutUserRequest(async () => {
-      const pending = [...this.journal.latestByOperation().values()].filter((entry) => ['publish', 'change-publish'].includes(entry.operationType) && PENDING_STATES.includes(entry.state))
+      const pending = [...this.journal.latestByOperation().values()].filter((entry) => entry.operationType === 'publish' && PENDING_STATES.includes(entry.state))
       if (!pending.length) return []
       // The primary cannot even be locked when it cannot be read: nothing is decided, and the next recovery tries again.
       if (!await exists(primaryCheckout) || !(await tryGitAsync(primaryCheckout, ['rev-parse', '--git-dir'])).ok) return pending.map((entry) => ({ operationId: entry.operationId, state: 'pending' as const, reason: `${primaryCheckout} could not be read` }))

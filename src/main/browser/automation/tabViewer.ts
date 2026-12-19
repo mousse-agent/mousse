@@ -274,7 +274,7 @@ export class AttachedTabViewer {
     }
   }
 
-  /** The latest picture, for a view that asks each time (`frame`). */
+  /** The latest picture for a one-shot read. */
   async frame(params: Record<string, unknown>): Promise<BrowserViewerFrame> {
     if (!this.host.visible()) fail('not_actionable', WINDOW_HIDDEN)
     const maxWidth = typeof params.maxWidth === 'number' && params.maxWidth >= 160 ? Math.min(params.maxWidth, WATCHED_BROWSER_PANE.maxWidth) : 960

@@ -139,7 +139,7 @@ describe('a Codex entry on a route reads ChatGPT plan limits through its CLIProx
   /** The built-in Codex runtime on a route to `baseUrl`, with the proxy keys saved in `keys`. */
   function routed(baseUrl: string, keys: Map<string, string>, more: Partial<Record<'consumeResetCredit', unknown>> = {}) {
     const rateLimits = vi.fn(async () => { throw new Error('a routed entry has no ChatGPT sign-in to ask') })
-    const service = { rateLimits, configured: () => true, customRoute: () => true, agreedRoute: () => ({ kind: 'custom', table: 'cliproxy', baseUrl }), vendorMirror: () => ({}), ...more } as unknown as CodexProviderService
+    const service = { rateLimits, configured: () => true, customRoute: () => true, agreedRoute: () => ({ kind: 'custom', table: 'cliproxy', baseUrl }), ...more } as unknown as CodexProviderService
     const store = { get: (origin: string) => keys.get(origin), set: (origin: string, key: string) => { keys.set(origin, key) }, clear: (origin: string) => { keys.delete(origin) } }
     const driver = codexDriver({ builtIn: () => service, proxyKeys: () => store })
     const home = mkdtempSync(join(tmpdir(), 'mousse-codex-route-usage-'))

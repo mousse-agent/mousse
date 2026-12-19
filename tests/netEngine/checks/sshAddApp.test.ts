@@ -13,13 +13,6 @@
  * - a done request is answered again only while its grant still serves;
  * - `net-engine ssh` never starts a daemon;
  * - nothing the run starts listens outside loopback (after each case, as the OS reports it; `listened_off_loopback`).
- *
- * Its controls (`MOUSSE_NET_ENGINE_CONTROL`) fail it with: `refuse-if-paired` refused_paired_profile,
- * `ssh-row-pairback` ssh_row_pairback, `profile-before-journal` duplicate_after_crash, `grant-id-not-checked`
- * removed_grant_reported_live, `retry-after-connected` removal_undone, `overwrite-1a-row` 1a_row_lost,
- * `own-row-not-resumed` stuck_granting, `existing-reply-not-kept` existing_reply_lost,
- * `removal-skips-unsaved-grant` grant_survived_removal, `remote-autostart` daemon_started, and
- * `ssh-row-not-converted` stuck_finishing (a Send link between the two converts both rows).
  */
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'

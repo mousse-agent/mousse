@@ -46,7 +46,7 @@ describe('Git foundation through daemon protocol', () => {
   it('a public main-agent send writes into the task and a read-only follow-up reads those bytes', async () => {
     const provider = mms.providerAuth.models.getProviders().find((item) => mms.providerAuth.models.getModels(item.id).length > 0)!
     const model = mms.providerAuth.models.getModels(provider.id)[0]
-    mms.settings.set({ provider: { llmProvider: provider.id, model: model.id } })
+    mms.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id } })
     // Pi's agent runs its file tools in its own process, in the turn's folder: the scripted turns do the same.
     const replies: Array<(cwd: string) => string> = [
       (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'main-agent bytes\n'); return 'Wrote task bytes.' },

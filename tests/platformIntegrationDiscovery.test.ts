@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { SkillsRegistry } from '../src/mms/integrations/skills/SkillsRegistry'
 import { SkillLifecycleService } from '../src/mms/integrations/skills/SkillLifecycleService'
 import { getNativeSkillRoots } from '../src/mms/integrations/nativePaths'
-import { createLegacySingleProfileContext } from '../src/mms/integrations/profileContext'
+import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { makeTempProfile } from './fixtures/agent-platform/integrations/helpers'
 
 describe('I01 native discovery alignment', () => {
@@ -33,7 +33,7 @@ describe('I01 native discovery alignment', () => {
     const a = await makeTempProfile()
     const b = await makeTempProfile()
     try {
-      const other = new SkillLifecycleService(new SkillsRegistry(b.context), b.context)
+      const other = new SkillLifecycleService(new SkillsRegistry(b.context))
       await other.create({
         name: 'secret-other-profile',
         description: 'Must stay isolated to profile B.',

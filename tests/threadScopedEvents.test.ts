@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { createOrchestrator, piAdapter } from './run/phase6Fixture'
+import { piAdapter } from './run/phase6Fixture'
+import { createOrchestrator, startOrchestratorWorker } from './run/testOrchestrator'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../src/mms/run/RunEngine'
@@ -16,15 +17,21 @@ describe('thread-scoped orchestrator conversation events', () => {
   let home: string
   let store: ThreadDataStore
   let orch: OrchestratorService
+  let engine: RunEngine
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-scoped-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
-    orch = createOrchestrator(home, store)
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
+    orch = createOrchestrator(home, store, [], engine)
+    startOrchestratorWorker(orch, engine)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await orch.shutdown()
+    orch.detachRunEngine()
+    engine.store.db.close()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })
@@ -67,26 +74,19 @@ describe('thread-scoped orchestrator conversation events', () => {
     const selected = store.createThread('Selected')
     const background = store.createThread('Background')
     orch.bindThread(selected.id, [], undefined, [])
-    const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    orch.setRunEngine(engine)
-    try {
-      const internal = orch as unknown as {
-        sessionAls: { run: <T>(session: unknown, fn: () => T) => T }
-        postThreadNotice: (message: string) => void
-      }
-      internal.sessionAls.run(orch.getOrCreateSession(selected.id), () => internal.postThreadNotice('selected update'))
-      internal.sessionAls.run(orch.getOrCreateSession(background.id), () => internal.postThreadNotice('background update'))
-
-      const text = (threadId: string) => engine.inbox.listPending(threadId).map((row) => (row.payload as { text: string }).text)
-      expect(text(selected.id)).toEqual(['selected update'])
-      expect(text(background.id)).toEqual(['background update'])
-      expect(engine.inbox.listPending(selected.id)[0].kind).toBe('reconcile_notice')
-      expect(store.loadMessageQueue(selected.id)).toEqual([])
-      expect(store.loadMessageQueue(background.id)).toEqual([])
-    } finally {
-      orch.setRunEngine(null)
-      engine.store.db.close()
+    const internal = orch as unknown as {
+      sessionAls: { run: <T>(session: unknown, fn: () => T) => T }
+      postThreadNotice: (message: string) => void
     }
+    internal.sessionAls.run(orch.getOrCreateSession(selected.id), () => internal.postThreadNotice('selected update'))
+    internal.sessionAls.run(orch.getOrCreateSession(background.id), () => internal.postThreadNotice('background update'))
+
+    const text = (threadId: string) => engine.inbox.listPending(threadId).map((row) => (row.payload as { text: string }).text)
+    expect(text(selected.id)).toEqual(['selected update'])
+    expect(text(background.id)).toEqual(['background update'])
+    expect(engine.inbox.listPending(selected.id)[0].kind).toBe('reconcile_notice')
+    expect(store.loadMessageQueue(selected.id)).toEqual([])
+    expect(store.loadMessageQueue(background.id)).toEqual([])
   })
 
   it("ends a turn in a long thread by sending only the turn's rows, to merge, never the whole transcript", async () => {

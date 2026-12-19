@@ -14,8 +14,7 @@ import { serverAskProblem, type BotServerAsk } from './localServers'
 /** The limits a budget wall can raise for one activation. */
 export const BOT_BUDGET_WALL_KEYS = ['maxTurns', 'maxToolCalls', 'maxInputTokens', 'maxOutputTokens', 'maxUsd'] as const
 /**
- * A limit an ask names. `maxActiveMs` (work time) only in an ask an older build wrote: work time has no limit now, so
- * none is raised or asked for, and an open one is answered when the profile opens (`BotEngine.releaseWorkTimeAsks`).
+ * A limit an ask names. Retired work-time asks can still appear in stored rows as `maxActiveMs`.
  */
 export type BotBudgetWallKey = (typeof BOT_BUDGET_WALL_KEYS)[number] | 'maxActiveMs'
 
