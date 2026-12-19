@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { Check, Hash, Lock, Users, X } from '../../lib/icons'
+import { Check, Hash, Lock, UserPlus, Users, X } from '../../lib/icons'
 import {
   canApprove,
   canCreate,
@@ -315,7 +315,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
 }
 
 export function GroupWorkspace() {
-  const { view, panel, show, error, online, chat } = useGroupsStore()
+  const { view, panel, show, error, online, chat, invitations } = useGroupsStore()
   if (!view)
     return <main className="chat-workspace" aria-label="Chats workspace" aria-busy="true" />
   const { group, channel } = view
@@ -323,6 +323,7 @@ export function GroupWorkspace() {
   const whole = panel === 'group' || panel === 'manage'
   const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
+  const canInviteHere = !!invitations?.allowed(view)
   return (
     <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
       <section className="chat-conversation">
@@ -337,14 +338,26 @@ export function GroupWorkspace() {
             <button onClick={() => show('group')}>{group.name}</button> ·{' '}
             {totals(members.length, bots.length)}
           </div>
-          <button
-            className="settings-icon-btn"
-            title="Channel info"
-            aria-label="Channel info"
-            onClick={() => show('channel')}
-          >
-            <Users size={16} />
-          </button>
+          <div className="group-header-actions">
+            {canInviteHere && (
+              <button
+                className="settings-icon-btn"
+                title="Invite people"
+                aria-label="Invite people"
+                onClick={() => show('invite')}
+              >
+                <UserPlus size={16} />
+              </button>
+            )}
+            <button
+              className="settings-icon-btn"
+              title="Channel info"
+              aria-label="Channel info"
+              onClick={() => show('channel')}
+            >
+              <Users size={16} />
+            </button>
+          </div>
         </header>
         {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
         {error && <p role="alert">{error}</p>}

@@ -185,6 +185,7 @@ import UndoIcon from '@hugeicons/core-free-icons/UndoIcon'
 import Upload04Icon from '@hugeicons/core-free-icons/Upload04Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
 import UserGroupIcon from '@hugeicons/core-free-icons/UserGroupIcon'
+import UserAdd01Icon from '@hugeicons/core-free-icons/UserAdd01Icon'
 import UserIcon from '@hugeicons/core-free-icons/UserIcon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
 import ViewOffSlashIcon from '@hugeicons/core-free-icons/ViewOffSlashIcon'
@@ -405,6 +406,7 @@ export const Undo2 = /* @__PURE__ */ createIcon('Undo2', Undo02Icon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Upload = /* @__PURE__ */ createIcon('Upload', Upload04Icon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
+export const UserPlus = /* @__PURE__ */ createIcon('UserPlus', UserAdd01Icon)
 export const UserCircle = /* @__PURE__ */ createIcon('UserCircle', UserCircleIcon)
 export const Users = /* @__PURE__ */ createIcon('Users', UserGroupIcon)
 export const Wand2 = /* @__PURE__ */ createIcon('Wand2', MagicWand01Icon)
