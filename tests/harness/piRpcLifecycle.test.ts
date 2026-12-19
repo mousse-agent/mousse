@@ -78,7 +78,7 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
     providerRef: (ref) => void refs.push(ref), steerAccepted: noop, providerMetrics: noop, lineEdits: noop
   }
   const ctl: TurnControl = { drainSteer: () => undefined, heartbeat: noop }
-  const host: AdapterHost = { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text } }
+  const host: AdapterHost = { tools: {}, context: { headEntryIdAfterTurn: (text) => text || 'h1' } }
   return { input, sink, ctl, host, controller, refs }
 }
 
@@ -153,10 +153,10 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     const { engine, spawned, project } = setup({ apiKey: () => key })
     const cwd = project('p')
     await run(engine, turn(cwd))
-    await run(engine, turn(cwd, { runId: 'r2' }))
+    await run(engine, turn(cwd, { runId: 'r2', headEntryId: 'h1' }))
     expect(spawned).toHaveLength(1)
     key = 'key-2'
-    await run(engine, turn(cwd, { runId: 'r3' }))
+    await run(engine, turn(cwd, { runId: 'r3', headEntryId: 'h1' }))
     expect(spawned).toHaveLength(2)
     await vi.waitFor(() => expect(alive(spawned[0].pid)).toBe(false), { timeout: 10_000, interval: 100 })
   }, 30_000)

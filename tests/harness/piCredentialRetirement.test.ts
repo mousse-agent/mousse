@@ -118,7 +118,7 @@ describe('credential retirement against starts and forks', () => {
     // The fork's first turn resumes the branch, not an empty session.
     const processFor = vi.spyOn(s.internals, 'processFor').mockResolvedValue({ thread: {}, resumed: true })
     vi.spyOn(s.internals, 'runTurn').mockResolvedValue({ text: 'with parent context', aborted: false })
-    const input = { threadId: 'fork', instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'Continue', messages: [], nativeHistory: '', cwd: s.dir, signal: new AbortController().signal }
+    const input = { threadId: 'fork', instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'Continue', messages: [], priorHistory: '', cwd: s.dir, signal: new AbortController().signal }
     await expect(s.engine.startTurn(input as never, { providerRef: () => {} } as never, {} as never, {} as never)).resolves.toMatchObject({ text: 'with parent context' })
     expect(processFor.mock.calls[0]?.[2]).toBe('branch')
   })
@@ -161,7 +161,7 @@ describe('a verified ambient sign-in', () => {
 })
 
 describe('review round 3', () => {
-  const turnInput = (threadId: string, nativeHistory = '', cwd?: string) => ({ runId: 'r', attemptId: 'a', threadId, instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'hello', messages: [], nativeHistory, ...(cwd ? { cwd } : {}), signal: new AbortController().signal }) as never
+  const turnInput = (threadId: string, priorHistory = '', cwd?: string) => ({ runId: 'r', attemptId: 'a', threadId, instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'hello', messages: [], priorHistory, ...(cwd ? { cwd } : {}), signal: new AbortController().signal }) as never
 
   it('retires an OAuth turn when a turn’s identity read sees the change before the notification', async () => {
     const dir = scratch()
@@ -203,14 +203,13 @@ describe('review round 3', () => {
   it('drops a fork branch when the orchestrator hands the history over in the prompt', async () => {
     const s = fixture()
     session(s.dir, 'stale-branch', s.dir)
-    writeFileSync(join(s.dir, 'threads.json'), JSON.stringify({ fork: { sessionId: 'stale-branch', historyFingerprint: createHashOf(''), pendingFork: true } }))
-    const handOver = vi.spyOn(s.internals as unknown as { handOver(...args: unknown[]): Promise<unknown> }, 'handOver').mockResolvedValue({ thread: {}, resumed: false })
-    const processFor = vi.spyOn(s.internals, 'processFor')
+    writeFileSync(join(s.dir, 'threads.json'), JSON.stringify({ fork: { sessionId: 'stale-branch', headEntryId: null, pendingFork: true } }))
+    const processFor = vi.spyOn(s.internals, 'processFor').mockResolvedValue({ thread: {}, resumed: false })
     vi.spyOn(s.internals, 'runTurn').mockResolvedValue({ text: 'handed over', aborted: false })
     // The re-fork did not happen, so the fork's plan is portable: the parent's history is in the prompt.
     await s.engine.startTurn({ ...(turnInput('fork', 'user: Continue', s.dir) as object), historyHandedOver: true } as never, { providerRef: () => {} } as never, {} as never, {} as never)
-    expect(handOver).toHaveBeenCalledTimes(1)
-    expect(processFor).not.toHaveBeenCalled()
+    expect(processFor).toHaveBeenCalledTimes(1)
+    expect(processFor.mock.calls[0]?.[2]).toBeUndefined()
     expect(JSON.parse(readFileSync(join(s.dir, 'threads.json'), 'utf8')).fork).toBeUndefined()
   })
 
@@ -269,11 +268,10 @@ describe('a re-forked branch the thread moved past', () => {
       return { sessionId: id }
     })
     const processFor = vi.spyOn(s.internals, 'processFor').mockResolvedValue({ thread: {}, resumed: true })
-    const handOver = vi.spyOn(s.internals as unknown as { handOver(...args: unknown[]): Promise<unknown> }, 'handOver').mockResolvedValue({ thread: {}, resumed: false })
     vi.spyOn(s.internals, 'runTurn').mockResolvedValue({ text: 'ok', aborted: false })
     const ref = { provider: 'openrouter', sessionId: 'parent', nativeTurnId: 'sourceTurn', model: 'm' }
     const history = (roles: string[]) => JSON.stringify({ messages: roles.map((role) => ({ role, content: role })) })
-    const run = (nativeHistory: string, historyHandedOver = false) => s.engine.startTurn({ threadId: 'fork', instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'Continue', messages: [], nativeHistory, cwd: s.dir, signal: new AbortController().signal, ...(historyHandedOver ? { historyHandedOver } : {}) } as never, { providerRef: () => {} } as never, {} as never, {} as never)
+    const run = (priorHistory: string, historyHandedOver = false) => s.engine.startTurn({ threadId: 'fork', instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm', mode: 'agent', prompt: 'Continue', messages: [], priorHistory, cwd: s.dir, signal: new AbortController().signal, ...(historyHandedOver ? { historyHandedOver } : {}) } as never, { providerRef: () => {} } as never, {} as never, {} as never)
     // The resend after a failed first turn: its message.
     await s.engine.forkSession(ref, 1, { threadId: 'fork' })
     await run(history(['user']))
@@ -282,11 +280,10 @@ describe('a re-forked branch the thread moved past', () => {
     await s.engine.forkSession(ref, 1, { threadId: 'fork' })
     await run(history(['user', 'assistant']))
     expect(processFor.mock.calls.at(-1)?.[2]).toBe('branch-2')
-    expect(handOver).not.toHaveBeenCalled()
     // The history handed over in the prompt (a switch back, or a portable fork plan): dropped.
     await s.engine.forkSession(ref, 1, { threadId: 'fork' })
     await run(history(['user', 'assistant', 'user']), true)
-    expect(handOver).toHaveBeenCalledTimes(1)
+    expect(processFor.mock.calls.at(-1)?.[2]).toBeUndefined()
     expect(JSON.parse(readFileSync(join(s.dir, 'threads.json'), 'utf8')).fork?.sessionId).not.toBe('branch-3')
   })
 })
@@ -316,12 +313,11 @@ describe('a fork whose handoff planning fails after its branch was made', () => 
       resumed.push(args[2])
       return { thread: {}, resumed: true }
     })
-    const handOver = vi.spyOn(s.internals as unknown as { handOver(...args: unknown[]): Promise<unknown> }, 'handOver').mockResolvedValue({ thread: {}, resumed: false })
     vi.spyOn(s.internals, 'runTurn').mockResolvedValue({ text: 'fork reply', aborted: false, providerRef: { provider: 'openai' } })
     const adapter = piAdapter(() => 'parent answer', { fork: 'native', historyInjection: 'prompt', containment: 'weak' }, 'parent')
     const base = adapter.startTurn.bind(adapter)
     let sourceId = ''
-    const received: Array<{ handoffUnplanned?: boolean }> = []
+    const received: Array<{ handoffUnplanned?: boolean; priorHistory?: string }> = []
     adapter.startTurn = async (input, sink, ctl, host) => {
       if (input.threadId === sourceId) {
         const result = await base(input, sink, ctl, host)
@@ -338,20 +334,31 @@ describe('a fork whose handoff planning fails after its branch was made', () => 
     d.orch.setThreadModelOverride(sourceId, PI)
     expect((await d.orch.send('Parent request', false, { threadId: sourceId, clientRequestId: 'parent' })).error).toBeUndefined()
     const fork = await d.engine.forkThread({ sourceThreadId: sourceId, clientRequestId: 'fork' })
-    return { s, d, fork, adapter, resumed, handOver, received, branchCount: () => branches }
+    return { s, d, fork, adapter, resumed, received, branchCount: () => branches }
   }
 
-  it('fails the turn, rather than answer without the parent, when an untrusted branch leaves nothing to hand over', async () => {
+  it('drops the untrusted branch and hands over inherited history when transfer planning fails, and fails with binding_stale if no history exists', async () => {
     const t = await setup()
     // A branch from an earlier attempt is pending; this turn's re-fork does not happen, and planning fails.
-    writeFileSync(join(t.s.dir, 'threads.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(t.s.dir, 'threads.json'), 'utf8')), [t.fork.threadId]: { sessionId: 'old-branch', historyFingerprint: 'x', pendingFork: true } }))
+    writeFileSync(join(t.s.dir, 'threads.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(t.s.dir, 'threads.json'), 'utf8')), [t.fork.threadId]: { sessionId: 'old-branch', headEntryId: 'x', pendingFork: true } }))
     session(t.s.dir, 'old-branch', t.s.dir)
     t.adapter.forkSession = async () => null
-    vi.spyOn(t.d.engine.handoffs, 'plan').mockImplementation(() => { throw new Error('handoff planner unavailable') })
+    vi.spyOn(t.d.engine, 'claimPendingTransfers').mockImplementation(() => { throw new Error('handoff planner unavailable') })
     const result = await t.d.orch.send('Continue', false, { threadId: t.fork.threadId, clientRequestId: 'try-1' })
     expect(t.received[0]?.handoffUnplanned).toBe(true)
-    expect(result.error?.code).toBe('binding_stale')
+    expect(t.received[0]?.priorHistory).toContain('Parent request')
+    expect(result.error).toBeUndefined()
+    // The untrusted pending branch was dropped, never resumed.
+    expect(t.resumed).toEqual([undefined])
+
+    // When a pending fork genuinely has no priorHistory to hand over, Pi refuses with binding_stale.
+    writeFileSync(join(t.s.dir, 'threads.json'), JSON.stringify({ emptyFork: { sessionId: 'old-branch', headEntryId: 'x', pendingFork: true } }))
+    t.resumed.length = 0
+    await expect(t.s.engine.startTurn({
+      runId: 'r', attemptId: 'a', threadId: 'emptyFork', instanceId: 'pi:openrouter', llmProvider: 'openrouter',
+      model: 'm', mode: 'agent', prompt: 'Continue', messages: [], priorHistory: '', handoffUnplanned: true,
+      cwd: t.s.dir, signal: new AbortController().signal
+    } as never, { providerRef: () => {} } as never, {} as never, {} as never)).rejects.toMatchObject({ code: 'binding_stale' })
     expect(t.resumed).toEqual([])
-    expect(t.handOver).not.toHaveBeenCalled()
   })
 })
