@@ -180,47 +180,44 @@
   min-height: 0;
 }
 
-/* Who controls the tab, and the one action on it: a quiet status word, then a neutral text button. */
-.native-browser-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  margin-left: 4px;
-  min-width: 0;
-}
-
-.native-browser-control-status {
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
+/* Who controls the tab, as one icon toggle: the holder's icon, filled with the accent while this window holds it. */
 .native-browser-control-btn,
 .native-browser-pip-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
   height: 28px;
-  padding: 0 10px;
+  flex-shrink: 0;
+  padding: 0;
   border: 0;
   border-radius: var(--ui-control-radius);
-  background: var(--ui-hover);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  white-space: nowrap;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.native-browser-control-btn {
+  margin-left: 4px;
 }
 
 .native-browser-pip-control {
+  width: 24px;
   height: 24px;
-  padding: 0 8px;
   border-radius: 6px;
 }
 
-.native-browser-pip-actions .native-browser-control-status {
-  display: none;
+.native-browser-control-btn:hover:not([aria-disabled='true']),
+.native-browser-pip-control:hover:not([aria-disabled='true']) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
-.native-browser-control-btn:hover:not(:disabled),
-.native-browser-pip-control:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+.native-browser-control-btn[aria-pressed='true'],
+.native-browser-pip-control[aria-pressed='true'],
+.native-browser-control-btn[aria-pressed='true']:hover:not([aria-disabled='true']),
+.native-browser-pip-control[aria-pressed='true']:hover:not([aria-disabled='true']) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
 }
 
 .native-browser-control-btn:focus-visible,
@@ -229,7 +226,7 @@
   background-image: var(--ui-focus-layer);
 }
 
-.native-browser-control-btn:disabled,
-.native-browser-pip-control:disabled {
+.native-browser-control-btn[aria-disabled='true'],
+.native-browser-pip-control[aria-disabled='true'] {
   opacity: 0.5;
 }

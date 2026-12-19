@@ -34,6 +34,7 @@ let places: NativeBrowserPlaceRequest[]
 let closed: string[]
 let selected: string[]
 let controlled: string[]
+let controlGate: Promise<void> | null
 let byThread: Record<string, NativeBrowserState>
 let origGetBoundingClientRect: typeof HTMLElement.prototype.getBoundingClientRect
 let origGetClientRects: typeof HTMLElement.prototype.getClientRects
@@ -45,6 +46,7 @@ beforeEach(() => {
   closed = []
   selected = []
   controlled = []
+  controlGate = null
   byThread = {
     t1: { profileId: 'p1', threadId: 't1', tabs: [tab('a', 'Tab A'), tab('b', 'Tab B')], selectedId: 'a' },
     t2: { profileId: 'p1', threadId: 't2', tabs: [], selectedId: null },
@@ -67,6 +69,7 @@ beforeEach(() => {
     history: async () => {},
     control: async (threadId, tabId, op, epoch) => {
       controlled.push(`${threadId}:${tabId}:${op}:${epoch}`)
+      if (controlGate) await controlGate
       const next = { ...byThread[threadId]!, controls: op === 'take' ? { [tabId]: { holder: 'you' as const, epoch: epoch + 1 } } : { [tabId]: { holder: 'agent' as const, epoch: epoch + 1 } } }
       byThread[threadId] = next
       return next
@@ -328,20 +331,44 @@ describe('NativeBrowserPip', () => {
 })
 
 describe('taking a tab over from the desktop', () => {
-  it('PiP offers Take over while the agent holds the shown tab, sends the epoch it shows, then offers Hand back', async () => {
+  it('PiP toggles control: off while the agent holds the shown tab, sends the epoch it shows, then on until handed back', async () => {
     byThread.t1 = { ...byThread.t1!, controls: { a: { holder: 'agent', epoch: 7 } } }
     useNativeBrowserStore.setState((state) => ({ byThread: { ...state.byThread, t1: byThread.t1! } }))
     renderPip()
     await settle()
     const button = () => host.querySelector<HTMLButtonElement>('.native-browser-pip-control')
-    expect(button()?.textContent).toBe('Take over')
+    expect(button()?.getAttribute('aria-label')).toBe('Control this tab')
+    expect(button()?.getAttribute('aria-pressed')).toBe('false')
+    expect(button()?.title).toMatch(/agent is using this tab/i)
     await act(async () => { button()!.click() })
     await settle()
     expect(controlled).toEqual(['t1:a:take:7'])
-    expect(button()?.textContent).toBe('Hand back')
+    expect(button()?.getAttribute('aria-pressed')).toBe('true')
+    expect(button()?.title).toMatch(/hand it back/i)
     await act(async () => { button()!.click() })
     await settle()
     expect(controlled).toEqual(['t1:a:take:7', 't1:a:release:8'])
+  })
+
+  it('keeps keyboard focus on the toggle while a take over is on its way, and sends it once', async () => {
+    byThread.t1 = { ...byThread.t1!, controls: { a: { holder: 'agent', epoch: 7 } } }
+    useNativeBrowserStore.setState((state) => ({ byThread: { ...state.byThread, t1: byThread.t1! } }))
+    renderPip()
+    await settle()
+    let open!: () => void
+    controlGate = new Promise((resolve) => { open = resolve })
+    const button = () => host.querySelector<HTMLButtonElement>('.native-browser-pip-control')!
+    button().focus()
+    await act(async () => { button().click() })
+    await act(async () => { button().click() })
+    expect(controlled).toEqual(['t1:a:take:7'])
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button())
+    await act(async () => { open() })
+    await settle()
+    expect(button().getAttribute('aria-pressed')).toBe('true')
+    expect(button().hasAttribute('aria-disabled')).toBe(false)
+    expect(document.activeElement).toBe(button())
   })
 
   it('a tab nobody holds shows no control: browsing it needs nothing', async () => {
@@ -356,15 +383,16 @@ describe('taking a tab over from the desktop', () => {
     useNativeBrowserStore.setState((state) => ({ byThread: { ...state.byThread, t1: byThread.t1! } }))
     act(() => root.render(createElement(NativeBrowserPanel, { threadId: 't1', showing: true })))
     await settle()
-    expect(host.querySelector('.native-browser-control-status')?.textContent).toBe('In use elsewhere')
+    expect(host.querySelector('.native-browser-toolbar [role="status"]')?.textContent).toBe('Another device has this tab')
+    expect(host.querySelector('.native-browser-control-btn')?.getAttribute('aria-pressed')).toBe('false')
     expect(host.querySelector<HTMLInputElement>('.native-browser-address input')?.disabled).toBe(true)
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.disabled).toBe(true)
     await act(async () => { host.querySelector<HTMLButtonElement>('.native-browser-control-btn')!.click() })
     await settle()
     expect(controlled).toEqual(['t1:a:take:3'])
-    expect(host.querySelector('.native-browser-control-status')).toBeNull()
+    expect(host.querySelector('.native-browser-toolbar [role="status"]')?.textContent).toBe('You have this tab')
     expect(host.querySelector<HTMLInputElement>('.native-browser-address input')?.disabled).toBe(false)
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.disabled).toBe(false)
-    expect(host.querySelector('.native-browser-control-btn')?.textContent).toBe('Hand back')
+    expect(host.querySelector('.native-browser-control-btn')?.getAttribute('aria-pressed')).toBe('true')
   })
 })

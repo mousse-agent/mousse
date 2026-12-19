@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { webAddress, type NativeBrowserHistoryAction, type NativeTabControl } from '../../shared/nativeBrowser'
-import { ArrowLeft, ArrowRight, Globe, RefreshCw } from '../lib/icons'
+import { ArrowLeft, ArrowRight, Bot, Globe, MousePointer2, Pause, RefreshCw, Smartphone } from '../lib/icons'
 import { controlNativeTab, useNativeBrowser } from '../stores/nativeBrowserStore'
 import './nativeBrowserPanel.css'
 
@@ -35,24 +35,25 @@ export function useCovered(viewport: HTMLElement | null, active: boolean): boole
   return covered
 }
 
-const HOLDER_LABEL: Record<Exclude<NativeTabControl['holder'], 'you'>, { status: string; title: string }> = {
-  agent: { status: 'Agent working', title: 'The agent is using this tab. Take it over to use it yourself; the agent waits until you hand it back.' },
-  person: { status: 'In use elsewhere', title: 'Someone is using this tab from another device. Take it over to use it here.' },
-  paused: { status: 'Paused', title: 'The agent is paused on this tab until someone hands it back. Take it over to use it.' }
+const HOLDER: Record<NativeTabControl['holder'], { icon: typeof Bot; status: string; title: string }> = {
+  agent: { icon: Bot, status: 'The agent has this tab', title: 'The agent is using this tab. Click to take over; it waits until you hand it back.' },
+  person: { icon: Smartphone, status: 'Another device has this tab', title: 'Someone is using this tab from another device. Click to take over here.' },
+  paused: { icon: Pause, status: 'The agent is paused on this tab', title: 'The agent is paused on this tab until it is handed back. Click to take over.' },
+  you: { icon: MousePointer2, status: 'You have this tab', title: 'You have this tab. Click to hand it back to the agent.' }
 }
 
 /**
- * Who controls the tab, and the one action this window has on it: take it over while the agent or another device holds
- * it (this window's mouse and keys do not reach the page until then), or hand it back once this window holds it.
+ * Who controls the tab, as one toggle: pressed while this window holds it. A click takes it over while the agent or
+ * another device holds it (this window's mouse and keys do not reach the page until then), or hands it back.
  */
 export function NativeTabControlButton({ threadId, tabId, control, className }: { threadId: string; tabId: string; control: NativeTabControl; className: string }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   useEffect(() => setFailed(null), [control.epoch, control.holder])
-  const holder = control.holder
-  const mine = holder === 'you'
-  const label = holder === 'you' ? null : HOLDER_LABEL[holder]
+  const mine = control.holder === 'you'
+  const { icon: Icon, status, title } = HOLDER[control.holder]
   const act = () => {
+    if (busy) return
     setBusy(true)
     setFailed(null)
     void controlNativeTab(threadId, tabId, mine ? 'release' : 'take', control.epoch)
@@ -60,18 +61,20 @@ export function NativeTabControlButton({ threadId, tabId, control, className }: 
       .finally(() => setBusy(false))
   }
   return (
-    <div className="native-browser-control" role="status">
-      {label && <span className="native-browser-control-status" title={label.title}>{label.status}</span>}
+    <>
       <button
         type="button"
         className={className}
-        disabled={busy}
-        title={failed ?? (mine ? 'You have this tab. Hand it back so the agent can carry on.' : label!.title)}
+        aria-label="Control this tab"
+        aria-pressed={mine}
+        aria-disabled={busy || undefined}
+        title={failed ?? title}
         onClick={act}
       >
-        {mine ? 'Hand back' : 'Take over'}
+        <Icon size={14} aria-hidden="true" />
       </button>
-    </div>
+      <span className="sr-only" role="status">{status}</span>
+    </>
   )
 }
 
