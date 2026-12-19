@@ -65,7 +65,7 @@ export interface BotFixture {
   /** A pick that can't run, and why (the resolver then answers `pick_unavailable` with `missed`). */
   pickMiss?: (pick: BotModelPick) => BotPickMiss | undefined
   /** The threads the bot's threads started that still work (`BotEngineHost.launchedThreads`); absent: none. */
-  launched?: (creators: ReadonlySet<string>) => BotLaunchedThread[]
+  launched?: (creators: ReadonlySet<string>, botId: string) => BotLaunchedThread[]
   journal: BotJournalInput[]
   /** Journal rows written outside a transaction (must stay empty). */
   outsideTx: BotJournalInput[]
@@ -124,7 +124,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     definitions: new BotDefinitionStore(store.directory, (botId) => fixture.store.registry(botId)?.revision ?? null),
     threads: { ensureExecutionThread: (key) => ({ id: `thread:${key}` }), discardUnusedThread: () => {} },
     runs: () => runs,
-    launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
+    launchedThreads: (creators, botId) => fixture.launched?.(creators, botId) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
       nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
