@@ -31,7 +31,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.workOnThreads',
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
-  'netEngine.address.remove',
+  'netEngine.route.remove',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',

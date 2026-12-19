@@ -1943,7 +1943,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
-    const route = this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
+    // Direct QUIC is a way with no address: the helper refuses it without a relay route, and says why.
+    const route = address.trim().toLowerCase() === 'quic' ? 'quic' : this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
     if (!route)
       throw new NetError(
         'bad_request',
@@ -1956,17 +1957,50 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.setAddresses(row, addresses)
   }
 
-  /** Remove on one of a device's addresses: it is no longer dialled, and its approval goes (§1.3). */
-  async removeAddress(node: NodeId, address: string): Promise<void> {
+  /**
+   * Remove on one of a device's routes (an address, a pairing's route, a relay, Direct QUIC): the helper leaves a
+   * tombstone (`peer.route.remove`), so no manifest, pairing, learned address or restart brings it back.
+   */
+  async removeRoute(node: NodeId, destination: string): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
-    if (!(row.addresses ?? []).includes(address)) return
-    await this.setAddresses(
-      row,
-      (row.addresses ?? []).filter((known) => known !== address)
-    )
+    const helper = this.helper
+    if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
+    // A relay reaches the window as its key (a Mousse relay's address never leaves this process): resolve it against
+    // this pairing's relays, as Stop using does, before the helper is asked.
+    const relay =
+      destination.startsWith(HIDDEN_RELAY_PREFIX) || parseRelayDestination(destination)
+        ? this.relayRoute(node, destination).parsed.destination
+        : undefined
+    const target = relay ?? destination
+    await helper.request('peer.route.remove', { identity: row.endpoint, destination: target })
+    if (relay) {
+      // The owner's no for this relay is kept here too, so an offer of it never asks again, restarts included.
+      this.setDismissed(row.endpoint, relay, true)
+      const route = this.relayView?.peers
+        .get(row.endpoint.toLowerCase())
+        ?.routes.find((item) => item.destination === relay)
+      if (route) {
+        route.approved = false
+        delete route.source
+      }
+    }
+    // Read again: an add while the helper answered is kept.
+    const current = started.peers.serving(node) ?? row
+    if ((current.addresses ?? []).includes(target))
+      started.peers.setAddresses(
+        current.localId,
+        (current.addresses ?? []).filter((known) => known !== target)
+      )
+    // A pairing's own route that was removed is no longer one of its approved routes either.
+    if ((current.approved ?? []).includes(target))
+      started.peers.update(current.localId, {
+        approved: (current.approved ?? []).filter((known) => known !== target)
+      })
+    this.changed()
+    this.rereadRelays('peers')
   }
 
   /**
