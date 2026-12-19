@@ -130,6 +130,7 @@ export class MmsProfilePlatform {
     this.onDispose(() => this.workflowAgents.dispose())
     this.onDispose(() => this.workflowBrowser.dispose())
     this.workflowChat = new MmsWorkflowChatBridge({ profileId, profileRoot, threads: services.threads, resolver: this.workflowInvocation, runs: this.workflowRuns,
+      cancelled: (invocationId) => services.runEngine.queue.workflowCancelled(invocationId),
       skillMode: async (name) => {
         const skills = (await this.integrations.effectiveForActor({ kind: 'main' })).skills.filter((skill) => skill.name === name)
         return skills.length === 1 ? { type: 'skill', skillId: skills[0].id } : undefined
