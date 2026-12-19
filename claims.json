@@ -14,6 +14,17 @@
       "expiresAt": "2026-12-19T00:26:09.143Z"
     },
     {
+      "task": "bump-claude-sdk-0.3.353",
+      "session": "animatrix-k-eb1cc4",
+      "machine": "animatrix-k",
+      "branch": "bump-claude-sdk-0.3.353",
+      "paths": [
+        "package.json"
+      ],
+      "claimedAt": "2026-12-19T04:48:59.364Z",
+      "expiresAt": "2026-12-19T06:48:59.364Z"
+    },
+    {
       "task": "bump-pi-1.10.0",
       "session": "animatrix-k-e6b89b",
       "machine": "animatrix-k",
