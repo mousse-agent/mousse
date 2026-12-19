@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
 - Reading aloud with another computer's voice starts the next sentence sooner and keeps natural pauses.
 - Voice chat replies start sooner: spoken messages think at the lowest level, and a bot's chat keeps its warm Claude process.
