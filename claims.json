@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "agy-silence-waits-on-running-command",
-      "session": "Aeonix-b35f5c",
-      "machine": "Aeonix",
-      "branch": "agy-silence-waits-on-running-command",
-      "paths": [
-        "src/mms/harness/acp/session.ts",
-        "src/mms/harness/acp/quirks.ts"
-      ],
-      "claimedAt": "2026-12-19T04:50:05.278Z",
-      "expiresAt": "2026-12-19T07:02:37.466Z"
-    },
-    {
       "task": "attempt-checkpoints-transfers-slicer",
       "session": "animatrix-k-2f288c",
       "machine": "animatrix-k",
@@ -138,17 +126,6 @@
       ],
       "claimedAt": "2026-12-18T14:59:15.031Z",
       "expiresAt": "2026-12-18T16:59:15.031Z"
-    },
-    {
-      "task": "hosted-group-bots",
-      "session": "Aeonix-b4f75f",
-      "machine": "Aeonix",
-      "branch": "hosted-group-bots",
-      "paths": [
-        "src/mms/groups"
-      ],
-      "claimedAt": "2026-12-18T04:06:18.848Z",
-      "expiresAt": "2026-12-18T06:06:18.848Z"
     },
     {
       "task": "inline-code-thread-chip",
