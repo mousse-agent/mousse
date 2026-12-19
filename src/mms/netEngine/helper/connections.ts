@@ -1,7 +1,7 @@
 import { NetError } from '../../../shared/net/errors'
 import { logBusy } from '../../../shared/net/busy'
 import type { NodeId } from '../../../shared/net'
-import { ROUTED_LARGE_READS, routedNetMethod } from '../../../shared/bridge/routed'
+import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
 import { parseRelayDestination } from '../../../shared/netEngine/routes'
 import { engineLimits } from '../limits'
 import {
@@ -17,13 +17,11 @@ import {
 } from '../session/transport'
 import type { AppChannel, HandleSink, StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice } from '../../../shared/netEngine/local'
-import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
 
 /**
- * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures
- * (which the helper counts as bulk whatever it is told), a thread agent's (`THREAD_VIEW_STREAM_METHOD`) and a browser
- * tab's loopback tunnels (`mousse.tunnel` opened for `loopback`, so a page that loads never holds up a terminal or the
- * chat), else interactive.
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures (which
+ * the helper counts as bulk whatever it is told), a thread's (`THREAD_VIEW_STREAM_METHOD`) and loopback tunnels, else
+ * interactive.
  */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
   if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
@@ -768,14 +766,39 @@ export class EngineHelper {
   /** A pairing was recorded for `identity`: its connections that came up before it attach now. */
   claim(identity: string): void {
     for (const [conn, event] of [...this.unclaimed])
-      if (event.identity === identity) {
-        this.unclaimed.delete(conn)
-        this.up(event)
-        if (this.unclaimed.has(conn)) continue
-        const waiting = this.pendingStreams.get(conn)
-        this.pendingStreams.delete(conn)
-        for (const stream of waiting ?? []) this.event(stream)
-      }
+      if (event.identity === identity) this.claimConn(conn, event)
+  }
+
+  private withStreamGrant(
+    event: Record<string, unknown>,
+    waiting: Record<string, unknown>[] | undefined
+  ): Record<string, unknown> {
+    if (event.dir !== 'in' || readGrant(event.grant) !== undefined) return event
+    const identity = String(event.identity)
+    for (const stream of waiting ?? []) {
+      const grant = readGrant(stream.grant)
+      if (grant === undefined || !this.options.peers.byIdentity(identity, grant)) continue
+      const role = typeof stream.role === 'string' && GRANT_ROLE.test(stream.role) ? stream.role : undefined
+      return { ...event, grant, ...(role ? { role } : {}) }
+    }
+    return event
+  }
+
+  private claimConn(
+    conn: number,
+    original: Record<string, unknown>,
+    claimed = this.withStreamGrant(original, this.pendingStreams.get(conn))
+  ): void {
+    const waiting = this.pendingStreams.get(conn)
+    this.unclaimed.delete(conn)
+    this.up(claimed)
+    if (this.unclaimed.has(conn)) {
+      this.unclaimed.set(conn, original)
+      return
+    }
+    if (claimed !== original) this.ups.set(conn, claimed)
+    this.pendingStreams.delete(conn)
+    for (const stream of waiting ?? []) this.event(stream)
   }
 
   close(): void {
@@ -838,13 +861,13 @@ export class EngineHelper {
       identity = event.identity as string
     this.clearAttachRetry(conn)
     const direction = event.dir === 'in' ? 'inbound' : 'outbound'
-    // Serving authority exists only on inbound connections, from the grant `conn.up` reports (§3.6).
-    const grant =
-      direction === 'inbound' &&
-      (typeof event.grant === 'number' || typeof event.grant === 'string')
-        ? String(event.grant)
-        : undefined
-    if (direction === 'inbound' && grant === undefined) return
+    // Serving authority exists only on inbound connections, from the grant `conn.up` reports (§3.6),
+    // or from the first stream that commits a provisional Pair with IP grant on that connection.
+    const grant = direction === 'inbound' ? readGrant(event.grant) : undefined
+    if (direction === 'inbound' && grant === undefined) {
+      this.unclaimed.set(conn, event)
+      return
+    }
     const peer = this.options.peers.byIdentity(identity, grant)
     if (!peer) {
       this.unclaimed.set(conn, event)
@@ -918,20 +941,40 @@ export class EngineHelper {
       return
     }
     if (event.ev === 'stream.incoming') {
-      const connection =
+      let connection =
         typeof event.conn === 'number' ? this.connections.get(event.conn) : undefined
       const handle = event.handle,
         label = event.label
       if (typeof handle !== 'number') return
       const cls = event.class === 'bulk' ? 'bulk' : 'interactive'
       const role = typeof event.role === 'string' && GRANT_ROLE.test(event.role) ? event.role : undefined
-      if (typeof event.conn === 'number' && !connection && this.unclaimed.get(event.conn)?.dir === 'in') {
-        const waiting = this.pendingStreams.get(event.conn) ?? []
-        if (waiting.length < 32) {
-          waiting.push(event)
-          this.pendingStreams.set(event.conn, waiting)
-        } else this.channel.reset(handle, 'refused')
-        return
+      const pending =
+        typeof event.conn === 'number' && !connection ? this.unclaimed.get(event.conn) : undefined
+      if (pending?.dir === 'in') {
+        const conn = event.conn as number
+        if (readGrant(pending.grant) === undefined) {
+          const streamGrant = readGrant(event.grant)
+          if (
+            streamGrant === undefined ||
+            typeof label !== 'string' ||
+            !(ENGINE_LABELS as readonly string[]).includes(label)
+          ) {
+            this.channel.reset(handle, 'refused')
+            return
+          }
+          if (this.options.peers.byIdentity(String(pending.identity), streamGrant)) {
+            this.claimConn(conn, pending, { ...pending, grant: streamGrant, ...(role ? { role } : {}) })
+            connection = this.connections.get(conn)
+          }
+        }
+        if (!connection) {
+          const waiting = this.pendingStreams.get(conn) ?? []
+          if (waiting.length < 32) {
+            waiting.push(event)
+            this.pendingStreams.set(conn, waiting)
+          } else this.channel.reset(handle, 'refused')
+          return
+        }
       }
       // Only the engine's labels (the helper resets the rest too).
       if (!connection || typeof label !== 'string' || !(ENGINE_LABELS as readonly string[]).includes(label)) {
@@ -968,6 +1011,10 @@ export class EngineHelper {
         this.attachReverse(event.conn as number, up, 'outbound')
     }
   }
+}
+
+function readGrant(value: unknown): string | undefined {
+  return typeof value === 'number' || typeof value === 'string' ? String(value) : undefined
 }
 
 const ROUTE_KINDS = new Set(['tcp', 'ws', 'ssh'])

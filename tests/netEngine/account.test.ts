@@ -81,3 +81,30 @@ describe('a phone that joins', () => {
     expect(account.claimNotice('p1')).toEqual({ show: false })
   })
 })
+
+describe('account computer labels', () => {
+  it('reports cleaned computer labels from account.devices to the daemon port', async () => {
+    const seen: Array<ReadonlyArray<{ identity: string; label: string }>> = []
+    const members = [
+      { identity: 'c1', kind: 'computer', platform: 'Linux x64', endpoint: 'ec1', label: '  agibook\n' },
+      { identity: 'c2', kind: 'computer', platform: 'macOS arm64', endpoint: 'ec2' },
+      { identity: 'c3', kind: 'computer', platform: 'Linux x64', endpoint: 'ec3', label: '\n\t  \u0007' },
+      { identity: 'c4', kind: 'computer', platform: 'Linux x64', endpoint: 'ec4', label: 'a'.repeat(80) },
+      { kind: 'computer', platform: 'Linux x64', endpoint: 'ec5', label: 'missing-id' },
+      client('p1', 'ios')
+    ]
+    const h = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
+    const account = new EngineAccount(() => undefined)
+    account.connect({
+      role: () => 'view',
+      saveLevel: () => undefined,
+      computerLabels: (labels) => seen.push(labels)
+    })
+    account.attach(h.stub)
+    await settle()
+    expect(seen).toEqual([[
+      { identity: 'c1', label: 'agibook' },
+      { identity: 'c4', label: 'a'.repeat(64) }
+    ]])
+  })
+})

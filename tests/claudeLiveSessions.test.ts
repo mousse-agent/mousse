@@ -728,6 +728,27 @@ describe('a live Claude query', () => {
     session.close()
   })
 
+  it.each([
+    ['Mousse\'s own interrupt', true, 0],
+    ['a person\'s click', false, 1]
+  ] as const)('%s for a call with no task, while a background agent runs: interrupts the turn %i time(s)', async (_name, automatic, interrupts) => {
+    const hooks = { backgroundWork: vi.fn(), continuationStarted: vi.fn(), ended: vi.fn() }
+    const session = new LiveSession('thread', hooks)
+    const cli = new FakeClaudeCli()
+    silent(cli)
+    session.attach(cli.query({ prompt: session.queue, options: {} as never }))
+    const run = session.beginRun(() => undefined)
+    session.push(run, { type: 'user', message: { role: 'user', content: 'go' }, parent_tool_use_id: null, session_id: '' })
+    await vi.waitFor(() => expect(cli.last.inputs).toHaveLength(1))
+    cli.last.emit({ type: 'system', subtype: 'init', session_id: SESSION }, roster({ id: 'agent-1', type: 'local_agent' }))
+    await vi.waitFor(() => expect(session.obligations.size).toBe(1))
+    expect(await session.steer(run, 'use pnpm', undefined, { interrupt: true, automatic, foreground: () => [{ callId: 'read-1', toolName: 'Read' }] })).toEqual(expect.any(String))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(cli.last.inputs[1]).toMatchObject({ priority: 'now' })
+    expect(cli.last.interrupts).toBe(interrupts)
+    session.close()
+  })
+
   it('a steered run whose result already arrived is not steered: the text stays with the orchestrator', async () => {
     const hooks = { backgroundWork: vi.fn(), continuationStarted: vi.fn(), ended: vi.fn() }
     const session = new LiveSession('thread', hooks)
@@ -3579,6 +3600,41 @@ describe('Interrupt & send on Claude Code, through the real delivery controller'
     await vi.waitFor(() => expect(process.stoppedTasks).toEqual(['task-1']))
     return { f, dc, sink, process, stop, turn, answerStop }
   }
+
+  // A background agent runs; the turn's own call only reads (Read) or only waits on it (TaskOutput). A steer must not
+  // interrupt the turn for it: Claude Code's interrupt would stop the background agent too.
+  it.each([
+    ['a file read', 'Read', { file_path: 'src/a.ts' }],
+    ['a wait on the background agent', 'TaskOutput', { task_id: 'agent-bg' }]
+  ] as const)('a steer during %s, with a background agent running, goes in at the next step: no interrupt, the agent survives', async (_name, tool, args) => {
+    const f = fixture()
+    silent(f.cli)
+    const dc = deliveryControl(CLAUDE_SUBSCRIPTION_CAPABILITIES, { countedTokens: true })
+    const sink = dc.wrap(sinkOf())
+    const stop = new AbortController()
+    const input = {
+      runId: 'run', attemptId: 'attempt', threadId: 'thread', cwd: f.home, instanceId: 'claude-subscription', model: 'sonnet',
+      llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', permissionMode: 'full', prompt: 'look into it', messages: [], signal: stop.signal
+    } as unknown as TurnInput
+    const turn = new ClaudeSubscriptionAdapter(() => f.service).startTurn(input, sink, dc.ctl, hostOf())
+    turn.catch(() => undefined)
+    await inputs(f.cli, 1)
+    const process = f.cli.last
+    // A background agent runs (the roster lists it), then the turn's own call starts.
+    process.emit(roster({ id: 'agent-bg', type: 'local_agent' }), textDelta('checking', process.uuid(0)), toolStart('call-1', tool), toolUse('call-1', tool, args))
+    await vi.waitFor(() => expect(f.service.hasBackgroundWork('thread')).toBe(true))
+    await later(10)
+    dc.steer('use pnpm')
+    await inputs(f.cli, 2)
+    // Taken at Claude Code's next step, after the call: the turn is not interrupted, no task is stopped.
+    expect(process.inputs[1]).toMatchObject({ priority: 'next' })
+    await later(30)
+    expect(process.interrupts).toBe(0)
+    expect(process.stoppedTasks).toEqual([])
+    expect(f.service.hasBackgroundWork('thread')).toBe(true)
+    stop.abort()
+    dc.close()
+  })
 
   it('falls back to one interrupt when the stop by task fails and the command still runs', async () => {
     const { dc, process, stop, answerStop } = await clicked()

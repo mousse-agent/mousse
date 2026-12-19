@@ -74,8 +74,7 @@ beforeEach(() => {
     sidebarMode: 'projects',
     mainView: 'files',
     mainAreaOpen: false,
-    activeThreadId: 'thread-1',
-    browserTabs: []
+    activeThreadId: 'thread-1'
   })
   useGitPullRequestStore.setState(initialPr)
   host = document.createElement('div')

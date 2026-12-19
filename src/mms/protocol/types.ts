@@ -6,7 +6,6 @@ import { IMAGE_MAX_DATA_CHARS, MESSAGE_IMAGES_MAX_DATA_CHARS, MESSAGE_MAX_IMAGES
  * No Electron imports.
  */
 
-import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../../shared/browser/types'
 import type { Thread, ThreadListVersion } from '../../shared/types'
 import { EXTENSION_PANEL_EVENT_MAX_BYTES, EXTENSION_PANEL_SNAPSHOT_MAX_BYTES } from '../../shared/extensions/types'
 
@@ -74,27 +73,11 @@ export const MMS_PROTOCOL_MAX_IMAGES = MESSAGE_MAX_IMAGES
 export const MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS = IMAGE_MAX_DATA_CHARS
 /** Base64 characters in all of one message's images. */
 export const MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS = MESSAGE_IMAGES_MAX_DATA_CHARS
-/** Outstanding reverse commands on one authenticated connection. */
-export const MMS_PROTOCOL_MAX_CONNECTION_COMMANDS = 8
-/** Outstanding reverse commands across the daemon. */
-export const MMS_PROTOCOL_MAX_GLOBAL_COMMANDS = 32
-/** Outstanding viewer reads of in-app tabs (`commandLane`) on one connection: a lane of their own, apart from the above. */
-export const MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS = 8
-/** Outstanding viewer reads across the daemon. */
-export const MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS = 32
-/**
- * Serialized inner request/result bound. Must stay under the 4 MiB frame and
- * 2 MiB outbound backlog.
- */
-export const MMS_PROTOCOL_MAX_COMMAND_PAYLOAD_BYTES = 1024 * 1024
-/** Bounded duplicate-command cache per connection (non-destructive). */
-export const MMS_PROTOCOL_MAX_COMMAND_SEEN_IDS = 256
-export const MMS_PROTOCOL_COMMAND_DEFAULT_TIMEOUT_MS = 60_000
 
 /**
  * `bridge` is a person on another of the user's computers. The daemon assigns it to a routed call
  * (`OwnerRoutes`); a client can never say it in a hello, and it is never `gui`, so everything that
- * is only for a window on this computer (files panel, direct saves, browser host) refuses it.
+ * is only for a window on this computer (files panel, direct saves) refuses it.
  */
 export type ProtocolClientType = 'cli' | 'gui' | 'bridge' | 'test' | 'unknown'
 
@@ -106,9 +89,6 @@ export type EnvelopeKind =
   | 'res'
   | 'event'
   | 'error'
-  | 'server_req'
-  | 'client_res'
-  | 'server_cancel'
   | 'connection_event'
 
 export interface ProtocolHello {
@@ -169,31 +149,29 @@ export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
 
 /**
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
- * the pictures of a bot's browser, or of a thread's browser without a window, this socket watches, and extension panel
- * traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens, focuses or closes a
- * panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
+ * and extension panel traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens,
+ * focuses or closes a panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
  */
 export type ProtocolConnectionEventType =
   | 'bridge.hub.thread'
   | 'mcp.auth-url'
   | 'git.operation'
-  | 'bots.browser.frame'
-  | 'browser.view.frame'
   | 'speech.remote.progress'
   | 'extension.panelCommand'
   | 'extension.panelEvent'
   | 'groups.watch'
+  | 'browser.host.message'
 export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = [
   'bridge.hub.thread',
   'mcp.auth-url',
   'git.operation',
-  'bots.browser.frame',
-  'browser.view.frame',
   'speech.remote.progress',
   'extension.panelCommand',
   'extension.panelEvent',
   // A change to a Group this window watches (`GroupWatchEvent`).
-  'groups.watch'
+  'groups.watch',
+  // Local MMS -> Electron main browser host request/cancel lane (never replayed).
+  'browser.host.message'
 ]
 
 /**
@@ -255,18 +233,12 @@ export interface ProtocolConnectionEvent {
 }
 export const MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES = 64 * 1024
 /**
- * A watched browser's picture event (a bot's, or a thread's): a JPEG of up to 2,560 px in base64, with its metadata. The
- * browser worker keeps each picture under 900,000 base64 characters (`MAX_PICTURE_CHARS`), so the event stays under this.
- */
-export const MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES = 1024 * 1024
-/**
  * An extension panel event: its payload (`EXTENSION_PANEL_EVENT_MAX_BYTES`) and an optional snapshot
  * (`EXTENSION_PANEL_SNAPSHOT_MAX_BYTES`), with room for the envelope.
  */
 export const MMS_PROTOCOL_MAX_EXTENSION_PANEL_EVENT_BYTES = EXTENSION_PANEL_EVENT_MAX_BYTES + EXTENSION_PANEL_SNAPSHOT_MAX_BYTES + 16 * 1024
 /** The largest connection event of a type. */
 export function maxConnectionEventBytes(type: ProtocolConnectionEventType): number {
-  if (type === 'bots.browser.frame' || type === 'browser.view.frame') return MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES
   if (type === 'extension.panelEvent' || type === 'extension.panelCommand') return MMS_PROTOCOL_MAX_EXTENSION_PANEL_EVENT_BYTES
   return MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES
 }
@@ -275,44 +247,6 @@ export interface ProtocolTransportError {
   kind: 'error'
   code: string
   message: string
-}
-
-/**
- * Daemon → targeted GUI reverse command. Never sequenced, subscribed, or
- * replayed. The only allowlisted method is `browser.attached.dispatch`.
- */
-export interface ProtocolServerCommandRequest {
-  kind: 'server_req'
-  id: string
-  method: 'browser.attached.dispatch'
-  registrationId: string
-  registrationEpoch: number
-  profileId: string
-  profileEpoch: number
-  request: BrowserWorkerRequest
-}
-
-/**
- * GUI → daemon settlement for one reverse command. Correlation must match the
- * originating socket, command id, registration, and inner request id.
- */
-export interface ProtocolClientCommandResponse {
-  kind: 'client_res'
-  id: string
-  registrationId: string
-  registrationEpoch: number
-  requestId: string
-  ok: boolean
-  result?: BrowserWorkerResponse
-  error?: ProtocolErrorBody
-}
-
-/** Best-effort cancel. Not proof the remote handler or page effect stopped. */
-export interface ProtocolServerCommandCancel {
-  kind: 'server_cancel'
-  id: string
-  registrationId: string
-  registrationEpoch: number
 }
 
 export interface ProtocolEnvelopeChunk {
@@ -332,9 +266,6 @@ export type ProtocolEnvelope =
   | ProtocolResponse
   | ProtocolEvent
   | ProtocolTransportError
-  | ProtocolServerCommandRequest
-  | ProtocolClientCommandResponse
-  | ProtocolServerCommandCancel
   | ProtocolConnectionEvent
 
 /**
@@ -383,6 +314,10 @@ export const PROTOCOL_METHODS = [
   'bots.remote.list',
   'bots.remote.file',
   'bots.remote.files',
+  'threads.remote.browserView',
+  'threads.remote.browserControl',
+  'bots.remote.browserView',
+  'bots.remote.browserControl',
   'bots.remote.webPicture',
   'bots.transfer',
   'bots.remote.applet',

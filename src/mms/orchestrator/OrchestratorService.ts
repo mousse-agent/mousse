@@ -138,7 +138,7 @@ import { decompose } from '../data/threadDb/collections'
 import { QUEUE_IMAGES_DIR } from '../queue/queueImageFiles'
 import { AgentMessageHeld, chainIdOf, chainNudgeNote, holdOutcomeNote, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
 import { postNote } from '../run/mcp/appTools/threadNotes'
-import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
+import { modeFactsFor, prepareSkills, sessionInstructions, turnPreamble, turnToolEnabled, type SkillsContext } from '../run/mcp/appTools/assemble'
 import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/threadCatalogue'
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
@@ -307,14 +307,7 @@ import { PtyManager } from '../terminals/PtyManager'
 import { filterActionsForChatMode, parseActions, rejectOrchestrationAction, stripActionBlocks } from './actions'
 import type { DelegateTaskInput, DelegationToolCall, DelegationToolHost, SubagentRef } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from '../harness/turnEvents'
-import type { BrowserRuntimePort } from '../../shared/browser/runtime'
-import {
-  type BrowserExecutionBinding,
-  createDefinitionBrowserBinding,
-  isBrowserAutomationTool,
-  readHostBrowserRuntime,
-  snapshotBrowserExecutionBinding
-} from './browser'
+import type { AgentBrowser } from '../browser/AgentBrowser'
 import { computeContextUsage, nextCacheObservation } from './contextUsage'
 import { getToolCallDisplay } from '../../shared/toolCallDisplay'
 import type { SettingsStore } from '../settings/SettingsStore'
@@ -1423,7 +1416,6 @@ interface DefinitionStop {
 /** What a definition turn takes from its run besides the request. */
 interface DefinitionTurnExtras {
   host?: DefinitionHostBindings
-  browser?: BrowserExecutionBinding
   stop?: DefinitionStop
 }
 
@@ -1876,26 +1868,11 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  private browserRuntime?: BrowserRuntimePort
-  private mainAgentBrowser?: BrowserExecutionBinding
-  private mainBrowserFactory?: (turn: { threadId: string; turnId: string; runId?: string; source?: string; fromAnotherComputer?: boolean; mode: ChatMode }) => BrowserExecutionBinding | undefined
+  private agentBrowser?: AgentBrowser
 
-  setMainAgentBrowserFactory(factory: (turn: { threadId: string; turnId: string; runId?: string; source?: string; fromAnotherComputer?: boolean; mode: ChatMode }) => BrowserExecutionBinding | undefined): void {
-    this.mainBrowserFactory = factory
-  }
-
-  /** Host-injected dispatcher. Root adapts platform.browser to BrowserRuntimePort. */
-  setBrowserRuntime(port: BrowserRuntimePort | undefined): void {
-    this.browserRuntime = port
-  }
-
-  /**
-   * Trusted GUI/main-agent browser context. Root supplies source/profile/thread/turn
-   * and resolved grants; this runtime never infers a tab owner from model text.
-   * Not applied to scheduled or remote turns.
-   */
-  setMainAgentBrowserExecution(binding: BrowserExecutionBinding | undefined): void {
-    this.mainAgentBrowser = binding
+  /** The profile's agent browser, which the `browser_*` tools act through; undefined: no browser tools work. */
+  setAgentBrowser(browser: AgentBrowser | undefined): void {
+    this.agentBrowser = browser
   }
 
   /**
@@ -1910,7 +1887,6 @@ export class OrchestratorService extends EventEmitter {
       const session = this.getOrCreateSession(request.threadId)
       if (session.deleted) throw new Error('Agent execution thread was deleted')
       const runId = request.runId ?? uuidv4()
-      const browser = createDefinitionBrowserBinding({ request: { ...request, runId }, runId, resolved: request.resolved })
       const host = request.host as DefinitionHostBindings | undefined
       // The session stays admitted for the whole run, across retries and fallback backoffs, so a
       // message sent meanwhile queues instead of taking the thread between records.
@@ -1924,7 +1900,7 @@ export class OrchestratorService extends EventEmitter {
       this.definitionStops.set(request.threadId, stops)
       const runtime = createDefinitionRuntime({
         checkDefinitionTurn: (check) => this.checkDefinitionTurn(check),
-        executeDefinitionTurn: (turn) => this.executeDefinitionTurn(turn, { ...(host ? { host } : {}), ...(browser ? { browser } : {}), stop })
+        executeDefinitionTurn: (turn) => this.executeDefinitionTurn(turn, { ...(host ? { host } : {}), stop })
       })
       const signals = [this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])]
       return new AgentExecutionService({ runtime }).run({ ...request, runId, signal: AbortSignal.any(signals) }).finally(() => {
@@ -2079,12 +2055,6 @@ export class OrchestratorService extends EventEmitter {
     if (!verdict.ok) throw harnessAppError(verdict.error)
     const featureRefusal = definitionFeatureRefusal(resolved.caps, turn.features, resolved.instanceId)
     if (featureRefusal) throw harnessAppError({ code: 'policy_unenforceable', message: featureRefusal.message, missing: featureRefusal.missing ?? ['toolControl'], instanceId: resolved.instanceId })
-    // The definition's browser is Mousse app tools, on the host's browser runtime (an agent chat's
-    // shared browser), else the profile's, which also lists them. Without one the turn fails before
-    // it starts.
-    const hostBrowser = readHostBrowserRuntime(extras.host)
-    if (extras.browser && !this.browserRuntime)
-      throw knownAppError({ code: 'browser_runtime_unbound', message: 'Browser runtime is not bound. Call setBrowserRuntime with a BrowserRuntimePort before enabling browser tools.' })
     if (turn.signal.aborted) throw turn.signal.reason ?? new DOMException('Aborted', 'AbortError')
     const dispatched = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `definition:${turn.runId}:${turn.attempt}`, source: 'definition' })
     if (dispatched.status !== 'accepted') throw harnessAppError({ code: 'operation_busy', message: "The agent's turn could not be recorded." })
@@ -2132,7 +2102,6 @@ export class OrchestratorService extends EventEmitter {
       subagent: this.isSubagentThread(threadId),
       ...(projectPath ? { projectPath } : {}),
       actor: definitionActor(turn.grants),
-      ...(extras.browser && hostBrowser ? { browserRuntime: hostBrowser } : {}),
       enabledSkills: [],
       loadedSkills: [],
       // As on the loop: the definition's grants decide its tools, not the profile's tool settings.
@@ -2166,7 +2135,6 @@ export class OrchestratorService extends EventEmitter {
       const { tools, approvals, budget, authority } = policy
       const binding = await this.bindTurn(runId, undefined, resolved, 'agent', () => turn.origin, { cwd: projectPath ?? null, permissionMode: 'ask' }, { approvals, ...(tools ? { tools } : {}), ...(budget ? { budget } : {}), ...(authority ? { authority } : {}) }, true)
       const context = await this.completeAppTurn(app.turn, {
-        ...(extras.browser ? { browser: extras.browser } : {}),
         userContent: turn.userMessage,
         instanceId: resolved.instanceId,
         model: binding.model,
@@ -2239,7 +2207,6 @@ export class OrchestratorService extends EventEmitter {
       const control: TurnControl = { delivery: noDelivery(), heartbeat: () => this.heartbeatRun(runId) }
       const host: AdapterHost = {
         tools: {
-          ...(extras.browser ? { browser: extras.browser } : {}),
           toolAccess: { allows: () => true, execute: (_name, _args, run) => writer(run) },
           toolLedger: this.toolLedgerFor(runId),
           runActive: () => this.runEngine.getActiveRun(threadId)?.runId === runId,
@@ -3340,7 +3307,7 @@ export class OrchestratorService extends EventEmitter {
       queue: this.runEngine.queue,
       // A question Mousse itself asks (`question_ask`, an approval) holds the turn as a provider's does: the call that
       // asks is not a foreground tool, and `asking` holds what waits instead.
-      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}) })),
+      foreground: () => assembler.foregroundTools(awaiting, this.mousseCallsAskingPerson(threadId)).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.safeToStop ? { safeToStop: true as const } : {}) })),
       // While anyone asks the person something in this thread (the provider, Mousse, a turn another computer started),
       // nothing goes in: a message never answers a card.
       asking: () => awaiting.size > 0 || this.questions.listPendingForThread(threadId).length > 0,
@@ -4373,6 +4340,9 @@ export class OrchestratorService extends EventEmitter {
       .then((result) => {
         if (result.status !== 'accepted') throw new Error(result.reason)
         recordedRunId = result.runId
+        // The thread's admission is this run's from now on: a steer sent before its turn starts joins it (`steerTarget`),
+        // not the run that ended before Claude started this turn.
+        if (reserved && session.turnAdmitted && !session.activeTurn && session.admissionRunId === undefined) this.publishTurnAdmission(session, result.runId)
         const backgroundNotice = backgroundNoticeOf(info)
         const payload: ContinuationTurnPayload = { kind: 'continuation', threadId, runId: result.runId, continuationId: info.id, note, ...(backgroundNotice.length ? { backgroundNotice } : {}) }
         engine.outbox.enqueue({ effectId: `effect:${result.runId}:turn.start:1`, threadId, runId: result.runId, kind: 'turn.start', payload })
@@ -5680,21 +5650,19 @@ export class OrchestratorService extends EventEmitter {
       ...(session.sharedWorkspace && isReadOnlyShared(session.sharedWorkspace) ? { toolAccess: createAgentToolAccess(SHARED_READER_POLICY, session.sharedWorkspace.path) } : {}),
       // A bot turn: every app-tool call is held to the bot's grant (the registry checks it).
       ...(bot ? { bot: bot.authority } : {}),
-      // A bot's browser tools run on its own browser, never the profile's tabs.
-      ...(bot?.browser ? { browserRuntime: bot.browser.runtime } : {}),
       // The owner allowing a bot the browser is its setting: the browser tools follow the grant.
-      settingsEnabled: (name) => (bot?.browser && isBrowserAutomationTool(name)) || settingsToolEnabled(this.settingsStore.get().integrations?.tools, name)
+      settingsEnabled: (name) => turnToolEnabled(this.settingsStore.get().integrations?.tools, name, bot?.authority)
     }, { continuation })
   }
 
   /**
-   * Completes a registered turn (its browser binding, applet staging and, for a runtime with its own
+   * Completes a registered turn (applet staging and, for a runtime with its own
    * loop, the skills it loads) and returns what the gateway mints its bridge from: the session text
    * and the turn preamble, with the Mousse tools usable now when the server is attached.
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5722,13 +5690,7 @@ export class OrchestratorService extends EventEmitter {
     }
     const { snapshot: skillsSnapshot, ...turnSkills } = skills
     turnBoundaryMark(registered.threadId, 'skills')
-    // The runtime runs the selected model natively: its vision decides whether a browser screenshot
-    // can reach the model.
-    const browser = input.browser
-      ? snapshotBrowserExecutionBinding({ ...input.browser, vision: this.harness.catalog.toolImages(input.instanceId, input.model) })
-      : undefined
     const turn = this.appToolTurns.update(registered.runId, {
-      ...(browser ? { browser } : {}),
       ...(input.onPublishApplet ? { onPublishApplet: input.onPublishApplet } : {}),
       ...(input.onReadApplet ? { onReadApplet: input.onReadApplet } : {}),
       ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
@@ -6004,7 +5966,7 @@ export class OrchestratorService extends EventEmitter {
       },
       queueSnapshot: (threadId) => this.queueSnapshot(threadId),
       queueCommand: (threadId, command, options) => this.queueCommandAsAgent(threadId, command, options),
-      browserRuntime: () => this.browserRuntime,
+      browser: () => this.agentBrowser,
       skills: () => this.skillsRegistry,
       skillSettings: () => this.settingsStore.get().integrations.skills,
       quickActions: new QuickActionTools(
@@ -11012,7 +10974,9 @@ export class OrchestratorService extends EventEmitter {
     })
     if (!spec.ok) return { started: false, code: spec.code, message: spec.message }
     const preflight = await this.delegationRefusal(parentThreadId, spec.fork.instanceId, readOnly)
-    if (preflight && 'started' in preflight) return { started: false, code: 'instance_unavailable', message: preflight.message }
+    // A target that cannot be held read-only says so, so the person can run it without read-only instead.
+    if (preflight && 'started' in preflight)
+      return { started: false, code: preflight.code === 'shared_unsupported_for_provider' ? preflight.code : 'instance_unavailable', message: preflight.message }
     this.requireEffectWorker()
     const named = request.title?.trim()
     const base = named || `${spec.fork.model} review`
@@ -16531,9 +16495,28 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * The run a steer sent now joins: the turn that runs, or the run that holds the thread's admission (a turn being set
+   * up, a turn Claude started itself whose run is made). Never a run that is over: a turn state left from a completed,
+   * failed or stopped run names no target, and the steer then waits first in the queue.
+   */
   private steerTarget(session: ThreadSession): string | undefined {
     if (!session.isTurnRunning()) return undefined
-    return session.activeTurn?.runId ?? session.admissionRunId ?? this.turnStates.get(session.threadId)?.turnId ?? undefined
+    const runId = session.activeTurn?.runId ?? session.admissionRunId ?? this.turnStates.get(session.threadId)?.turnId ?? undefined
+    if (!runId) return undefined
+    let run: RunRecord | null | undefined
+    try {
+      run = this.runEngine.getRun(runId)
+    } catch {
+      run = undefined
+    }
+    if (run && TERMINAL_RUN_STATUSES.has(run.status)) return undefined
+    if (!session.activeTurn && session.admissionRunId !== runId) {
+      // Only the turn state names it: it must still be a live turn.
+      const phase = this.turnStates.get(session.threadId)?.phase
+      if (!run || !phase || !holdsSteerPhase(phase)) return undefined
+    }
+    return runId
   }
 
   private async sendOwned(
@@ -18172,17 +18155,6 @@ export class OrchestratorService extends EventEmitter {
       }, botNow?.policy ?? opts?.bot?.policy)
       turnBoundaryMark(session.threadId, 'bind')
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
-      // Every thread turn is admitted to its task tree's browser grant, so a subagent on another runtime still finds the
-      // tree its own runs came from; runtimes with their own loop get the browser through Mousse's MCP server.
-      const treeBrowser = opts?.bot ? undefined : this.mainBrowserFactory?.({ threadId: session.threadId, turnId, runId: engineRunId, source: opts?.source, ...(opts?.sentFrom ? { fromAnotherComputer: true } : {}), mode })
-      const browserExecution = !mcpAttachable(instance.caps)
-        ? undefined
-        : opts?.bot
-          // A bot's browser is its own (`BotTabs`), never the GUI's or the profile's.
-          ? opts.bot.browser?.binding
-        : this.mainBrowserFactory
-          ? treeBrowser
-          : this.mainAgentBrowser?.execution.threadId === session.threadId && this.mainAgentBrowser.execution.turnId === turnId ? this.mainAgentBrowser : undefined
       // An edited prompt's first turn: the model is told the files were not rewound, and which ones differ.
       const editDirectory = session.threadId !== '__unbound__' && displayUserMessage && !reuseLastUser ? this.resolveThreadDir(session.threadId) : undefined
       const editNote = editDirectory ? await this.editedPromptNote(editDirectory, conversationBranchId, turnId, turnStartSha, checkpointCwd) : undefined
@@ -18391,7 +18363,7 @@ export class OrchestratorService extends EventEmitter {
       const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
-        providerOwned: (token) => delivery.providerOwned(token),
+        providerOwned: (token, opts) => delivery.providerOwned(token, opts),
         consumed: (token) => delivery.consumed(token),
         rejected: (token, rejectOpts) => delivery.rejected(token, rejectOpts),
         uncertain: (token) => delivery.uncertain(token),
@@ -18439,7 +18411,7 @@ export class OrchestratorService extends EventEmitter {
       if (answeredAs && !botPack && !turnInput.continuation)
         this.harness.forgetConversation({ threadId: session.threadId, instanceId: instance.instanceId })
       const botPreamble = opts?.bot?.preamble ?? botPack
-      const app = await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet, onPrepareApplet, onAttachFiles,
+      const app = await this.completeAppTurn(appTurn.turn, { onPublishApplet, onReadApplet, onPrepareApplet, onAttachFiles,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
@@ -18454,7 +18426,6 @@ export class OrchestratorService extends EventEmitter {
         tools: {
           onPublishApplet,
           onReadApplet,
-          browser: browserExecution,
           delegation: this.hasEffectWorker() ? this.turnDelegationTools(session, engineRunId) : undefined,
           toolAccess: session.sharedWorkspace && isReadOnlyShared(session.sharedWorkspace)
             ? createAgentToolAccess(SHARED_READER_POLICY, session.sharedWorkspace.path)

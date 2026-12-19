@@ -96,14 +96,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/providers/piCatalogOverlay.ts']
   },
   {
-    label: 'Agent browser (Chrome for Testing)',
-    kind: 'contacted',
-    hosts: ['googlechromelabs.github.io', 'storage.googleapis.com'],
-    when: 'When you install the browser agents use.',
-    sends: 'a request for the version list and the download.',
-    sources: ['src/mms/browser/install/platform.ts', 'src/browser-worker/binary/platform.ts']
-  },
-  {
     label: 'Antigravity CLI download and update feed (Google)',
     kind: 'contacted',
     hosts: ['antigravity-cli-auto-updater-974169037036.us-central1.run.app', 'storage.googleapis.com'],
@@ -142,14 +134,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     when: 'When the pull request panel shows a description or comment with an image from outside GitHub: the panel loads GitHub\'s proxy copy of it instead of the outside server.',
     sends: 'a request for the image, as GitHub\'s own page makes.',
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
-  },
-  {
-    label: 'Searches from the browser panel (Google)',
-    kind: 'contacted',
-    hosts: ['www.google.com'],
-    when: 'When you type words that are not an address into the browser panel.',
-    sends: 'your search words.',
-    sources: ['src/main/browser/BrowserViewManager.ts', 'src/renderer/components/BrowserPanel.tsx']
   },
   {
     label: 'Providers you set up',

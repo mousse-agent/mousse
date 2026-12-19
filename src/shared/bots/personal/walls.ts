@@ -1,7 +1,6 @@
 import type { BotAuthority, BotCheck, BotCheckDenied, NormalisedCall, WallReason } from './authority'
 import { neutralToolsOf, type NativeToolTable, type NeutralTool } from '../../harness/tools'
-import { BROWSER_AUTOMATION_TOOLS } from '../../browser/automation'
-import { BOT_SCHEDULE_ACT_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from './manifest'
+import { BOT_BROWSER_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from './manifest'
 import { listedFormOf } from '../../toolAliases'
 
 /** Walls in plain words, and the built-in check a runtime's gate makes (PR 6 §4). Browser-safe. */
@@ -104,7 +103,7 @@ export function botAppToolRefusal(bot: Pick<BotAuthority, 'check' | 'skills' | '
   return BROWSER_TOOL_NAMES.has(name) && !('refused' in decided) && decided.wall.kind === 'tool' ? botBrowserNotAllowed(bot) : checkMessage(decided)
 }
 
-const BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set(BROWSER_AUTOMATION_TOOLS)
+const BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set(BOT_BROWSER_TOOLS)
 const THREAD_ACT: ReadonlySet<string> = new Set(BOT_THREAD_ACT_TOOLS)
 const SCHEDULE_ACT: ReadonlySet<string> = new Set(BOT_SCHEDULE_ACT_TOOLS)
 

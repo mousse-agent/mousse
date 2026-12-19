@@ -10,7 +10,6 @@ import { readStartupAppearanceArgument } from '../shared/startupAppearance'
 import { readHomeFolderArgument } from '../shared/homeFolderArgument'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
-import type { BrowserBounds } from '../shared/browser/types'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
@@ -61,7 +60,6 @@ import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   ThreadFreshness,
-  BrowserState,
   ChatMessage,
   ThreadMessagesSnapshot,
   OrchestratorContextUsageInput,
@@ -198,12 +196,10 @@ import type {
 } from '../shared/harness/types'
 import type { BotReplyEvent, BotsPersonalV2EventData } from '../shared/bots/personal/methods'
 import type { BotTalkUsageEvent } from '../shared/bots/personal/talkUsage'
-import type { BotBrowserFrameEvent } from '../shared/bots/personal/browser'
-import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
 import type { ChatReference } from '../shared/chatReferences'
-import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
+import type { NativeBrowserApi, NativeBrowserState } from '../shared/nativeBrowser'
 import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
   GitHubApi,
@@ -651,6 +647,13 @@ const api = {
     /** One agent's log of a runtime workflow run on this computer (`dir`, the run's folder); null for a folder or id that is not one. */
     agentLog: (dir: string, agentId: string): Promise<AgentWorkflowAgentLog | null> => invoke('agentWorkflows:agentLog', dir, agentId)
   },
+  nativeSubagents: {
+    /**
+     * A background native subagent's transcript on this computer, read through the task output file its launch named;
+     * its rows nest under `rootId`, the call that started it. Null for a path or id that is not one.
+     */
+    log: (outputFile: string, agentId: string, rootId: string): Promise<AgentWorkflowAgentLog | null> => invoke('nativeSubagents:log', outputFile, agentId, rootId)
+  },
   subagents: {
     list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),
     stopAll: (threadId: string): Promise<boolean> => invoke('subagents:stopAll', threadId),
@@ -1005,64 +1008,22 @@ const api = {
     /** Where a dropped file is on this computer; empty when it has no path (a pasted one). */
     pathOf: (file: File): string => webUtils.getPathForFile(file)
   },
-  inAppBrowser: {
-    registerTab: (input) => invoke('browser:register-tab', input),
-    selectTab: (input) => invoke('browser:select-tab', input),
-    resumeAgent: (localTabId) => invoke('browser:resume-agent', localTabId),
-    reportActivity: (activity) => invoke('browser:user-activity', activity),
-    setTabOwner: (input) => invoke('browser:tab-owner', input),
-    setBotTab: (input) => invoke('browser:bot-tab', input),
-    captureTab: (localTabId) => invoke('browser:capture-tab', localTabId),
+  /** The thread's native browser tabs. Main owns them; this window only shows one and asks main to act on it. */
+  nativeBrowser: {
+    state: (threadId) => invoke('browser:state', threadId),
+    open: (threadId) => invoke('browser:open', threadId),
+    select: (threadId, tabId) => invoke('browser:select', threadId, tabId),
+    close: (threadId, tabId) => invoke('browser:close', threadId, tabId),
+    navigate: (threadId, tabId, url) => invoke('browser:navigate', threadId, tabId, url),
+    history: (threadId, tabId, action) => invoke('browser:history', threadId, tabId, action),
+    control: (threadId, tabId, op, epoch) => invoke('browser:control', threadId, tabId, op, epoch),
+    place: (placement) => invoke('browser:place', placement),
     onState: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, state: InAppBrowserState) => listener(state)
-      ipcRenderer.on('browser:automation-state', handler)
-      return () => { ipcRenderer.removeListener('browser:automation-state', handler) }
-    },
-    onCursor: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, cursor: InAppBrowserCursor) => listener(cursor)
-      ipcRenderer.on('browser:agent-cursor', handler)
-      return () => { ipcRenderer.removeListener('browser:agent-cursor', handler) }
-    },
-    onTabCommand: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, command: InAppBrowserTabCommand) => listener(command)
-      ipcRenderer.on('browser:tab-command', handler)
-      return () => { ipcRenderer.removeListener('browser:tab-command', handler) }
+      const handler = (_event: Electron.IpcRendererEvent, state: NativeBrowserState) => listener(state)
+      ipcRenderer.on('browser:changed', handler)
+      return () => { ipcRenderer.removeListener('browser:changed', handler) }
     }
-  } satisfies InAppBrowserApi,
-  browser: {
-    navigate: (url: string): Promise<BrowserState> => invoke('browser:navigate', url),
-    goBack: (): Promise<BrowserState> => invoke('browser:goBack'),
-    goForward: (): Promise<BrowserState> => invoke('browser:goForward'),
-    reload: (): Promise<BrowserState> => invoke('browser:reload'),
-    getState: (): Promise<BrowserState> => invoke('browser:getState'),
-    /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
-    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
-    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
-    /** Erases the sign-ins and site data of the profile's deleted bots that the service still lists; how many went. */
-    purgeDeletedBots: (): Promise<number> => invoke('browser:purgeDeletedBots'),
-    setVisible: (visible: boolean): Promise<void> =>
-      invoke('browser:setVisible', visible),
-    setBounds: (bounds: BrowserBounds): Promise<void> =>
-      invoke('browser:setBounds', bounds),
-    onState: (cb: (state: BrowserState) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, state: BrowserState) => cb(state)
-      ipcRenderer.on('browser:state', handler)
-      return () => ipcRenderer.removeListener('browser:state', handler)
-    },
-    /** A picture of a thread's browser without a window this window watches (`browser.view.watch`), pushed as the page paints. */
-    onViewFrame: (cb: (event: ThreadBrowserFrameEvent) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, event: ThreadBrowserFrameEvent) => cb(event)
-      ipcRenderer.on('browser:viewFrame', handler)
-      return () => ipcRenderer.removeListener('browser:viewFrame', handler)
-    },
-    /**
-     * A page in a thread's browser without a window asks for files: the app opens this computer's own
-     * file dialog, naming the site, and answers a one-time token for what the person chose (never the
-     * paths), or that they cancelled, or why it was refused.
-     */
-    chooseViewFiles: (request: { threadId: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
-      invoke('browser:chooseViewFiles', request)
-  },
+  } satisfies NativeBrowserApi,
   settings: {
     get: (): Promise<MousseSettings> => invoke('settings:get'),
     set: (partial: MousseSettingsUpdate): Promise<MousseSettings> =>
@@ -1163,21 +1124,8 @@ const api = {
       ipcRenderer.on('bots:usage', handler)
       return () => ipcRenderer.removeListener('bots:usage', handler)
     },
-    /** A picture of a bot's browser this window watches (`bots.browser.watch`), pushed as the page paints. */
-    onBrowserFrame: (cb: (event: BotBrowserFrameEvent) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, event: BotBrowserFrameEvent) => cb(event)
-      ipcRenderer.on('bots:browserFrame', handler)
-      return () => ipcRenderer.removeListener('bots:browserFrame', handler)
-    },
     /** A composer file's path on this computer: where it is, or, for a pasted one, a temporary copy. */
-    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' }),
-    /**
-     * A page in a bot's browser asks for files: the app opens this computer's own file dialog, naming
-     * the site, and answers a one-time token for what the person chose (never the paths), or that they
-     * cancelled, or why it was refused.
-     */
-    chooseBrowserFiles: (request: { botId: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
-      invoke('bots:chooseBrowserFiles', request)
+    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' })
   },
   skills: {
     list: (projectId?: string): Promise<SkillsRegistrySnapshot> =>

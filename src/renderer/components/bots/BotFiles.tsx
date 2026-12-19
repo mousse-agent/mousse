@@ -24,6 +24,7 @@ import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/thread
 import { parseRef } from '../../../shared/ref'
 import { useAppStore } from '../../stores/appStore'
 import { useBotsStore } from '../../stores/botsStore'
+import { openNativeWebTab } from '../../stores/nativeBrowserStore'
 import { botIdHere, useSelfNode } from '../../lib/computers'
 import { openBotMessage } from '../../lib/botMessageLink'
 import { botFileKind } from './botFileKinds'
@@ -189,11 +190,14 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
     const open = (event: MouseEvent<HTMLAnchorElement>) => {
       event.preventDefault()
       if (!event.metaKey && !event.ctrlKey && host?.openBrowser && !host.remote) {
+        // A web link opens as a new tab of the bot's own native browser, which its side panel then shows.
         const homeThreadId = useBotsStore.getState().bots.find((entry) => entry.id === host.botId)?.homeThreadId
         if (homeThreadId) {
-          const app = useAppStore.getState()
-          app.updateBrowserTab(app.addBrowserTab(homeThreadId, { bot: true }), { url: route.url, title: route.url })
-          host.openBrowser()
+          const shown = host.openBrowser
+          void openNativeWebTab(homeThreadId, route.url).then(() => shown(), (error: unknown) => {
+            const message = (error as { message?: unknown } | null)?.message
+            host.failed?.(typeof message === 'string' && message ? message : 'The bot’s browser could not open this link')
+          })
           return
         }
       }

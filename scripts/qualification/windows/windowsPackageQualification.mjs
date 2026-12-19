@@ -328,7 +328,7 @@ async function withClient(ctx, fn) {
   const { homeDir, protocol } = ctx
   const {
     LocalMmsClient, readOwnerRecord, PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
-    BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+    WORKFLOW_RUN_CAPABILITY
   } = protocol
   const owner = await waitUntil('owner endpoint', 10_000, 100, () => {
     const record = readOwnerRecord(homeDir)
@@ -341,7 +341,7 @@ async function withClient(ctx, fn) {
     clientBuild: 'windows-qualification',
     requestedCapabilities: [
       PROFILES_V1_CAPABILITY, WORKFLOW_DEFINITIONS_CAPABILITY,
-      BROWSER_SETUP_CAPABILITY, WORKFLOW_RUN_CAPABILITY
+      WORKFLOW_RUN_CAPABILITY
     ],
     requestTimeoutMs: 15_000
   })
@@ -667,35 +667,6 @@ export async function runWindowsPackageQualification(input) {
       durationMs: workflowList.durationMs,
       error: workflowList.error,
       stderr: workflowList.stderr.slice(0, 4000)
-    }))
-
-    const browserBefore = listRelativeFiles(join(cleanHome, 'browser-binaries'))
-    const browserStatus = await spawnPackagedCli({
-      ...cleanCtx,
-      args: ['--mode', 'json', 'browser', 'status'],
-      timeoutMs: 45_000,
-      stdioLogs: { stdout: join(logsDir, 'browser-status.stdout.txt'), stderr: join(logsDir, 'browser-status.stderr.txt') }
-    })
-    const browserAfter = listRelativeFiles(join(cleanHome, 'browser-binaries'))
-    const statusJson = browserStatus.json
-    const missingOk =
-      browserStatus.exitCode === 0 &&
-      statusJson &&
-      statusJson.availability &&
-      statusJson.availability !== 'ready' &&
-      !statusJson.operation &&
-      browserAfter.length === browserBefore.length
-    push(caseRecord('browser-status-missing-no-autoinstall', missingOk ? 'passed' : 'failed', {
-      exitCode: browserStatus.exitCode,
-      availability: statusJson?.availability,
-      canInstall: statusJson?.canInstall,
-      operation: statusJson?.operation ?? null,
-      message: statusJson?.message,
-      browserBinariesBefore: browserBefore,
-      browserBinariesAfter: browserAfter,
-      durationMs: browserStatus.durationMs,
-      error: browserStatus.error,
-      stderr: browserStatus.stderr.slice(0, 4000)
     }))
 
     try {

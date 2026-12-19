@@ -18,7 +18,6 @@ import { endWarmEmptyView, warmEmptyViewOf } from '../lib/warmHandover'
 import { emptyThreadHeadline } from '../utils/emptyThreadHeadline'
 import type { LlmProviderOption } from '../../shared/settings'
 import type {
-  BrowserElementAttachment,
   ChatImageAttachment,
   ChatMessage,
   ChatMode,
@@ -32,11 +31,11 @@ import type {
 } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { fileWorkspaceScope } from '../stores/filesStore'
-import { useThreadBrowserStore } from '../stores/threadBrowserStore'
-import { ThreadBrowserPreview } from './browser/ThreadBrowserView'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
+import { openSurface } from '../lib/surfaces'
+import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
@@ -87,6 +86,7 @@ import { BackgroundWorkRow } from './BackgroundWorkRow'
 import { hasStoppableWork } from '../../shared/backgroundWork'
 import { openAutomationRuns } from './automations/inbox/inboxStore'
 import { NativeSubagentPage } from './NativeSubagentPage'
+import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
@@ -100,6 +100,7 @@ import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
 import { composerReviewTargetFor, hasFinishedReply, pickComposerReviewTarget, reviewEligible, sendComposerReview, setComposerReviewTarget, updateComposerReviewTarget, useComposerReviewTarget, type ComposerReviewTarget } from '../lib/composerReview'
 import { useReviewModels } from '../lib/modelReviewTargets'
+import { stripReviewChips } from '../lib/composerReviewChips'
 import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
@@ -209,7 +210,6 @@ const EMPTY_CONTEXT_USAGE: ContextUsageSnapshot = {
 }
 
 /** Stable empty list — `?? []` in a Zustand selector causes infinite re-renders. */
-const EMPTY_BROWSER_ELEMENTS: BrowserElementAttachment[] = []
 const EMPTY_REFERENCES: ChatReference[] = []
 const NO_ATTACHED_FILES: AttachedFile[] = []
 const NO_SKILLS: ComposerSkill[] = []
@@ -453,13 +453,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   if (warmEmpty && warmEmpty.threadKey !== (activeThreadId ?? '__blank__')) warmEmptyLeft.current = true
   const continuesWarmEmpty = warmEmpty !== null && !warmEmptyLeft.current
   useEffect(() => { if (!sidePanel) endWarmEmptyView() }, [sidePanel])
-  const browserElements = usePane(
-    (s) =>
-      s.browserElementAttachmentsByThread[s.activeThreadId ?? '__standalone__'] ??
-      EMPTY_BROWSER_ELEMENTS
-  )
-  const removeBrowserElement = usePane((s) => s.removeBrowserElementAttachment)
-  const clearBrowserElements = usePane((s) => s.clearBrowserElementAttachments)
 
   const input = usePane(
     (s) => s.composerDrafts[s.activeThreadId ?? '__blank__'] ?? ''
@@ -1195,11 +1188,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [profileReady, defaultModeKnown, refreshSelection, settingsRetry])
 
   const buildMessageContent = useCallback((): string => {
-    const raw = buildComposerMessageContent(input, attachedFiles, voiceMessages, browserElements, references)
+    const raw = buildComposerMessageContent(input, attachedFiles, voiceMessages, references)
     // An inline `@skill` token rides in the typed text: strip it, the skill
     // travels as the per-message mode override instead.
     return removeInlineSkillToken(raw, enabledSkills)
-  }, [attachedFiles, browserElements, enabledSkills, input, voiceMessages, references])
+  }, [attachedFiles, enabledSkills, input, voiceMessages, references])
 
   useEffect(() => {
     const draft = buildMessageContent()
@@ -1253,7 +1246,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const currentThreadId = pane.getState().activeThreadId
     clearComposerDraft(currentThreadId)
     clearComposerReferences(currentThreadId)
-    clearBrowserElements(currentThreadId)
     setComposerWorkspaceDraft(currentThreadId)
     // Clear the media bucket currently on screen (may still be `__blank__` while a
     // first-send thread is being created).
@@ -1273,9 +1265,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     setAttachedFilesState([])
     setVoiceMessagesState([])
-    clearBrowserElements(activeThreadId)
     clearComposerReferences(activeThreadId)
-  }, [releaseComposerUrls, activeThreadId, clearBrowserElements, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane, flushComposerDraft])
+  }, [releaseComposerUrls, activeThreadId, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane, flushComposerDraft])
 
   const sendMessage = useCallback(
     async (
@@ -1319,8 +1310,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ) => {
       const routed = options?.routed?.files.length ? options.routed : undefined
       if (!content && !(images && images.length) && !routed) return
-      // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
-      if (targetThreadId) useThreadBrowserStore.getState().answered(targetThreadId)
 
       setConnectionFailed(false)
       setSendError(null)
@@ -1815,6 +1804,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     },
     fork: async (threadId) => { await window.mousse.threads.fork(threadId) },
+    sideChat: async (threadId, question) => { if (await startSideChat(threadId, question)) openSurface('sideChats') },
+    sideChatsShown: !sidePanel,
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
     openRename: (threadId) => !window.dispatchEvent(new CustomEvent('mousse:rename-thread', { detail: { threadId }, cancelable: true })),
@@ -1831,6 +1822,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (sidePanel || !workspaceReady || !selectionRead) return
     if (pane.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
+  // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
+  // given goes as its first message, the draft it opened with.
+  useEffect(() => {
+    if (!sidePanel || !activeThreadId || !workspaceReady || !selectionRead) return
+    const start = takeSideChatStart(activeThreadId)
+    if (!start) return
+    setReplyFocusKey((count) => count + 1)
+    if (start.send) void handleSendRef.current?.()
+  }, [workspaceReady, selectionRead, activeThreadId, sidePanel])
   /**
    * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
@@ -1847,12 +1847,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!threadId || !target || reviewSendingRef.current) return
     const refuse = (message: string) =>
       updateComposerReviewTarget(threadId, (current) => ({ ...current, refusal: { code: 'not_sent', message, remedy: null } }))
-    if (attachedFiles.length || voiceMessages.length || browserElements.length || references.length) {
+    if (attachedFiles.length || voiceMessages.length || references.length) {
       refuse('A review takes text only. Remove the attachments, or remove the review to send them here.')
       return
     }
     const draft = storedDraft(threadId)
-    const prompt = buildComposerMessageContent(draft, [], [])
+    // The review chip names who reviews; it is not part of what they are asked.
+    const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
     reviewSendingRef.current = true
     try {
       const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
@@ -1975,7 +1976,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       ? pendingThreadRow({
         profileId,
         text: draft,
-        attached: attachedFiles.length > 0 || voiceMessages.length > 0 || browserElements.length > 0 || references.length > 0,
+        attached: attachedFiles.length > 0 || voiceMessages.length > 0 || references.length > 0,
         shown: activeThread,
         reuses: Boolean(activeThread) && !composerCreatesThread(activeThread, workspace),
         workspace,
@@ -1986,7 +1987,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       addPendingThreadRow(pendingRow)
       // The message shows in the transcript in the same frame, under Working (from the click) and Starting…, while its
       // thread is made and set up. Its files and images join it when the send paints it with them.
-      const shown = removeInlineSkillToken(buildComposerMessageContent(draft, [], voiceMessages, browserElements), enabledSkills).trim()
+      const shown = removeInlineSkillToken(buildComposerMessageContent(draft, [], voiceMessages), enabledSkills).trim()
       if (shown) {
         firstPrompt = { id: `optimistic:${crypto.randomUUID()}`, at: new Date(pendingRow.at).toISOString(), taken: false }
         pane.getState().addMessage({ id: firstPrompt.id, role: 'user', content: shown, timestamp: firstPrompt.at })
@@ -2041,7 +2042,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (pane.getState().profileId !== resolutionProfile || pane.getState().activeThreadId !== resolutionThread) return
     let text = removeInlineSkillToken(
-      buildComposerMessageContent(draft, pathFiles, voiceMessages, browserElements, resolvedReferences, filePaths, pastedTexts),
+      buildComposerMessageContent(draft, pathFiles, voiceMessages, resolvedReferences, filePaths, pastedTexts),
       enabledSkills
     )
     // The service refuses a longer message with a raw error; say what to do instead.
@@ -2055,7 +2056,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
     // Composer commands run here before they can become an ordinary agent prompt
     // (`lib/slashCommands.ts`). The usage dialog intentionally contains every configured provider.
-    const attached = images.length > 0 || attachedFiles.length > 0 || voiceMessages.length > 0 || browserElements.length > 0 || resolvedReferences.length > 0
+    const attached = images.length > 0 || attachedFiles.length > 0 || voiceMessages.length > 0 || resolvedReferences.length > 0
     const command = await runSlashCommand(trimmed, slashCommandEnv(attached))
     // A command's earlier answer (`/goal` alone) is about what was true then.
     if (command) setCommandInfo(null)
@@ -2255,8 +2256,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         store.clearComposerDraft(activeThreadId)
         references.forEach((reference) => store.addComposerReference(thread.id, reference))
         store.clearComposerReferences(activeThreadId)
-        browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
-        store.clearBrowserElementAttachments(activeThreadId)
         store.setComposerWorkspaceDraft(activeThreadId)
         mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
         mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
@@ -2381,7 +2380,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const media = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
         mediaByThreadRef.current[key] = { files: [...attachedFiles, ...media.files], voice: [...voiceMessages, ...media.voice] }
       }
-      browserElements.forEach((element) => state.addBrowserElementAttachment(targetThreadId, element))
       resolvedReferences.forEach((reference) => state.addComposerReference(targetThreadId, reference))
       restoreReply()
     }
@@ -2725,6 +2723,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A thread whose transcript is still loading is not empty: it shows the plain chat (no headline, logo or glow) until it lands.
   // A subagent thread is never the new-chat empty screen either.
   const newChatAnimations = usePane((s) => s.newChatAnimations)
+  // A native subagent's page over this chat (`NativeSubagentPage`), where the side panel could not show it.
+  const nativeCovering = useNativeSubagentViewStore((state) => !sidePanel && Boolean(nativeSubagentOverChat(state.open, activeThreadId)))
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
   const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
@@ -2798,6 +2798,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   return (
     <div ref={chatRef} data-mousse="chat" className={`chat${emptyThread ? ' chat--empty' : ''}`} data-new-chat-motion={emptyThread && !newChatAnimations ? 'off' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      {/* While a native subagent's page covers the chat, what it covers is out of reach: its selection offers no
+          actions over the page, and focus cannot land in it. */}
+      <div style={{ display: 'contents' }} inert={nativeCovering || undefined}>
       {!sidePanel && <>
         <ChatWallpaper />
         {emptyThread && newChatAnimations && <AmbientGlow since={continuesWarmEmpty ? warmEmpty.since : undefined} />}
@@ -2995,8 +2998,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               messageLimit={MMS_PROTOCOL_MAX_TEXT_LENGTH}
               voiceMessages={composerHeld ? NO_VOICE_MESSAGES : voiceMessages}
               onVoiceMessagesChange={setVoiceMessages}
-              browserElements={composerHeld ? EMPTY_BROWSER_ELEMENTS : browserElements}
-              onRemoveBrowserElement={(id) => removeBrowserElement(activeThreadId, id)}
               references={composerHeld ? EMPTY_REFERENCES : references}
               onAddReference={addResolvedReference}
               onRemoveReference={(id) => removeComposerReference(activeThreadId, id)}
@@ -3106,9 +3107,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       </SecretSharesContext.Provider>
       </SecretCardsElsewhereContext.Provider>
       </SecretRequestActionsContext.Provider>
-      {/* The agent's browser, live over the transcript while it has one open: here, or on the thread's computer. */}
-      {!sidePanel && activeThreadId && !emptyThread && <ThreadBrowserPreview key={activeThreadId} threadId={activeThreadId} remote={isQualifiedId(activeThreadId)} area={chatRef} composer={inputAreaRef} />}
-      <NativeSubagentPage threadId={activeThreadId} />
+      </div>
+      {/* A side column's thread is not the one a native subagent's page belongs over. */}
+      {!sidePanel && <NativeSubagentPage threadId={activeThreadId} />}
     </div>
   )
 }

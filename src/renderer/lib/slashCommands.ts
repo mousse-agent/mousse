@@ -1,6 +1,6 @@
 import { COMPOSER_COMMANDS, parseComposerCommand, type ComposerCommandDef } from '../../shared/composerCommands'
 import type { OrchestratorSteerResult } from '../../shared/types'
-import { ipcErrorLine } from './errorText'
+import { ipcErrorLine, nothingToForkLine } from './errorText'
 import { parseSecform, type SecformSpec } from '../../shared/secform'
 
 /** What the composer has and can do when a command runs. Every action is passed in, so handlers stay testable. */
@@ -19,6 +19,13 @@ export interface SlashCommandEnv {
   clearContext(threadId: string): Promise<void>
   compact(threadId: string, focus?: string): Promise<void>
   fork(threadId: string): Promise<void>
+  /**
+   * Makes a side chat of the thread and shows it in the side panel, its box focused; `question` goes as its first
+   * message. Nothing reaches the thread.
+   */
+  sideChat(threadId: string, question?: string): Promise<void>
+  /** The side panel shows this composer's thread's side chats: false in a composer that is itself in the side panel. */
+  sideChatsShown: boolean
   rename(threadId: string, title: string): Promise<void>
   /** Opens the thread's rename box; false when none is on screen. */
   openRename(threadId: string): boolean
@@ -131,6 +138,23 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
       needsThread: true,
       run: async (_argument, env) => {
         await env.fork(env.threadId!)
+        return DONE
+      }
+    },
+    {
+      def: def('sidechat'),
+      needsThread: true,
+      // A side chat forks the last finished turn: a running one goes on untouched.
+      duringTurn: true,
+      run: async (argument, env) => {
+        if (!env.sideChatsShown) return refused('Open this thread in the main view to start a side chat.')
+        try {
+          await env.sideChat(env.threadId!, argument || undefined)
+        } catch (error) {
+          const line = nothingToForkLine(error, env.turnActive)
+          if (line) return refused(line)
+          throw error
+        }
         return DONE
       }
     },

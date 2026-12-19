@@ -1,5 +1,3 @@
-import { zoomKey } from '../browser/watchedBrowserZoom'
-
 /**
  * The keys of a file viewer, pure so they can be checked without a window: Control (Command on a Mac) with + or =, -
  * and 0 zoom the file; F turns full screen on and off; Escape leaves full screen.
@@ -14,7 +12,13 @@ export const isMacPlatform = (): boolean =>
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 /** The zoom key pressed, if any: Control on Windows and Linux, Command on a Mac, as the app's own zoom keys. */
-export const viewerZoomKey = (event: KeyLike, mac = isMacPlatform()): ViewerZoomKey | undefined => zoomKey(event, mac)
+export function viewerZoomKey(event: KeyLike, mac = isMacPlatform()): ViewerZoomKey | undefined {
+  if (!(mac ? event.metaKey : event.ctrlKey) || event.altKey) return undefined
+  if (event.code === 'Equal' || event.code === 'NumpadAdd' || event.key === '+' || event.key === '=') return 'in'
+  if (event.code === 'Minus' || event.code === 'NumpadSubtract' || event.key === '-') return 'out'
+  if (event.code === 'Digit0' || event.code === 'Numpad0' || event.key === '0') return 'reset'
+  return undefined
+}
 
 /** Whether a key press belongs to a text field or the code editor, which keep their own keys. */
 export function typingTarget(target: EventTarget | null | undefined): boolean {

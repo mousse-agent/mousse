@@ -144,6 +144,8 @@ export class AcpAdapter implements ProviderAdapter {
         orchestrationInstructions: host.bridge?.sessionInstructions || undefined,
         ...(host.bot ? { bot: true as const, botAuthority: host.bot } : {}),
         ...(input.child && !host.bot ? { delegated: true as const } : {}),
+        // A read-only subagent: every turn says so, so a change of the thread's access applies from its next turn.
+        ...(input.child?.readOnly && !host.bot ? { readOnlyChild: true as const } : {}),
         ...(host.bridge?.permission ? { prompter: host.bridge.permission } : {}),
         // Queued messages: read only once the prompt that carries them reached the agent, handed back otherwise.
         delivery: ctl.delivery,

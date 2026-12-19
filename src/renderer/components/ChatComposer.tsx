@@ -5,10 +5,20 @@ import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } 
 import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
 import { ComposerAskHint, ComposerReviewBar } from './ComposerReviewBar'
 import { ReviewAccountRowContent, ReviewModelRowContent, reviewMenuRows, reviewRowPick, reviewRowPickable, reviewModelDetail, type ReviewMenuRow } from './ReviewModelMenu'
-import { COMPOSER_REVIEW_EVENT, REVIEW_COMPOSER_ATTRIBUTE, findModelMentionAtCaret, parseAskDraft, type ComposerReviewDetail, type ComposerReviewTarget } from '../lib/composerReview'
-import type { ReviewModel, ReviewPick } from '../lib/modelReviewTargets'
+import { COMPOSER_REVIEW_EVENT, REVIEW_COMPOSER_ATTRIBUTE, findModelMentionAtCaret, parseAskDraft, targetPick, type ComposerReviewDetail, type ComposerReviewTarget } from '../lib/composerReview'
+import { noteReviewEffort, reviewAccountOf, reviewPickFor, type ReviewModel, type ReviewPick } from '../lib/modelReviewTargets'
+import {
+  REVIEW_CHIP_HEAD,
+  findReviewChips,
+  plainOrphanReviewChips,
+  plainReviewChips,
+  registerReviewChip,
+  reviewChipParts,
+  reviewChipRegistry,
+  reviewChipRemoval,
+  syncReviewChips
+} from '../lib/composerReviewChips'
 import type {
-  BrowserElementAttachment,
   FileSearchResponse,
   SkillChatMode
 } from '../../shared/types'
@@ -37,11 +47,9 @@ import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, Menti
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
 import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
 import { useThreadSendMode } from '../lib/sendMode'
-import { BrowserElementPill } from './BrowserElementPill'
 import { FileAttachment } from '../chat/components/agent-elements/input/file-attachment'
 import { viewKindForPath } from '../utils/fileEditor'
 import { ImageGalleryProvider } from '../chat/components/agent-elements/image-gallery'
-import { formatBrowserElementBlock } from '../utils/messageAttachments'
 import { compactBitmap } from '../lib/pastedBitmap'
 import { dataTransferFiles, isBitmapStandIn, nameDataTransferFiles, withClipboardOriginal } from '../utils/imageAttachments'
 import { fileAttachments } from '../lib/composerFilePaths'
@@ -240,8 +248,6 @@ export interface ChatComposerProps {
   onAttachedFilesChange: (files: AttachedFile[]) => void
   voiceMessages: VoiceMessage[]
   onVoiceMessagesChange: (voices: VoiceMessage[]) => void
-  browserElements?: BrowserElementAttachment[]
-  onRemoveBrowserElement?: (id: string) => void
   references?: ChatReference[]
   /** Without it the composer takes no references: a dragged chat or thread is not dropped here (see `dropThreadsAsLinks`). */
   onAddReference?: (reference: ChatReference) => void | Promise<void>
@@ -451,8 +457,6 @@ export function ChatComposer({
   onAttachedFilesChange,
   voiceMessages,
   onVoiceMessagesChange,
-  browserElements = [],
-  onRemoveBrowserElement = () => {},
   references = [],
   onAddReference,
   dropThreadsAsLinks = false,
@@ -793,10 +797,14 @@ export function ChatComposer({
   const attachmentChips = useMemo(() => findAttachmentChips(input, attachmentChipRegistry()), [input])
   // Bot chips: a bot tagged with `@`, its face and name at its place (`lib/composerBotChips.ts`).
   const botChips = useMemo(() => findBotChips(input, botChipRegistry()), [input])
-  // Every chip that edits as one character: thread chips, attachment chips and bot chips.
+  // The review chip: the model the next message goes to as a review, where it was tagged (`lib/composerReviewChips.ts`).
+  const reviewChips = useMemo(() => findReviewChips(input, reviewChipRegistry()), [input])
+  // Every chip that edits as one character: thread chips, attachment chips, bot chips and the review chip.
   const atomicChips = useMemo(
-    () => (attachmentChips.length || botChips.length ? [...threadChips, ...attachmentChips, ...botChips].sort((a, b) => a.index - b.index) : threadChips),
-    [threadChips, attachmentChips, botChips]
+    () => (attachmentChips.length || botChips.length || reviewChips.length
+      ? [...threadChips, ...attachmentChips, ...botChips, ...reviewChips].sort((a, b) => a.index - b.index)
+      : threadChips),
+    [threadChips, attachmentChips, botChips, reviewChips]
   )
   // Thread links become their chips, then the tags of the bots this composer offers become theirs.
   const chipLinks = (text: string, within?: { start: number; end: number }) => {
@@ -826,7 +834,7 @@ export function ChatComposer({
   const [chipHover, setChipHover] = useState<ChipHit | null>(null)
   const chipPressRef = useRef<ChipHit | null>(null)
 
-  const hasAttachments = attachedFiles.length > 0 || voiceMessages.length > 0 || browserElements.length > 0 || references.length > 0
+  const hasAttachments = attachedFiles.length > 0 || voiceMessages.length > 0 || references.length > 0
   const rowHasImages = attachedFiles.some((attached) => attached.previewUrl !== undefined && !attachmentStatus?.get(attached.id)?.noPreview)
   const trimmedInput = removeInlineSkillToken(input, skillsPickerDisabled ? [] : enabledSkills).trim()
   const skillsPickerQuery = skillsPickerDisabled ? null : parseSkillsPickerQuery(input)
@@ -942,7 +950,14 @@ export function ChatComposer({
   const askKey = askParsed ? `${draftKey ?? ''}\0${askParsed.word}` : null
   const [askDismissed, setAskDismissed] = useState<string | null>(null)
   const [askAccount, setAskAccount] = useState<{ key: string; pick: ReviewPick } | null>(null)
-  const askPick = askParsed ? (askAccount && askAccount.key === askKey ? askAccount.pick : askParsed.pick) : null
+  // A level typed after an account was picked still holds, where that account offers it.
+  const askPick = askParsed
+    ? askAccount && askAccount.key === askKey
+      ? askParsed.effort && reviewAccountOf(review?.models ?? [], askAccount.pick)?.account.efforts.includes(askParsed.effort)
+        ? { ...askAccount.pick, effort: askParsed.effort }
+        : askAccount.pick
+      : askParsed.pick
+    : null
   useEffect(() => {
     if (askAccount && askAccount.key !== askKey) setAskAccount(null)
   }, [askAccount, askKey])
@@ -952,12 +967,21 @@ export function ChatComposer({
     if (askDismissKey === null || askDismissKey !== askDismissed) setAskDismissed(null)
   }, [askDismissKey, askDismissed])
   const askShown = askParsed !== null && askPick !== null && askDismissed !== askDismissKey && !pickerOpen
+  // Tab on "ask <model> …": the opening becomes the model's chip and a space, and the caret stays in what it is asked
+  // (right after the chip when nothing more was typed, so Backspace takes it straight back).
   const acceptAsk = () => {
     if (!askParsed || !askPick || !review) return
+    const value = input
     const rest = askParsed.rest.replace(/^\s+/, '')
+    const restStart = value.length - rest.length
+    const token = registerReviewChip(askPick)
+    const node = composerInputRef.current
+    const caretWas = node && node.value === value ? node.selectionEnd : value.length
+    const caret = token.length + 1 + Math.max(0, caretWas - restStart)
+    if (askParsed.effort) noteReviewEffort(askPick.instanceId, askPick.model, askParsed.effort)
+    replaceDraft(value, `${token} ${rest}`, caret)
     review.onPick(askPick)
     setAskAccount(null)
-    commitEdit({ value: rest, caret: rest.length })
   }
   const canSend =
     (trimmedInput.length > 0 || hasAttachments || Boolean(reviewTarget)) &&
@@ -1408,7 +1432,8 @@ export function ChatComposer({
   }
 
   // Put `text` over `start`..`end` as typing would, so undo takes it back; without the editing command, as `commitEdit`.
-  const editRange = (node: HTMLTextAreaElement, start: number, end: number, text: string) => {
+  // The caret goes after `text`, or to `caret`.
+  const editRange = (node: HTMLTextAreaElement, start: number, end: number, text: string, caret?: number) => {
     node.setSelectionRange(start, end)
     selfEditRef.current = true
     let done = false
@@ -1417,14 +1442,38 @@ export function ChatComposer({
     } finally {
       selfEditRef.current = false
     }
-    if (!done) commitEdit({ value: node.value.slice(0, start) + text + node.value.slice(end), caret: start + text.length })
+    if (!done) commitEdit({ value: node.value.slice(0, start) + text + node.value.slice(end), caret: caret ?? start + text.length })
+    else if (caret !== undefined) {
+      node.setSelectionRange(caret, caret)
+      setCaret(caret, node.value)
+    }
   }
 
-  // Text put in from outside (a draft kept across a restart) may hold chips whose attachments are gone: they read as
-  // their plain names.
+  // `value`, the text as it is, made `next` as one edit undo takes back (only the stretch that changed is replaced), the
+  // caret at `caret`. A box without focus takes it first; one not shown just gets the text.
+  const replaceDraft = (value: string, next: string, caret: number) => {
+    const node = composerInputRef.current
+    if (!node || !isShown(node)) {
+      onInputChange(next)
+      return
+    }
+    if (node.value !== value) {
+      commitEdit({ value: next, caret })
+      return
+    }
+    if (document.activeElement !== node) node.focus()
+    let head = 0
+    while (head < value.length && head < next.length && value[head] === next[head]) head += 1
+    let tail = 0
+    while (tail < value.length - head && tail < next.length - head && value[value.length - 1 - tail] === next[next.length - 1 - tail]) tail += 1
+    editRange(node, head, value.length - tail, next.slice(head, next.length - tail), caret)
+  }
+
+  // Text put in from outside (a draft kept across a restart) may hold chips whose attachments, or whose review model's
+  // token, are gone: they read as their plain names.
   useLayoutEffect(() => {
-    if (input === nativeValueRef.current || !input.includes(ATTACHMENT_CHIP_HEAD)) return
-    const plain = plainOrphanChips(input, attachmentChipRegistry())
+    if (input === nativeValueRef.current || (!input.includes(ATTACHMENT_CHIP_HEAD) && !input.includes(REVIEW_CHIP_HEAD))) return
+    const plain = plainOrphanReviewChips(plainOrphanChips(input, attachmentChipRegistry()), reviewChipRegistry())
     if (plain !== input) onInputChange(plain)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the text changes
   }, [input])
@@ -1533,11 +1582,12 @@ export function ChatComposer({
     const node = event.currentTarget
     const range = rangeOverChips(atomicChips, node.selectionStart, node.selectionEnd)
     const selected = node.value.slice(range.start, range.end)
-    const text = expandComposerAttachmentChips(expandComposerBotChips(expandComposerThreadChips(selected)), (entry) => entry.name)
+    const text = expandComposerAttachmentChips(expandComposerBotChips(expandComposerThreadChips(plainReviewChips(selected))), (entry) => entry.name)
     if (text === selected) return
     event.preventDefault()
     event.clipboardData.setData('text/plain', text)
-    if (findAttachmentChips(selected, attachmentChipRegistry()).length > 0) event.clipboardData.setData(COMPOSER_TEXT_MIME, selected)
+    // Pasted back here, attachment chips stay; the review chip is its words, so a draft never holds a second one.
+    if (findAttachmentChips(selected, attachmentChipRegistry()).length > 0) event.clipboardData.setData(COMPOSER_TEXT_MIME, plainReviewChips(selected))
     if (cut && !disabled) editRange(node, range.start, range.end, '')
   }
 
@@ -1580,13 +1630,26 @@ export function ChatComposer({
   const pickMention = (item: ComposerMention | undefined) => {
     if (!item || !mentionQuery || composingRef.current) return
     const range = { index: mentionQuery.index, end: Math.min(Math.max(caret, 0), input.length) }
-    // A model (or one of its accounts) becomes the review target; its `@query` goes from the text.
+    // A model (or one of its accounts) becomes the review target: its chip goes in place of the `@query`, with a space
+    // after it unless the text goes on with one, and any other review chip goes, as one edit (a draft names one model).
     if (item.kind === 'model') {
       const pick = reviewRowPickable(item.row) ? reviewRowPick(item.row) : null
       if (!pick || !review) return
-      const edit = applyMentionPick(input, range, '')
-      const value = edit.caret === 0 ? edit.value.replace(/^\s+/, '') : edit.value
-      commitEdit({ value, caret: edit.caret })
+      // A level named in the query (`@opus:xhigh`) is remembered as one picked from the level list is.
+      if (item.row.kind === 'model' && item.row.match.effort && pick.effort) noteReviewEffort(pick.instanceId, pick.model, pick.effort)
+      const token = registerReviewChip(pick)
+      const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
+      let next = input.slice(0, range.index) + token + gap + input.slice(range.end)
+      let caretAt = range.index + token.length + gap.length
+      const moved = next.length - input.length
+      for (const span of [...reviewChips].reverse()) {
+        if (span.index < range.end && span.index + span.length > range.index) continue
+        const at = span.index >= range.end ? span.index + moved : span.index
+        const cut = reviewChipRemoval(next, at, at + span.length)
+        next = next.slice(0, cut.start) + next.slice(cut.end)
+        if (cut.start < caretAt) caretAt -= cut.end - cut.start
+      }
+      replaceDraft(input, next, caretAt)
       review.onPick(pick)
       setSuggestionsDismissed(true)
       setSelectedSuggestion(0)
@@ -1701,6 +1764,61 @@ export function ChatComposer({
     window.addEventListener(COMPOSER_REVIEW_EVENT, onReview)
     return () => window.removeEventListener(COMPOSER_REVIEW_EVENT, onReview)
   }, [])
+  // The review chip and the review target name the same model, one per draft (issue #3496). An edit of the text decides
+  // when the text changed: a chip deleted (Backspace, Delete, a cut, typing over it) removes the target, and one brought
+  // back (Undo, a draft kept across a restart) names its model again, with the reply or text it reviewed when it is the
+  // one just removed. A target changed from outside the text (Review with…, another account or level, ×, a review that
+  // started) decides when it changed: the chip follows where it is, or goes in at the start, as one edit undo takes back.
+  const reviewSyncRef = useRef<{ key: string | null; text: string | null; target: string | null; was?: ComposerReviewTarget }>({ key: null, text: null, target: null })
+  const removedReviewRef = useRef<{ key: string; token: string; target: ComposerReviewTarget } | null>(null)
+  const reviewOn = review !== undefined
+  useEffect(() => {
+    const current = reviewRef.current
+    if (!current) {
+      reviewSyncRef.current = { key: null, text: null, target: null }
+      return
+    }
+    const key = draftKey ?? ''
+    const target = current.target
+    const targetToken = target ? registerReviewChip(target) : null
+    const textToken = (reviewChips.find((span) => span.token === targetToken) ?? reviewChips[0])?.token ?? null
+    const prev = reviewSyncRef.current
+    reviewSyncRef.current = { key, text: textToken, target: targetToken, ...(target ? { was: target } : {}) }
+    if (textToken === targetToken && reviewChips.length <= 1) return
+    // A draft just shown (another thread, a composer mounted again): a chip it holds names the target when there is none.
+    const textDecides = prev.key !== key
+      ? textToken !== null && targetToken === null
+      : textToken !== prev.text && targetToken === prev.target
+    if (textDecides) {
+      if (textToken === null) {
+        if (prev.text && target) removedReviewRef.current = { key, token: prev.text, target }
+        current.onRemove()
+        return
+      }
+      const removed = removedReviewRef.current
+      if (removed?.key === key && removed.token === textToken) {
+        removedReviewRef.current = null
+        const { anchor, excerpt } = removed.target
+        current.onPick(targetPick(removed.target), { ...(anchor ? { anchor } : {}), ...(excerpt ? { excerpt } : {}) })
+      } else {
+        current.onPick(reviewPickFor(current.models, reviewChipRegistry().get(textToken)!))
+      }
+      return
+    }
+    if (!targetToken && prev.was && textToken) removedReviewRef.current = { key, token: textToken, target: prev.was }
+    // After this commit, as an edit of its own (`replaceDraft`), from the text and target as they are by then.
+    requestAnimationFrame(() => {
+      const node = composerInputRef.current
+      const latest = reviewRef.current
+      if (!node || !latest) return
+      const value = node.value
+      const token = latest.target ? registerReviewChip(latest.target) : null
+      const edit = syncReviewChips(value, findReviewChips(value, reviewChipRegistry()), token, node.selectionEnd)
+      if (edit) replaceDraft(value, edit.value, edit.caret)
+    })
+    // Runs when the text's chips, the target or the draft change; the callbacks are read from `reviewRef`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewOn, review?.target, reviewChips, draftKey])
   useEffect(() => {
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail
@@ -1739,13 +1857,14 @@ export function ChatComposer({
       end: span.index + span.length,
       look: mentionBots?.find((bot) => bot.id === span.botId)?.look
     }))
+    const reviews = reviewChips.map((span) => ({ start: span.index, end: span.index + span.length }))
     return (
       <>
-        {renderMarkdownBackdrop(input, chip, quotes, threads, attachments, bots)}
+        {renderMarkdownBackdrop(input, chip, quotes, threads, attachments, bots, reviews)}
         {input.endsWith('\n') ? '\u200B' : null}
       </>
     )
-  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, mentionBots, chipHover])
+  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
   // typing would: through insertText, so undo and the input event stay native.
@@ -1878,12 +1997,6 @@ export function ChatComposer({
       setAskDismissed(askDismissKey)
       return
     }
-    // The review target sits before the text: Backspace at the very start removes it, as it would a chip.
-    if (reviewTarget && review && e.key === 'Backspace' && unmodified && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
-      e.preventDefault()
-      review.onRemove()
-      return
-    }
     // Enter with a review target starts the review whatever the send mode or chord (Shift+Enter still breaks the line):
     // it never queues or steers a turn, not even the empty-composer "send the queued message now" chord.
     if (reviewTarget && e.key === 'Enter' && !e.shiftKey && !composingRef.current) {
@@ -1898,12 +2011,22 @@ export function ChatComposer({
       const node = e.currentTarget
       const { selectionStart: start, selectionEnd: end } = node
       if (start === end && (e.key === 'Backspace' || e.key === 'Delete')) {
-        const chip = threadChipAtEdge(atomicChips, start, e.key)
+        // The review chip goes with the space put in after it, from right after that space too: Backspace just after a
+        // pick takes the pick back.
+        const reviewChip = e.key === 'Backspace' && node.value[start - 1] === ' '
+          ? reviewChips.find((span) => span.index + span.length === start - 1)
+          : undefined
+        const chip = threadChipAtEdge(atomicChips, start, e.key) ?? reviewChip
         if (chip) {
           e.preventDefault()
-          // An attachment chip goes with one of the spaces put in beside it.
+          // An attachment chip goes with one of the spaces put in beside it, and so does the review chip.
           const value = node.value
           const end = chip.index + chip.length
+          if ('pick' in chip) {
+            const cut = chip === reviewChip ? { start: chip.index, end: start } : reviewChipRemoval(value, chip.index, end)
+            editRange(node, cut.start, cut.end, '')
+            return
+          }
           const spaced = 'key' in chip && value[end] === ' ' && (chip.index === 0 || /\s/.test(value[chip.index - 1]!))
           editRange(node, chip.index, spaced ? end + 1 : end, '')
           return
@@ -1939,11 +2062,6 @@ export function ChatComposer({
     if (e.key === 'Backspace' && input.length === 0 && references.length > 0) {
       e.preventDefault()
       removeReference(references[references.length - 1].id)
-      return
-    }
-    if (e.key === 'Backspace' && input.length === 0 && browserElements.length > 0) {
-      e.preventDefault()
-      onRemoveBrowserElement(browserElements[browserElements.length - 1].id)
       return
     }
     const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
@@ -2138,11 +2256,13 @@ export function ChatComposer({
             composerInputRef.current?.focus()
           }}
           onRunWithoutReadOnly={review.onRunWithoutReadOnly}
+          focusInput={() => composerInputRef.current?.focus()}
         />
       ) : review && askShown && askPick ? (
         <ComposerAskHint
           pick={askPick}
           models={review.models}
+          {...(askParsed?.effort ? { effort: askParsed.effort } : {})}
           onAccept={() => {
             acceptAsk()
             composerInputRef.current?.focus()
@@ -2198,13 +2318,6 @@ export function ChatComposer({
             </ImageGalleryProvider>
             {references.map((reference) => (
               <ChatReferencePill key={reference.id} reference={reference} tile={rowHasImages} onRemove={() => removeReference(reference.id)} />
-            ))}
-            {browserElements.map((element) => (
-              <BrowserElementPill
-                key={element.id}
-                element={element}
-                onRemove={() => onRemoveBrowserElement(element.id)}
-              />
             ))}
             {voiceMessages.map(({ id, duration }) => (
               <div key={id} className="composer-attachment-pill composer-attachment-pill-voice">
@@ -2514,14 +2627,13 @@ export function buildComposerMessageContent(
   input: string,
   attachedFiles: AttachedFile[],
   voiceMessages: VoiceMessage[],
-  browserElements: BrowserElementAttachment[] = [],
   references: ChatReference[] = [],
   filePaths: ReadonlyMap<string, string> = new Map(),
   pastedTexts: ReadonlyArray<{ name: string; text: string }> = []
 ): string {
   const parts: string[] = []
   const typed = expandComposerAttachmentChips(
-    expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(input))),
+    expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(plainReviewChips(input)))),
     (entry) => sentChipText(entry, attachedFiles, references)
   ).trim()
   if (typed) parts.push(typed)
@@ -2535,10 +2647,6 @@ export function buildComposerMessageContent(
       .map((v) => `Voice message (${formatDuration(v.duration)})`)
       .join(', ')
     parts.push(`[${voiceList}]`)
-  }
-
-  if (browserElements.length) {
-    parts.push(browserElements.map((element) => formatBrowserElementBlock(element)).join('\n\n'))
   }
 
   if (references.length) parts.push(formatChatReferences(references))
@@ -2589,9 +2697,10 @@ function renderMarkdownBackdrop(
   quotes: Array<{ start: number; end: number }> = [],
   threads: Array<{ start: number; end: number; threadId: string; hover: 'chip' | 'close' | null }> = [],
   attachments: Array<{ start: number; end: number; kind: AttachmentChipEntry['kind']; hover: boolean }> = [],
-  bots: Array<{ start: number; end: number; look?: BotLook }> = []
+  bots: Array<{ start: number; end: number; look?: BotLook }> = [],
+  reviews: Array<{ start: number; end: number }> = []
 ): ReactNode[] {
-  const cuts = [...(chip ? [chip.start, chip.end] : []), ...[...quotes, ...threads, ...attachments, ...bots].flatMap((token) => [token.start, token.end])]
+  const cuts = [...(chip ? [chip.start, chip.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
   const nodes: ReactNode[] = []
   for (const span of composerMarkdownSpans(text)) {
     const bounds = [...new Set([span.start, ...cuts.filter((cut) => cut > span.start && cut < span.end), span.end])].sort((a, b) => a - b)
@@ -2602,6 +2711,12 @@ function renderMarkdownBackdrop(
       const bot = bots.find((item) => start >= item.start && end <= item.end)
       if (bot) {
         if (start === bot.start) nodes.push(<ComposerBotChip key={start} token={text.slice(bot.start, bot.end)} look={bot.look} />)
+        continue
+      }
+      // The review chip is drawn whole: `@Model`, and the account beside it quieter.
+      const review = reviews.find((item) => start >= item.start && end <= item.end)
+      if (review) {
+        if (start === review.start) nodes.push(<ComposerReviewChip key={start} token={text.slice(review.start, review.end)} />)
         continue
       }
       // A Reply pill is drawn whole, without Markdown: its reply icon in the token's blank first slot, then the preview.
@@ -2653,6 +2768,19 @@ function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
     <span className="composer-thread-chip composer-bot-chip" style={{ '--tag-colour': BOT_COLOUR_HEX[normalizeBotLook(shown).colour] } as CSSProperties}>
       <span className="composer-chip-slot">{parts.head}<span className="composer-bot-chip-face"><BotFace look={shown} state="idle" size={14} view="head" still /></span></span>
       {parts.rest}
+    </span>
+  )
+}
+
+/** The review chip as the input backdrop draws it, over the token's own glyphs: `@Model`, then the account, quieter. */
+function ComposerReviewChip({ token }: { token: string }) {
+  const parts = reviewChipParts(token)
+  return (
+    <span className="composer-thread-chip composer-review-chip">
+      {parts.head}
+      {parts.model}
+      {parts.account && <span className="composer-thread-chip-computer">{parts.account}</span>}
+      {parts.tail}
     </span>
   )
 }
