@@ -1,29 +1,28 @@
-import { lstat, readdir, realpath, rm, statfs } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { lstat, rm, statfs } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ensureDeps } from './ensure-deps.mjs'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const viteCache = resolve(projectRoot, 'node_modules', '.vite')
-const tempRoot = await realpath(tmpdir())
-const staleBefore = Date.now() - 24 * 60 * 60 * 1_000
-const prefix = 'mousse-browser-eval-'
-let removed = 0
+ensureDeps(projectRoot)
 
-for (const entry of await readdir(tempRoot, { withFileTypes: true })) {
-  if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
-  const candidate = resolve(tempRoot, entry.name)
-  if (dirname(candidate) !== tempRoot) throw new Error(`Refusing unsafe temp path: ${candidate}`)
-  const info = await lstat(candidate)
-  if (info.isSymbolicLink() || info.mtimeMs >= staleBefore) continue
-  await rm(candidate, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
-  removed += 1
-}
-
-if (viteCache !== resolve(projectRoot, 'node_modules/.vite')) {
+const nodeModules = resolve(projectRoot, 'node_modules')
+const viteCache = resolve(nodeModules, '.vite')
+if (dirname(viteCache) !== nodeModules || viteCache !== join(nodeModules, '.vite')) {
   throw new Error(`Refusing unsafe Vite cache path: ${viteCache}`)
 }
-await rm(viteCache, { recursive: true, force: true })
+
+let cleared = false
+try {
+  const info = await lstat(viteCache)
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new Error(`Refusing unsafe Vite cache path (symlink or non-directory): ${viteCache}`)
+  }
+  await rm(viteCache, { recursive: true, force: true })
+  cleared = true
+} catch (error) {
+  if (!error || error.code !== 'ENOENT') throw error
+}
 
 const filesystem = await statfs(projectRoot)
 const freeBytes = Number(filesystem.bavail) * Number(filesystem.bsize)
@@ -32,8 +31,11 @@ const freeBytes = Number(filesystem.bavail) * Number(filesystem.bsize)
 const minimumBytes = 1.25 * 1024 ** 3
 const formatGiB = (bytes) => (bytes / 1024 ** 3).toFixed(2)
 
-console.log(`[prepare-package] Removed ${removed} stale browser evaluation director${removed === 1 ? 'y' : 'ies'}.`)
-console.log('[prepare-package] Cleared the reproducible Vite dependency cache.')
+console.log(
+  cleared
+    ? '[prepare-package] Cleared the reproducible Vite dependency cache.'
+    : '[prepare-package] No Vite dependency cache to clear.'
+)
 console.log(`[prepare-package] ${formatGiB(freeBytes)} GiB free on the packaging drive.`)
 
 if (freeBytes < minimumBytes) {

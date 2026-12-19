@@ -7,7 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Agent notes fold behind the turn summary and group into one expandable row when shown.
+- Markdown checklists now keep normal text styling, nesting, bullets, hanging alignment, and themed checkboxes.
 - Empty Projects sidebar and new chats now offer direct Open folder and Clone repository actions.
+- Worktree cleanup can now remove large ignored dependency and build folders while preserving other ignored files.
 - Computers can reconnect when their clocks differ by up to 30 seconds.
 - Sidebar filter: "All projects" toggles all, Bot picks several bots, and Archived hides unticked projects.
 - In bot chats, a reply quote shows a photo icon and "photo" or "3 photos" instead of the file names.
