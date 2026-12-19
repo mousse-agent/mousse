@@ -73,6 +73,7 @@ function harness(
     deadline?: number
     cacheSettleMs?: number
     botOf?: MergedListsOptions['botOf']
+    launchedBotOf?: MergedListsOptions['launchedBotOf']
     botRowsChanged?: MergedListsOptions['botRowsChanged']
   } = {}
 ) {
@@ -162,6 +163,7 @@ function harness(
       fanOutDeadlineMs: options.deadline ?? 2_000,
       cacheSettleMs: options.cacheSettleMs ?? 50,
       ...(options.botOf ? { botOf: options.botOf } : {}),
+      ...(options.launchedBotOf ? { launchedBotOf: options.launchedBotOf } : {}),
       ...(options.botRowsChanged ? { botRowsChanged: options.botRowsChanged } : {})
     } satisfies MergedListsOptions)
   let lists = make()
@@ -224,6 +226,31 @@ describe('rows of another computer', () => {
     expect(old.archivedAt).toBe(iso(5))
     expect(old).not.toHaveProperty('settledAt')
     expect(rows.find((row) => row.id === h.q('open'))).not.toHaveProperty('archivedAt')
+  })
+})
+
+describe('rows a bot here started there', () => {
+  it("keep naming the bot once their launcher is no longer the bot's, from this computer's launch record, and their changes reach that bot", async () => {
+    let launcherIsBot = true
+    const changed = vi.fn()
+    const h = harness({
+      botOf: (threadId) => (launcherIsBot && threadId === 'chat' ? { botId: 'b1', name: 'Alpha' } : undefined),
+      // This computer's record of launching r1 there (`RemoteLaunchRecord.senderBot`).
+      launchedBotOf: (node, threadId) => (threadId === 'r1' ? { botId: 'b1', name: 'Alpha' } : undefined),
+      botRowsChanged: changed
+    })
+    const row = (name: string) => ({ id: 'r1', name, updatedAt: iso(1), startedFrom: { node: h.self, agent: { thread: 'chat', title: 'Alpha', mode: 'ask' } } })
+    const bot = () => h.lists.threads().find((thread) => thread.id === h.q('r1'))?.startedByBot
+    await h.feed(snapshot([row('Started')], { status: { r1: { state: 'processing' } } }))
+    expect(bot()).toEqual({ botId: 'b1', name: 'Alpha', node: h.self })
+    expect(changed).toHaveBeenLastCalledWith([{ launcherThreadId: 'chat', botId: 'b1' }])
+    // The bot's chat is reset: its old chat thread is no longer the bot's. The row is rebuilt and its status changes.
+    launcherIsBot = false
+    changed.mockClear()
+    await h.feed(snapshot([row('Renamed')], { status: { r1: { state: 'completed' } } }))
+    expect(bot()).toEqual({ botId: 'b1', name: 'Alpha', node: h.self })
+    expect(changed).toHaveBeenCalled()
+    expect(changed.mock.calls.flat(2)).toEqual(expect.arrayContaining([{ launcherThreadId: 'chat', botId: 'b1' }]))
   })
 })
 

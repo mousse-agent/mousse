@@ -849,11 +849,17 @@ export class BridgeProfileService {
       clock: this.clock,
       // A thread a bot here started there names the bot, and its status changes reach the bot's header and list.
       botOf: (threadId) => services.personalBots?.botOf(threadId),
-      botRowsChanged: (launchers) => {
-        // After the lists took the change, so the bot reads the rows and statuses as they are now.
+      // A row whose launcher no longer names a bot (its chat was reset) names the bot this computer recorded launching it.
+      launchedBotOf: (node, threadId) => {
+        const bot = services.runEngine.remoteLaunches.getByRemoteThread(node, threadId)?.senderBot
+        return bot ? { botId: bot.id, name: bot.name } : undefined
+      },
+      botRowsChanged: (rows) => {
+        // After the lists took the change, so the bot reads the rows and statuses as they are now; by the bot the row
+        // names, which is the launcher's bot, or the recorded one once the launcher is no longer a bot's.
         setImmediate(() => {
-          for (const launcher of launchers) {
-            try { services.personalBots?.launchedThreadChanged(launcher) } catch { /* a status never fails the lists */ }
+          for (const { launcherThreadId, botId } of rows) {
+            try { services.personalBots?.launchedThreadChanged(launcherThreadId, undefined, botId) } catch { /* a status never fails the lists */ }
           }
         })
       }

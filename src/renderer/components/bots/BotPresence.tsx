@@ -208,12 +208,12 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const work = bot.work ?? []
   const [now, setNow] = useState(() => Date.now())
   const { active, held, ended } = launchedGroups(bot.threads ?? [], now)
-  // Its threads not archived, listed in the sidebar by "See all", and every one its list shows (`botThreadCount`). A bot
-  // of another computer (`lives`), and a bot here with threads on another computer, are matched to those rows by this
+  // Its threads not archived, listed in the sidebar by "See all": the count is of the rows that button opens. A bot of
+  // another computer (`lives`), and a bot here with threads on another computer, are matched to those rows by this
   // computer's node; the computers read also tell which of its threads run on a computer this one can't reach.
   const otherComputers = useAppStore((s) => s.threads.some((thread) => thread.node !== undefined))
   const self = useSelfNode(Boolean(bot.lives) || otherComputers || Boolean(bot.threads?.some((thread) => isQualifiedId(thread.threadId))))
-  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self, bot.threads))
+  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self))
   const listed = work.length + active.length + held.length + ended.length + allThreads
   const [open, setOpen] = useState(false)
   // Recent unfolded by Show more; every opening starts folded.
