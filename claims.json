@@ -274,6 +274,17 @@
       ],
       "claimedAt": "2026-12-19T04:49:23.434Z",
       "expiresAt": "2026-12-19T10:41:11.571Z"
+    },
+    {
+      "task": "steer-pr2-delivery-controller",
+      "session": "animatrix-k-109cc0",
+      "machine": "animatrix-k",
+      "branch": "steer-pr2-delivery-controller",
+      "paths": [
+        "src/mms/orchestrator/DeliveryController.ts"
+      ],
+      "claimedAt": "2026-12-19T09:05:51.666Z",
+      "expiresAt": "2026-12-19T11:05:51.666Z"
     }
   ]
 }
