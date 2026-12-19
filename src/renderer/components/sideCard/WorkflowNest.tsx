@@ -4,7 +4,8 @@ import type { AgentWorkflowAgent } from '../../../shared/agentWorkflow'
 import { agentWorkflowNote, isAgentWorkflowOver, type AgentWorkflowRun } from '../../chat/adapters/agentWorkflows'
 import { formatElapsed } from '../../chat/components/agent-elements/tools/subagent-card-logic'
 import { useAgentWorkflowViewStore } from '../../stores/agentWorkflowViewStore'
-import { useNativeSubagentViewStore } from '../../stores/nativeSubagentViewStore'
+import { openNativeSubagent } from '../../lib/sideThreadActions'
+import type { ClickModifiers } from '../../lib/sidePanelOpen'
 import { Collapse } from '../ui/Collapse'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { SubagentAvatar } from '../SubagentAvatar'
@@ -40,12 +41,12 @@ function WorkflowAgentRow({ agent, run, threadId, inheritedProvider, now }: { ag
   const tone = running ? 'running' : agent.state === 'done' ? 'done' : agent.state === 'failed' ? 'failed' : 'idle'
   // An agent's log is read where the run writes it: a thread on another computer has it there, not here.
   const readable = Boolean(run.dir) && !isQualifiedId(threadId)
-  const open = () =>
-    readable && useNativeSubagentViewStore.getState().show({
+  const open = (event: ClickModifiers) =>
+    readable && void openNativeSubagent({
       threadId,
       toolCallId: run.id,
       workflowAgent: { agentId: agent.id, dir: run.dir ?? '', label: agent.label, ...(agent.phase ? { phase: agent.phase } : {}), runTitle: run.title }
-    })
+    }, event)
   return (
     <li className="lineage-item">
       <button

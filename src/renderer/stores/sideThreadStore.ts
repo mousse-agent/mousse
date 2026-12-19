@@ -1,6 +1,9 @@
 import { create } from 'zustand'
 import type { Thread } from '../../shared/types'
 import { useAppStore } from './appStore'
+import { nativeSubagentInPanel, useNativeSubagentViewStore, type NativeSubagentView } from './nativeSubagentViewStore'
+import { useNativeSubagents } from '../hooks/useNativeSubagents'
+import { cardTitle } from '../chat/components/agent-elements/tools/subagent-card-logic'
 
 /**
  * Which thread each host shows in its side panel:
@@ -51,8 +54,13 @@ useAppStore.subscribe((state, previous) => {
   if (state.profileId !== previous.profileId) useSideThreadStore.getState().clear()
 })
 
-/** The subagent open beside `parentThreadId`, if any, with its best known title. */
-export function useOpenSubagent(parentThreadId: string | null): { id: string; title: string; thread?: Thread } | undefined {
+/**
+ * The subagent open beside `parentThreadId`, if any, with its best known title: a Mousse subagent's thread, or a native
+ * subagent (`native`, which has no thread).
+ */
+export function useOpenSubagent(parentThreadId: string | null): { id: string; title: string; thread?: Thread; native?: NativeSubagentView } | undefined {
+  const native = useNativeSubagentViewStore((state) => nativeSubagentInPanel(state.open, parentThreadId))
+  const nativeCards = useNativeSubagents(native && !native.workflowAgent ? parentThreadId : null)
   const childId = useSideThreadStore((state) => (parentThreadId ? state.subagentByParent[parentThreadId] : undefined))
   const thread = useAppStore((state) => (childId ? state.threads.find((entry) => entry.id === childId) : undefined))
   const summaryTitle = useAppStore((state) => {
@@ -60,6 +68,11 @@ export function useOpenSubagent(parentThreadId: string | null): { id: string; ti
     const list = state.subagentsByParent[parentThreadId]
     return list?.find((entry) => entry.childThreadId === childId || entry.computer?.ref === childId)?.title
   })
+  if (native) {
+    const card = nativeCards.find((entry) => entry.toolCallId === native.toolCallId)
+    const title = native.workflowAgent?.label || (card ? cardTitle(card) : 'Subagent')
+    return { id: native.workflowAgent ? `${native.toolCallId}\n${native.workflowAgent.agentId}` : native.toolCallId, title, native }
+  }
   if (!childId || !parentThreadId) return undefined
   const title = thread?.name.trim() || summaryTitle?.trim() || 'Subagent'
   return { id: childId, title, ...(thread ? { thread } : {}) }
