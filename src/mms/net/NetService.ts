@@ -514,6 +514,7 @@ export class NetService {
     if (this.state) return this.state
     setAsideKeychainNetwork(this.options.profileDir)
     const db = new NetDatabase({ profileDir: this.options.profileDir, clock: this.clock })
+    let retiredFieldsDropped = false
     try {
       db.transaction(() =>
         db.database.exec(
@@ -528,7 +529,12 @@ export class NetService {
         const parsed = parseProtocolJson(Buffer.from(String(row.value)))
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
           throw new NetError('storage_corrupt')
-        const cfg = parsed as NetConfiguration
+        // Rollout flags (`features`) and `preparedForJoin` were written by earlier releases and never restricted
+        // device access; drop them on load so existing profiles upgrade cleanly.
+        const record = parsed as Record<string, unknown>
+        retiredFieldsDropped = Object.hasOwn(record, 'features') || Object.hasOwn(record, 'preparedForJoin')
+        const { features: _features, preparedForJoin: _preparedForJoin, ...rest } = record
+        const cfg = rest as unknown as NetConfiguration
         if (cfg.v !== 1) throw new NetError('downgrade_unsupported')
         // An unknown setting may restrict access. Refuse it before loading device policy or enabling any transport.
         if (Object.keys(cfg).some((field) => !Object.hasOwn(NET_CONFIGURATION_FIELDS, field)))
@@ -624,6 +630,7 @@ export class NetService {
       // records it as a phone.
       const nodeKinds = new AuthorityNodeKinds(db, this.clock)
       const policy = new SqliteNodePolicy(db, this.clock, (node) => this.kindIn({ identity, enrollment, nodeKinds }, node))
+      if (retiredFieldsDropped) this.writeConfig(db)
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
@@ -965,8 +972,7 @@ export class NetService {
       throw new NetError('disabled', NETWORKING_RESTART_MESSAGE, { details: { reason: 'restart_required' } })
     await this.serial(() => this.init({}))
   }
-  private saveConfig(): void {
-    const { db } = this.runtime()
+  private writeConfig(db: NetDatabase): void {
     const bytes = canonicalJson(this.config)
     db.transaction(() => {
       db.charge(1, bytes.length)
@@ -976,6 +982,9 @@ export class NetService {
         )
         .run(Buffer.from(bytes).toString())
     })
+  }
+  private saveConfig(): void {
+    this.writeConfig(this.runtime().db)
   }
   async start(): Promise<void> {
     if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return

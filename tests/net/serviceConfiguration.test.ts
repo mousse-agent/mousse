@@ -50,9 +50,9 @@ function persisted(path: string) {
 
 it.each([
   ['global bot access', { shareBots: false }],
-  ['network rollout flags', { features: { netBridge: false, netSpaces: true, netBridgeThreads: false } }],
-  ['prepared join flag', { preparedForJoin: true }]
-] as const)('refuses retired %s before activating the network', async (_name, settings) => {
+  ['an unknown setting', { unknownAccessFlag: true }],
+  ['global bot access alongside rollout flags', { shareBots: false, features: { netBridge: true, netSpaces: true } }]
+] as const)('refuses %s before activating the network', async (_name, settings) => {
   const { path } = await profile(settings)
   const before = persisted(path)
   const net = service(path)
@@ -63,6 +63,24 @@ it.each([
   await expect(net.ensureEngineRuntime()).rejects.toMatchObject({ code: 'storage_corrupt' })
   await expect(net.request('net.init', {})).rejects.toMatchObject({ code: 'storage_corrupt' })
   expect(persisted(path)).toEqual(before)
+})
+
+it.each([
+  ['network rollout flags', { features: { netBridge: true, netSpaces: true } }],
+  ['partial network rollout flags', { features: { netBridge: false, netSpaces: true, netBridgeThreads: false } }],
+  ['prepared join flag', { preparedForJoin: true }]
+] as const)('drops retired %s on load and keeps saved device limits intact', async (_name, settings) => {
+  const { path, restricted, granted } = await profile(settings)
+  const net = service(path)
+  await net.start()
+
+  expect(net.status().enabled).toBe(true)
+  expect(net.status().error).toBeUndefined()
+  expect(net.runtime().policy.get(restricted)).toMatchObject({ bots: 'off', editor: false, work: false })
+  expect(net.runtime().policy.get(granted)).toMatchObject({ bots: 'full', editor: true, work: true })
+  const saved = JSON.parse(String(persisted(path).settings?.value)) as Record<string, unknown>
+  expect(saved).not.toHaveProperty('features')
+  expect(saved).not.toHaveProperty('preparedForJoin')
 })
 
 it('restarts with the saved limits of each device', async () => {
