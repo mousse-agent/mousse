@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "agy-silence-waits-on-running-command",
+      "session": "Aeonix-b35f5c",
+      "machine": "Aeonix",
+      "branch": "agy-silence-waits-on-running-command",
+      "paths": [
+        "src/mms/harness/acp/session.ts",
+        "src/mms/harness/acp/quirks.ts"
+      ],
+      "claimedAt": "2026-12-19T04:50:05.278Z",
+      "expiresAt": "2026-12-19T06:50:05.278Z"
+    },
+    {
       "task": "browser-launch-clear-timers",
       "session": "animatrix-k-661856",
       "machine": "animatrix-k",
