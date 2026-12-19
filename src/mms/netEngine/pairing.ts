@@ -83,6 +83,7 @@ export interface PairingPort {
   applyAccess?(node: NodeId, access: AccessPresetFields): void
   /** Whether `endpoint` holds a grant from this computer's Mousse ID account (the helper never removes one here). */
   fromAccount?(endpoint: string): boolean
+  automaticComputers?(): boolean
   /** Whether a level is saved for `node` (a reservation alone is not one). */
   levelSaved?(node: NodeId): boolean
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
@@ -1950,9 +1951,10 @@ export class EnginePairing {
     const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
     const now = Date.now() / 1000
     // Only the helper can attest a computer binding. The optional device directory is for display.
+    const enabled = helper.has('account-computers') && this.port.automaticComputers?.()
     const automatic = new Map<string, string>()
     for (const grant of grants) {
-      if (grant.source === 'account' && typeof grant.computer_binding === 'string' &&
+      if (enabled && grant.source === 'account' && typeof grant.computer_binding === 'string' &&
           /^[a-f0-9]{64}$/.test(grant.computer_binding) && !phones.has(grant.identity) &&
           !(typeof grant.expires_at === 'number' && grant.expires_at <= now))
         automatic.set(grant.identity, grant.computer_binding)
@@ -2031,6 +2033,7 @@ export class EnginePairing {
     const { peers } = this.port
     const row = peers.serving(caller.node)
     if (!row) throw new NetError('forbidden')
+    if (row.computerBinding) throw new NetError('bad_request', 'Mousse ID manages both directions.')
     if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
@@ -2127,7 +2130,7 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.phoneBots)
+    if (deviceKind === 'phone' && row && !row.computerBinding && !row.phoneBots)
       this.port.peers.update(node, { phoneBots: 'pending' })
     this.callerFeatures.set(node, [...features])
     this.port.changed()

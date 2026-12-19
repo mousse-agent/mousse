@@ -75,6 +75,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.unblock',
   // "Accept phone approvals from your other computers" (account trust §16), on or off
   'netEngine.account.acceptShared',
+  'netEngine.account.automaticComputers',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -306,6 +307,8 @@ export interface NetEngineDevice {
    * `managed_by_account`); it is removed from the account in the dashboard.
    */
   fromAccount?: true
+  /** A two-way link authorized by the current Mousse ID account. */
+  automaticComputer?: true
   phoneBotsPending?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
@@ -614,6 +617,7 @@ export const ENGINE_FEATURES = [
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
   'account-shared-allow',
+  'account-computers',
   // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
   'plus-spaces-resolve',
   'plus-spaces-issuers'
@@ -948,6 +952,8 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
+  /** Whether to link other signed-in computers automatically. */
+  automaticComputers?: boolean
   /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
   plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */

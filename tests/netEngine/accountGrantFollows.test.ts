@@ -8,16 +8,22 @@ describe('access under a Plus account grant', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 120_000)
 
-  function computer(name: string): Promise<Computer> {
+  function computer(name: string, devices = fabric): Promise<Computer> {
     const identity = Buffer.from(`endpoint-${name}`).toString('hex')
-    fabric.network.routes.set(identity, [`tcp://192.168.66.${++made}:47100`])
-    fabric.network.ports.set(identity, 47100)
-    return fabric.computer(name)
+    devices.network.routes.set(identity, [`tcp://192.168.66.${++made}:47100`])
+    devices.network.ports.set(identity, 47100)
+    return devices.computer(name)
   }
 
-  it('an automatic computer gets both directions, limited runs and no bots until locally allowed', async () => {
-    const owner = await computer('auto-owner')
-    const caller = await computer('auto-caller')
+  it('an automatic computer gets both directions, limited runs and no bots until locally allowed', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    fabric.network.minor = 2
+    fabric.network.features.push('account-computers')
+    const owner = await computer('auto-owner', fabric)
+    const caller = await computer('auto-caller', fabric)
+    for (const endpoint of [owner.endpoint, caller.endpoint])
+      fabric.network.relayed.set(endpoint, 'relay://relay-eu1.mousse.work:443')
     function allow(host: Computer, peer: Computer, grant: number, binding: string) {
       fabric.network.accountGrants.add(String(grant))
       fabric.network.computerBindings.set(String(grant), binding.repeat(64))
@@ -34,8 +40,15 @@ describe('access under a Plus account grant', () => {
     expect(policy()).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
     expect(rowFor(owner, caller)?.ways).toBeUndefined()
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
-    await fabric.connect(caller, host)
+    // The helper's keeper reports both paths without a desktop pairing or dial.
+    fabric.network.dial(caller.fake!, owner.endpoint)
+    fabric.network.dial(owner.fake!, caller.endpoint)
+    await eventually(() => expect(caller.mms.netEngine.online(host)).toBe(true))
+    await eventually(() => expect(owner.mms.netEngine.online(node)).toBe(true))
+    expect(owner.mms.netEngine.status().devices.find((d) => d.node === node)?.route).toBe('relay')
     const client = caller.mms.netEngine.client(host)
+    // Account access cannot be turned into a permanent outgoing peer by sending pairback.
+    await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
     await expect(client.rpc('bridge.bots.open', {}, { id: newId('rpc'), deadlineMs: 10_000 }))
       .rejects.toMatchObject({ details: { reason: 'bots_off' } })
     const job = owner.mms.scheduled.createJob({
@@ -52,6 +65,13 @@ describe('access under a Plus account grant', () => {
     const next = rowFor(owner, caller)!.localId
     expect(next).not.toBe(node)
     expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    const engine = owner.mms.netEngine
+    expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
+    expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
+    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
+    expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('0')
+    expect(rowFor(owner, caller)).toBeUndefined()
+    expect(engine.online(next)).toBe(false)
   }, 120_000)
 
   /**

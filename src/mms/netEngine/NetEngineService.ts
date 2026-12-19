@@ -551,8 +551,8 @@ export class NetEngineService implements EngineDirectoryPort {
     return { ...(setting ? { setting } : {}), ...(environment ? { environment } : {}) }
   }
 
-  /** The Plus address saves, one at a time: each restart waits for the one before it. */
-  private plusAddressSaves: Promise<unknown> = Promise.resolve()
+  /** Plus settings save one at a time: each restart waits for the one before it. */
+  private plusSettingsSaves: Promise<unknown> = Promise.resolve()
 
   /**
    * Labs → Advanced → Mousse Plus address: saves `text` for this profile (empty clears it) and restarts the helper,
@@ -561,8 +561,8 @@ export class NetEngineService implements EngineDirectoryPort {
    * refused here and nothing changes; so is any change while the environment sets one.
    */
   setPlusAddress(text: string): Promise<void> {
-    const save = this.plusAddressSaves.then(() => this.savePlusAddress(text))
-    this.plusAddressSaves = save.catch(() => undefined)
+    const save = this.plusSettingsSaves.then(() => this.savePlusAddress(text))
+    this.plusSettingsSaves = save.catch(() => undefined)
     return save
   }
 
@@ -587,9 +587,46 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.restartHelper()
   }
 
+  private get automaticComputersPath(): string {
+    return join(this.directory, 'automatic-computers.json')
+  }
+
+  // An unreadable choice must never be taken as permission to reconnect.
+  private automaticComputers(): boolean {
+    if (!this.options.computer) return false
+    try {
+      return JSON.parse(readFileSync(this.automaticComputersPath, 'utf8'))?.on === true
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    }
+  }
+
+  setAutomaticComputers(on: boolean): Promise<void> {
+    const save = this.plusSettingsSaves.then(async () => {
+      if (on === this.automaticComputers()) return
+      atomicWriteJsonSync(this.automaticComputersPath, { on })
+      // Fence existing sessions synchronously. A pending list also rechecks the setting at projection.
+      const started = this.started
+      if (!on && started) {
+        for (const row of started.peers.all()) {
+          if (!row.computerBinding) continue
+          this.teardown(row.localId)
+          this.options.botDeviceAccess?.forgetDevice(row.localId)
+          started.peers.prune(row.localId)
+        }
+      }
+      this.changed()
+      await this.restartHelper()
+    })
+    this.plusSettingsSaves = save.catch(() => undefined)
+    return save
+  }
+
   /** The environment this profile's helper starts with: the service's, with its Plus address (`helperEnv`). */
   helperEnvironment(): NodeJS.ProcessEnv {
-    return helperEnv(process.env, this.plusSetting())
+    const env = helperEnv(process.env, this.plusSetting())
+    env.MOUSSE_NET_ACCOUNT_COMPUTERS = this.automaticComputers() ? '1' : '0'
+    return env
   }
 
   /** Whether the engine is on and serving for this profile now. */
@@ -677,6 +714,7 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         : {}),
       devices: this.devices(),
+      ...(this.helper?.has('account-computers') ? { automaticComputers: this.automaticComputers() } : {}),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       ...this.resetLoses(),
       approvals: [...(this.started?.pairing.pendingApprovals() ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
@@ -2381,6 +2419,7 @@ export class NetEngineService implements EngineDirectoryPort {
           state,
           online,
           ...(row.source === 'account' ? { fromAccount: true as const } : {}),
+          ...(row.computerBinding ? { automaticComputer: true as const } : {}),
           ...(row.phoneBots
             ? { deviceKind: 'phone' as const, ...(row.invitation ? { phoneInvitation: row.invitation } : {}) }
             : {}),
@@ -2819,6 +2858,7 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       fromAccount: (endpoint) => peers.byEndpoint(endpoint)?.source === 'account',
+      automaticComputers: () => this.automaticComputers(),
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         const current = peers.get(to)

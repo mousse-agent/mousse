@@ -696,7 +696,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.realName ? { realName: device.realName } : {}),
       idTip: `Id ${device.shortId}`,
       icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
-      about: aboutLine(node, device.deviceKind === 'phone'),
+      about: device.automaticComputer ? 'Your computer (Mousse ID)' : aboutLine(node, device.deviceKind === 'phone'),
       direction: directionOf(sides),
       status: statusView,
       how,
@@ -736,6 +736,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
               <AccessPanel
                 name={device.name}
                 device={node}
+                automaticComputer={device.automaticComputer}
                 how={how}
                 busy={busy}
                 onChanged={reloadAll}
