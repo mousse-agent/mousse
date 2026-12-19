@@ -56,7 +56,7 @@ it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to t
   })
   expect(replies.texts()).toEqual(['Here is'])
   useBotsStore.setState({
-    chats: { bot: { messages: [answered], hasMore: false, loadingOlder: false } }
+    chats: { bot: { messages: [answered], hasMore: false, loadingOlder: false, loaded: true, stale: false } }
   })
   expect(replies.texts()).toEqual(['Here is', 'Here is my answer.', 'end run'])
   expect(replies.events[1]).toMatchObject({ botId: 'bot', rowId: 'home-reply' })

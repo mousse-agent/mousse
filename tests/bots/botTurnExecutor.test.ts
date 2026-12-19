@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
-import type { BotTurnDispatcher } from '../../src/mms/bots/activation/dispatcher'
+import type { BotTurnDispatcher, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -170,6 +170,18 @@ describe('a prepared bot turn', () => {
     runTurn.mockImplementationOnce(async () => ({ message: '[provider_turn_cap] Claude Code reached the most steps one turn may take.', actions: [], error: { code: 'provider_turn_cap', message: 'Claude Code reached the most steps one turn may take.' }, partial: 'Two picks so far.' }))
     await execute(await queuedBotRun('bot-b'))
     expect(settled.map((entry) => entry.outcome)).toEqual([{}, { text: 'Two picks so far.' }])
+  })
+
+  it("an owner's chat turn logs its wait from the owner's message, not from its run's request", async () => {
+    const askedAt = new Date(Date.now() - 10 * 60_000).toISOString()
+    orch.setBotDispatcher({ prepare: (payload) => ({ ...(prepare()(payload) as PreparedBotTurn), lane: 'chat', askedAt }), settle: () => undefined, ownerOf: () => 'Site editor' })
+    // The real turn this time: it ends before any provider, and logs its start line as it ends.
+    ;(orch as unknown as { runTurnOnSession: unknown }).runTurnOnSession = (OrchestratorService.prototype as unknown as { runTurnOnSession: unknown }).runTurnOnSession
+    const lines: string[] = []
+    vi.spyOn(console, 'info').mockImplementation((line: unknown) => { if (String(line).startsWith('[turn-boundary] ')) lines.push(String(line)) })
+    await execute(await queuedBotRun())
+    const start = lines.map((line) => JSON.parse(line.slice('[turn-boundary] '.length)) as { edge: string; waitedMs?: number }).find((line) => line.edge === 'start')
+    expect(start?.waitedMs).toBeGreaterThanOrEqual(10 * 60_000)
   })
 
   it('a thread that already has history fails with bot_state_invalid before anything is sent', async () => {

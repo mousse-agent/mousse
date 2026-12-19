@@ -1,5 +1,6 @@
 import { browserBackendCapabilities, type BrowserBackendCapabilities } from '../../../shared/browser/capabilities'
-import { Type, type Tool, type TSchema } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type, type TSchema } from 'typebox'
 import {
   BROWSER_AUTOMATION_TOOLS,
   type BrowserAutomationCapability,

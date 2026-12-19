@@ -1,6 +1,7 @@
 import type { SecretFetchInput, PreparedSecretFetch } from '../../../secrets/secretFetch'
 import { resolveSecretBinding } from '../../../secrets/secretBinding'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { isKeyName } from '../../../../shared/automationKeys'
 import type { AppToolHost } from './host'
 import { abortRace, checkedInHandler, plainSchema, truncateForDisplay, truncateForModel, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'

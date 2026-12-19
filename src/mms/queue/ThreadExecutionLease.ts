@@ -1,6 +1,6 @@
 import { captureThreadLifecyclePath, withThreadLifecyclePath } from './ThreadLifecycleAdmission'
 /**
- * Pure-Node, cross-process per-thread execution lease and queue mutation lock.
+ * Pure-Node, cross-process per-thread execution lease and thread-data mutation lock.
  *
  * Ownership primitive: atomic exclusive create (O_EXCL / wx).
  * Release is ownership-checked by token. Live owners are never force-deleted.
@@ -33,8 +33,7 @@ import {
 } from './processLiveness'
 
 export const EXECUTION_LEASE_FILENAME = 'execution.lease'
-export const QUEUE_MUTATION_LOCK_FILENAME = 'queue.mut.lock'
-/** Exclusive lock for thread data RMW (messages/agents/tasks/llm/mousse sessions — never queue). */
+/** Exclusive lock for thread data RMW (messages/agents/tasks/llm/mousse sessions). */
 export const THREAD_DATA_MUTATION_LOCK_FILENAME = 'thread-data.mut.lock'
 
 /** Just-created empty/partial locks are treated as held for this grace window. */
@@ -95,21 +94,17 @@ export class LeaseBusyError extends Error {
   }
 }
 
-export class QueueMutationLockBusyError extends Error {
+export class MutationLockBusyError extends Error {
   readonly threadDir: string
   constructor(threadDir: string, message?: string) {
-    super(message ?? `Thread queue mutation lock is busy (${threadDir})`)
-    this.name = 'QueueMutationLockBusyError'
+    super(message ?? `Thread mutation lock is busy (${threadDir})`)
+    this.name = 'MutationLockBusyError'
     this.threadDir = threadDir
   }
 }
 
 export function getExecutionLeasePath(threadDir: string): string {
   return join(threadDir, EXECUTION_LEASE_FILENAME)
-}
-
-export function getQueueMutationLockPath(threadDir: string): string {
-  return join(threadDir, QUEUE_MUTATION_LOCK_FILENAME)
 }
 
 export function getThreadDataMutationLockPath(threadDir: string): string {
@@ -489,9 +484,7 @@ export function releaseExecutionLeaseHandle(handle: ThreadLeaseHandle): boolean 
   return releaseExecutionLease(handle.threadDir, handle.owner.token)
 }
 
-// ── Queue mutation lock (short RMW critical sections) ──────────────────────
-
-const queueLockDepth = new Map<string, number>()
+// ── Short locks (thread-data RMW critical sections) ──────────────────────
 
 export interface QueueLockOwner {
   pid: number
@@ -552,25 +545,12 @@ function tryReclaimQueueLock(lockPath: string): boolean {
   }
 }
 
-/**
- * Short exclusive lock around durable queue read-modify-write.
- * Re-entrant within the same process for the same path.
- * Fail-fast after one stale-reclaim retry (no busy-spin).
- */
-export function withQueueMutationLock<T>(threadDir: string, fn: () => T): T {
-  return withThreadLifecyclePath(threadDir, 'write', () => withQueueMutationLockUnlocked(threadDir, fn))
-}
-
-function withQueueMutationLockUnlocked<T>(threadDir: string, fn: () => T): T {
-  return withShortLock(threadDir, getQueueMutationLockPath(threadDir), queueLockDepth, fn)
-}
-
 const threadDataLockDepth = new Map<string, number>()
 
 /**
  * Exclusive lock for thread-data RMW (messages, agents, tasks, llm context, mousse sessions).
- * Does **not** protect queue.json (use withQueueMutationLock).
- * Re-entrant in-process; fail-fast after one stale reclaim (same policy as queue lock).
+ * The queue is in the run database (`MessageQueue`), whose transactions serialize its writers.
+ * Re-entrant in-process; fail-fast after one stale reclaim.
  */
 export function withThreadDataMutationLock<T>(threadDir: string, fn: () => T): T {
   return withThreadLifecyclePath(threadDir, 'write', () => withThreadDataMutationLockUnlocked(threadDir, fn))
@@ -581,7 +561,7 @@ function withThreadDataMutationLockUnlocked<T>(threadDir: string, fn: () => T): 
 }
 
 /**
- * The queue and thread-data locks: an exclusive lock file holding its owner, re-entrant in this process, that fails
+ * The thread-data lock: an exclusive lock file holding its owner, re-entrant in this process, that fails
  * fast after one stale reclaim. Taken around every save of a thread, so its release costs no read of the file.
  */
 function withShortLock<T>(threadDir: string, lockPath: string, lockDepth: Map<string, number>, fn: () => T): T {
@@ -648,7 +628,7 @@ function takeShortLock(threadDir: string, lockPath: string, lockDepth: Map<strin
     fd = tryOpen()
   }
   if (fd === null) {
-    throw new QueueMutationLockBusyError(threadDir)
+    throw new MutationLockBusyError(threadDir)
   }
   const held = fd
 
@@ -701,7 +681,7 @@ function settleThreadMutationOwnershipUnlocked(threadDir: string): void {
   const lease = tryAcquireExecutionLeaseUnlocked(threadDir, { source: 'lifecycle-quiescence' })
   if (!lease) throw new LeaseBusyError('Thread still owns an execution lease')
   try {
-    withThreadDataMutationLockUnlocked(threadDir, () => withQueueMutationLockUnlocked(threadDir, () => undefined))
+    withThreadDataMutationLockUnlocked(threadDir, () => undefined)
   } finally {
     if (!releaseExecutionLeaseHandle(lease)) throw new Error('Lifecycle quiescence lease could not be released')
   }

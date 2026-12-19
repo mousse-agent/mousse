@@ -16,22 +16,7 @@ import {
   isProcessAlive,
   PROCESS_INSTANCE_ID
 } from '../src/mms/queue/processLiveness'
-import { getExecutionLeasePath, getQueueMutationLockPath, heartbeatExecutionLease, isLeaseHeldByLivePeer, LOCK_CORRUPT_STALE_MS, LOCK_PUBLICATION_GRACE_MS, mayReclaimUnreadableLock, onExecutionLeaseReleased, releaseExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease, tryReclaimStaleLease, withQueueMutationLock, type ThreadLeaseOwner } from '../src/mms/queue/ThreadExecutionLease'
-import {
-  claimNextNormalDurable,
-  completeClaimDurable,
-  mutateDurableQueue,
-  readDurableQueue,
-  reclaimAbandonedClaimsDurable,
-  releaseClaimDurable
-} from '../src/mms/queue/durableQueue'
-import {
-  clearPendingQueue,
-  enqueueMessage,
-  listPendingQueue,
-  dropSteerItems,
-  claimNextNormal
-} from '../src/mms/queue/ThreadMessageQueue'
+import { getExecutionLeasePath, getThreadDataMutationLockPath, heartbeatExecutionLease, isLeaseHeldByLivePeer, LOCK_CORRUPT_STALE_MS, LOCK_PUBLICATION_GRACE_MS, mayReclaimUnreadableLock, onExecutionLeaseReleased, releaseExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease, tryReclaimStaleLease, withThreadDataMutationLock, type ThreadLeaseOwner } from '../src/mms/queue/ThreadExecutionLease'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 
@@ -233,7 +218,7 @@ describe('ThreadExecutionLease', () => {
   })
 })
 
-describe('queue mutation lock + durable FIFO across owners', () => {
+describe('thread-data mutation lock', () => {
   let home: string
   let store: ThreadDataStore
 
@@ -248,58 +233,10 @@ describe('queue mutation lock + durable FIFO across owners', () => {
     delete process.env.MOUSSE_HOME
   })
 
-  it('serializes cross-owner enqueue RMW without lost updates', () => {
-    const thread = store.createThread('Fifo')
-    // Simulate two process identities writing under the mutation lock.
-    const a = mutateDurableQueue(store, thread.id, (items) => {
-      return enqueueMessage(items, {
-        threadId: thread.id,
-        content: 'from-owner-a',
-        source: 'cli-a'
-      }).items
-    })
-    const b = mutateDurableQueue(store, thread.id, (items) => {
-      return enqueueMessage(items, {
-        threadId: thread.id,
-        content: 'from-owner-b',
-        source: 'cli-b'
-      }).items
-    })
-    expect(listPendingQueue(b).map((i) => i.content)).toEqual(['from-owner-a', 'from-owner-b'])
-    expect(listPendingQueue(a)).toHaveLength(1)
-    expect(readDurableQueue(store, thread.id).map((i) => i.content)).toEqual([
-      'from-owner-a',
-      'from-owner-b'
-    ])
-  })
-
-  it('drops external steer items once (never as later normal messages)', () => {
-    const thread = store.createThread('SteerOnce')
-    mutateDurableQueue(store, thread.id, (items) => {
-      let next = enqueueMessage(items, {
-        threadId: thread.id,
-        content: 'steer-me',
-        intent: 'steer',
-        source: 'peer'
-      }).items
-      next = enqueueMessage(next, {
-        threadId: thread.id,
-        content: 'normal-later',
-        intent: 'normal'
-      }).items
-      return next
-    })
-    const before = readDurableQueue(store, thread.id)
-    const steerId = before.find((i) => i.intent === 'steer')!.id
-    const after = mutateDurableQueue(store, thread.id, (disk) => dropSteerItems(disk, [steerId]))
-    expect(after.find((i) => i.id === steerId)).toBeUndefined()
-    expect(listPendingQueue(after).map((i) => i.content)).toEqual(['normal-later'])
-  })
-
-  it('withQueueMutationLock is re-entrant for the same path', () => {
+  it('is re-entrant for the same path', () => {
     const threadDir = store.getThreadDir(store.createThread('Reenter').id)
-    const value = withQueueMutationLock(threadDir, () =>
-      withQueueMutationLock(threadDir, () => 42)
+    const value = withThreadDataMutationLock(threadDir, () =>
+      withThreadDataMutationLock(threadDir, () => 42)
     )
     expect(value).toBe(42)
   })
@@ -313,17 +250,17 @@ describe('queue mutation lock + durable FIFO across owners', () => {
     })
     try {
       writeFileSync(
-        getQueueMutationLockPath(threadDir),
+        getThreadDataMutationLockPath(threadDir),
         JSON.stringify({
           pid: child.pid,
           processInstanceId: 'foreign',
-          token: 'foreign-queue-owner',
+          token: 'foreign-owner',
           acquiredAt: new Date().toISOString()
         })
       )
       let mutated = false
       expect(() =>
-        withQueueMutationLock(threadDir, () => {
+        withThreadDataMutationLock(threadDir, () => {
           mutated = true
         })
       ).toThrow(/mutation lock is busy/i)
@@ -331,180 +268,5 @@ describe('queue mutation lock + durable FIFO across owners', () => {
     } finally {
       child.kill()
     }
-  })
-
-  it('durable claim/release/complete preserve FIFO under the mutation lock', () => {
-    const thread = store.createThread('Claim FIFO')
-    mutateDurableQueue(store, thread.id, (items) => {
-      let next = enqueueMessage(items, { threadId: thread.id, content: 'one' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'two' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'three' }).items
-      return next
-    })
-
-    const first = claimNextNormalDurable(store, thread.id, {
-      ownerPid: process.pid,
-      ownerToken: 'owner-1'
-    })
-    expect(first?.content).toBe('one')
-    expect(first?.order).toBe(0)
-    expect(listPendingQueue(readDurableQueue(store, thread.id)).map((i) => i.content)).toEqual([
-      'two',
-      'three'
-    ])
-
-    // Live-owner protection: wrong token cannot release.
-    expect(releaseClaimDurable(store, thread.id, first!.id, { ownerToken: 'nope' })).toBeNull()
-    expect(readDurableQueue(store, thread.id).find((i) => i.id === first!.id)?.state).toBe(
-      'claimed'
-    )
-
-    const released = releaseClaimDurable(store, thread.id, first!.id, { ownerToken: 'owner-1' })
-    expect(released?.id).toBe(first!.id)
-    expect(released?.order).toBe(0)
-    expect(listPendingQueue(readDurableQueue(store, thread.id)).map((i) => i.content)).toEqual([
-      'one',
-      'two',
-      'three'
-    ])
-
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: process.pid,
-      ownerToken: 'owner-2'
-    })
-    completeClaimDurable(store, thread.id, claimed!.id, { ownerToken: 'owner-2' })
-    expect(listPendingQueue(readDurableQueue(store, thread.id)).map((i) => i.content)).toEqual([
-      'two',
-      'three'
-    ])
-  })
-
-  it('clearPendingQueue and reclaim leave live claims alone; abandon dead claims', () => {
-    const thread = store.createThread('Claim reclaim')
-    mutateDurableQueue(store, thread.id, (items) => {
-      let next = enqueueMessage(items, { threadId: thread.id, content: 'dead' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'live' }).items
-      next = enqueueMessage(next, { threadId: thread.id, content: 'pending-clear' }).items
-      return next
-    })
-
-    const dead = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_060,
-      ownerToken: 'dead'
-    })
-    const live = claimNextNormalDurable(store, thread.id, {
-      ownerPid: process.pid,
-      ownerToken: 'live'
-    })
-    expect(dead?.content).toBe('dead')
-    expect(live?.content).toBe('live')
-
-    mutateDurableQueue(store, thread.id, (disk) => clearPendingQueue(disk))
-    const afterClear = readDurableQueue(store, thread.id)
-    expect(afterClear.map((i) => i.content).sort()).toEqual(['dead', 'live'])
-    expect(afterClear.every((i) => i.state === 'claimed')).toBe(true)
-
-    const reclaimed = reclaimAbandonedClaimsDurable(store, thread.id, {
-      isOwnerLive: (claim) => claim.ownerToken === 'live',
-      isAccepted: () => false
-    })
-    expect(reclaimed.released.map((i) => i.content)).toEqual(['dead'])
-    expect(reclaimed.items.find((i) => i.id === live!.id)?.state).toBe('claimed')
-    expect(reclaimed.items.find((i) => i.id === dead!.id)?.state).toBe('pending')
-  })
-
-  it('reclaimAbandonedClaimsDurable aborts without save when transcript read throws', () => {
-    const thread = store.createThread('Reclaim fail closed')
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'held' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_080,
-      ownerToken: 'dead'
-    })!
-    // Plant acceptance so an empty-set fallback would wrongly complete; throw must abort instead.
-    store.saveThreadData(thread.id, {
-      messages: [
-        {
-          id: 'u',
-          role: 'user',
-          content: 'held',
-          timestamp: new Date().toISOString(),
-          queueItemId: claimed.id
-        }
-      ],
-      agents: [],
-      tasks: []
-    })
-
-    const loadSpy = vi.spyOn(store, 'loadThreadData').mockImplementation(() => {
-      throw new Error('EIO: messages unreadable')
-    })
-    expect(() => reclaimAbandonedClaimsDurable(store, thread.id)).toThrow(/unreadable|EIO/i)
-    loadSpy.mockRestore()
-
-    expect(readDurableQueue(store, thread.id).find((i) => i.id === claimed.id)?.state).toBe(
-      'claimed'
-    )
-  })
-
-  it('reclaim loads provenance inside the queue mutation critical section', () => {
-    const thread = store.createThread('In-lock provenance')
-    mutateDurableQueue(store, thread.id, (items) =>
-      enqueueMessage(items, { threadId: thread.id, content: 'late-accept' }).items
-    )
-    const claimed = claimNextNormalDurable(store, thread.id, {
-      ownerPid: 2_147_000_081,
-      ownerToken: 'dead'
-    })!
-
-    // No provenance on disk yet — a stale pre-lock snapshot would treat as not accepted and release.
-    // Plant acceptance only when loadThreadData runs (inside mutator, after loadMessageQueue).
-    const phase: string[] = []
-    const realLoadQueue = store.loadMessageQueue.bind(store)
-    const realLoadThread = store.loadThreadData.bind(store)
-    const realSaveQueue = store.saveMessageQueue.bind(store)
-
-    vi.spyOn(store, 'loadMessageQueue').mockImplementation((id) => {
-      phase.push('loadQueue')
-      return realLoadQueue(id)
-    })
-    vi.spyOn(store, 'loadThreadData').mockImplementation((id) => {
-      phase.push('loadThread')
-      // Simulate accept landing before this in-lock read (stale-read interleaving).
-      store.saveThreadData(id, {
-        messages: [
-          {
-            id: 'u-late',
-            role: 'user',
-            content: 'late-accept',
-            timestamp: new Date().toISOString(),
-            queueItemId: claimed.id
-          }
-        ],
-        agents: [],
-        tasks: []
-      })
-      return realLoadThread(id)
-    })
-    vi.spyOn(store, 'saveMessageQueue').mockImplementation((id, queue) => {
-      phase.push('saveQueue')
-      return realSaveQueue(id, queue)
-    })
-
-    const result = reclaimAbandonedClaimsDurable(store, thread.id)
-    expect(result.completed.map((i) => i.id)).toEqual([claimed.id])
-    expect(result.released).toHaveLength(0)
-    expect(readDurableQueue(store, thread.id).find((i) => i.id === claimed.id)).toBeUndefined()
-
-    // Provenance read happens inside the mutation (between loadQueue and saveQueue).
-    const loadQueueIdx = phase.indexOf('loadQueue')
-    const loadThreadIdx = phase.indexOf('loadThread')
-    const saveQueueIdx = phase.indexOf('saveQueue')
-    expect(loadQueueIdx).toBeGreaterThanOrEqual(0)
-    expect(loadThreadIdx).toBeGreaterThan(loadQueueIdx)
-    expect(saveQueueIdx).toBeGreaterThan(loadThreadIdx)
-
-    vi.restoreAllMocks()
   })
 })
