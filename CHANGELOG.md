@@ -23,6 +23,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send while the agent thinks, writes or only reads files now goes in at once; it waits only for a command or an edit that is running.
 - Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
 - The phone app lists archived threads under Archived again, not with the open ones.
+- Group settings now show message retention of 0 as Forever instead of 0 days, and let admins set it back to Forever.
+
 - A note Mousse sends the agent while it works, such as your answer to its question or a subagent's result, no longer shows as raw markup in the Steer block.
 - A background helper now opens in the side panel beside its chat and shows what it writes, kept up to date after the turn ends.
 - Creating a Group no longer warns you to check its status when setup just takes a little longer.
