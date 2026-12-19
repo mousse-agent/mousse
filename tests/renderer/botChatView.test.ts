@@ -70,6 +70,13 @@ vi.mock('../../src/renderer/chat/components/agent-elements/markdown', async (imp
   return { ...actual, Markdown: (props: Parameters<typeof actual.Markdown>[0]) => { markdown.renders++; return h(actual.Markdown, props) } }
 })
 
+// Each link a message draws is read by `classifyLink` as it draws: the count says how often message links draw again.
+const links = vi.hoisted(() => ({ classified: 0 }))
+vi.mock('../../src/renderer/utils/chatLinks', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/renderer/utils/chatLinks')>()
+  return { ...actual, classifyLink: (...args: Parameters<typeof actual.classifyLink>) => { links.classified++; return actual.classifyLink(...args) } }
+})
+
 // A thread opened from the bot's list is recorded, then opened as usual.
 const opened = vi.hoisted(() => ({ ids: [] as string[] }))
 vi.mock('../../src/renderer/lib/threadActions', async (importOriginal) => {
@@ -412,6 +419,28 @@ describe('the composer', () => {
       expect(fake.client.reset).toHaveBeenCalledWith('inbox')
       expect(notes()).toEqual(['Fresh start: chat, memory, schedules and reminders wiped.'])
     })
+  })
+
+  it('typing in a long chat draws no message again and reads no transcript layout', async () => {
+    // A long chat as people have it: markdown, links, file paths and pictures, from both sides. Before the composer kept
+    // its own draft, each keystroke drew the whole chat: every link again (96 here) and a forced read of the transcript.
+    fake.chats.inbox = Array.from({ length: 48 }, (_, index) => message(index + 1, index % 2
+      ? { text: `**Reply ${index}** with [a link](https://example.com/${index}), \`C:/work/notes-${index}.md\` and ![a picture](https://example.com/${index}.png)\n\n- one\n- two` }
+      : { author: 'owner', text: `Question ${index} about https://example.com/q${index}` }))
+    await open()
+    await settle()
+    expect(transcript().querySelectorAll('[data-message-id]').length).toBeGreaterThan(40)
+    const lane = transcript()
+    const reads = { boxes: 0, heights: 0 }
+    const rect = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { if (lane.contains(this)) reads.boxes++; return rect.call(this) })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { if (this === lane) reads.heights++; return 0 })
+    markdown.renders = 0
+    links.classified = 0
+    const words = 'hello there'
+    for (let at = 1; at <= words.length; at += 1) await type(box(), words.slice(0, at))
+    expect(box().value).toBe(words)
+    expect({ markdown: markdown.renders, links: links.classified, boxes: reads.boxes, heights: reads.heights }).toEqual({ markdown: 0, links: 0, boxes: 0, heights: 0 })
   })
 
   it('two identical messages on their way are two bubbles, and each confirmation clears only its own', async () => {

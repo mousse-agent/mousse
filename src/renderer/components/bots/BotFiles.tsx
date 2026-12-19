@@ -1,4 +1,4 @@
-import { Children, memo, useContext, useEffect, useState, type MouseEvent, type ReactNode } from 'react'
+import { Children, memo, useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import { BotFilesContext, reason, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
 import type { Components } from 'streamdown'
 import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
@@ -36,7 +36,9 @@ import { botFileKind } from './botFileKinds'
 export { reason, useBotFiles } from './botFilesHost'
 
 export function BotFilesProvider({ botId, open, failed, openBrowser, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(openBrowser ? { openBrowser } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }}>{children}</BotFilesContext.Provider>
+  // Kept while its parts are the same: every link, file chip and picture of the chat reads it, and draws again when it changes.
+  const value = useMemo<BotFilesHost>(() => ({ botId, open, ...(failed ? { failed } : {}), ...(openBrowser ? { openBrowser } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }), [botId, open, failed, openBrowser, remote, computer, filesFolder])
+  return <BotFilesContext.Provider value={value}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
