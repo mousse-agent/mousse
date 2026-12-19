@@ -83,6 +83,7 @@ import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, workBubbleLine, workBubbleShown, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
+import { beginBotNavigation, holdBotNavigation } from './botMessageNavigation'
 import { botCommandSuggestions } from './botCommands'
 import { slotModels, submitBotChat } from './runBotCommand'
 import type { BotLocalNote } from '../../stores/botsStore'
@@ -184,7 +185,9 @@ const revealers = new Map<string, (id: string) => void>()
 
 /** One landing on a message; a newer one (the find bar's next match) makes it stale. As find/reveal.ts passes it. */
 type Landing = Pick<RevealNavigation, 'isCurrent'>
-const ONLY_LANDING: Landing = { isCurrent: () => true }
+/** A chat view's long-message folds: the reader's own choices, and the last message held when the chat was first read. */
+interface BotExpansion { botId: string; initialSeq: number | null; overrides: ReadonlyMap<string, boolean> }
+const NO_OVERRIDES: ReadonlyMap<string, boolean> = new Map()
 /** Frames a message may take to be drawn after it was loaded or the window widened to it. */
 const DRAW_FRAMES = 30
 /** Space kept above a message scrolled to by `botMessageScroller`. */
@@ -206,38 +209,59 @@ function followTo(lane: HTMLElement, article: HTMLElement | null | undefined): b
   return false
 }
 
+/** How drawing a message ended: its row, or why there is none (`gone` only when the whole chat was read without it). */
+type Drawn = { status: 'shown'; element: HTMLElement } | { status: 'gone' | 'failed' | 'cancelled' }
+
 /**
  * Draws a message of a bot's open chat and returns its row. A message not loaded yet is loaded first, page by page of
- * older history; one loaded above the rows drawn widens the window to it. Null when the chat no longer has it, or a
- * newer landing took over.
+ * older history; one loaded above the rows drawn widens the window to it. A row not drawn in `DRAW_FRAMES` frames
+ * failed; a newer landing, or leaving the chat, cancels it.
  */
-async function drawMessage(botId: string, id: string, landing: Landing = ONLY_LANDING): Promise<HTMLElement | null> {
+async function drawMessage(botId: string, id: string, landing: Landing): Promise<Drawn> {
   let element = messageElement(id)
-  if (element) return element
-  if (!(await useBotsStore.getState().findMessage(botId, id))) return null
+  if (element) return { status: 'shown', element }
+  const found = await useBotsStore.getState().findMessage(botId, id, landing.isCurrent)
+  if (!landing.isCurrent()) return { status: 'cancelled' }
+  if (found !== 'found') return { status: found }
   // The loaded page renders on its own schedule: ask the chat to draw the message until it is drawn (it may not have
   // rendered the page yet when first asked).
-  for (let frame = 0; frame < DRAW_FRAMES && !(element = messageElement(id)); frame += 1) {
-    if (!landing.isCurrent()) return null
+  for (let frame = 0; frame < DRAW_FRAMES; frame += 1) {
+    if ((element = messageElement(id))) return { status: 'shown', element }
     revealers.get(botId)?.(id)
     await nextFrame()
+    if (!landing.isCurrent()) return { status: 'cancelled' }
   }
-  return landing.isCurrent() ? element : null
+  element = messageElement(id)
+  return element ? { status: 'shown', element } : { status: 'failed' }
 }
 
 /**
  * Brings a message of `botId`'s open chat into view near the transcript's top, drawn first by `drawMessage`; resolves
  * false when it can't. Its shape is find's `scrollToMessage` (`useBotChatFind({ scrollToMessage })`): a chat that
- * draws only its newest rows lands the find bar's matches through it.
+ * draws only its newest rows lands the find bar's matches through it. Find's landing already stops any other landing
+ * in the chat (`beginBotNavigation`).
  */
 export function botMessageScroller(botId: string): (id: string, landing: Landing) => Promise<boolean> {
   return async (id, landing) => {
-    const element = await drawMessage(botId, id, landing)
-    const lane = element?.closest<HTMLElement>('.chat-transcript')
-    if (!element || !lane || !landing.isCurrent()) return false
-    lane.scrollTop += element.getBoundingClientRect().top - lane.getBoundingClientRect().top - LANDING_MARGIN
+    const drawn = await drawMessage(botId, id, landing)
+    const lane = drawn.status === 'shown' ? drawn.element.closest<HTMLElement>('.chat-transcript') : null
+    if (drawn.status !== 'shown' || !lane || !landing.isCurrent()) return false
+    lane.scrollTop += drawn.element.getBoundingClientRect().top - lane.getBoundingClientRect().top - LANDING_MARGIN
     return true
   }
+}
+
+/**
+ * Draws a message for a landing of its own (`beginBotNavigation`, which stops any other in the chat) and returns its
+ * row and transcript; undefined when it is not shown. Only a message the whole chat was read without says it is gone.
+ */
+async function landOn(botId: string, id: string): Promise<{ element: HTMLElement; lane: HTMLElement; landing: Landing } | undefined> {
+  const landing = beginBotNavigation(botId)
+  const drawn = await drawMessage(botId, id, landing)
+  if (!landing.isCurrent()) return undefined
+  if (drawn.status === 'gone') showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' })
+  const lane = drawn.status === 'shown' ? drawn.element.closest<HTMLElement>('.chat-transcript') : null
+  return drawn.status === 'shown' && lane ? { element: drawn.element, lane, landing } : undefined
 }
 
 /**
@@ -245,13 +269,8 @@ export function botMessageScroller(botId: string): (id: string, landing: Landing
  * while the rest of the chat dims. Tells the reader when the message is gone.
  */
 async function showMessage(botId: string, id: string): Promise<void> {
-  const element = await drawMessage(botId, id)
-  const lane = element?.closest<HTMLElement>('.chat-transcript')
-  if (!element || !lane) {
-    showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' })
-    return
-  }
-  await jumpToMessage(lane, element)
+  const landed = await landOn(botId, id)
+  if (landed) await jumpToMessage(landed.lane, landed.element, landed.landing.isCurrent)
 }
 
 /** How long the preview "Same file as above" leads to stays lit. Matches `bot-file-shown` in bots.css. */
@@ -262,17 +281,16 @@ const FILE_SHOWN_MS = 1900
  * shown as a quote's is, and the preview itself is lit.
  */
 async function showFile(botId: string, id: string, key: string): Promise<void> {
-  const element = await drawMessage(botId, id)
-  const lane = element?.closest<HTMLElement>('.chat-transcript')
-  if (!element || !lane) return
-  const preview = [...element.querySelectorAll<HTMLElement>('[data-file-preview]')].find((item) => item.dataset.filePreview === key)
+  const landed = await landOn(botId, id)
+  if (!landed) return
+  const preview = [...landed.element.querySelectorAll<HTMLElement>('[data-file-preview]')].find((item) => item.dataset.filePreview === key)
   if (preview) {
     preview.classList.remove('is-shown-file')
     void preview.offsetWidth
     preview.classList.add('is-shown-file')
     window.setTimeout(() => preview.classList.remove('is-shown-file'), FILE_SHOWN_MS)
   }
-  await jumpToMessage(lane, element)
+  await jumpToMessage(landed.lane, landed.element, landed.landing.isCurrent)
 }
 
 /** Whose message a quote is, in its label: the owner's or the bot's. */
@@ -1337,42 +1355,21 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     if (!next.delete(id)) next.add(id)
     return next
   }), [])
-  // Long messages expanded with "Show more", keyed by message id so the state survives re-renders, streaming and windowing.
-  // Bot replies arriving while this chat is open start expanded and fold only when you leave and come back.
-  const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set())
-  const arrivalRef = useRef<{ botId: string; initialSeq: number | null; seen: Set<string> }>({ botId: bot.id, initialSeq: null, seen: new Set() })
-  useLayoutEffect(() => {
-    if (arrivalRef.current.botId !== bot.id) {
-      arrivalRef.current = { botId: bot.id, initialSeq: null, seen: new Set() }
-      setExpandedMessages((prev) => (prev.size ? new Set() : prev))
-    }
-    const state = arrivalRef.current
-    if (!chat) return
-    if (state.initialSeq === null) {
-      state.initialSeq = messages.at(-1)?.seq ?? -1
-      return
-    }
-    const arrived: string[] = []
-    for (const message of messages) {
-      if (message.author === 'bot' && message.seq > state.initialSeq && !state.seen.has(message.id)) {
-        state.seen.add(message.id)
-        arrived.push(message.id)
-      }
-    }
-    if (!arrived.length) return
-    setExpandedMessages((prev) => {
-      const next = new Set(prev)
-      for (const id of arrived) next.add(id)
-      return next
-    })
-  }, [bot.id, chat, messages])
-  const setMessageExpanded = useCallback((id: string, open: boolean) => setExpandedMessages((prev) => {
-    if (prev.has(id) === open) return prev
-    const next = new Set(prev)
-    if (open) next.add(id)
-    else next.delete(id)
-    return next
-  }), [])
+  // Long messages opened or folded with "Show more" / "Show less", keyed by message id so the choice survives
+  // re-renders, streaming and windowing. Bot replies newer than the chat's last message when it was first read in this
+  // view start expanded, and fold again only when you leave and come back. Both start over for another bot (the view
+  // is not always keyed by it).
+  // The last message is read once, from the chat as read from the bot: one put here before that (a push, a send) does not count.
+  const firstExpansion = (): BotExpansion => ({ botId: bot.id, initialSeq: chat?.loaded ? (messages.at(-1)?.seq ?? -1) : null, overrides: NO_OVERRIDES })
+  const [expansion, setExpansion] = useState(firstExpansion)
+  let expanding = expansion.botId === bot.id ? expansion : firstExpansion()
+  if (expanding.initialSeq === null && chat?.loaded) expanding = { ...expanding, initialSeq: messages.at(-1)?.seq ?? -1 }
+  if (expanding !== expansion) setExpansion(expanding)
+  const { overrides: expandedOverrides, initialSeq } = expanding
+  const isExpanded = (message: Pick<BotChatMessage, 'id' | 'author' | 'seq'>) => expandedOverrides.get(message.id) ?? (message.author === 'bot' && initialSeq !== null && message.seq > initialSeq)
+  const setMessageExpanded = useCallback((id: string, open: boolean) => setExpansion((prev) => (
+    prev.overrides.get(id) === open ? prev : { ...prev, overrides: new Map(prev.overrides).set(id, open) }
+  )), [])
   useLayoutEffect(() => {
     if (!revealOlder.current || !firstId) return
     revealOlder.current = false
@@ -1380,6 +1377,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [firstId, shown])
   // A quote's message above the window is drawn, with every row after it; one in a folded run opens its run.
   useEffect(() => {
+    const release = holdBotNavigation(bot.id)
     revealers.set(bot.id, (id) => {
       const rows = shownRef.current
       const index = rowIndex(rows, id)
@@ -1387,7 +1385,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       const folded = exchangeAtRef.current.get(index)
       if (folded) setOpenExchanges((open) => (open.has(folded.id) ? open : new Set(open).add(folded.id)))
     })
-    return () => { revealers.delete(bot.id) }
+    return () => {
+      revealers.delete(bot.id)
+      // Leaving the chat stops a landing still loading or drawing there.
+      release()
+    }
   }, [bot.id])
   // A link to one of this chat's messages (a relayed answer's Open in chat) lands on it once the chat is drawn.
   useEffect(() => {
@@ -1526,16 +1528,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id])
   // A run of other bots' messages or a long message opened or folded moves the end without a scroll: whether the reader
   // is still at it is read again, so the chat does not pull them to the end while they read what they opened there.
-  const foldsSeen = useRef({ openExchanges, expandedMessages })
+  const foldsSeen = useRef({ openExchanges, expandedOverrides })
   useLayoutEffect(() => {
     const element = transcript.current
-    if (!element || (foldsSeen.current.openExchanges === openExchanges && foldsSeen.current.expandedMessages === expandedMessages)) return
-    foldsSeen.current = { openExchanges, expandedMessages }
+    if (!element || (foldsSeen.current.openExchanges === openExchanges && foldsSeen.current.expandedOverrides === expandedOverrides)) return
+    foldsSeen.current = { openExchanges, expandedOverrides }
     const held = anchor.current
     held.atEnd = !held.landing && element.scrollHeight - element.scrollTop - element.clientHeight < 40
     held.height = element.scrollHeight
     if (!held.heading) setAway(!held.atEnd)
-  }, [openExchanges, expandedMessages])
+  }, [openExchanges, expandedOverrides])
   // Anything that changes size after it is drawn (approval cards below the chat narrowing it, an image or applet loading
   // in a message) moves the end without a scroll: a reader at the end stays there, one who scrolled up stays put. A fold
   // the reader opens themselves (a `details` group, such as expired action reviews) is read as the folds above are: they
@@ -1852,7 +1854,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
               <summary><span role="note">{row.text}</span></summary>
               {row.expiredReviews.map(message => <BotMessage key={message.id} bot={bot} message={message} onAction={act} quote={false} starts={true} time={false} onReply={reply} onApplet={openApplet} />)}
             </details>
-            : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedMessages.has(row.id)} onToggleExpand={setMessageExpanded} />
+            : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedOverrides.get(row.id) ?? false} onToggleExpand={setMessageExpanded} />
             : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
           const key = replyKeys.keys.get(message.id) ?? work.keys.get(message.id) ?? message.id
@@ -1873,9 +1875,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
-                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
+                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
         // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
         }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [],

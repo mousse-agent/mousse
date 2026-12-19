@@ -744,6 +744,20 @@ describe('a bot whose computer is offline', () => {
     expect(fake.calls).toContainEqual(['markRead', 'n_laptop:b_inbox', 3])
     expect(box()).not.toBeNull()
   })
+  it('never calls a message gone from the copy kept here, which may lack it; once the chat is read from the bot, it can', async () => {
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
+    await open(away(), [message(1), message(2)])
+    const store = useBotsStore.getState
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ loaded: true, stale: true, hasMore: false })
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('failed')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+    vi.mocked(fake.client.messages).mockImplementation(original)
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false })
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
+  })
 })
 
 describe('its applets', () => {
