@@ -13,7 +13,6 @@ import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, T
 import type { ProviderDriverKind, ProviderRef } from '../src/shared/providerInstances'
 import type { Thread } from '../src/shared/types'
 import { testHarness } from '../src/mms/run/testkit/harness'
-import { readDurableQueue } from '../src/mms/queue/durableQueue'
 import { sharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
@@ -71,7 +70,7 @@ async function profile() {
   f.services.settings.set({ provider: { llmProvider: 'openai', model: 'deterministic' } })
   f.services.orchestrator.setHarness(testHarness({ profileHome: f.services.getProfileHomeDir(), adapters: [adapter] }))
   const sends: Promise<unknown>[] = []
-  const pending = (threadId: string) => readDurableQueue(f.services.threads, threadId).filter((item) => item.state === 'pending').length
+  const pending = (threadId: string) => f.services.runEngine.queue.list(threadId).filter((item) => item.state === 'pending').length
   adapter.ask = (threadId, signal) => {
     void f.services.questions.requestAnswers([{ id: 'layout', prompt: 'Which layout?', options: [{ id: 'table', label: 'Table' }, { id: 'list', label: 'List' }] }] as never, threadId, { signal }).catch(() => undefined)
   }

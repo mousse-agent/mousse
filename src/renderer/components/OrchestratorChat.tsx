@@ -801,7 +801,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   )
   // The history Send now keeps when it skips the compaction ("182K"), from the context snapshot.
   const historyTokens = historyTokensOf(contextUsage) || undefined
-  const queueHold = useMemo(() => (compactionRunning ? { historyTokens } : null), [compactionRunning, historyTokens])
+  const compactionHold = useMemo(() => (compactionRunning ? { historyTokens } : null), [compactionRunning, historyTokens])
   // An unsaved edit of a queued message that started meanwhile goes to its thread's composer (shown or not) with the
   // message's images, browser elements and references. Files are kept by thread here, like a paste.
   const addComposerFiles = useCallback((threadId: string, files: AttachedFile[]) => {
@@ -837,7 +837,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     turnSettingUp: turnState?.phase === 'queued',
     optimisticItems: optimisticQueueItems,
     onQueueObserved,
-    hold: queueHold,
+    hold: compactionHold,
     onDraftToComposer: onQueueDraftToComposer,
     lastPromptId: lastUserMessage?.id ?? null,
     lastPromptQueueItemId: lastUserMessage?.queueItemId ?? null,

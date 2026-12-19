@@ -2,8 +2,7 @@
  * The composer's `/clear` and `/compact` under the real orchestrator and Run Engine, with an ACP agent
  * that keeps its own sessions: what the agent is sent after each.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
@@ -29,9 +28,7 @@ import { getDefaultSettings } from '../src/shared/settings'
 import { createNativeContext, userMessage } from '../src/mms/orchestrator/nativeContext'
 import { nativeAgentAssistantMessage } from '../src/mms/providers/nativeAgentHistory'
 import type { ChatMessage } from '../src/shared/types'
-import { mutateDurableQueue } from '../src/mms/queue/durableQueue'
 import { enqueueMessage } from '../src/mms/queue/ThreadMessageQueue'
-import { getQueueHoldPath, readQueueHold, requestQueueHoldStop } from '../src/mms/queue/queueHold'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -303,8 +300,8 @@ describe('a message sent while the context compacts', () => {
     const finish = controlled(harness as never)
     const compaction = compactNow(orch, engine, thread.id)
     await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    // The hold is saved with the queue, for every process that drains it.
-    expect(readQueueHold(store.getThreadDir(thread.id))).toMatchObject({ kind: 'compaction', ownerPid: process.pid })
+    // The hold is the compaction's run (`runs`): every reader of the run database sees it.
+    expect(engine.getActiveRun(thread.id)?.source).toBe('compact')
 
     const response = await orch.send('sent while compacting', false, { threadId: thread.id, clientRequestId: 'held-1' })
     expect(response).toMatchObject({ queued: true, queueItem: { content: 'sent while compacting' } })
@@ -316,73 +313,10 @@ describe('a message sent while the context compacts', () => {
 
     finish(false)
     expect(await compaction).toBe('compacted')
-    expect(existsSync(getQueueHoldPath(store.getThreadDir(thread.id)))).toBe(false)
     await until(() => Boolean(sentWith(prompts, 'sent while compacting')))
     expect(orch.getNativeContext(thread.id).compaction).toBeDefined()
     expect(orch.listQueue(thread.id)).toEqual([])
   }, 30_000)
-
-  it('renews its saved hold while it runs, and stops when the hold was lifted elsewhere', async () => {
-    const { orch, thread, harness, engine, store } = await setup()
-    const before = longThread(orch, thread.id)
-    controlled(harness as never)
-    ;(orch as unknown as { queueHoldRenewMs: number }).queueHoldRenewMs = 20
-    let now = Date.now()
-    ;(orch as unknown as { queueHoldClock: () => number }).queueHoldClock = () => now
-    const compaction = compactNow(orch, engine, thread.id)
-    await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    const dir = store.getThreadDir(thread.id)
-    const set = readQueueHold(dir)!
-    now += 10_000
-    await until(() => readQueueHold(dir)?.renewedAt === new Date(now).toISOString())
-    expect(readQueueHold(dir)!.since).toBe(set.since)
-
-    // Another process found it out of date (this one hung) and lifted it; its queue may have gone on.
-    rmSync(getQueueHoldPath(dir))
-    expect(await compaction).toBe('stopped')
-    expect(fullHistory(orch, thread.id, before)).toBe(true)
-  }, 30_000)
-
-  it('stops when another process asks it to through the hold (Send now there), and keeps the full history', async () => {
-    const { orch, thread, harness, engine, store } = await setup()
-    const before = longThread(orch, thread.id)
-    controlled(harness as never)
-    ;(orch as unknown as { queueHoldRenewMs: number }).queueHoldRenewMs = 20
-    const compaction = compactNow(orch, engine, thread.id)
-    await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-    const dir = store.getThreadDir(thread.id)
-    expect(requestQueueHoldStop(dir, readQueueHold(dir)!.id)).toBe('requested')
-    expect(await compaction).toBe('stopped')
-    expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', compaction: { kept: 'stopped' } })
-    expect(fullHistory(orch, thread.id, before)).toBe(true)
-    expect(existsSync(getQueueHoldPath(dir))).toBe(false)
-  }, 30_000)
-
-  it('does not take a result that ends right after a stop was asked for, or after its hold was lifted elsewhere, before any renewal', async () => {
-    for (const ending of ['stop asked', 'hold lifted'] as const) {
-      for (const runtimeCompacted of [true, false]) {
-        const { orch, thread, harness, engine, store } = await setup()
-        const before = longThread(orch, thread.id)
-        const finish = controlled(harness as never)
-        const forget = vi.fn()
-        ;(harness as unknown as { forgetConversation: typeof forget }).forgetConversation = forget
-        // No renewal runs in between: the check happens as the result is taken.
-        ;(orch as unknown as { queueHoldRenewMs: number }).queueHoldRenewMs = 60_000
-        const compaction = compactNow(orch, engine, thread.id)
-        await until(() => lastRow(orch, thread.id)?.kind === 'context_compaction')
-        const dir = store.getThreadDir(thread.id)
-        if (ending === 'stop asked') expect(requestQueueHoldStop(dir, readQueueHold(dir)!.id)).toBe('requested')
-        else rmSync(getQueueHoldPath(dir))
-        finish(runtimeCompacted)
-        expect(await compaction).toBe('stopped')
-        expect(lastRow(orch, thread.id)).toMatchObject({ content: 'Compaction stopped · full history kept', compaction: { kept: 'stopped' } })
-        expect(fullHistory(orch, thread.id, before)).toBe(true)
-        // The runtime's compacted session is dropped: the next turn starts a new one with the full history.
-        expect(forget.mock.calls).toEqual(runtimeCompacted ? [[{ threadId: thread.id, instanceId: 'acp:echo' }]] : [])
-        expect(existsSync(getQueueHoldPath(dir))).toBe(false)
-      }
-    }
-  }, 60_000)
 
   it('Send now on the first held message stops the compaction, cuts nothing, and sends that message first with the full history', async () => {
     const { orch, thread, harness, engine, prompts } = await setup()
@@ -406,26 +340,17 @@ describe('a message sent while the context compacts', () => {
   }, 30_000)
 })
 
-describe('a compaction hold found at startup', () => {
-  /** The thread as a daemon left it: a queued message, a compaction row still running, and the hold saved for it. */
-  const leftBehind = (store: ThreadDataStore, threadId: string, owner: { pid: number; instance: string }, renewedAt = Date.now()) => {
-    mutateDurableQueue(store, threadId, (items) => enqueueMessage(items, { threadId, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
-    store.mutateThreadData(threadId, () => ({ messages: [
+describe('a compaction left running at startup', () => {
+  it('of a daemon that is gone: the row is settled as interrupted and the queue drains', async () => {
+    const { orch, thread, store, engine, prompts } = await setup()
+    engine.queue.mutate(thread.id, (items) => enqueueMessage(items, { threadId: thread.id, content: 'queued before the restart', intent: 'normal', source: 'gui' }).items)
+    store.mutateThreadData(thread.id, () => ({ messages: [
       { id: 'u1', role: 'user', content: 'hello', timestamp: new Date().toISOString() },
       { id: 'compacting', role: 'assistant', kind: 'context_compaction', content: 'Compacting context…', streaming: true, compaction: { manual: true }, timestamp: new Date().toISOString() }
     ] }))
-    writeFileSync(getQueueHoldPath(store.getThreadDir(threadId)), JSON.stringify({ kind: 'compaction', id: 'compacting', since: new Date(renewedAt).toISOString(), renewedAt: new Date(renewedAt).toISOString(), ownerPid: owner.pid, ownerInstance: owner.instance }))
-  }
-
-  it('of a daemon that is gone: the row is settled as interrupted, the hold lifts and the queue drains', async () => {
-    const { orch, thread, store, prompts } = await setup()
-    // A process that has exited.
-    const gone = spawnSync(process.execPath, ['-e', '']).pid
-    leftBehind(store, thread.id, { pid: gone, instance: 'earlier-daemon' })
     orch.recoverAndDrainPendingQueues()
     await until(() => prompts.some((prompt) => prompt.text.includes('queued before the restart')))
     expect(store.loadThreadData(thread.id).messages.find((message) => message.id === 'compacting'))
       .toMatchObject({ content: 'Compaction interrupted · full history kept', streaming: false })
-    expect(existsSync(getQueueHoldPath(store.getThreadDir(thread.id)))).toBe(false)
   }, 30_000)
 })

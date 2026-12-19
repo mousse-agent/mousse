@@ -56,7 +56,7 @@ describe('the queue tools (SPEC §15.1)', () => {
     ])
     const ledger = { start: vi.fn(() => 'inv'), commit: vi.fn(), failed: vi.fn() }
     const answer: { result: () => AgentQueueResult | never } = {
-      result: () => ({ outcome: 'edited', itemId: 'i1', revision: 'rev-2', replayed: false, effectsSettled: true, recorded: true })
+      result: () => ({ outcome: 'edited', itemId: 'i1', revision: 'rev-2', replayed: false, recorded: true })
     }
     const queue: { items: QueuedMessage[]; claimed: QueuedMessage[] } = { items: [item('i1'), item('i2', { order: 1, content: 'second' })], claimed: [] }
     const fake = fakeAppToolHost({

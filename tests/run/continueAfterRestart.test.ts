@@ -273,7 +273,7 @@ describe('continue after restart (SPEC §16.4)', () => {
           { id: 'unread-echo', role: 'user', content: 'Look at B', timestamp: queuedAt, steered: true }
         ] as ChatMessage[]
       }))
-      first.store.saveMessageQueue(thread.id, [
+      first.engine.queue.mutate(thread.id, () => [
         { id: 'steer-1', threadId: thread.id, content: 'Look at B', enqueuedAt: queuedAt, order: 1, intent: 'steer', state: 'steering', steerRunId: cut.runId }
       ] as never)
       await first.crash()

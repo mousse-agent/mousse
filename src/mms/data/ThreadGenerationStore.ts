@@ -16,7 +16,6 @@ export interface ThreadGenerationData {
   llmContext?: unknown
   agents: unknown[]
   tasks: unknown[]
-  queue: unknown[]
   mousseAgentSessions?: unknown[]
   workspace?: unknown
   conversationBranches?: unknown[]
@@ -29,7 +28,6 @@ export interface ThreadGenerationDescriptor {
   counter: number
   createdAt: string
   journalSequence: number
-  observedQueueHash: string
   files: string[]
   /** Optional for v1 compatibility; new generations verify every stored collection. */
   contentHashes?: Record<string, string>
@@ -48,7 +46,6 @@ const DATA_FILES: Array<[keyof ThreadGenerationData, string]> = [
   ['llmContext', 'llm-context.json'],
   ['agents', 'agents.json'],
   ['tasks', 'tasks.json'],
-  ['queue', 'queue.json'],
   ['mousseAgentSessions', 'mousse-agent-sessions.json'],
   ['workspace', 'workspace.json'],
   ['conversationBranches', 'conversation-branches.json'],
@@ -57,10 +54,6 @@ const DATA_FILES: Array<[keyof ThreadGenerationData, string]> = [
 
 function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T
-}
-
-function queueHash(queue: unknown[]): string {
-  return createHash('sha256').update(JSON.stringify(queue)).digest('hex')
 }
 
 function contentHash(value: unknown): string {
@@ -114,7 +107,6 @@ export class ThreadGenerationStore {
         messages: (values.messages as unknown[] | undefined) ?? [],
         agents: (values.agents as unknown[] | undefined) ?? [],
         tasks: (values.tasks as unknown[] | undefined) ?? [],
-        queue: (values.queue as unknown[] | undefined) ?? [],
         llmContext: values.llmContext,
         mousseAgentSessions: values.mousseAgentSessions as unknown[] | undefined,
         workspace: values.workspace,
@@ -163,7 +155,6 @@ export class ThreadGenerationStore {
         counter,
         createdAt: new Date().toISOString(),
         journalSequence,
-        observedQueueHash: queueHash(data.queue),
         files,
         contentHashes
       }
@@ -233,7 +224,6 @@ export class ThreadGenerationStore {
       llmContext: read('llm-context.json', undefined),
       agents: read('agents.json', []) as unknown[],
       tasks: read('tasks.json', []) as unknown[],
-      queue: read('queue.json', []) as unknown[],
       mousseAgentSessions: read('mousse-agent-sessions.json', undefined) as unknown[] | undefined,
       workspace: read('workspace.json', undefined),
       conversationBranches: read('conversation-branches.json', []) as unknown[],

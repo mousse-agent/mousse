@@ -962,5 +962,39 @@ CREATE INDEX thread_events_thread_type_run ON thread_events(thread_id, type, run
 CREATE INDEX inbox_child_result_delegation ON inbox(json_extract(payload, '$.delegationId'))
   WHERE kind = 'child_result' AND json_valid(payload);
 `
+  },
+  {
+    // Queued and steered messages move from each thread's queue file into this table (`MessageQueue.ts`), the one
+    // durable record of who owns a message on its way to a provider. The journal of agent queue commands goes: a
+    // change and its side effects now commit in one transaction, with its receipt in `receipts`.
+    // - `state`: `queued` (waits in Mousse), `dispatched` (handed to a provider under `dispatch_token`),
+    //   `provider_owned` (the provider took responsibility for it), `consumed` (the provider read it; the transcript
+    //   write in `consumed` is still owed to thread.db, after which the row is deleted), `held` (a Stop held it before
+    //   delivery), `uncertain` (a dispatch whose outcome is unknown: never sent again on its own).
+    // - `dispatch_token`: one per dispatch attempt; every change of ownership names it, so a late callback changes nothing.
+    // - `payload`: the queued message (`QueuedMessage`); its images are files in the thread's `queue-images/`.
+    version: 37,
+    sql: `
+DROP TABLE queue_commands;
+CREATE TABLE queue_messages(
+  message_id        TEXT PRIMARY KEY,
+  thread_id         TEXT NOT NULL,
+  ord               REAL NOT NULL,
+  state             TEXT NOT NULL CHECK(state IN ('queued','dispatched','provider_owned','consumed','held','uncertain')),
+  intent            TEXT NOT NULL CHECK(intent IN ('next_turn','steer')),
+  target_run_id     TEXT CHECK(target_run_id IS NULL OR intent = 'steer'),
+  dispatch_token    TEXT,
+  client_request_id TEXT,
+  payload           TEXT NOT NULL,
+  consumed          TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  CHECK(state NOT IN ('dispatched','provider_owned','consumed') OR dispatch_token IS NOT NULL),
+  CHECK(state NOT IN ('queued','held') OR dispatch_token IS NULL),
+  CHECK((state = 'consumed') = (consumed IS NOT NULL))
+) STRICT;
+CREATE INDEX queue_messages_thread ON queue_messages(thread_id, ord);
+CREATE INDEX queue_messages_in_flight ON queue_messages(state) WHERE state IN ('dispatched','provider_owned','consumed');
+`
   }
 ]

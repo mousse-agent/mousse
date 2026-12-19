@@ -83,7 +83,7 @@ export type QueueConflictCode =
   | 'run_not_ready'
   | 'item_started'
   | 'request_conflict'
-  | 'command_failed'
+  | 'item_not_uncertain'
 
 export class QueueConflictError extends Error {
   constructor(
@@ -265,6 +265,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       item.state === 'pending' ||
       item.state === 'steering' ||
       item.state === 'claimed' ||
+      item.state === 'uncertain' ||
       item.state === 'drained' ||
       item.state === 'removed'
         ? item.state
@@ -730,57 +731,6 @@ export function completeClaim(
     items: items.filter((item) => item.id !== id),
     completed: current
   }
-}
-
-/**
- * Reclaim claims that are safe to settle.
- * Accepted provenance (durable transcript) is checked before owner liveness so a
- * failed queue-file completion can be removed while the process is still alive.
- * Unaccepted claims are released only when ownership is demonstrably stale/dead.
- */
-export function reclaimAbandonedClaims(
-  items: QueuedMessage[],
-  options: {
-    isOwnerLive: (claim: QueuedMessageClaim) => boolean
-    isAccepted: (item: QueuedMessage) => boolean
-  }
-): {
-  items: QueuedMessage[]
-  released: QueuedMessage[]
-  completed: QueuedMessage[]
-} {
-  const released: QueuedMessage[] = []
-  const completed: QueuedMessage[] = []
-  const next: QueuedMessage[] = []
-
-  for (const item of items) {
-    if (item.state !== 'claimed') {
-      next.push(item)
-      continue
-    }
-
-    // Provenance first: accepted claims complete regardless of owner liveness.
-    if (options.isAccepted(item)) {
-      completed.push(item)
-      continue
-    }
-
-    const claim = item.claim
-    if (claim && options.isOwnerLive(claim)) {
-      next.push(item)
-      continue
-    }
-
-    const restored: QueuedMessage = {
-      ...item,
-      state: 'pending',
-      claim: undefined
-    }
-    released.push(restored)
-    next.push(restored)
-  }
-
-  return { items: sortQueue(next), released, completed }
 }
 
 /**

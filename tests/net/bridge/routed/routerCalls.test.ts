@@ -930,23 +930,21 @@ describe("a person's Steer that goes with the message", () => {
   const queuedReply = (threadId: string, content: string) =>
     ({ accepted: true, queued: true, queueItem: { id: `item-${content}`, threadId, content, state: 'pending', intent: 'normal', enqueuedAt: new Date().toISOString(), order: 0 } })
 
-  it.each([
-    ['sent now', () => ({ ok: true }), { steerApplied: true }],
-    ['refused', () => ({ ok: false }), { steerRefused: expect.any(String) }]
-  ] as const)('goes to an older owner as the message, then Send now: %s, and says which', async (_label, promote, outcome) => {
+  it('goes to an older owner as the message alone: it waits in that thread\'s queue, and nothing sends it now', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
     const sends: Array<Record<string, unknown>> = []
     const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue(queuedReply(thread.id, 'Look') as never)
-    const now = vi.spyOn(t.owner.orchestrator, 'promoteQueueItem').mockImplementation(promote as never)
+    const now = vi.spyOn(t.owner.orchestrator, 'promoteQueueItem')
     try {
       await withClient(reporting(12, sends), async () => {
-        const answer = await t.dispatch('orchestrator.send', { threadId: id, content: 'Look', requestId: `steer-old-${_label}`, steer: true, spoken: true })
-        expect(answer).toMatchObject({ queued: true, queueItem: { id: 'item-Look' }, ...outcome })
+        const answer = await t.dispatch('orchestrator.send', { threadId: id, content: 'Look', requestId: 'steer-old', steer: true, spoken: true })
+        expect(answer).toMatchObject({ queued: true, queueItem: { id: 'item-Look' } })
+        expect(answer).not.toHaveProperty('steerApplied')
       })
       expect(JSON.stringify(sends[0])).not.toMatch(/"steer"|"spoken"/)
       expect(send.mock.calls[0]![2]).not.toHaveProperty('steer')
-      expect(now).toHaveBeenCalledWith(thread.id, 'item-Look', expect.anything())
+      expect(now).not.toHaveBeenCalled()
     } finally {
       send.mockRestore()
       now.mockRestore()

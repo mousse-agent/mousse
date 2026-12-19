@@ -18,7 +18,7 @@ import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleSt
 import { canonicalJson } from '../src/mms/net/sync/codec'
 import { lifecycleForReply, type TaskLifecycleRecord } from '../src/shared/resourceLifecycle'
 import { CUT_SHORT_TRIES } from '../src/mms/lifecycle/threadDelete'
-import { QUEUE_IMAGES_DIR, storeQueueImages } from '../src/mms/queue/queueImageFiles'
+import { QUEUE_IMAGES_DIR, storeMessageImages } from '../src/mms/queue/queueImageFiles'
 import { ANSWER_IMAGES_FOLDER, saveAnswerImages } from '../src/mms/orchestrator/questionAttachments'
 import { AgentEpisodeStore } from '../src/mms/agents/AgentEpisodeStore'
 import { seedLegacyNamedEpisode } from './fixtures/legacy-named-agent'
@@ -243,10 +243,10 @@ describe('threads.delete', () => {
       writeFileSync(join(directory, 'conversation-contexts', 'old-branch.json'), '{"messages":[{"content":"Retired branch"}]}')
       writeFileSync(join(directory, 'lifecycle-cancelled-queue.json'), '{"cancelled":["An old queued prompt"]}')
       // A previous queue sweep could not unlink this image, and no queued message names it now.
-      const { files } = storeQueueImages(directory, [{ id: 'cancelled', threadId: thread.id, content: 'Image to send',
+      const { files } = storeMessageImages(directory, { id: 'cancelled', threadId: thread.id, content: 'Image to send',
         enqueuedAt: new Date().toISOString(), order: 1, state: 'pending', intent: 'normal',
         images: [{ name: 'queued.png', mimeType: 'image/png', data: Buffer.alloc(2048, 7).toString('base64') }]
-      }])
+      })
       expect(existsSync(join(directory, QUEUE_IMAGES_DIR, [...files][0]!))).toBe(true)
       const question = { id: 'which', prompt: 'Which picture?', options: [] }
       const answerImage = saveAnswerImages(directory, 'request', [question], {

@@ -179,8 +179,8 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'sourceControl.clone': ['checkoutLink'],
   // An owner from before `agentBot` labels a bot's message as any agent's. One from before `spoken` replies as to a
-  // typed message, as an older daemon here does. One from before Steer with the message takes the message alone, and
-  // the router then asks it to send that message now (`ThreadRouter`), told by `RoutedCallOptions.onDropped`.
+  // typed message, as an older daemon here does. One from before Steer with the message takes the message alone: it
+  // waits in that thread's queue.
   'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken', 'steer', 'steerRunId'],
   // An owner from before `spoken` queues it as a typed message, or steers it in as typed text.
   'queue.enqueue': ['spoken'],

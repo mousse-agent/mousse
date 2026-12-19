@@ -47,7 +47,7 @@ const active = new Set<string>()
 const CHAT_STORE_ENTRIES = new Set<string>([
   ...LEGACY_DATA_FILES, THREAD_DB_FILE, THREAD_DB_FILE + '-wal', THREAD_DB_FILE + '-shm', THREAD_DB_FILE + '-journal',
   'thread-db-exported.json', 'thread-db-import-error.json', 'generations', 'legacy-json', 'blobs',
-  'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, 'queue.json', QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
+  'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
 ])
 // The DB publisher can leave two names for the same inode after an interrupted import.
 const CHAT_WALK_OPTIONS = { otherLinks: true, limits: { fileBytes: Number.MAX_SAFE_INTEGER, bytes: Number.MAX_SAFE_INTEGER } }

@@ -14,7 +14,6 @@ import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, T
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { acquireRepositoryLease, type RepositoryLeaseHandle } from '../../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
-import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { ThreadActionService } from '../../src/mms/actions/ThreadActionService'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -99,7 +98,7 @@ describe('Stop while the thread\'s repository is busy', () => {
     const holdRepository = async () => { held = await acquireRepositoryLease(resolveRepositoryIdentity(projectDir)) }
     const freeRepository = () => { held?.release(); held = undefined }
     const running = (threadId: string) => d.orch.getOrCreateSession(threadId).isTurnRunning()
-    const queue = (threadId: string) => readDurableQueue(d.store, threadId).filter((item) => item.state === 'pending')
+    const queue = (threadId: string) => d.engine.queue.list(threadId).filter((item) => item.state === 'pending')
     return { d, adapter, project, projectDir, thread, holdRepository, freeRepository, running, queue, home: home! }
   }
 

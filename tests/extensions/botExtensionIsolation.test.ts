@@ -508,7 +508,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
     const root = mkdtempSync(join(tmpdir(), 'mousse-ext-policy-'))
     roots.push(root)
     const orchestrator = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { getSettings: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
-    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setQueueJournal: () => {} } as never)
+    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setMessageQueue: () => {} } as never)
     orchestrator.setBotExtensionChecker(connected)
     orchestrator.setThreadExtensionChecker((extensionId, subject) => bridge.isEnabledForNow(extensionId, subject))
     return { bridge, orchestrator }

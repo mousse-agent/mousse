@@ -266,7 +266,10 @@ describe('a bot\'s work subagents as delegations', () => {
       crashed: true,
       whileDown: (paths) => {
         const run = new DatabaseSync(paths.runDb)
-        run.exec(`DROP INDEX thread_events_thread_type_run; DROP INDEX inbox_child_result_delegation; DELETE FROM run_schema_migrations WHERE version = 36;
+        run.exec(`DROP TABLE queue_messages;
+          CREATE TABLE queue_commands(command_key TEXT PRIMARY KEY, thread_id TEXT NOT NULL, intent TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','effects_pending','applied','failed')), result TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, applied_at TEXT) STRICT;
+          CREATE INDEX queue_commands_thread_status ON queue_commands(thread_id, status); DELETE FROM run_schema_migrations WHERE version = 37;
+          DROP INDEX thread_events_thread_type_run; DROP INDEX inbox_child_result_delegation; DELETE FROM run_schema_migrations WHERE version = 36;
           DROP INDEX runs_non_terminal; DROP INDEX inbox_pending; DROP INDEX inbox_delivered_effect; DROP INDEX tool_invocations_started; DELETE FROM run_schema_migrations WHERE version = 35;
           ALTER TABLE daemon_epochs DROP COLUMN end_cause; DELETE FROM run_schema_migrations WHERE version = 34;
           ALTER TABLE remote_subagents DROP COLUMN read_only; DELETE FROM run_schema_migrations WHERE version = 33;

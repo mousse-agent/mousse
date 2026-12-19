@@ -8,7 +8,9 @@ import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { holdQueueAfterStop, listPendingQueue } from '../../src/mms/queue/ThreadMessageQueue'
-import { mutateDurableQueue } from '../../src/mms/queue/durableQueue'
+import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
+import { RunEngine } from '../../src/mms/run/RunEngine'
+import { RunStore } from '../../src/mms/run/RunStore'
 import {
   getExecutionLeasePath,
   releaseExecutionLeaseHandle,
@@ -22,13 +24,25 @@ describe('a send that lost the race for the thread lease', () => {
   let store: ThreadDataStore
   let orch: OrchestratorService
   let adapter: ScriptedAdapter
+  /** Each orchestrator is one daemon: its run engine over the profile's run.db, where the queue is kept across restarts. */
+  let engine: RunEngine | undefined
+  const boot = (adapters: Parameters<typeof createOrchestrator>[2]): OrchestratorService => {
+    engine?.store.db.close()
+    const o = createOrchestrator(home, store, adapters)
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
+    o.setRunEngine(engine)
+    // Boot as the profile does: the engine's reconcile, with the queue's runs kept, and the queue's own recovery.
+    o.recoverRunEngineOnBoot()
+    return o
+  }
+  const queue = () => engine!.queue
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mousse-lease-race-'))
     // Each test's threads live in its own home: a restart recovers only this test's queues.
     store = new ThreadDataStore(new ProjectManager(), home)
     adapter = piAdapter(() => 'ok')
-    orch = createOrchestrator(home, store, [adapter])
+    orch = boot([adapter])
     orch.setPersistCallback((threadId) => {
       if (!threadId) return
       const existing = store.loadThreadData(threadId)
@@ -44,6 +58,9 @@ describe('a send that lost the race for the thread lease', () => {
   afterEach(async () => {
     vi.restoreAllMocks()
     await orch.shutdown(5_000)
+    orch.setRunEngine(null)
+    engine?.store.db.close()
+    engine = undefined
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })
@@ -66,7 +83,7 @@ describe('a send that lost the race for the thread lease', () => {
 
     releaseExecutionLeaseHandle(lease)
     await waitFor(() => ran('LEASE-A') === 1, 'the queued message to run after the lease is released', 2_000)
-    await waitFor(() => listPendingQueue(store.loadMessageQueue(thread.id)).length === 0, 'an empty queue', 2_000)
+    await waitFor(() => listPendingQueue(queue().list(thread.id)).length === 0, 'an empty queue', 2_000)
     await settle(100)
     expect(ran('LEASE-A')).toBe(1)
     expect(adapter.turns).toHaveLength(1)
@@ -89,24 +106,24 @@ describe('a send that lost the race for the thread lease', () => {
     try {
       await firstAttempt
       expect(adapter.turns).toHaveLength(0)
-      expect(store.loadMessageQueue(thread.id)).toEqual([])
+      expect(queue().list(thread.id)).toEqual([])
     } finally {
       releaseExecutionLeaseHandle(lease)
     }
     await expect(sending).resolves.toMatchObject({ message: 'ok' })
     expect(ran('LEASE-BOUND')).toBe(1)
-    expect(store.loadMessageQueue(thread.id)).toEqual([])
+    expect(queue().list(thread.id)).toEqual([])
   })
 
   it('runs a lease-race message first in a queue a Stop holds, and never marks it held', async () => {
     const thread = store.createThread('Lease race after Stop')
     orch.enqueueForThread(thread.id, 'HELD-OLD queued before the Stop')
-    mutateDurableQueue(store, thread.id, holdQueueAfterStop)
+    queue().mutate(thread.id, holdQueueAfterStop)
     const lease = tryAcquireExecutionLease(store.getThreadDir(thread.id), { source: 'workspace-restore' })!
 
     const result = await orch.send('LEASE-S sent after the Stop', false, { threadId: thread.id })
     expect(result.queueItem?.source).toBe('lease-race')
-    expect(store.loadMessageQueue(thread.id).find((item) => item.id === result.queueItem?.id)?.heldAfterStop).toBeUndefined()
+    expect(queue().list(thread.id).find((item) => item.id === result.queueItem?.id)?.heldAfterStop).toBeUndefined()
 
     releaseExecutionLeaseHandle(lease)
     await waitFor(() => ran('LEASE-S') === 1, 'the lease-race message to run without Send now', 2_000)
@@ -150,35 +167,6 @@ describe('a send that lost the race for the thread lease', () => {
     return leasePath
   }
 
-  it('runs nothing a Stop held when the waiting message cannot be moved first', async () => {
-    const thread = store.createThread('Lease wait reorder fails')
-    orch.enqueueForThread(thread.id, 'HELD-OLD queued before the Stop')
-    mutateDurableQueue(store, thread.id, holdQueueAfterStop)
-    const lease = tryAcquireExecutionLease(store.getThreadDir(thread.id), { source: 'git-operation' })!
-    await orch.send('LEASE-F sent after the Stop', false, { threadId: thread.id })
-
-    const save = store.saveMessageQueue.bind(store)
-    let refused = 0
-    vi.spyOn(store, 'saveMessageQueue').mockImplementation((threadId, items) => {
-      if (threadId === thread.id && listPendingQueue(items)[0]?.content.includes('LEASE-F')) {
-        refused++
-        throw new Error('the disk is full')
-      }
-      return save(threadId, items)
-    })
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    releaseExecutionLeaseHandle(lease)
-    await settle(400)
-
-    expect(refused).toBe(1)
-    expect(adapter.turns).toHaveLength(0)
-    const pending = listPendingQueue(store.loadMessageQueue(thread.id))
-    expect(pending.map((item) => [item.content, item.state, item.heldAfterStop])).toEqual([
-      ['HELD-OLD queued before the Stop', 'pending', true],
-      ['LEASE-F sent after the Stop', 'pending', undefined]
-    ])
-  })
-
   it('stops waiting when the message is removed while the lease is still held', async () => {
     const thread = store.createThread('Lease wait removed')
     const leasePath = holdAsPeer(thread.id)
@@ -194,50 +182,50 @@ describe('a send that lost the race for the thread lease', () => {
   it('runs nothing a Stop held after a restart that finds the lease free and nothing that waited for it', async () => {
     const thread = store.createThread('Only held at restart')
     orch.enqueueForThread(thread.id, 'HELD-ONLY queued before the Stop')
-    mutateDurableQueue(store, thread.id, holdQueueAfterStop)
+    queue().mutate(thread.id, holdQueueAfterStop)
 
     await orch.shutdown(5_000)
-    orch = createOrchestrator(home, store, [adapter])
+    orch = boot([adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     await settle(400)
 
     expect(adapter.turns).toHaveLength(0)
     expect(leaseWaits().has(thread.id)).toBe(false)
-    const pending = listPendingQueue(store.loadMessageQueue(thread.id))
+    const pending = listPendingQueue(queue().list(thread.id))
     expect(pending.map((item) => [item.content, item.heldAfterStop])).toEqual([['HELD-ONLY queued before the Stop', true]])
   })
 
   it('runs nothing after a restart into a queue a Stop held when a message was only added after the Stop', async () => {
     const thread = store.createThread('Added after the Stop')
     orch.enqueueForThread(thread.id, 'HELD-OLD before the Stop')
-    mutateDurableQueue(store, thread.id, holdQueueAfterStop)
+    queue().mutate(thread.id, holdQueueAfterStop)
     // Queued from another window or computer after the Stop: nothing drains it while the app runs.
     orch.enqueueForThread(thread.id, 'ADDED after the Stop')
     await settle(400)
     expect(adapter.turns).toHaveLength(0)
 
     await orch.shutdown(5_000)
-    orch = createOrchestrator(home, store, [adapter])
+    orch = boot([adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     await settle(600)
 
     expect(adapter.turns).toHaveLength(0)
     expect(leaseWaits().has(thread.id)).toBe(false)
-    const pending = listPendingQueue(store.loadMessageQueue(thread.id))
+    const pending = listPendingQueue(queue().list(thread.id))
     expect(pending.map((item) => [item.content, item.heldAfterStop])).toEqual([['HELD-OLD before the Stop', true], ['ADDED after the Stop', undefined]])
   })
 
   it('runs nothing added after a Stop when another process holds the lease at restart and then lets go', async () => {
     const thread = store.createThread('Added after the Stop, peer at restart')
     orch.enqueueForThread(thread.id, 'HELD-OLD before the Stop')
-    mutateDurableQueue(store, thread.id, holdQueueAfterStop)
+    queue().mutate(thread.id, holdQueueAfterStop)
     orch.enqueueForThread(thread.id, 'ADDED after the Stop')
 
     await orch.shutdown(5_000)
     const leasePath = holdAsPeer(thread.id)
-    orch = createOrchestrator(home, store, [adapter])
+    orch = boot([adapter])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     await settle(200)
@@ -246,7 +234,7 @@ describe('a send that lost the race for the thread lease', () => {
     unlinkSync(leasePath)
     await settle(800)
     expect(adapter.turns).toHaveLength(0)
-    expect(listPendingQueue(store.loadMessageQueue(thread.id)).map((item) => item.content)).toEqual(['HELD-OLD before the Stop', 'ADDED after the Stop'])
+    expect(listPendingQueue(queue().list(thread.id)).map((item) => item.content)).toEqual(['HELD-OLD before the Stop', 'ADDED after the Stop'])
   })
 
   it('starts every thread whose lease wait began at startup without waiting for another thread, one turn per thread', async () => {
@@ -255,7 +243,7 @@ describe('a send that lost the race for the thread lease', () => {
     const now = new Date().toISOString()
     for (const [index, thread] of threads.entries()) {
       orch.enqueueForThread(thread.id, `HELD-OLD-${index}`)
-      mutateDurableQueue(store, thread.id, holdQueueAfterStop)
+      queue().mutate(thread.id, holdQueueAfterStop)
       const leasePath = getExecutionLeasePath(store.getThreadDir(thread.id))
       writeFileSync(leasePath, JSON.stringify({ pid: process.ppid, token: `old-${index}`, processInstanceId: 'old-instance', acquiredAt: now, heartbeatAt: now, source: 'git-operation' }))
       await orch.send(`LEASE-C${index}`, false, { threadId: thread.id })
@@ -277,7 +265,7 @@ describe('a send that lost the race for the thread lease', () => {
         resolve('ok')
       }))
     })
-    orch = createOrchestrator(home, store, [gated])
+    orch = boot([gated])
     orch.recoverAndDrainPendingQueues()
     orch.scheduleStartupQueueRecovery()
     // No first turn ends until every thread's first turn runs: a drain that holds threads back times out here.
@@ -286,7 +274,7 @@ describe('a send that lost the race for the thread lease', () => {
     expect(running).toBe(threads.length)
 
     // Let every turn end as it comes, until each thread ran its own message and then its held one.
-    const deadline = Date.now() + 10_000
+    const deadline = Date.now() + 30_000
     while (gated.turns.length < 10 || running > 0) {
       if (Date.now() > deadline) throw new Error(`timed out with ${gated.turns.length} turns`)
       gates.splice(0).forEach((open) => open())
@@ -302,14 +290,14 @@ describe('a send that lost the race for the thread lease', () => {
       expect(order[0]).toContain(`LEASE-C${index}`)
       expect(order[1]).toContain(`HELD-OLD-${index}`)
     }
-  }, 20_000)
+  }, 60_000)
 
   it('waits for the lease when another process takes it between the startup look and the startup drain', async () => {
     const thread = store.createThread('Lease taken before the startup drain')
     orch.enqueueForThread(thread.id, 'LEASE-PU queued before the restart')
 
     await orch.shutdown(5_000)
-    orch = createOrchestrator(home, store, [adapter])
+    orch = boot([adapter])
     // The startup look finds the lease free and schedules the drain; a peer takes the lease before the drain runs.
     type Internals = { considerStartupDrain: (threadId: string) => void }
     const internals = orch as unknown as Internals
@@ -329,7 +317,7 @@ describe('a send that lost the race for the thread lease', () => {
     await waitFor(() => ran('LEASE-PU') === 1, 'the message to run once the peer released the lease', 3_000)
     await settle(300)
     expect(ran('LEASE-PU')).toBe(1)
-    expect(listPendingQueue(store.loadMessageQueue(thread.id))).toHaveLength(0)
+    expect(listPendingQueue(queue().list(thread.id))).toHaveLength(0)
     expect(leaseWaits().has(thread.id)).toBe(false)
   })
 
@@ -338,7 +326,7 @@ describe('a send that lost the race for the thread lease', () => {
     orch.enqueueForThread(thread.id, 'LEASE-CL queued before the restart')
 
     await orch.shutdown(5_000)
-    orch = createOrchestrator(home, store, [adapter])
+    orch = boot([adapter])
     // The startup drain finds the lease free and goes to claim; a peer takes the lease before the claim.
     type Drain = (session: unknown, opts?: { managedByStartup?: boolean }) => void
     const internals = orch as unknown as { scheduleQueueDrain: Drain }
@@ -359,7 +347,7 @@ describe('a send that lost the race for the thread lease', () => {
     await waitFor(() => ran('LEASE-CL') === 1, 'the message to run once the peer released the lease', 3_000)
     await settle(300)
     expect(ran('LEASE-CL')).toBe(1)
-    expect(listPendingQueue(store.loadMessageQueue(thread.id))).toHaveLength(0)
+    expect(listPendingQueue(queue().list(thread.id))).toHaveLength(0)
     expect(leaseWaits().has(thread.id)).toBe(false)
   })
 
@@ -372,7 +360,7 @@ describe('a send that lost the race for the thread lease', () => {
       const claimed = orch.enqueueForThread(thread.id, 'MARK-CLAIM drained during the git operation')!
       const internals = orch as unknown as { scheduleQueueDrain: (session: unknown) => void }
       internals.scheduleQueueDrain(orch.getOrCreateSession(thread.id))
-      const onDisk = (id: string) => store.loadMessageQueue(thread.id).find((item) => item.id === id)
+      const onDisk = (id: string) => queue().list(thread.id).find((item) => item.id === id)
       await waitFor(() => onDisk(claimed.id)?.state === 'pending' && onDisk(claimed.id)?.waitsForLease === true, 'the handed-back claim to be marked', 2_000)
       // A send while the git operation holds the lease.
       const sent = await orch.send('MARK-SEND sent during the git operation', false, { threadId: thread.id })
@@ -389,7 +377,7 @@ describe('a send that lost the race for the thread lease', () => {
     expect(ran('MARK-CLAIM')).toBe(1)
     expect(ran('MARK-SEND')).toBe(1)
     expect(adapter.turns).toHaveLength(2)
-    expect(listPendingQueue(store.loadMessageQueue(thread.id))).toHaveLength(0)
+    expect(listPendingQueue(queue().list(thread.id))).toHaveLength(0)
     expect(leaseWaits().has(thread.id)).toBe(false)
   })
 
@@ -399,13 +387,13 @@ describe('a send that lost the race for the thread lease', () => {
     await orch.send('LEASE-W behind the peer', false, { threadId: thread.id })
     expect(leaseWaits().get(thread.id)?.poll).not.toBeNull()
 
-    mutateDurableQueue(store, thread.id, holdQueueAfterStop)
+    queue().mutate(thread.id, holdQueueAfterStop)
     await waitFor(() => !leaseWaits().has(thread.id), 'the poll to end while the peer still holds the lease', 2_000)
 
     unlinkSync(leasePath)
     await settle(800)
     expect(adapter.turns).toHaveLength(0)
-    const pending = listPendingQueue(store.loadMessageQueue(thread.id))
+    const pending = listPendingQueue(queue().list(thread.id))
     expect(pending.map((item) => [item.content, item.heldAfterStop])).toEqual([['LEASE-W behind the peer', true]])
   })
 

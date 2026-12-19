@@ -161,7 +161,7 @@ function readFlatThreadData(threadDir: string): { data: StoredThreadData; source
  * A thread's data from its JSON files. A thread that once used the transactional store of earlier builds is read
  * from its current generation until `settleLegacyGenerations` has run; the daemon runs that before any other read
  * or write, so this choice is only a reader's that does not hold the lock. The queue is not part of it
- * (`queue.json` is read on its own).
+ * (it is in the run database).
  */
 export function readLegacyThreadData(threadDir: string): StoredThreadData {
   if (existsSync(join(threadDir, 'manifest.json'))) {

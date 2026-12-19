@@ -81,8 +81,8 @@ describe('thread-scoped orchestrator conversation events', () => {
       expect(text(selected.id)).toEqual(['selected update'])
       expect(text(background.id)).toEqual(['background update'])
       expect(engine.inbox.listPending(selected.id)[0].kind).toBe('reconcile_notice')
-      expect(store.loadMessageQueue(selected.id)).toEqual([])
-      expect(store.loadMessageQueue(background.id)).toEqual([])
+      expect(engine.queue.list(selected.id)).toEqual([])
+      expect(engine.queue.list(background.id)).toEqual([])
     } finally {
       orch.setRunEngine(null)
       engine.store.db.close()
